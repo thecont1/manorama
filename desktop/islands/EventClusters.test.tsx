@@ -457,7 +457,7 @@ describe('Camera Roll rail', () => {
     await until(() => !!root.querySelector('.event-curation-picker'))
     const cells = () => [...root.querySelectorAll<HTMLElement>('.event-curation-open')]
     expect(cells()).toHaveLength(2)
-    const key = (name: string) => cells()[0].dispatchEvent(new dom.KeyboardEvent('keydown', { key: name, bubbles: true }))
+    const key = (name: string) => cells()[0].dispatchEvent(new dom.KeyboardEvent('keydown', { key: name, bubbles: true }) as unknown as Event)
     // The matrix opens on the first photograph; Right steps forward and
     // focus follows the cursor, Left from the first wraps to the last.
     key('ArrowRight')

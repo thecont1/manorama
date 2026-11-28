@@ -253,12 +253,23 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
       </GalleryShell>
 
       <footer class="event-curation-actions" aria-label="Camera Roll selection" data-magnifier-ignore>
-        <span class="event-curation-count">{selectedIds.size === 1 ? '1 photograph marked' : `${selectedIds.size} photographs marked`}</span>
-        {currentId ? <button type="button" class="event-curation-mark" aria-pressed={currentSelected ? 'true' : 'false'}
-          onClick={() => onToggleSelected(currentId)}>{currentSelected ? 'Unmark this photograph' : 'Mark this photograph'}</button> : null}
-        {onCreateGallery ? <button type="button" class="event-curation-create" disabled={!selectedIds.size || createBusy}
-          onClick={onCreateGallery}>{createBusy ? 'Creating…' : `Create gallery${selectedIds.size ? ` (${selectedIds.size})` : ''}`}</button> : null}
-        {selectedIds.size ? <button type="button" class="event-curation-clear" disabled={createBusy} onClick={onClearSelection}>Clear</button> : null}
+        {/* Two beats, not four pills: the selection's state on the left —
+            the count is information, not a button, and Clear is its quiet
+            reset — the photograph's action on the right, where the one loud
+            element is the goal the whole bar exists for. */}
+        <div class="event-curation-bar">
+        <div class="event-curation-state">
+          <span class="event-curation-count">{selectedIds.size === 1 ? '1 photograph marked' : `${selectedIds.size} photographs marked`}</span>
+          {selectedIds.size ? <button type="button" class="event-curation-clear" disabled={createBusy} onClick={onClearSelection}>Clear</button> : null}
+        </div>
+        <span class="event-curation-divider" aria-hidden="true" />
+        <div class="event-curation-act">
+          {currentId ? <button type="button" class="event-curation-mark" aria-pressed={currentSelected ? 'true' : 'false'}
+            onClick={() => onToggleSelected(currentId)}>{currentSelected ? 'Unmark this photograph' : 'Mark this photograph'}</button> : null}
+          {onCreateGallery ? <button type="button" class="event-curation-create" disabled={!selectedIds.size || createBusy}
+            onClick={onCreateGallery}>{createBusy ? 'Creating…' : `Create gallery${selectedIds.size ? ` (${selectedIds.size})` : ''}`}</button> : null}
+        </div>
+        </div>
         {createError ? <span class="event-curation-error" role="alert">{createError}</span> : null}
       </footer>
     </div> : null}
