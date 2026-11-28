@@ -223,7 +223,7 @@ describe('Camera Roll Library mode', () => {
     expect(root.textContent).toContain('1,201 photographs')
     expect(root.querySelectorAll('.event-card img')).toHaveLength(2)
     expect(deps.requests.every((item) => item.purpose === 'thumbnail' && item.allowNetwork === false)).toBe(true)
-    const card = root.querySelector<HTMLButtonElement>('.event-card-open')!
+    const card = root.querySelector<HTMLButtonElement>('[data-event-card="evt_0123456789abcdef0123"] .event-card-open')!
     card.click()
     // The matrix is the event's root view — no viewer-original leases flow
     // until a cell drill-in mounts the strip.
@@ -255,7 +255,7 @@ describe('Camera Roll Library mode', () => {
     const deps = fake()
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
-    ;(root.querySelector<HTMLButtonElement>('.event-card-open')!).click()
+    ;(root.querySelector<HTMLButtonElement>('[data-event-card="evt_0123456789abcdef0123"] .event-card-open')!).click()
     // The matrix opens first, flat across the event with clean cells.
     await until(() => !!root.querySelector('.event-curation-picker'))
     expect(overlayDepth()).toBe(1)
@@ -274,7 +274,7 @@ describe('Camera Roll Library mode', () => {
     escape(); await settle()
     expect(root.querySelector('.event-curation')).toBeNull()
     expect(root.querySelectorAll('.event-card')).toHaveLength(2)
-    expect(dom.document.activeElement).toBe(root.querySelector('.event-card-open') as unknown as typeof dom.document.activeElement)
+    expect(dom.document.activeElement).toBe(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open') as unknown as typeof dom.document.activeElement)
   })
 
   test('a permission revision closes a stale viewer, cancels its original and releases a late reply', async () => {
@@ -282,7 +282,7 @@ describe('Camera Roll Library mode', () => {
     const deps = fake({ getEventAssetImage: async (request) => request.purpose === 'viewer' ? pending.promise : { items: request.ids.map((id) => ({ id, url: thumb, width: 20, height: 10, state: 'ready' })) } })
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
-    ;(root.querySelector<HTMLButtonElement>('.event-card-open')!).click()
+    ;(root.querySelector<HTMLButtonElement>('[data-event-card="evt_0123456789abcdef0123"] .event-card-open')!).click()
     await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
     ;(root.querySelector<HTMLButtonElement>('.event-curation .event-curation-open')!).click()
     await until(() => deps.requests.some((item) => item.purpose === 'viewer'))

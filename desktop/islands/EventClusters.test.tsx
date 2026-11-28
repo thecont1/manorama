@@ -286,7 +286,12 @@ describe('Camera Roll rail', () => {
     expect(root.textContent).toContain('2 Fotos')
     expect(root.textContent).not.toContain('Mehrtägig')
     expect(root.querySelector('.event-days')).toBeNull()
-    expect(root.querySelector('.event-card-open')?.getAttribute('aria-label')).toMatch(/^12\.\s*–\s*13\. März 2026 und 2 Fotos$/)
+    // Most recent first: the April event leads the list, the multi-day
+    // March event follows — position is the product rule under test.
+    const opens = [...root.querySelectorAll<HTMLElement>('.event-card-open')]
+    expect(opens[0]?.closest('[data-event-card]')?.getAttribute('data-event-card')).toBe('evt_abcdef0123456789abcd')
+    expect(opens[1]?.closest('[data-event-card]')?.getAttribute('data-event-card')).toBe('evt_0123456789abcdef0123')
+    expect(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open')?.getAttribute('aria-label')).toMatch(/^12\.\s*–\s*13\. März 2026 und 2 Fotos$/)
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
     expect(css).toContain('overflow-wrap: anywhere')
   })
@@ -321,8 +326,9 @@ describe('Camera Roll rail', () => {
     })) }) })
     await mountMode(deps)
     await until(() => root.querySelectorAll('.event-card img').length === 2)
-    const portrait = root.querySelector<HTMLImageElement>('.event-card img')!
-    const square = root.querySelectorAll<HTMLImageElement>('.event-card img')[1]
+    // Recency-first: the April square leads, the March portrait follows.
+    const square = root.querySelector<HTMLImageElement>('.event-card img')!
+    const portrait = root.querySelectorAll<HTMLImageElement>('.event-card img')[1]
     const portraitFrame = portrait.closest<HTMLElement>('.event-card-cover')!
     const squareFrame = square.closest<HTMLElement>('.event-card-cover')!
     expect(portraitFrame.style.aspectRatio).toBe('1200 / 1800')
@@ -380,7 +386,7 @@ describe('Camera Roll rail', () => {
       onPositionChange: (position) => host.positions.push(position),
     })
     await until(() => !!root.querySelector('[data-event-card] .event-card-open'))
-    const card = root.querySelector<HTMLButtonElement>('[data-event-card] .event-card-open')!
+    const card = root.querySelector<HTMLButtonElement>('[data-event-card="evt_0123456789abcdef0123"] .event-card-open')!
     click(card)
     // The matrix is the event's root view: it opens without mounting the
     // strip, so no viewer-original leases are requested yet.
@@ -421,7 +427,7 @@ describe('Camera Roll rail', () => {
     })) }) })
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
-    click(root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
     await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
     click(root.querySelector('.event-curation .event-curation-open'))
     await until(() => !!root.querySelector('[data-event-placeholder]'))
@@ -453,7 +459,7 @@ describe('Camera Roll rail', () => {
     const deps = fake()
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
-    click(root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
     await until(() => !!root.querySelector('.event-curation-picker'))
     const cells = () => [...root.querySelectorAll<HTMLElement>('.event-curation-open')]
     expect(cells()).toHaveLength(2)
@@ -480,7 +486,7 @@ describe('Camera Roll rail', () => {
     const deps = fake()
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
-    click(root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
     await until(() => !!root.querySelector('.event-curation-picker'))
     // Flat across the event, production classes only, no per-cell selection
     // chrome — marking lives in the strip, the matrix purely navigates.

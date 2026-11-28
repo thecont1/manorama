@@ -136,7 +136,9 @@ export default function CameraRoll({ client, presentation, actionsRef, onOpenSet
   useEffect(() => {
     if (selected && !validSelection) setSelected(null)
   }, [validSelection])
-  const groups = eventClusterGroups(events.scan?.clusters ?? [], merges)
+  // Recency-first, as on desktop: the scan's ascending order is the
+  // clustering's contract, not the owner's reading order.
+  const groups = eventClusterGroups(events.scan?.clusters ?? [], merges).sort((a, b) => b.startDate - a.startDate)
   const openEvent = (cluster: EventClusterGroup, index: number, trigger?: HTMLElement) => {
     if (!events.status?.configured || !events.status.isAvailable) return
     viewerReturnFocus.current = trigger ?? document.activeElement as HTMLElement | null

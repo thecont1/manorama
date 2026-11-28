@@ -11,7 +11,7 @@ import {
   type EventPresentationOptions,
 } from '../../../packages/core/event-clustering'
 import type { GalleryImage, GalleryMediaItem } from '../../../packages/core/imagesource'
-import { BROWSE_HINT, PickerSizer } from '../viewer/PickerEditor'
+import { BROWSE_HINT, loadPickerItemH, PickerSizer, savePickerItemH } from '../viewer/PickerEditor'
 import { useEventAssetWindow, type EventAssetClient, type EventAssetPhoto } from './asset-window'
 import { EventAssetPickerPhoto } from './asset-picker-photo'
 
@@ -97,7 +97,8 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
   const { photos, photoFor, busy, requestWindow, closeWindow, isLive } = useEventAssetWindow(client, group.itemIds)
   const [view, setView] = useState<'matrix' | 'strip'>('matrix')
   const [current, setCurrent] = useState(initialIndex)
-  const [pickerItemH, setPickerItemH] = useState(12)
+  const [pickerItemH, setPickerItemHState] = useState(loadPickerItemH)
+  const setPickerItemH = (height: number) => { savePickerItemH(height); setPickerItemHState(height) }
   const [actionError, setActionError] = useState<string | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const matrixFrameRef = useRef<HTMLDivElement | null>(null)

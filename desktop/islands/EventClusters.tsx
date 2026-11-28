@@ -320,7 +320,13 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
     && events.status?.configured === true && events.status.isAvailable
   useEffect(() => { if (selected && !validSelection) setSelected(null) }, [validSelection])
   const [folderBusy, setFolderBusy] = useState(false)
-  const groups = useMemo(() => eventClusterGroups(events.scan?.clusters ?? [], merges), [events.scan, merges])
+  const groups = useMemo(
+    // Recency-first is the Camera Roll's product rule: the scan projection
+    // sorts ascending because chronology is the clustering's own contract,
+    // but the owner opens the roll to see what just happened.
+    () => eventClusterGroups(events.scan?.clusters ?? [], merges).sort((a, b) => b.startDate - a.startDate),
+    [events.scan, merges],
+  )
   const dumpOrder = useMemo(() => groups.flatMap((group) => group.itemIds), [groups])
   const chosen = useMemo(() => orderedSelection(selectedIds, dumpOrder), [selectedIds, dumpOrder])
   const copyTotal = useMemo(() => selectedByteTotal(new Set(chosen), events.scan?.byteSizes ?? {}), [chosen, events.scan])
@@ -390,8 +396,13 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
         // with no further extraction.
         onPublishCreatedGallery(copy.rootPath)
       }
-    } catch {
-      setCreateError('The gallery could not be created.')
+    } catch (error) {
+      // The reason matters — a swallowed "could not be created" leaves the
+      // owner with no recourse and us with nothing to fix. The message is
+      // the honest one wherever the failure carries one.
+      console.error('[camera-roll] creation failed', error)
+      const reason = error instanceof Error && error.message ? error.message : null
+      setCreateError(reason ? `The gallery could not be created — ${reason}` : 'The gallery could not be created.')
     } finally {
       setCreateBusy(false)
     }

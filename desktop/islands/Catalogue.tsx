@@ -1661,10 +1661,15 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       ...latest,
       galleries: [...latest.galleries.filter((g) => g.id !== record.id), record],
     }))
-    if (!saved) throw new Error('The catalogue could not be saved locally')
+    if (!saved) throw new Error('the catalogue could not be saved locally')
     setNotice(`${record.title} added — linked to the Camera Roll.`)
     scrollToGalleryCard(record.id)
-    void runSync(saved, session)
+    // The record is written — anything from here is a consequence, never a
+    // creation failure. A sync rejection must not reach the sheet as
+    // "could not be created" for a gallery that safely exists.
+    void Promise.resolve(runSync(saved, session)).catch((error) => {
+      console.error('[camera-roll] post-creation sync failed', error)
+    })
   }
 
   /** Registration tail for a Camera Roll extraction. The copy bridge has

@@ -12,7 +12,7 @@ import VideoSlide, { formatDuration } from './VideoSlide'
 import { connectionOf, videoMountsFor, type ConnectionLike } from '../lib/video-playback'
 import ViewerChrome from '../components/viewer/ViewerChrome'
 import SettingsSheet from '../components/viewer/SettingsSheet'
-import PickerEditor, { BROWSE_HINT, loadGalleryItems, PickerEditButton, PickerSizer, type PickerEditActions, type PickerEditItem } from '../components/viewer/PickerEditor'
+import PickerEditor, { BROWSE_HINT, loadGalleryItems, loadPickerItemH, PickerEditButton, PickerSizer, savePickerItemH, type PickerEditActions, type PickerEditItem } from '../components/viewer/PickerEditor'
 import { HeicImg } from '../components/ui/HeicImg'
 import OwnerGalleryPanel, { OwnerGalleryHead } from '../components/viewer/OwnerGalleryPanel'
 import ShortcutsSheet from '../components/viewer/ShortcutsSheet'
@@ -381,7 +381,8 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const [editNote, setEditNote] = useState<string | null>(null)
   // The photograph size is shared by both modes — it lives here so the
   // mode switch keeps the cell height and both sliders drive the same var.
-  const [pickerItemH, setPickerItemH] = useState(12)
+  const [pickerItemH, setPickerItemHState] = useState(loadPickerItemH)
+  const setPickerItemH = (height: number) => { savePickerItemH(height); setPickerItemHState(height) }
   const editLoadingRef = useRef(false)
   // A Reorder tap that lands while the summary fetch is still in flight —
   // the mode flips the moment the items arrive, no second tap.
