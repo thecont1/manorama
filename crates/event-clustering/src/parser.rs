@@ -9,6 +9,11 @@ pub struct ImageHeaderProperties {
     pub exif: HeaderFields,
     pub tiff: HeaderFields,
     pub gps: HeaderFields,
+    /// Displayed-pixel extent (post-orientation) when the header yielded it.
+    /// Not part of the ImageIO field mirrors because producers on some
+    /// platforms derive it from the container rather than a metadata tag.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 impl ImageHeaderProperties {
     pub fn from_properties(properties: &HeaderFields) -> Self {
@@ -23,6 +28,8 @@ impl ImageHeaderProperties {
             exif: fields("{Exif}"),
             tiff: fields("{TIFF}"),
             gps: fields("{GPS}"),
+            width: None,
+            height: None,
         }
     }
 }

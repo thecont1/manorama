@@ -1,6 +1,7 @@
 //! Recursive raw-dump ingestion, not a gallery scanner. No persistence, image
 //! decoding, network access or watcher lives here; the shell owns those policies.
 use crate::{
+    dims,
     parser::{self, ImageHeaderProperties},
     Calendar, EventIndex, MediaMetadataItem,
 };
@@ -40,6 +41,9 @@ pub struct DumpedFile {
     pub relative_path: String,
     pub modification_time: Option<f64>,
     pub creation_time: Option<f64>,
+    /// Logical length from enumeration metadata — free at scan time, available
+    /// even for cloud-offline files, and never the result of opening the file.
+    pub byte_size: u64,
     pub pixels_are_local: bool,
     pub windows_attributes: u32,
     // Display paths are never authority. Pin the enumerated parent even if an
@@ -136,6 +140,7 @@ fn walk(
                     .replace(std::path::MAIN_SEPARATOR, "/"),
                 modification_time: metadata.modified().ok().map(epoch),
                 creation_time: metadata.created().ok().map(epoch),
+                byte_size: metadata.len(),
                 pixels_are_local: local(&metadata),
                 windows_attributes: attributes(&metadata),
                 parent: dir.clone(),
@@ -214,16 +219,23 @@ fn read_header(file: &DumpedFile) -> io::Result<ImageHeaderProperties> {
             "header is not local",
         ));
     }
+    // The container-extent probe answers before the metadata parse: a PNG
+    // screenshot or a messaging save without EXIF still measures, and both
+    // reads hit the same pages, so the probe costs the scan nothing it was
+    // not already paying.
+    let container = probe_container_dimensions(file);
     let mut reader = BufReader::new(HeaderWindow {
         file: handle.into_std(),
         position: 0,
     });
-    let exif = exif::Reader::new()
-        .read_from_container(&mut reader)
-        .map_err(io::Error::other)?;
+    // A missing or corrupt EXIF block is the honest absence of metadata,
+    // not an IO failure — ingestion already falls back to file times for
+    // exactly that case. Genuine open/locality failures above still
+    // propagate as errors.
+    let exif = exif::Reader::new().read_from_container(&mut reader).ok();
     let mut header = ImageHeaderProperties::default();
     let string = |tag| {
-        exif.get_field(tag, In::PRIMARY)
+        exif.as_ref()?.get_field(tag, In::PRIMARY)
             .and_then(|field| match &field.value {
                 ExifValue::Ascii(values) => values
                     .first()
@@ -259,7 +271,7 @@ fn read_header(file: &DumpedFile) -> io::Result<ImageHeaderProperties> {
         (Tag::GPSLatitude, "Latitude"),
         (Tag::GPSLongitude, "Longitude"),
     ] {
-        if let Some(field) = exif.get_field(tag, In::PRIMARY) {
+        if let Some(field) = exif.as_ref().and_then(|e| e.get_field(tag, In::PRIMARY)) {
             if let ExifValue::Rational(values) = &field.value {
                 if values.len() == 3 {
                     header.gps.insert(
@@ -270,7 +282,54 @@ fn read_header(file: &DumpedFile) -> io::Result<ImageHeaderProperties> {
             }
         }
     }
+    // Display geometry never involves a pixel decode. The container probe
+    // takes precedence where it answers — the same order the lease-serving
+    // path keeps — and EXIF pixel extents are the fallback for files whose
+    // container extent sits deeper than the probe window.
+    let numeric = |tag| {
+        exif.as_ref()
+            .and_then(|e| e.get_field(tag, In::PRIMARY))
+            .and_then(|field| field.value.get_uint(0))
+    };
+    let exif_dimensions = match (
+        numeric(Tag::PixelXDimension),
+        numeric(Tag::PixelYDimension),
+    ) {
+        (Some(width), Some(height)) if width > 0 && height > 0 => Some((width, height)),
+        _ => None,
+    };
+    let orientation = numeric(Tag::Orientation);
+    if let Some(dimensions) = container.or(exif_dimensions) {
+        let (width, height) = dims::displayed_dimensions(dimensions, orientation);
+        if width <= 65535 && height <= 65535 {
+            header.width = Some(width);
+            header.height = Some(height);
+        }
+    }
     Ok(header)
+}
+
+/// Container-extent probe over a bounded prefix. Camera files answer within
+/// the first few kilobytes (PNG's IHDR is at byte 16, a SOF marker follows
+/// the EXIF segment, ISO boxes open the file); anything deeper degrades to
+/// no dimensions rather than a scan that reads whole photographs. The probe
+/// reopens through the pinned parent — never the display path — so a swap
+/// between the EXIF pass and this read cannot escape the granted tree.
+fn probe_container_dimensions(file: &DumpedFile) -> Option<(u32, u32)> {
+    const PROBE_BYTES: u64 = 64 * 1024;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let handle = file.parent.open_with(&file.bound_name, &options).ok()?;
+    if !local(&handle.metadata().ok()?) {
+        return None;
+    }
+    let mut prefix = Vec::new();
+    handle
+        .into_std()
+        .take(PROBE_BYTES)
+        .read_to_end(&mut prefix)
+        .ok()?;
+    dims::container_dimensions(&prefix)
 }
 
 /// Injection is for header-provider tests; the locality gate runs BEFORE the
@@ -315,6 +374,10 @@ where
         } else {
             None
         };
+        item.width = header.width;
+        item.height = header.height;
+        // A zero-byte file reports no size rather than a corrupt one.
+        item.byte_size = (file.byte_size > 0).then_some(file.byte_size);
         item
     });
     DumpIngest {
@@ -403,6 +466,7 @@ fn scan_walk(
                     .replace(std::path::MAIN_SEPARATOR, "/"),
                 modification_time: metadata.modified().ok().map(epoch),
                 creation_time: metadata.created().ok().map(epoch),
+                byte_size: metadata.len(),
                 pixels_are_local: local(&metadata),
                 windows_attributes: attributes(&metadata),
                 parent: dir.clone(),

@@ -66,6 +66,20 @@ impl EventIndex {
             && self.source.source_id == source_id
     }
     pub fn needs_metadata_read(&self, id: &str, file_mod_time: Option<f64>) -> bool {
+        // Rows written before the scan captured display metadata re-read
+        // once: ingestion stamps byte_size on every row it writes — even a
+        // headerless file's, because enumeration answers the length without
+        // opening anything — so its absence is a generation marker, never a
+        // state the rewrite cannot escape. (A zero-byte junk file is the one
+        // exception: it reports no size and re-reads each scan, which is a
+        // bounded cost for a file that cannot yield anything anyway.)
+        if self
+            .item_cache
+            .get(id)
+            .is_some_and(|item| item.byte_size.is_none())
+        {
+            return true;
+        }
         match (
             self.item_cache.get(id).and_then(|i| i.file_mod_time),
             file_mod_time,

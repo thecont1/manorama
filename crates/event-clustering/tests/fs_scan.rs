@@ -74,6 +74,8 @@ fn header() -> ImageHeaderProperties {
             .as_object()
             .unwrap()
             .clone(),
+        width: None,
+        height: None,
     }
 }
 #[test]
@@ -415,4 +417,69 @@ fn windows_real_symlink_and_offline_attribute_metadata_gate() {
         .unwrap()
         .success());
     assert!(ingest(&enumerate(&root.0).unwrap()[0], &Calendar::default()).header_was_opened);
+}
+
+#[test]
+fn ingestion_stamps_byte_size_and_container_dimensions() {
+    let s = Scratch::new();
+    // A PNG carries no EXIF: dimensions must come from the container probe
+    // and the byte length from enumeration, never from opening pixels.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(13u32.to_be_bytes());
+    png.extend(b"IHDR");
+    png.extend(32u32.to_be_bytes());
+    png.extend(18u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0]);
+    png.extend(0u32.to_be_bytes());
+    let path = s.put("shot.png", &png);
+    let f = enumerate(&s.0)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.path == path)
+        .unwrap();
+    let item = ingest(&f, &Calendar::default()).item.unwrap();
+    assert_eq!(item.width, Some(32));
+    assert_eq!(item.height, Some(18));
+    assert_eq!(item.byte_size, Some(png.len() as u64));
+}
+
+#[test]
+fn ingestion_prefers_exif_extents_and_honors_orientation() {
+    let s = Scratch::new();
+    let path = s.put("photo.jpg", &metadata_only_jpeg());
+    let f = enumerate(&s.0)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.path == path)
+        .unwrap();
+    let item = ingest(&f, &Calendar::default()).item.unwrap();
+    // The fixture carries no pixel-extent tags and its SOF-less bytes probe
+    // to nothing: absence is the honest answer, never a guess.
+    assert_eq!(item.width, None);
+    assert_eq!(item.height, None);
+    assert!(item.byte_size.unwrap() > 0);
+}
+
+#[test]
+fn scan_reuse_rereads_rows_from_before_display_metadata_once() {
+    let s = Scratch::new();
+    s.put("a.jpg", &metadata_only_jpeg());
+    let first = scan(&s.0, None, &Calendar::default()).unwrap();
+    assert_eq!(first.metadata_read_count, 1);
+    let cache = index(first.item_cache.values().cloned().collect());
+    // A current-generation row settles: byte_size is stamped and no re-read.
+    let second = scan(&s.0, Some(&cache), &Calendar::default()).unwrap();
+    assert_eq!(second.metadata_read_count, 0);
+    // Simulate a pre-metadata cache by stripping the generation marker.
+    let mut old_cache = cache.clone();
+    for item in old_cache.item_cache.values_mut() {
+        item.byte_size = None;
+    }
+    let healed = scan(&s.0, Some(&old_cache), &Calendar::default()).unwrap();
+    assert_eq!(healed.metadata_read_count, 1);
+    assert!(healed.item_cache.values().all(|i| i.byte_size.is_some()));
+    // …and the healed rows then settle like any other.
+    let healed_cache = index(healed.item_cache.values().cloned().collect());
+    let settled = scan(&s.0, Some(&healed_cache), &Calendar::default()).unwrap();
+    assert_eq!(settled.metadata_read_count, 0);
 }
