@@ -45,6 +45,8 @@ import {
   type DroppedFolderCandidate,
 } from '../lib/folder-drop'
 import { buildReferencedRecord, isReferencedRecord } from '../lib/referenced-gallery'
+import { graduateReferencedRecord } from '../lib/event-graduation'
+import { galleryFolderNameForTitle } from '../../packages/core/event-clustering'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
 import { eventClusteringClient, getRawDumpStatus } from '../lib/event-clustering'
 import { assetUrl, commitDroppedRoots, discardDroppedRoots, isDesktopRuntime, onFolderDrop, pathExists, pickGalleryFolder, readDirEntries, readFileBytes, readFileRange, registerSavedGalleryRoots, revealGalleryRoot, sharePost } from '../lib/tauri'
@@ -2447,13 +2449,54 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     resetShare()
   }
 
-  const openShareForGallery = (id: string) => {
+  const presentShare = (id: string) => {
     setShareGalleryId(id)
     setShareStep('choose')
     setShareUploading(false)
     setShareOpen(true)
     shareStepRef.current = 'choose'
     shareUploadingRef.current = false
+  }
+
+  const openShareForGallery = (id: string) => {
+    const record = catalogueRef.current?.galleries.find((gallery) => gallery.id === id)
+      ?? catalogue?.galleries.find((gallery) => gallery.id === id)
+    if (!record || !isReferencedRecord(record)) {
+      presentShare(id)
+      return
+    }
+    // Graduation is the product's own rule: publishing needs bytes the
+    // user controls, so a linked gallery becomes a copy first — same
+    // gallery, same id, new storage truth.
+    void (async () => {
+      try {
+        const parentPath = await pickGalleryFolder()
+        if (!parentPath) return
+        const ids = visibleItemsFor(record).map((item) => item.id)
+        const copy = await eventClusteringClient().copyAssets({
+          ids, parentPath, folderName: galleryFolderNameForTitle(record.title),
+        })
+        const outcome = await graduateReferencedRecord(record, {
+          parentPath, copy, readDir: readDirEntries,
+        })
+        if (outcome.kind !== 'graduated') {
+          setNotice('None of those photographs could be copied — the gallery stays linked.')
+          return
+        }
+        const saved = await persistCatalogue((latest) => ({
+          ...latest,
+          galleries: latest.galleries.map((gallery) => gallery.id === record.id ? outcome.record : gallery),
+        }))
+        if (!saved) throw new Error('The catalogue could not be saved locally')
+        void runSync(saved, session)
+        if (outcome.failed.length) {
+          setNotice(`${outcome.failed.length} photographs could not be copied and will not publish.`)
+        }
+        presentShare(record.id)
+      } catch {
+        setNotice('The gallery could not be prepared for publishing.')
+      }
+    })()
   }
 
   /** The card menu's "Open folder" — reveals the gallery's root in Finder
@@ -3931,6 +3974,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               onViewerOpenChange={handleEventViewerOpenChange}
               onRegisterCreatedGallery={registerCreatedEventGallery}
               onRegisterReferencedGallery={registerReferencedEventGallery}
+              onPublishCreatedGallery={(rootPath) => {
+                // The record was just registered — find it by its copy root
+                // and open the publish flow against it.
+                const record = (catalogueRef.current ?? catalogue)?.galleries
+                  .find((gallery) => gallery.rootPath === rootPath)
+                if (record) openShareForGallery(record.id)
+              }}
             />
           ) : <>
           {pendingUpdate ? (

@@ -242,7 +242,7 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ client, native, presentation, onClose, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery }: SharedProps & {
+export default function CameraRoll({ client, native, presentation, onClose, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery }: SharedProps & {
   onClose: () => void
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
@@ -251,6 +251,9 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
   onViewerOpenChange?: EventViewerOpenChange
   onRegisterCreatedGallery?: EventGalleryRegistration
   onRegisterReferencedGallery?: (ids: string[], title: string, scan: RawDumpScanResult) => Promise<void>
+  /** Fires after a publish-outcome creation registers its copy — the
+   *  parent opens the publish flow for the fresh record. */
+  onPublishCreatedGallery?: (rootPath: string) => void
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
@@ -260,7 +263,7 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
   const [createTitle, setCreateTitle] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
-  const [createOutcome, setCreateOutcome] = useState<'linked' | 'copy'>('linked')
+  const [createOutcome, setCreateOutcome] = useState<'linked' | 'copy' | 'publish'>('linked')
   const viewerReturnFocus = useRef<HTMLElement | null>(null)
   const validSelection = selected !== null && selected.revision === events.sourceRevision
     && events.status?.configured === true && events.status.isAvailable
@@ -326,6 +329,12 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
       }
       await onRegisterCreatedGallery(copy.rootPath, title, copy)
       finishCreation()
+      if (createOutcome === 'publish' && onPublishCreatedGallery) {
+        // Publishing graduates by construction — the copy just made IS the
+        // graduation — so the share sheet opens against the fresh record
+        // with no further extraction.
+        onPublishCreatedGallery(copy.rootPath)
+      }
     } catch {
       setCreateError('The gallery could not be created.')
     } finally {
@@ -376,7 +385,11 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
       copyNote={copyTotal.bytes > 0
         ? `${copyTotal.complete ? 'About' : 'At least'} ${formatBytes(copyTotal.bytes)} of disk space will be used.`
         : 'Original files are copied byte-for-byte; large selections can use significant disk space.'}
-      confirmLabel={createOutcome === 'copy' ? 'Choose destination' : 'Create gallery'}
+      allowPublish={Boolean(onPublishCreatedGallery)}
+      publishNote={copyTotal.bytes > 0
+        ? `${copyTotal.complete ? 'About' : 'At least'} ${formatBytes(copyTotal.bytes)} will be copied, then uploaded to your provider.`
+        : 'The photos are copied, then uploaded to your provider byte-for-byte.'}
+      confirmLabel={createOutcome === 'linked' ? 'Create gallery' : 'Choose destination'}
       canConfirm={chosen.length > 0 && (createOutcome !== 'linked' || Boolean(onRegisterReferencedGallery))}
       onCancel={() => setCreateOpen(false)}
       onConfirm={() => { void confirmCreate() }} /> : null}

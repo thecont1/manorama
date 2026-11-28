@@ -1,6 +1,5 @@
-type ComponentChildren = unknown
 
-export type EventCreationOutcome = 'linked' | 'copy'
+export type EventCreationOutcome = 'linked' | 'copy' | 'publish'
 
 /**
  * The creation sheet both platforms share: a title and a plainly-worded
@@ -13,7 +12,7 @@ export type EventCreationOutcome = 'linked' | 'copy'
  * destination, mobile's container is fixed), and what confirm actually
  * does. The sheet is the words; the platforms own the verbs.
  */
-export default function EventCreationSheet({ title, onTitleChange, outcome, onOutcomeChange, busy, error, copyNote, confirmLabel, canConfirm, onCancel, onConfirm }: {
+export default function EventCreationSheet({ title, onTitleChange, outcome, onOutcomeChange, busy, error, copyNote, allowPublish, publishNote, confirmLabel, canConfirm, onCancel, onConfirm }: {
   title: string
   onTitleChange: (title: string) => void
   outcome: EventCreationOutcome
@@ -22,6 +21,11 @@ export default function EventCreationSheet({ title, onTitleChange, outcome, onOu
   error: string | null
   /** What a copy costs on this platform, shown only while copy is chosen. */
   copyNote?: unknown
+  /** Publishing graduates first — the third outcome exists only where the
+   *  provider-upload lane does (desktop; mobile's OAuth port is its own
+   *  workstream), so the radio renders only when the platform offers it. */
+  allowPublish?: boolean
+  publishNote?: unknown
   confirmLabel: string
   canConfirm: boolean
   onCancel: () => void
@@ -49,8 +53,16 @@ export default function EventCreationSheet({ title, onTitleChange, outcome, onOu
             <small>The photos are copied into their own folder, byte-for-byte. The gallery is independent — deleting from the Camera Roll changes nothing.</small>
           </span>
         </label>
+        {allowPublish ? <label class="event-create-outcome">
+          <input type="radio" name="event-create-outcome" checked={outcome === 'publish'} onChange={() => onOutcomeChange('publish')} />
+          <span>
+            <strong>Publish online</strong>
+            <small>The photos are copied, then uploaded and published as a manorama gallery you can share with a link.</small>
+          </span>
+        </label> : null}
       </fieldset>
       {outcome === 'copy' && copyNote ? <p class="m-note">{copyNote}</p> : null}
+      {outcome === 'publish' && publishNote ? <p class="m-note">{publishNote}</p> : null}
       {error ? <p class="m-note" role="alert">{error}</p> : null}
       <div class="event-create-actions">
         <button type="button" class="admin-button" disabled={busy} onClick={onCancel}>Cancel</button>
