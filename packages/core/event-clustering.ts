@@ -699,3 +699,86 @@ export const rawDumpStage = (
   return scan.clusters.length > 0 ? 'ready' : 'empty'
 }
 
+// MARK: - Copy-to-gallery contract
+//
+// The curation workflow's extraction step: the picker has chosen needles
+// from the haystack and the native side copies the originals byte-exact
+// into a folder that registers as a Local gallery. The command validates
+// every id against the scan index — the same boundary reveal_event_asset
+// uses — so a renderer-constructed id can never reach a file outside the
+// declared dump members.
+
+/** Arguments for `copy_event_assets`. `parentPath` names the user-picked
+ *  destination parent (the pick itself grants the security scope); the
+ *  gallery folder is created inside it under `folderName`. */
+export type CopyEventAssetsRequest = {
+  ids: string[]
+  parentPath: string
+  folderName: string
+}
+
+/** What the copy answers. `renamed` maps an asset id to the filename it
+ *  actually landed under when a collision forced a suffix — deterministic,
+ *  so the same dump copied twice produces the same layout. `failed` names
+ *  the ids that could not be copied; a partial result is reported, never
+ *  hidden. */
+export type CopyEventAssetsResult = {
+  rootPath: string
+  copied: number
+  failed: string[]
+  renamed: Record<string, string>
+}
+
+export const parseCopyEventAssetsResult = (value: unknown): CopyEventAssetsResult | null => {
+  const body = asObject(value)
+  if (!body || typeof body.rootPath !== 'string' || body.rootPath.length === 0
+    || !Number.isInteger(body.copied) || (body.copied as number) < 0
+    || !Array.isArray(body.failed) || !body.failed.every(isEventAssetId)) return null
+  const renamed = asObject(body.renamed)
+  if (!renamed) return null
+  const clean: Record<string, string> = {}
+  for (const [id, name] of Object.entries(renamed)) {
+    if (!isEventAssetId(id) || typeof name !== 'string' || name.length === 0 || name.includes('/')) return null
+    clean[id] = name
+  }
+  return { rootPath: body.rootPath, copied: body.copied as number, failed: body.failed as string[], renamed: clean }
+}
+
+/** Deterministic collision naming for copies: `photo.jpg` → `photo-2.jpg`,
+ *  `photo-3.jpg`, … — the suffix inserted before the final extension, never
+ *  touching the name's own text. `taken` holds the lowercase names already
+ *  claimed in the destination, including earlier copies in the same run. */
+export const collisionSafeCopyName = (name: string, taken: ReadonlySet<string>): string => {
+  const dot = name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const ext = dot > 0 ? name.slice(dot) : ''
+  if (!taken.has(name.toLowerCase())) return name
+  for (let suffix = 2; ; suffix++) {
+    const candidate = `${stem}-${suffix}${ext}`
+    if (!taken.has(candidate.toLowerCase())) return candidate
+  }
+}
+
+// MARK: - Selection
+//
+// The picker's whole state is one set of asset ids. These three verbs are
+// the entire algebra — the same on every platform, so they live here once.
+
+export const toggleSelection = (selected: ReadonlySet<string>, id: string): Set<string> => {
+  const next = new Set(selected)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  return next
+}
+
+/** The selection in dump order rather than insertion order — creation
+ *  copies in capture order so the gallery reads as a timeline, not as the
+ *  order the user happened to tap in. `dumpOrder` is the flattened item id
+ *  sequence across all clusters; ids absent from it keep their insertion
+ *  order at the end. */
+export const orderedSelection = (selected: ReadonlySet<string>, dumpOrder: readonly string[]): string[] => {
+  const ordered = new Set(dumpOrder)
+  const inOrder = dumpOrder.filter((id) => selected.has(id))
+  const remainder = [...selected].filter((id) => !ordered.has(id))
+  return [...inOrder, ...remainder]
+}

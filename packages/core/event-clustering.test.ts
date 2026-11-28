@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import {
   MAX_EVENT_MEMBERS,
+  collisionSafeCopyName,
+  orderedSelection,
+  parseCopyEventAssetsResult,
+  toggleSelection,
   RAW_DUMP_NOT_CONFIGURED,
   formatDaysLabel,
   formatEventCardLabel,
@@ -598,3 +602,48 @@ describe('rawDumpStage', () => {
   })
 })
 
+describe('copy-to-gallery contract', () => {
+  test('parseCopyEventAssetsResult accepts a complete honest result', () => {
+    expect(parseCopyEventAssetsResult({
+      rootPath: '/dest/Trip', copied: 3, failed: [], renamed: { '2026/03/a.jpg': 'a-2.jpg' },
+    })).toEqual({ rootPath: '/dest/Trip', copied: 3, failed: [], renamed: { '2026/03/a.jpg': 'a-2.jpg' } })
+  })
+
+  test('parseCopyEventAssetsResult refuses shapes a shell must never smuggle', () => {
+    expect(parseCopyEventAssetsResult(null)).toBeNull()
+    expect(parseCopyEventAssetsResult({ rootPath: '', copied: 0, failed: [], renamed: {} })).toBeNull()
+    expect(parseCopyEventAssetsResult({ rootPath: '/d', copied: -1, failed: [], renamed: {} })).toBeNull()
+    expect(parseCopyEventAssetsResult({ rootPath: '/d', copied: 1, failed: ['..'], renamed: {} })).toBeNull()
+    // A renamed target carrying a separator would be a path, not a filename.
+    expect(parseCopyEventAssetsResult({ rootPath: '/d', copied: 1, failed: [], renamed: { '2026/03/a.jpg': '../evil.jpg' } })).toBeNull()
+    expect(parseCopyEventAssetsResult({ rootPath: '/d', copied: 1, failed: [], renamed: null })).toBeNull()
+  })
+
+  test('collisionSafeCopyName suffixes before the extension and counts upward', () => {
+    const taken = new Set(['photo.jpg', 'photo-2.jpg'].map((n) => n.toLowerCase()))
+    expect(collisionSafeCopyName('photo.jpg', taken)).toBe('photo-3.jpg')
+    expect(collisionSafeCopyName('fresh.jpg', taken)).toBe('fresh.jpg')
+    expect(collisionSafeCopyName('PHOTO.JPG', taken)).toBe('PHOTO-3.JPG')
+  })
+
+  test('collisionSafeCopyName leaves extensionless names whole', () => {
+    expect(collisionSafeCopyName('photo', new Set(['photo']))).toBe('photo-2')
+  })
+})
+
+describe('selection algebra', () => {
+  test('toggleSelection adds and removes without mutating the source', () => {
+    const start = new Set(['a'])
+    const added = toggleSelection(start, 'b')
+    expect(added).toEqual(new Set(['a', 'b']))
+    expect(toggleSelection(added, 'a')).toEqual(new Set(['b']))
+    expect(start).toEqual(new Set(['a']))
+  })
+
+  test('orderedSelection returns capture order, not tap order', () => {
+    const dumpOrder = ['a', 'b', 'c', 'd']
+    expect(orderedSelection(new Set(['d', 'b']), dumpOrder)).toEqual(['b', 'd'])
+    expect(orderedSelection(new Set(['x', 'c']), dumpOrder)).toEqual(['c', 'x'])
+    expect(orderedSelection(new Set(), dumpOrder)).toEqual([])
+  })
+})
