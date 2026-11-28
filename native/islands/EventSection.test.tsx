@@ -25,11 +25,10 @@ describe('native event presentation', () => {
     expect(String(<EventSection events={controller({ status: null })} onOpen={() => {}} />)).toBe('')
     expect(String(<EventSection events={controller({ status: { configured: false, label: null, isAvailable: false, eventCount: 0, lastIndexedAt: null } })} onOpen={() => {}} />)).toBe('')
   })
-  test('date, count and subday controls follow natural DOM order with no nested buttons', () => {
+  test('date and count render with no nested buttons', () => {
     const html = String(<EventSection events={controller()} onOpen={() => {}} presentation={{ locale: 'en-GB', calendar: 'gregory' }} />)
     expect(html).toMatch(/12\s*–\s*13 Mar 2026/)
     expect(html).toContain('2 photographs')
-    expect(html.indexOf('12 Mar</button>')).toBeLessThan(html.indexOf('13 Mar</button>'))
     expect(html).toContain('role="list"')
     expect(html).not.toMatch(/<button[^>]*>(?:(?!<\/button>)[\s\S])*<button/)
   })
@@ -42,10 +41,8 @@ describe('native event presentation', () => {
       },
     }} />)
     expect(html).toContain('2 Fotos')
-    expect(html).toContain('Mehrtägig')
-    expect(html).toMatch(/role="group" aria-label="Tage in 12\.\s*–\s*13\. März 2026"/)
-    expect(html).toMatch(/aria-label="12\. März \(12\.\s*–\s*13\. März 2026\)"/)
-    expect(html).toMatch(/aria-label="12\.\s*–\s*13\. März 2026, 2 Fotos und Mehrtägig"/)
+    expect(html).not.toContain('Mehrtägig')
+    expect(html).toMatch(/aria-label="12\.\s*–\s*13\. März 2026 und 2 Fotos"/)
   })
   test('indexing, empty, unavailable and scan failure are distinct', () => {
     expect(String(<EventSection events={controller({ scan: null })} onOpen={() => {}} />)).toContain('Reading events')

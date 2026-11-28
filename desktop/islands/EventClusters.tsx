@@ -3,16 +3,10 @@ import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import type { ViewerChromeControl, ViewerChromeHandle } from '../../app/islands/Viewer'
 import {
   deviceEventPresentation,
-  formatDaysLabel,
   formatEventCardLabel,
   formatEventDateSpan,
-  formatEventDayLabel,
   formatEventFrameCount,
   formatEventPreviewState,
-  formatMultiDayLabel,
-  formatSubDayLabel,
-  orderedSubDays,
-  subDayStartIndex,
   type EventCluster,
   type EventPresentationOptions,
 } from '../../packages/core/event-clustering'
@@ -163,7 +157,6 @@ function EventCard({ cluster, client, revision, onOpen, presentation }: {
     return () => { alive = false; observer?.disconnect() }
   }, [client, cluster.coverItemId, revision])
   const span = formatEventDateSpan(cluster, presentation)
-  const days = orderedSubDays(cluster)
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   const intrinsicCover = cover !== null && cover.src !== null && cover.width > 0 && cover.height > 0
   return <li ref={ref} class="lib-compact-card event-card" data-event-card={cluster.id}>
@@ -177,13 +170,8 @@ function EventCard({ cluster, client, revision, onOpen, presentation }: {
           : <span class="m-note">{formatEventPreviewState(cover?.state, presentation)}</span>}
       </span>
       <strong>{span}</strong>
-      <span class="m-note">{formatEventFrameCount(cluster, presentation)}{cluster.isMultiDay ? ` · ${formatMultiDayLabel(presentation)}` : ''}</span>
+      <span class="m-note">{formatEventFrameCount(cluster, presentation)}</span>
     </button>
-    {days.length ? <div class="event-days" role="group" aria-label={formatDaysLabel(span, presentation)}>
-      {days.map((day) => <button type="button" key={day.id} class="admin-button" data-event-day={day.id}
-        aria-label={formatEventDayLabel(day, cluster, span, presentation)}
-        onClick={(event) => onOpen(cluster, subDayStartIndex(cluster, day.id), event.currentTarget as HTMLElement)}>{formatSubDayLabel(day, cluster, presentation)}</button>)}
-    </div> : null}
   </li>
 }
 
@@ -205,9 +193,8 @@ function EventSection({ events, onOpen, presentation }: { events: EventClusterin
   </>
 }
 
-export default function CameraRoll({ client, native, presentation, onClose, onOpenSettings, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange }: SharedProps & {
+export default function CameraRoll({ client, native, presentation, onClose, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange }: SharedProps & {
   onClose: () => void
-  onOpenSettings: () => void
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
   onChromeFocus?: (control: ViewerChromeControl) => void
@@ -220,6 +207,17 @@ export default function CameraRoll({ client, native, presentation, onClose, onOp
   const validSelection = selected !== null && selected.revision === events.sourceRevision
     && events.status?.configured === true && events.status.isAvailable
   useEffect(() => { if (selected && !validSelection) setSelected(null) }, [validSelection])
+  const [folderBusy, setFolderBusy] = useState(false)
+  // The folder is assignable here, in the sheet it belongs to — sending the
+  // owner to Settings for it was friction without a reason.
+  const chooseFolder = async () => {
+    if (folderBusy) return
+    setFolderBusy(true)
+    try {
+      if (await events.client.pick()) await events.refresh()
+    } catch { /* the controller surfaces read failures in its own error state */ }
+    finally { setFolderBusy(false) }
+  }
   if (!nativeGate(native)) return null
   const openEvent = (cluster: EventCluster, index: number, trigger?: HTMLElement) => {
     if (!events.status?.configured || !events.status.isAvailable) return
@@ -228,13 +226,19 @@ export default function CameraRoll({ client, native, presentation, onClose, onOp
   }
   return <section class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
     <header class="camera-roll-heading">
-      <button type="button" class="admin-button" aria-label="Back to galleries" onClick={onClose}>‹ Galleries</button>
-      <h2 id="camera-roll-title">Camera Roll</h2>
+      <button type="button" class="camera-roll-back" aria-label="Back to galleries" onClick={onClose}>‹ Galleries</button>
+      <div class="camera-roll-titlebar">
+        <h2 id="camera-roll-title">Camera Roll</h2>
+        {events.status ? <button type="button" class="camera-roll-folder-action" disabled={folderBusy}
+          onClick={() => { void chooseFolder() }}>
+          {events.status.configured ? 'Change folder' : 'Choose folder'}
+        </button> : null}
+      </div>
     </header>
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : !events.status.configured ? <div class="lib-empty">
         <p class="m-note">No Camera Roll folder</p>
-        <button type="button" class="admin-button admin-button--solid" onClick={onOpenSettings}>Choose folder</button>
+        <button type="button" class="admin-button admin-button--solid" disabled={folderBusy} onClick={() => { void chooseFolder() }}>Choose folder</button>
       </div>
       : !events.status.isAvailable ? <div class="lib-empty">
         <p class="m-note">Camera Roll is unavailable</p>

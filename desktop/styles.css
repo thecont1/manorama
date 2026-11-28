@@ -778,8 +778,20 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .camera-roll-pill { flex: none; white-space: nowrap; border-radius: 999px; padding: 9px 14px; margin: 0; min-height: var(--m-touch); font-family: var(--m-font); font-size: 14px; font-weight: 650; }
 .camera-roll-pill[aria-pressed="true"] { border-color: #fc0fc0; background: rgb(252 15 192 / .12); color: #fc0fc0; }
 .camera-roll-mode { min-inline-size: 0; }
-.camera-roll-heading { display: flex; align-items: center; gap: 12px; margin-block-end: 24px; }
-.camera-roll-heading h2 { margin: 0; font-size: clamp(24px, 3vw, 32px); line-height: 1.1; letter-spacing: -.03em; }
+/* The sheet header speaks the Library view's language: a quiet navigation
+   whisper above, the title wearing the lib-section-title look, and the folder
+   action subordinate on the title's own baseline — not boxed buttons
+   sandwiching the title at equal prominence. */
+.camera-roll-heading { margin-block-end: 24px; }
+.camera-roll-back { display: inline-block; margin: 0 0 10px; padding: 2px 0; border: 0; background: none; color: rgba(var(--ink), .55); font-family: inherit; font-size: 13px; letter-spacing: .01em; cursor: pointer; transition: color .15s ease; }
+.camera-roll-back:hover { color: rgb(var(--ink)); }
+.camera-roll-back:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 3px; color: rgb(var(--ink)); }
+.camera-roll-titlebar { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 24px; }
+.camera-roll-heading h2 { margin: 0; font-size: 32px; font-weight: 600; line-height: 1.1; letter-spacing: -.03em; }
+.camera-roll-folder-action { margin: 0; padding: 2px 0; border: 0; background: none; color: rgba(var(--ink), .55); font-family: inherit; font-size: 13px; cursor: pointer; transition: color .15s ease; }
+.camera-roll-folder-action:hover { color: rgb(var(--ink)); text-decoration: underline; text-underline-offset: 3px; }
+.camera-roll-folder-action:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 3px; color: rgb(var(--ink)); }
+.camera-roll-folder-action:disabled { opacity: .45; cursor: default; text-decoration: none; }
 .event-grid { inline-size: 100%; padding: 0; list-style: none; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 28px 16px; }
 .event-card { min-inline-size: 0; }
 .event-card-open { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; inline-size: 100%; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
@@ -794,8 +806,6 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 @media (hover: hover) { .event-card-open:hover strong { color: #fc0fc0; } }
 .event-viewer { position: fixed; inset: 0; z-index: 100; isolation: isolate; background: var(--m-ground); color: var(--m-ink); }
 .event-viewer .gallery-shell { min-height: 100%; background: var(--m-ground); }
-.event-viewer [data-chrome-library] { display: none; }
-.event-viewer-return { position: fixed; inset-block-start: calc(env(safe-area-inset-top, 0px) + var(--shell-top-inset, 0px) + 10px); inset-inline-start: 20px; z-index: 40; }
 .event-cloud { position: fixed; inset-block-start: 20%; inset-inline: 16px; z-index: 35; display: grid; justify-items: center; gap: 10px; max-inline-size: 28rem; margin-inline: auto; color: var(--m-ink); text-align: center; }
 .event-cloud p { margin: 0; }
 .event-cloud-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
@@ -807,6 +817,5 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .event-picker-grid img { display: block; object-fit: contain; max-inline-size: 100%; max-block-size: 100%; }
 @media (max-width: 520px) {
   .event-stale { align-items: flex-start; flex-direction: column; }
-  .event-viewer-return { inset-inline-start: 12px; }
   .event-picker { padding-inline: 12px; }
 }

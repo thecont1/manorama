@@ -591,7 +591,6 @@ export const formatEventCardLabel = (
   options: EventPresentationOptions = {},
 ): string => {
   const parts = [formatEventDateSpan(cluster, options), formatEventFrameCount(cluster, options)]
-  if (cluster.isMultiDay) parts.push(messagesFor(options).multiDay)
   if (state && state !== 'ready') parts.push(formatEventPreviewState(state, options))
   return listFormatter(options).format(parts)
 }
@@ -699,3 +698,4 @@ export const rawDumpStage = (
   if (!scan) return 'indexing'
   return scan.clusters.length > 0 ? 'ready' : 'empty'
 }
+

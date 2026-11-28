@@ -1,17 +1,11 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import {
   deviceEventPresentation,
-  formatDaysLabel,
   formatEventCardLabel,
   formatEventDateSpan,
-  formatEventDayLabel,
   formatEventFrameCount,
   formatEventPreviewState,
-  formatMultiDayLabel,
   formatSelectedPhotoCount,
-  formatSubDayLabel,
-  orderedSubDays,
-  subDayStartIndex,
   type EventCluster,
   type EventPresentationOptions,
 } from '../../packages/core/event-clustering'
@@ -50,7 +44,6 @@ function EventCard({ cluster, client, revision, onOpen, presentation }: { cluste
     return () => { alive = false; observer?.disconnect() }
   }, [client, cluster.coverItemId, revision])
   const span = formatEventDateSpan(cluster, presentation)
-  const days = orderedSubDays(cluster)
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   return <li ref={ref} class="event-card">
     <button type="button" class="event-card-open" onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
@@ -59,13 +52,8 @@ function EventCard({ cluster, client, revision, onOpen, presentation }: { cluste
           style={{ maxInlineSize: `min(100%, ${cover.width / dpr}px)`, maxBlockSize: `min(100%, ${cover.height / dpr}px)`, aspectRatio: `${cover.width} / ${cover.height}` }} />
           : <span class="m-note">{formatEventPreviewState(cover?.state, presentation)}</span>}
       </span>
-      <strong>{span}</strong><span class="m-note">{formatEventFrameCount(cluster, presentation)}{cluster.isMultiDay ? ` · ${formatMultiDayLabel(presentation)}` : ''}</span>
+      <strong>{span}</strong><span class="m-note">{formatEventFrameCount(cluster, presentation)}</span>
     </button>
-    {days.length ? <div class="event-days" role="group" aria-label={formatDaysLabel(span, presentation)}>
-      {days.map((day) => <button type="button" key={day.id} class="m-btn m-btn--quiet"
-        aria-label={formatEventDayLabel(day, cluster, span, presentation)}
-        onClick={(event) => onOpen(cluster, subDayStartIndex(cluster, day.id), event.currentTarget as HTMLElement)}>{formatSubDayLabel(day, cluster, presentation)}</button>)}
-    </div> : null}
   </li>
 }
 

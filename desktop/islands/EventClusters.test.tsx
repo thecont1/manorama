@@ -160,7 +160,7 @@ afterEach(async () => {
 })
 
 const mountMode = async (deps: ReturnType<typeof fake>, props: Partial<Parameters<typeof CameraRoll>[0]> = {}) => {
-  render(<CameraRoll client={deps.client} native onClose={() => {}} onOpenSettings={() => {}} {...props} />, root)
+  render(<CameraRoll client={deps.client} native onClose={() => {}} {...props} />, root)
   await until(() => !!root.querySelector('[data-camera-roll-mode]'))
 }
 
@@ -211,14 +211,16 @@ describe('Camera Roll controls', () => {
     expect(deps.commands()).not.toContain('get_event_asset_image')
   })
 
-  test('an unconfigured mode asks Settings for a folder and never scans', async () => {
+  test('an unconfigured mode assigns a folder from its own sheet and never leaves it', async () => {
     const deps = fake({ configured: false })
-    let opened = false
-    await mountMode(deps, { onOpenSettings: () => { opened = true } })
+    await mountMode(deps)
     await until(() => !!button('Choose folder'))
     click(button('Choose folder'))
-    expect(opened).toBe(true)
-    expect(deps.commands()).toEqual(['get_raw_dump_status'])
+    await until(() => deps.commands().includes('scan_raw_dump_events'))
+    const commands = deps.commands()
+    expect(commands[0]).toBe('get_raw_dump_status')
+    expect(commands).toContain('pick_raw_dump_root')
+    expect(commands.indexOf('scan_raw_dump_events')).toBeGreaterThan(commands.indexOf('pick_raw_dump_root'))
   })
 })
 
@@ -230,7 +232,7 @@ describe('Camera Roll rail', () => {
       return <>
         <CameraRollPill client={deps.client} native active={active} onActivate={() => setActive((value) => !value)} />
         <section data-test-rail>{active
-          ? <CameraRoll client={deps.client} native onClose={() => setActive(false)} onOpenSettings={() => {}} />
+          ? <CameraRoll client={deps.client} native onClose={() => setActive(false)} />
           : <div data-gallery-list>Cloud galleries</div>}</section>
       </>
     }
@@ -259,10 +261,9 @@ describe('Camera Roll rail', () => {
     await until(() => root.querySelectorAll('.event-card img').length === 2)
     expect(root.querySelector('.event-grid')?.getAttribute('role')).toBe('list')
     expect(root.textContent).toContain('2 Fotos')
-    expect(root.textContent).toContain('Mehrtägig')
-    expect(root.querySelector('.event-days')?.getAttribute('aria-label')).toMatch(/^Tage in 12\.\s*–\s*13\. März 2026$/)
-    expect(root.querySelector('[data-event-day="2026-03-12"]')?.getAttribute('aria-label')).toMatch(/^12\. März \(12\.\s*–\s*13\. März 2026\)$/)
-    expect(root.querySelector('.event-card-open')?.getAttribute('aria-label')).toMatch(/^12\.\s*–\s*13\. März 2026, 2 Fotos und Mehrtägig$/)
+    expect(root.textContent).not.toContain('Mehrtägig')
+    expect(root.querySelector('.event-days')).toBeNull()
+    expect(root.querySelector('.event-card-open')?.getAttribute('aria-label')).toMatch(/^12\.\s*–\s*13\. März 2026 und 2 Fotos$/)
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
     expect(css).toContain('overflow-wrap: anywhere')
   })
@@ -348,27 +349,29 @@ describe('Camera Roll rail', () => {
     expect(attempts).toBe(6)
   })
 
-  test('a day opens the shared viewer at its first frame and returns focus without rescanning', async () => {
+  test('a card opens the shared viewer at its first frame and returns focus without rescanning', async () => {
     const deps = fake()
     const host: { open: boolean; close: (() => void) | null; positions: { index: number; total: number }[] } = { open: false, close: null, positions: [] }
     await mountMode(deps, {
       onViewerOpenChange: (open, close) => { host.open = open; host.close = close ?? null },
       onPositionChange: (position) => host.positions.push(position),
     })
-    await until(() => !!root.querySelector('[data-event-day="2026-03-13"]'))
-    const day = root.querySelector<HTMLButtonElement>('[data-event-day="2026-03-13"]')!
-    click(day)
+    await until(() => !!root.querySelector('[data-event-card] .event-card-open'))
+    const card = root.querySelector<HTMLButtonElement>('[data-event-card] .event-card-open')!
+    click(card)
     await until(() => !!root.querySelector('.event-viewer'))
     expect(host.open).toBe(true)
     expect(typeof host.close).toBe('function')
-    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer').map((call) => call.args?.ids)).toEqual([['2026/03/b.jpg']])
+    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer').map((call) => call.args?.ids)).toEqual([['2026/03/a.jpg']])
     expect(root.querySelector('.event-viewer [data-curtain]')).toBeNull()
-    expect(host.positions.at(-1)).toEqual({ index: 1, total: 2 })
-    click(labelledButton('Back to Camera Roll'))
+    expect(host.positions.at(-1)).toEqual({ index: 0, total: 2 })
+    const chromeExit = root.querySelector<HTMLButtonElement>('.event-viewer [data-chrome-library]')
+    expect(chromeExit).not.toBeNull()
+    click(chromeExit!)
     await until(() => !root.querySelector('.event-viewer'))
     expect(host.open).toBe(false)
     expect(host.close).toBeNull()
-    expect(dom.document.activeElement).toBe(day)
+    expect(dom.document.activeElement).toBe(card)
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(1)
   })
 

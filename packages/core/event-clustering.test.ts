@@ -438,7 +438,7 @@ describe('localized event presentation', () => {
     expect(formatEventDayLabel(multi.subDays![0], multi, span, german)).toBe(`12. März (${span})`)
     expect(formatEventCardLabel(multi, 'cloudOnly', german)).toBe(
       new Intl.ListFormat('de-DE', { style: 'long', type: 'conjunction' }).format([
-        span, '2 Fotos', 'Mehrtägig', 'Not downloaded',
+        span, '2 Fotos', 'Not downloaded',
       ]),
     )
     expect(formatEventPreviewState('cloudOnly', { messages: { cloudOnly: 'In iCloud' } })).toBe('In iCloud')
@@ -597,3 +597,4 @@ describe('rawDumpStage', () => {
     expect(rawDumpStage(configured, scan([parseEventCluster(clusterWire()) as EventCluster]), false)).toBe('ready')
   })
 })
+

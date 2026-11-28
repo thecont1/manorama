@@ -76,7 +76,6 @@ export default function EventViewer({ cluster, initialIndex, client, onClose, re
   const [actionError, setActionError] = useState<string | null>(null)
   const pickerRef = useRef<HTMLElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
-  const returnRef = useRef<HTMLButtonElement | null>(null)
   const activation = useRef<{ release(): void } | null>(null)
   const finished = useRef(false)
   const pickerActivation = useRef<{ release(): void } | null>(null)
@@ -128,7 +127,7 @@ export default function EventViewer({ cluster, initialIndex, client, onClose, re
     live.current = true
     const releaseOverlay = pushOverlay({ host, onEscape: closeViewer, returnFocus })
     onViewerOpenChangeRef.current?.(true, closeViewer)
-    returnRef.current?.focus()
+    host.focus()
     const observer = new MutationObserver(() => { if (!host.isConnected) activation.current?.release() })
     observer.observe(document.body, { childList: true, subtree: true })
     activation.current = { release() {
@@ -176,9 +175,8 @@ export default function EventViewer({ cluster, initialIndex, client, onClose, re
     catch { if (live.current) setActionError('This photograph could not be revealed.') }
   }
 
-  return <div ref={hostRef} class="event-viewer" role="dialog" aria-modal="true" aria-label="Event photographs">
+  return <div ref={hostRef} class="event-viewer" role="dialog" aria-modal="true" aria-label="Event photographs" tabIndex={-1}>
     <div>
-      <button ref={returnRef} type="button" class="admin-button event-viewer-return" aria-label="Back to Camera Roll" onClick={closeViewer}>‹ Camera Roll</button>
       <GalleryShell settings={settings} mediaCount={{ stills: cluster.itemIds.length, videos: 0 }} entered landmark={false}>
         <Viewer slug={cluster.id} galleryTitle={settings.title} images={eventViewerImages(cluster, photos)} settings={settings}
           allowFullscreen={false} onReturnToGalleries={closeViewer} initialIndex={currentRef.current}

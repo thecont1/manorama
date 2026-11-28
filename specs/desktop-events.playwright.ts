@@ -355,7 +355,7 @@ test('Camera Roll is axe-clean at desktop and enlarged phone text, including Vie
     .evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(640)
   expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
   await viewer.screenshot({ path: testInfo.outputPath('camera-roll-phone-viewer-large-text.png'), animations: 'disabled' })
-  await viewer.getByRole('button', { name: 'Back to Camera Roll', exact: true }).click()
+  await viewer.locator('[data-chrome-library]').click()
   await expect(mode).toBeVisible()
 
   await openSettings(page)
@@ -399,7 +399,7 @@ test('a day opens its first member; both viewer exits restore Camera Roll and tr
   await expect(viewer.locator('[data-chrome-position]')).toHaveText('1 of 3')
   await expect.poll(async () => (await assetCalls(page)).some((call) =>
     call.args?.purpose === 'viewer' && JSON.stringify(call.args?.ids) === JSON.stringify([TRIP.itemIds[0]]))).toBe(true)
-  await viewer.getByRole('button', { name: 'Back to Camera Roll', exact: true }).click()
+  await viewer.locator('[data-chrome-library]').click()
   await expect(viewer).toHaveCount(0)
   await expect(page.locator('[data-camera-roll-mode]')).toBeVisible()
   await expect(pill).toHaveAttribute('aria-pressed', 'true')
@@ -512,7 +512,7 @@ test('cloud-only covers and originals never download; reveal is the sole explici
     .toEqual([{ command: 'reveal_event_asset', args: { id: AFTERNOON.coverItemId } }])
   expect(network.leases()).toEqual([])
   expect(await assetCalls(page)).toHaveLength(2)
-  await viewer.getByRole('button', { name: 'Back to Camera Roll', exact: true }).click()
+  await viewer.locator('[data-chrome-library]').click()
   await expect(cloudCard).toBeFocused()
   await expectLocalAssetsOnly(page)
   expectNoRealNetwork(network)

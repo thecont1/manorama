@@ -3828,7 +3828,6 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           {cameraRollOpen && !settingsOpen && !settingsClosing ? (
             <CameraRoll
               onClose={closeCameraRoll}
-              onOpenSettings={openSettings}
               navigationRef={navigationRef}
               {...chromeProps}
               onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}
