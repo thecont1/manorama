@@ -804,7 +804,12 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 }
 /* The mode toggle belongs to the title — it reads as the Library's own
    switch, not as a far-edge action. */
-.native-library-heading { justify-content: flex-start; gap: 12px; flex-wrap: wrap; }
+.native-library-heading { justify-content: flex-start; gap: 12px; flex-wrap: nowrap; }
+.native-library-heading .library-mode-toggle { flex: none; }
+.library-mode-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
+.library-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 11px; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12px; letter-spacing: .01em; cursor: pointer; min-height: 32px; }
+.library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
+.library-mode-toggle button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
 .native-library-heading h1,
 .native-settings-heading h1 { margin: 0; font-size: var(--m-fs-title); line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variation-settings: "opsz" 36; }
 

@@ -26,6 +26,7 @@ const fake = (patch: Partial<EventClusteringBridge> = {}) => {
   let authorization: RawDumpStatus['authorization'] = 'authorized'
   let scans = 0
   let probes = 0
+  let picks = 0
   const requests: Parameters<EventClusteringBridge['getEventAssetImage']>[0][] = []
   const released: string[] = []
   const cancelled: string[] = []
@@ -38,7 +39,7 @@ const fake = (patch: Partial<EventClusteringBridge> = {}) => {
   const bridge: EventClusteringBridge = {
     getRawDumpStatus: async () => { probes++; return { configured, authorization, label: 'Camera Roll', isAvailable: authorization === 'authorized' || authorization === 'limited', lastIndexedAt: null, eventCount: 2, selectedPhotoCount: 1203, downloadCloudOnOpen: false } },
     scanRawDumpEvents: async () => { scans++; return { clusters: [first, second], screenshotCount: 0, rootPath: null } },
-    pickRawDumpRoot: async () => { configured = true; listeners.get('eventLibraryChanged')?.({}); return { label: 'Camera Roll', itemCount: 1203, rootPath: null } },
+    pickRawDumpRoot: async () => { picks++; configured = true; listeners.get('eventLibraryChanged')?.({}); return { label: 'Camera Roll', itemCount: 1203, rootPath: null } },
     clearRawDumpRoot: async () => { configured = false; listeners.get('eventLibraryChanged')?.({}); return null },
     getEventAssetImage: async (request) => { requests.push(request); return (patchedAssets ?? defaultAssets)(request) },
     cancelEventAssetImage: async ({ ids }) => { cancelled.push(...ids); return null },
@@ -50,7 +51,7 @@ const fake = (patch: Partial<EventClusteringBridge> = {}) => {
     ...restPatch,
   }
   return { client: createEventClustering(bridge, () => 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>'), requests, released, cancelled, listeners,
-    get scans() { return scans }, get probes() { return probes },
+    get scans() { return scans }, get probes() { return probes }, get picks() { return picks },
     permission(value: RawDumpStatus['authorization']) { authorization = value; listeners.get('eventLibraryChanged')?.({}) },
     undeclare() { configured = false },
   }
@@ -158,6 +159,23 @@ describe('Camera Roll Library mode', () => {
     await settle()
     expect(root.querySelector('button')).toBeNull()
     expect(overlayDepth()).toBe(0)
+  })
+
+  test('the row actions re-scan and re-pick the folder through the mode controller', async () => {
+    const deps = fake()
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null } = { current: null }
+    render(<CameraRoll client={deps.client} presentation={{ locale: 'en-GB', calendar: 'gregory' }} actionsRef={actionsRef} onOpenSettings={() => {}} />, root)
+    await until(() => !!root.querySelector('.event-card-open'))
+    expect(actionsRef.current).not.toBeNull()
+    const baseline = deps.scans
+    expect(baseline).toBeGreaterThan(0)
+    await actionsRef.current!.rescan()
+    await until(() => deps.scans > baseline)
+    expect(deps.picks).toBe(0)
+    const afterRescan = deps.scans
+    await actionsRef.current!.chooseFolder()
+    await until(() => deps.scans > afterRescan)
+    expect(deps.picks).toBe(1)
   })
 
   test('the supported mode toggle activates Camera Roll without scanning', async () => {

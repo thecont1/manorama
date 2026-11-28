@@ -257,7 +257,7 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
   /** The host row's action wiring: the mode registers what its chrome can
    *  do here, because the scan controller lives inside the mode while the
    *  row lives in the host's rail. */
-  actionsRef?: { current: { rescan(): Promise<void> } | null }
+  actionsRef?: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null }
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
   onChromeFocus?: (control: ViewerChromeControl) => void
@@ -270,7 +270,6 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
   onPublishCreatedGallery?: (rootPath: string) => void
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
-  if (actionsRef) actionsRef.current = { rescan: async () => { await events.refresh(true) } }
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [merges, setMerges] = useState<EventMergeMap>({})
@@ -297,6 +296,10 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
       if (await events.client.pick()) await events.refresh()
     } catch { /* the controller surfaces read failures in its own error state */ }
     finally { setFolderBusy(false) }
+  }
+  if (actionsRef) actionsRef.current = {
+    rescan: async () => { await events.refresh(true) },
+    chooseFolder: async () => { await chooseFolder() },
   }
   if (!nativeGate(native)) return null
   const openEvent = (cluster: EventClusterGroup, index: number, trigger?: HTMLElement) => {

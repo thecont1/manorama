@@ -166,6 +166,23 @@ const mountMode = async (deps: ReturnType<typeof fake>, props: Partial<Parameter
 }
 
 describe('Camera Roll controls', () => {
+  test('the row actions re-scan and re-pick the folder through the mode controller', async () => {
+    const deps = fake()
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null } = { current: null }
+    await mountMode(deps, { actionsRef })
+    await until(() => !!root.querySelector('.event-card-open'))
+    expect(actionsRef.current).not.toBeNull()
+    const scansAtOpen = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    expect(scansAtOpen).toBeGreaterThan(0)
+    await actionsRef.current!.rescan()
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length > scansAtOpen)
+    expect(deps.commands().filter((command) => command === 'pick_raw_dump_root')).toHaveLength(0)
+    const scansBeforePick = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    await actionsRef.current!.chooseFolder()
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length > scansBeforePick)
+    expect(deps.commands().filter((command) => command === 'pick_raw_dump_root')).toHaveLength(1)
+  })
+
   test('the mode toggle performs only the cheap capability probe', async () => {
     const deps = fake()
     let trigger: HTMLElement | null = null

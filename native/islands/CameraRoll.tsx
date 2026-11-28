@@ -105,7 +105,7 @@ export default function CameraRoll({ client, presentation, actionsRef, onOpenSet
   presentation?: EventPresentationOptions
   /** The host row's action wiring: the scan controller lives inside the
    *  mode while the row lives in the host's rail. */
-  actionsRef?: { current: { rescan(): Promise<void> } | null }
+  actionsRef?: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null }
   onOpenSettings: () => void
   /** Receives the whole creation decision — the ids in selection order,
    *  the title as typed, and what keeping the photographs means. What a
@@ -113,7 +113,16 @@ export default function CameraRoll({ client, presentation, actionsRef, onOpenSet
   onCreateGallery?: (creation: CameraRollCreation) => Promise<void> | void
 }) {
   const events = useEventClustering(client)
-  if (actionsRef) actionsRef.current = { rescan: async () => { await events.refresh(true) } }
+  if (actionsRef) actionsRef.current = {
+    rescan: async () => { await events.refresh(true) },
+    // The folder is re-assignable straight from the mode row — the pick
+    // is the whole interaction, and a successful pick earns its scan.
+    chooseFolder: async () => {
+      try {
+        if (await events.client.pick()) await events.refresh()
+      } catch { /* the controller surfaces read failures in its own error state */ }
+    },
+  }
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [merges, setMerges] = useState<EventMergeMap>({})

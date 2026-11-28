@@ -18,7 +18,7 @@ import GalleryDetails from './GalleryDetails'
 import PostToX from './PostToX'
 import AddGallerySheet from '../../app/components/AddGallerySheet'
 import GalleryShareSheet from '../../app/components/GalleryShareSheet'
-import { CloseIcon, QuietIcon, SettingsIcon } from '../../app/components/admin-icons'
+import { CloseIcon, QuietIcon, SettingsIcon, RefreshIcon, FolderIcon } from '../../app/components/admin-icons'
 import { Sheet } from '../../app/components/ui/Sheet'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import { BundledSource } from '../../app/lib/imagesource'
@@ -378,8 +378,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [addOpen, setAddOpen] = useState(false)
   const [cameraRollOpen, setCameraRollOpen] = useState(false)
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
-  const cameraRollActions = useRef<{ rescan(): Promise<void> } | null>(null)
+  const cameraRollActions = useRef<{ rescan(): Promise<void>; chooseFolder(): Promise<void> } | null>(null)
   const [rescanBusy, setRescanBusy] = useState(false)
+  const [folderBusy, setFolderBusy] = useState(false)
   const closeCameraRoll = () => {
     setCameraRollOpen(false)
     requestAnimationFrame(() => cameraRollTriggerRef.current?.focus())
@@ -2589,17 +2590,42 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         }} />
         </div>
         <div class="native-library-actions">
+        {/* Settings leads either mode's row — the one action both modes
+            share — and the mode's own actions follow it. */}
+        <button
+          type="button"
+          class="m-btn m-btn--quiet m-iconbtn"
+          aria-label="Settings"
+          aria-expanded={nav.screen.kind === 'settings' ? 'true' : 'false'}
+          onClick={() => dispatchNav(nav.screen.kind === 'settings' ? { type: 'back' } : { type: 'open-settings' })}
+        >
+          <SettingsIcon />
+        </button>
         {cameraRollOpen ? <>
-        {/* The Camera Roll's row: a fresh scan on demand, and the same
-            Settings sheet either mode carries. */}
-        <button type="button" class="m-btn m-btn--secondary" disabled={rescanBusy}
+        {/* The Camera Roll's row: the folder the mode reads, then a fresh
+            scan on demand — new photographs land in the folder faster than
+            the change listener is asked to care about. */}
+        <button
+          type="button"
+          class="m-btn m-btn--quiet m-iconbtn"
+          aria-label="Change the Camera Roll folder"
+          title="Change the Camera Roll folder"
+          disabled={folderBusy}
+          onClick={() => {
+            if (!cameraRollActions.current || folderBusy) return
+            setFolderBusy(true)
+            void cameraRollActions.current.chooseFolder().finally(() => setFolderBusy(false))
+          }}
+        >
+          <FolderIcon />
+        </button>
+        <button type="button" class="m-btn m-btn--primary" disabled={rescanBusy}
           onClick={() => {
             if (!cameraRollActions.current || rescanBusy) return
             setRescanBusy(true)
             void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
-          }}>{rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
+          }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
         </> : <>
-        <button type="button" class="m-btn m-btn--primary" onClick={() => { setError(null); setAddChooserOpen(true) }}><svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Gallery</button>
         {/* Quiet view: sinks every word on the Library to a whisper so only
             the photographs remain. The topbar carries it and stays legible —
             it is the way back. */}
@@ -2613,16 +2639,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         >
           <QuietIcon />
         </button>
+        <button type="button" class="m-btn m-btn--primary" onClick={() => { setError(null); setAddChooserOpen(true) }}><svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Gallery</button>
         </>}
-        <button
-          type="button"
-          class="m-btn m-btn--quiet m-iconbtn"
-          aria-label="Settings"
-          aria-expanded={nav.screen.kind === 'settings' ? 'true' : 'false'}
-          onClick={() => dispatchNav(nav.screen.kind === 'settings' ? { type: 'back' } : { type: 'open-settings' })}
-        >
-          <SettingsIcon />
-        </button>
         </div>
         {libraryFinding ? (
           <p class="native-library-finding">

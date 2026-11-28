@@ -78,7 +78,7 @@ import LocalGalleryDetails from './LocalGalleryDetails'
 import CameraRoll, { CameraRollFolderAction, LibraryModeToggle, type EventViewerOpenChange } from './EventClusters'
 import { DropFoldersSheet, DropVeil } from './DropFoldersSheet'
 import { Sheet } from '../../app/components/ui/Sheet'
-import { QuietIcon, SettingsIcon, LinkIcon, SourceIcon } from '../../app/components/admin-icons'
+import { QuietIcon, SettingsIcon, LinkIcon, SourceIcon, RefreshIcon, FolderIcon } from '../../app/components/admin-icons'
 import { syncQuietFade } from '../../app/components/library/quiet'
 import { AddGallerySheet } from '../../app/components/AddGallerySheet'
 import OwnerGalleryPanel from '../../app/components/viewer/OwnerGalleryPanel'
@@ -528,8 +528,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [accountViewer, setAccountViewer] = useState<AccountViewerState | null>(null)
   const [cameraRollOpen, setCameraRollOpen] = useState(false)
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
-  const cameraRollActions = useRef<{ rescan(): Promise<void> } | null>(null)
+  const cameraRollActions = useRef<{ rescan(): Promise<void>; chooseFolder(): Promise<void> } | null>(null)
   const [rescanBusy, setRescanBusy] = useState(false)
+  const [folderBusy, setFolderBusy] = useState(false)
   const closeCameraRoll = () => {
     setCameraRollOpen(false)
     requestAnimationFrame(() => cameraRollTriggerRef.current?.focus())
@@ -3887,19 +3888,42 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               }} />
             </div>
             <div class="admin-heading-actions">
+              {/* Settings leads either mode's row — the one action both
+                  modes share — and the mode's own actions follow it. */}
+              <button
+                type="button"
+                class="admin-button admin-settings-pill"
+                aria-label="Settings"
+                aria-expanded={settingsOpen ? 'true' : 'false'}
+                onClick={() => { (settingsOpen || settingsClosing) ? requestCloseSettings() : openSettings() }}
+              >
+                <SettingsIcon />
+              </button>
               {cameraRollOpen ? <>
-                {/* The Camera Roll's row: a fresh scan on demand — new
-                    photographs land in the folder faster than the change
-                    listener is asked to care about — and the same Settings
-                    sheet either mode carries. */}
-                <button type="button" class="admin-button" disabled={rescanBusy}
+                {/* The Camera Roll's row: the folder the mode reads, then a
+                    fresh scan on demand — new photographs land in the folder
+                    faster than the change listener is asked to care about. */}
+                <button
+                  type="button"
+                  class="admin-button admin-settings-pill"
+                  aria-label="Change the Camera Roll folder"
+                  title="Change the Camera Roll folder"
+                  disabled={folderBusy}
+                  onClick={() => {
+                    if (!cameraRollActions.current || folderBusy) return
+                    setFolderBusy(true)
+                    void cameraRollActions.current.chooseFolder().finally(() => setFolderBusy(false))
+                  }}
+                >
+                  <FolderIcon />
+                </button>
+                <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
                   onClick={() => {
                     if (!cameraRollActions.current || rescanBusy) return
                     setRescanBusy(true)
                     void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
-                  }}>{rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
+                  }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
               </> : <>
-                <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => setAddChooserOpen(true)} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
                 {/* Quiet view: sinks every word in the gallery list to a
                     whisper so only the photographs remain. The rail dims to
                     half — the toggle stays the way back. */}
@@ -3913,16 +3937,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 >
                   <QuietIcon />
                 </button>
+                <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => setAddChooserOpen(true)} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
               </>}
-              <button
-                type="button"
-                class="admin-button admin-settings-pill"
-                aria-label="Settings"
-                aria-expanded={settingsOpen ? 'true' : 'false'}
-                onClick={() => { (settingsOpen || settingsClosing) ? requestCloseSettings() : openSettings() }}
-              >
-                <SettingsIcon />
-              </button>
             </div>
           </div>
           {session ? (

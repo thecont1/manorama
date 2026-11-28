@@ -1961,7 +1961,7 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 .admin-rail .account-ad { width: 100%; margin: 0 0 32px; padding: 14px; gap: 12px; }
 .admin-rail .account-ad-media { width: 100%; }
 .admin-upgrade-link { color: rgb(var(--ink)); text-underline-offset: 3px; }
-.admin-add-pill { border-radius: 999px; padding: 9px 18px; margin: 0; min-height: var(--m-touch); font-family: var(--m-font); font-size: 15px; font-weight: 650; }
+.admin-add-pill { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 999px; padding: 9px 18px; margin: 0; min-height: var(--m-touch); font-family: var(--m-font); font-size: 15px; font-weight: 650; }
 .admin-settings-pill { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; }
 .lib-quiet-toggle { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; }
 .lib-quiet-toggle[aria-pressed="true"] { border-color: rgb(var(--ink)); background: rgb(var(--ink)); color: #161817; }
