@@ -40,6 +40,7 @@ const fake = (patch: Partial<EventClusteringBridge> = {}) => {
     releaseEventAssetImages: async ({ urls }) => { released.push(...urls); return null },
     setEventCloudDownload: async () => null, presentLimitedLibraryPicker: async () => null,
     openEventPhotosSettings: async () => null, openEventAssetInPhotos: async () => null,
+    copyEventAssets: async () => ({ rootPath: '/x', copied: 1, failed: [], renamed: {} }),
     addListener: async (event, listener) => { listeners.set(event, listener); return { remove: async () => { if (listeners.get(event) === listener) listeners.delete(event) } } },
     ...patch,
   }

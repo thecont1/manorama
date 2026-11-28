@@ -25,6 +25,7 @@ const fake = (overrides: Partial<EventClusteringBridge> = {}) => {
     presentLimitedLibraryPicker: async () => null,
     openEventPhotosSettings: async () => null,
     openEventAssetInPhotos: async () => null,
+    copyEventAssets: async () => ({ rootPath: '/x', copied: 1, failed: [], renamed: {} }),
     addListener: async (event, listener) => { listeners.set(event, listener); return { remove: async () => { listeners.delete(event) } } },
     ...overrides,
   }
@@ -68,6 +69,44 @@ describe('event pixel contract', () => {
     expect(parseEventAssetProgress({ id: 'id', fraction: 1 })).not.toBeNull()
     for (const fraction of [-1, 1.01, NaN, Infinity, '0.5', null]) expect(parseEventAssetProgress({ id: 'id', fraction })).toBeNull()
     expect(parseEventAssetProgress({ id: '../x', fraction: 0.5 })).toBeNull()
+  })
+})
+
+describe('mobile extraction client', () => {
+  test('copyAssets validates ids and folder name before touching the bridge', async () => {
+    const { bridge } = fake()
+    const client = createEventClustering(bridge)
+    let touched = false
+    bridge.copyEventAssets = async () => { touched = true; return { rootPath: '/x', copied: 1, failed: [], renamed: {} } }
+    for (const request of [
+      { ids: [], folderName: 'ok' },
+      { ids: ['../x'], folderName: 'ok' },
+      { ids: ['a', 'a'], folderName: 'ok' },
+      { ids: ['asset/L0/001'], folderName: '' },
+      { ids: ['asset/L0/001'], folderName: 'a/b' },
+      { ids: ['asset/L0/001'], folderName: '..' },
+    ]) {
+      await expect(client.copyAssets(request)).rejects.toThrow('Invalid event photograph copy request')
+    }
+    expect(touched).toBe(false)
+  })
+  test('copyAssets passes ids and folder through and parses the reply', async () => {
+    const { bridge } = fake()
+    const seen: unknown[] = []
+    bridge.copyEventAssets = async (options) => {
+      seen.push(options)
+      return { rootPath: '/container/manorama-galleries/Trip', copied: 2, failed: ['asset/L0/003'], renamed: { 'asset/L0/001': 'IMG_1.jpg' } }
+    }
+    const client = createEventClustering(bridge)
+    const result = await client.copyAssets({ ids: ['asset/L0/001', 'asset/L0/002'], folderName: 'Trip' })
+    expect(seen).toEqual([{ ids: ['asset/L0/001', 'asset/L0/002'], folderName: 'Trip' }])
+    expect(result).toEqual({ rootPath: '/container/manorama-galleries/Trip', copied: 2, failed: ['asset/L0/003'], renamed: { 'asset/L0/001': 'IMG_1.jpg' } })
+  })
+  test('a malformed copy reply is rejected rather than trusted', async () => {
+    const { bridge } = fake()
+    bridge.copyEventAssets = async () => ({ rootPath: '', copied: -1 })
+    const client = createEventClustering(bridge)
+    await expect(client.copyAssets({ ids: ['asset/L0/001'], folderName: 'Trip' })).rejects.toThrow('could not be read')
   })
 })
 
