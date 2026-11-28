@@ -27,6 +27,8 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -374,6 +376,132 @@ class EventClusteringPlugin : Plugin() {
             activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")))
             call.resolve()
         }
+    }
+
+    /**
+     * Extraction is a permanent-destination variant of the lease stream:
+     * the same content-resolver bytes, the same byte-exact discipline, but
+     * the destination is the app's own container on shared storage — the
+     * piece of the device the user can browse in a file manager and that
+     * still uninstalls with the app. Authorization is scan membership, as
+     * on every shell; one failure never poisons the batch.
+     */
+    @PluginMethod
+    fun copyEventAssets(call: PluginCall) {
+        val ids = call.getArray("ids")?.toList<String>()
+        val folderName = call.getString("folderName")
+        if (ids == null || ids.isEmpty() || ids.size > 5000 || ids.toSet().size != ids.size
+            || !ids.all { MediaStoreSource.isMediaStoreId(it) }
+            || folderName == null || folderName.isEmpty() || folderName.length > 120
+            || folderName.contains('/') || folderName.contains('\\')
+            || folderName == "." || folderName == "..") {
+            call.reject("Invalid copy request")
+            return
+        }
+        try {
+            worker.execute {
+                val state = stateStore.read()
+                if (!state.enabled || !hasPhotoPermission()) {
+                    main.post { call.reject("The Camera Roll is not reachable right now") }
+                    return@execute
+                }
+                // Scan-index membership, not syntactic validity: an id the
+                // index does not know is not this shell's bytes to copy.
+                val records = ids.mapNotNull { id ->
+                    try { source.record(id, state.bucketId) } catch (_: Throwable) { null }
+                }.associateBy { it.id }
+                val missing = ids.filter { !records.containsKey(it) }
+                if (missing.isNotEmpty() && records.isEmpty()) {
+                    main.post { call.reject("Some photographs are not part of the scanned Camera Roll") }
+                    return@execute
+                }
+                val base = bridge.context.getExternalFilesDir(null) ?: bridge.context.filesDir
+                val root = File(File(base, "manorama-galleries"), folderName)
+                if (!root.mkdirs() && !root.isDirectory) {
+                    main.post { call.reject("The gallery folder could not be created") }
+                    return@execute
+                }
+                val renamed = JSONObject()
+                val failed = mutableListOf<String>()
+                val used = mutableSetOf<String>()
+                for (id in ids) {
+                    val record = records[id] ?: run { failed.add(id); continue }
+                    if (!copyOne(record, root, used)) failed.add(id)
+                    else renamed.put(id, lastCopiedName)
+                }
+                if (renamed.length() == 0) {
+                    root.deleteRecursively()
+                    main.post { call.reject("None of those photographs could be copied") }
+                    return@execute
+                }
+                val reply = JSObject()
+                reply.put("rootPath", root.absolutePath)
+                reply.put("copied", renamed.length())
+                reply.put("failed", JSArray(failed))
+                reply.put("renamed", renamed)
+                main.post { call.resolve(reply) }
+            }
+        } catch (_: RejectedExecutionException) {
+            call.reject("The event photograph service is no longer available")
+        }
+    }
+
+    /** The name one member actually landed under — copyOne reports through
+     *  this because the collision-suffixed name is decided inside the write. */
+    private var lastCopiedName: String = ""
+
+    /** Byte-exact streaming into the permanent destination. A partial write
+     *  deletes itself: a truncated original presented as whole is the one
+     *  outcome worse than no copy at all. */
+    private fun copyOne(record: MediaRecord, root: File, used: MutableSet<String>): Boolean {
+        val base = flattenName(record.displayName, record.id)
+        var name = base
+        var suffix = 1
+        while (used.contains(name.lowercase())) {
+            suffix += 1
+            name = suffixName(base, suffix)
+        }
+        used.add(name.lowercase())
+        val target = File(root, name)
+        val uri = source.contentUri(record.id) ?: return false
+        return try {
+            val input = if (record.localPath?.takeIf { record.hasLocalFile() } != null) {
+                FileInputStream(File(record.localPath))
+            } else {
+                source.openInputStream(uri) ?: return false
+            }
+            input.use { stream ->
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                    output.flush()
+                    output.fd.sync()
+                }
+            }
+            lastCopiedName = name
+            true
+        } catch (_: Throwable) {
+            target.delete()
+            false
+        }
+    }
+
+    private fun flattenName(original: String?, fallback: String): String {
+        val base = (original ?: "").substringAfterLast('/').substringAfterLast('\\')
+            .replace('/', '_').replace('\\', '_').trim()
+        val chosen = if (base.isEmpty() || base == "." || base == "..") fallback else base
+        return chosen.take(120)
+    }
+
+    private fun suffixName(base: String, suffix: Int): String {
+        val dot = base.lastIndexOf('.')
+        return if (dot <= 0) "$base ($suffix)"
+        else "${base.substring(0, dot)} ($suffix)${base.substring(dot)}"
     }
 
     @PluginMethod
