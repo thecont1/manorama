@@ -467,6 +467,110 @@ enum EventAssetSupport {
         }
     }
 
+    /// Deterministic collision naming, mirroring the shared core contract:
+    /// the suffix lands before the final extension and counts upward until
+    /// the name is free. Case-insensitive because the destination filesystem
+    /// almost always is.
+    static func collisionSafeCopyName(_ name: String, taken: Set<String>) -> String {
+        let ns = name as NSString
+        let ext = ns.pathExtension
+        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
+        if !taken.contains(name.lowercased()) { return name }
+        var index = 2
+        while true {
+            let candidate = "\(stem)-\(index)\(suffix)"
+            if !taken.contains(candidate.lowercased()) { return candidate }
+            index += 1
+        }
+    }
+
+    /// The outcome of one copy run. `renamed` maps asset id to the filename
+    /// it actually landed under; `failed` names the ids that could not be
+    /// copied — cloud placeholders, vanished files, write refusals — and a
+    /// partial result is reported rather than hidden.
+    struct CopyOutcome {
+        let rootPath: String
+        let copied: Int
+        let failed: [String]
+        let renamed: [String: String]
+    }
+
+    /// Copy verified dump members byte-exact into a new folder inside a
+    /// granted destination parent. FileManager.copyItem is a file copy —
+    /// never a decode or re-encode — so ICC profiles, EXIF and C2PA
+    /// manifests travel as part of the bytes. Each member's retained FDs
+    /// and a byte-count comparison after the copy close the substitution
+    /// window as far as a path-based copy API allows.
+    static func copy(
+        root: VerifiedRoot,
+        ids: [String],
+        imageExtensions: Set<String>,
+        destinationParent: URL,
+        folderName: String
+    ) throws -> CopyOutcome {
+        let manager = FileManager.default
+
+        // The gallery folder itself collision-suffixes: a second "Trip"
+        // extraction must never merge into the first.
+        let takenFolders = Set((try? manager.contentsOfDirectory(atPath: destinationParent.path))?
+            .map { $0.lowercased() } ?? [])
+        let galleryFolderName = collisionSafeCopyName(folderName, taken: takenFolders)
+        let galleryRoot = destinationParent.appendingPathComponent(galleryFolderName, isDirectory: true)
+        do {
+            try manager.createDirectory(at: galleryRoot, withIntermediateDirectories: false)
+        } catch {
+            throw EventAssetSupportError.failed("the gallery folder could not be created")
+        }
+
+        var copied = 0
+        var failed: [String] = []
+        var renamed: [String: String] = [:]
+        var takenNames = Set<String>()
+
+        for id in ids {
+            do {
+                let member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
+                guard !member.isDataless, member.isStillCurrent(), let bytes = member.byteCount else {
+                    failed.append(id)
+                    continue
+                }
+                let leaf = (id as NSString).lastPathComponent
+                let landing = collisionSafeCopyName(leaf, taken: takenNames)
+                takenNames.insert(landing.lowercased())
+                let destination = galleryRoot.appendingPathComponent(landing, isDirectory: false)
+                do {
+                    try manager.copyItem(at: member.fileURL, to: destination)
+                } catch {
+                    failed.append(id)
+                    continue
+                }
+                // Verify after: the copy must be a regular file of exactly
+                // the source's size, or the honest answer is failure.
+                var metadata = stat()
+                guard stat(destination.path, &metadata) == 0,
+                      (metadata.st_mode & S_IFMT) == S_IFREG,
+                      UInt64(metadata.st_size) == bytes,
+                      member.isStillCurrent() else {
+                    try? manager.removeItem(at: destination)
+                    failed.append(id)
+                    continue
+                }
+                copied += 1
+                if landing != leaf { renamed[id] = landing }
+            } catch {
+                failed.append(id)
+            }
+        }
+        // A copy that produced nothing must not leave an empty gallery
+        // folder behind — it never reaches registration, so the directory
+        // would be litter nobody claims.
+        if copied == 0 {
+            try? manager.removeItem(at: galleryRoot)
+        }
+        return CopyOutcome(rootPath: galleryRoot.path, copied: copied, failed: failed, renamed: renamed)
+    }
+
     static func validID(_ id: String, imageExtensions: Set<String>) -> Bool {
         guard !id.isEmpty, id.utf8.count <= 4096,
               !id.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),

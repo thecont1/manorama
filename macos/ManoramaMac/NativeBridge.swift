@@ -602,6 +602,8 @@ final class NativeBridge {
             return try await getEventAssetImage(args)
         case "reveal_event_asset":
             return try await revealEventAsset(args)
+        case "copy_event_assets":
+            return try await copyEventAssets(args)
 
         case "plugin:opener|open_url":
             guard let raw = args["url"] as? String,
@@ -1527,6 +1529,60 @@ final class NativeBridge {
             throw eventAssetBridgeError(error)
         }
         return nil
+    }
+
+    /// Copy picked originals byte-exact into a new gallery folder inside a
+    /// destination parent the user granted through the folder picker. Every
+    /// id is authorized against the scan index — the same boundary the
+    /// lease path uses — and the parent path is only a lookup key: a path
+    /// that matches no bookmark grants nothing.
+    private func copyEventAssets(_ args: [String: Any]) async throws -> [String: Any] {
+        guard let ids = args["ids"] as? [String], !ids.isEmpty, ids.count <= 5000,
+              Set(ids).count == ids.count,
+              ids.allSatisfy({ EventAssetSupport.validID($0, imageExtensions: FolderDumpScanner.imageExtensions) }) else {
+            throw BridgeError.badArguments("copy_event_assets needs 1 to 5000 unique valid ids")
+        }
+        guard let parentPath = args["parentPath"] as? String, !parentPath.isEmpty else {
+            throw BridgeError.badArguments("copy_event_assets needs parentPath")
+        }
+        guard let folderName = args["folderName"] as? String, !folderName.isEmpty,
+              folderName.utf8.count <= 255, !folderName.contains("/"), !folderName.contains("\\"),
+              folderName != ".", folderName != ".." else {
+            throw BridgeError.badArguments("copy_event_assets needs a plain folderName")
+        }
+        let source: EventAssetSource
+        do {
+            source = try eventAssetRoot()
+        } catch let error as EventAssetSupportError {
+            throw eventAssetBridgeError(error)
+        }
+        // The destination parent must be a root the user actually granted —
+        // paths are lookup keys, bookmarks are grants.
+        guard let parentURL = folderStore.grantIfKnown(parentPath) else {
+            throw BridgeError.failed("the destination folder is not a granted library folder")
+        }
+        let outcome: EventAssetSupport.CopyOutcome
+        do {
+            outcome = try await offMain {
+                try EventAssetSupport.copy(
+                    root: source.root,
+                    ids: ids,
+                    imageExtensions: FolderDumpScanner.imageExtensions,
+                    destinationParent: parentURL,
+                    folderName: folderName
+                )
+            }
+            try confirmEventAssetRoot(source)
+        } catch let error as EventAssetSupportError {
+            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
+            throw eventAssetBridgeError(error)
+        }
+        return [
+            "rootPath": outcome.rootPath,
+            "copied": outcome.copied,
+            "failed": outcome.failed,
+            "renamed": outcome.renamed,
+        ]
     }
 
     private func eventAssetRoot() throws -> EventAssetSource {
