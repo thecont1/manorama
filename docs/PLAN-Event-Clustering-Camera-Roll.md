@@ -173,3 +173,54 @@ Expose clean, Tauri-compatible `invoke` commands in `NativeBridge.run(_:args:hea
    * Implement `PhotoKitDumpScanner` + `PHPhotoLibraryChangeObserver` incremental updates and wire the identical bridge commands.
 5. **Web Bundle Integration (`packages/core/` & UI):**
    * Add TypeScript types and `invoke` wrappers in `packages/core/`, add the Raw Dump declaration control in Settings, and render clustered event cards (date span, item count, hero cover thumbnail, multi-day badge) that open directly into Manorama's existing photostrip/grid viewer.
+
+---
+
+## 6. Implementation Record — Curation & Creation (feat/camera-roll-curation)
+
+What shipped beyond the scan/clustering foundation above, and the two
+architecture corrections implementation forced:
+
+**Lease-windowed serving is universal.** The original design assumed desktop
+referenced galleries could resolve scan ids as paths and serve them without
+the lease layer. Impossible on both desktop shells: in Tauri `allow_root`
+deliberately excludes the raw dump from gallery `asset:` scope, and on macOS
+media serving requires user-granted security-scoped roots the dump never
+receives. Worse, macOS leases pin file descriptors per member with 64-id
+batch caps, and mobile leases materialize real bytes — batch-minting is
+impossible everywhere. Every viewer that opens scan-member originals shares
+one discipline: the ±4 moving window in `app/components/events/asset-window.ts`
+(`useEventAssetWindow`), first extracted out of `EventCurationViewer` and now
+mounted by `ReferencedGalleryViewer` on all platforms.
+
+**Extraction is a permanent-destination variant of the lease stream.** iOS
+streams `PHAssetResource` chunks; Android copies the content resolver stream;
+both byte-exact, scan-membership-authorized, partial-write-deleting. Mobile
+destinations live inside the LocalGalleries root so records, removal guards
+and manifest resolution treat an extraction and a folder import as the same
+kind of thing.
+
+**The creation vocabulary is plain.** The sheet offers "Keep linked" (the
+selection freezes as a referenced record — scan ids in the user's arrangement,
+served through the lease window), "Keep a copy" (extraction), and on desktop
+"Publish online" (copy first — the copy IS the graduation — then the share
+flow). No jargon anywhere.
+
+**Publishing graduates first.** A referenced record owns no bytes and the
+share lane reads files, so opening the publish flow extracts first and the
+record BECOMES the copy — same id, same gallery, new storage truth
+(`desktop/lib/event-graduation.ts`).
+
+**Known platform divergences, deliberately honest:**
+- iOS scan cannot report byte sizes (no public API); extraction-time
+  measurement is where the honest number first exists.
+- Mobile referenced items carry positional names ("Photo 3") — mobile scan
+  metadata has no filenames; harvesting originals names at creation time is
+  a possible refinement, not a correctness gap.
+- Mobile publish is not offered: provider adapters and share orchestration
+  are portable pure-TS, but the OAuth connect flow needs the Capacitor
+  browser integration plus console registration of mobile redirect URIs
+  (owner-console work).
+- Referenced galleries are view-only: reorder/hide editing needs a
+  lease-backed edit grid, deferred as its own piece of work. Creation order
+  is the ordering control until it lands.
