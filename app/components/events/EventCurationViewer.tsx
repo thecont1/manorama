@@ -3,15 +3,15 @@ import GalleryShell from '../GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../islands/Viewer'
 import { pushOverlay } from '../../lib/overlay-stack'
 import { defaultGallerySettings } from '../../../packages/core/gallery-settings'
+import { formatMediaCount } from '../../../packages/core/imagesource'
 import {
   formatEventDateSpan,
   type EventAssetDimensions,
-  type EventAssetImage,
-  type EventCluster,
   type EventClusterGroup,
   type EventPresentationOptions,
 } from '../../../packages/core/event-clustering'
 import type { GalleryImage, GalleryMediaItem } from '../../../packages/core/imagesource'
+import { BROWSE_HINT, PickerSizer } from '../viewer/PickerEditor'
 import { useEventAssetWindow, type EventAssetClient, type EventAssetPhoto } from './asset-window'
 import { EventAssetPickerPhoto } from './asset-picker-photo'
 
@@ -62,10 +62,19 @@ export const eventCurationImages = (
     return image
   })
 
-export default function EventCurationViewer({ group, clusters, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata }: {
+/** The Camera Roll event experience. The matrix is the event's root view —
+ *  exactly the production picker's wrapping matrix, flat across every
+ *  constituent cluster, purely navigational. Tapping a cell drills into the
+ *  strip viewer with the production chrome pills; both the position pill and
+ *  the library pill return to the matrix rather than leaving, because the
+ *  strip is the drill-in and the matrix is home. Marking lives in the strip
+ *  alone — the matrix's cells stay as clean as the production picker's, and
+ *  where Reorder would sit in a gallery's picker the camera roll carries the
+ *  communication that opened photographs can be marked into a Local gallery,
+ *  which becomes the count and the Create affordance the moment anything is
+ *  marked. */
+export default function EventCurationViewer({ group, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata }: {
   group: EventClusterGroup
-  /** Constituent scan clusters inside this group, chronological. */
-  clusters: EventCluster[]
   initialIndex: number
   client: EventCurationClient
   scanDimensions: Readonly<Record<string, EventAssetDimensions>>
@@ -86,15 +95,17 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
   readMetadata?: (image: GalleryImage, assetUrl?: string) => Promise<import('../../lib/imagesource').ExifData | undefined>
 }) {
   const { photos, photoFor, busy, requestWindow, closeWindow, isLive } = useEventAssetWindow(client, group.itemIds)
+  const [view, setView] = useState<'matrix' | 'strip'>('matrix')
   const [current, setCurrent] = useState(initialIndex)
-  const [picker, setPicker] = useState(false)
+  const [pickerItemH, setPickerItemH] = useState(12)
   const [actionError, setActionError] = useState<string | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
-  const pickerRef = useRef<HTMLElement | null>(null)
+  const matrixFrameRef = useRef<HTMLDivElement | null>(null)
   const activation = useRef<{ release(): void } | null>(null)
-  const pickerActivation = useRef<{ release(): void } | null>(null)
   const finished = useRef(false)
   const currentRef = useRef(initialIndex)
+  const viewRef = useRef<'matrix' | 'strip'>('matrix')
+  viewRef.current = view
   const localNavigation = useRef<{ goTo(index: number): void } | null>(null)
   const navigation = navigationRef ?? localNavigation
   const onCloseRef = useRef(onClose)
@@ -102,27 +113,33 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
   onCloseRef.current = onClose
   onViewerOpenChangeRef.current = onViewerOpenChange
 
+  const title = useMemo(() => formatEventDateSpan(group, presentation), [group, presentation])
   const settings = useMemo(() => ({
-    ...defaultGallerySettings({ slug: group.id, title: formatEventDateSpan(group, presentation), caption: '', date: '', images: [] }),
+    ...defaultGallerySettings({ slug: group.id, title, caption: '', date: '', images: [] }),
     defaultMode: 'single' as const,
-  }), [group.id, group.startDate, group.endDate])
+  }), [group.id, title])
   const images = useMemo(() => eventCurationImages(group, photos, scanDimensions), [group, photos, scanDimensions])
-  const indexById = useMemo(() => new Map(group.itemIds.map((id, index) => [id, index])), [group])
   const currentId = group.itemIds[current] ?? group.itemIds[0]
   const currentPhoto = currentId ? photos[currentId] : undefined
   const currentSelected = currentId ? selectedIds.has(currentId) : false
 
-  const closePicker = () => { pickerActivation.current?.release(); setPicker(false) }
   const closeViewer = () => {
-    pickerActivation.current?.release()
     activation.current?.release()
     onCloseRef.current()
   }
+  const openMatrix = () => setView('matrix')
 
+  // Escape follows the same hierarchy as the chrome pills: in the strip it
+  // steps back to the matrix; in the matrix it leaves the event. The overlay
+  // is pushed once at mount, so the handler reads the live view through a ref.
   useEffect(() => {
     const host = hostRef.current
     if (!host?.isConnected || activation.current || finished.current) return
-    const releaseOverlay = pushOverlay({ host, onEscape: closeViewer, returnFocus })
+    const releaseOverlay = pushOverlay({
+      host,
+      onEscape: () => { if (viewRef.current === 'strip') setView('matrix'); else closeViewer() },
+      returnFocus,
+    })
     onViewerOpenChangeRef.current?.(true, closeViewer)
     host.focus()
     const observer = new MutationObserver(() => { if (!host.isConnected) activation.current?.release() })
@@ -135,29 +152,40 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
       onViewerOpenChangeRef.current?.(false)
       releaseOverlay()
     } }
-    void requestWindow(currentRef.current)
   })
 
+  // The lease window hydrates on the first drill-in and stays warm for the
+  // rest of the session — re-entering the strip at a held photograph must be
+  // instant, and the ±4 window is the bounded cost either way. Matrix cells
+  // ride their own thumbnail transport and never touch this map.
   useEffect(() => {
-    const host = pickerRef.current
-    if (picker && host?.isConnected && !pickerActivation.current) {
-      const releaseOverlay = pushOverlay({ host, onEscape: closePicker })
-      host.querySelector<HTMLButtonElement>('button')?.focus()
-      const observer = new MutationObserver(() => { if (!host.isConnected) pickerActivation.current?.release() })
-      observer.observe(document.body, { childList: true, subtree: true })
-      pickerActivation.current = { release() {
-        pickerActivation.current = null
-        observer.disconnect()
-        releaseOverlay()
-      } }
-    } else if (!picker) pickerActivation.current?.release()
-  })
+    if (view === 'strip') void requestWindow(currentRef.current)
+  }, [view])
+
+  // Returning to the matrix restores context: the active cell scrolls back
+  // into view and focus lands on it, so the drill-out reads as a return to
+  // where the matrix was left rather than a fresh screen.
+  useEffect(() => {
+    if (view !== 'matrix') return
+    const frame = matrixFrameRef.current
+    const active = frame?.querySelector<HTMLElement>('[aria-current="true"]') ?? frame?.querySelector<HTMLElement>('.event-curation-open')
+    active?.scrollIntoView({ block: 'center', inline: 'nearest' })
+    if (!hostRef.current?.contains(document.activeElement) || document.activeElement === hostRef.current) active?.focus()
+  }, [view])
 
   const move = (index: number) => {
     if (index < 0 || index >= group.itemIds.length || index === currentRef.current) return
     currentRef.current = index
     setCurrent(index)
-    void requestWindow(index)
+    if (viewRef.current === 'strip') void requestWindow(index)
+  }
+
+  const openStrip = (index: number) => {
+    if (index >= 0) {
+      currentRef.current = index
+      setCurrent(index)
+    }
+    setView('strip')
   }
 
   const reveal = async () => {
@@ -167,13 +195,13 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
     catch { if (isLive()) setActionError('This photograph could not be revealed.') }
   }
 
-  return <div ref={hostRef} class="event-curation" role="dialog" aria-modal="true" aria-label="Camera Roll curation" tabIndex={-1}>
-    <div>
+  return <div ref={hostRef} class="event-curation" role="dialog" aria-modal="true" aria-label={`${title} — Camera Roll`} tabIndex={-1}>
+    {view === 'strip' ? <div>
       <GalleryShell settings={settings} mediaCount={{ stills: group.itemIds.length, videos: 0 }} entered landmark={false}>
         <Viewer slug={group.id} galleryTitle={settings.title} images={images} settings={settings}
-          allowFullscreen={false} onReturnToGalleries={closeViewer} initialIndex={initialIndex}
+          allowFullscreen={false} onReturnToGalleries={openMatrix} initialIndex={currentRef.current}
           navigationRef={navigation} chromeRef={chromeRef} onChromeFocus={onChromeFocus}
-          onOpenGlobalView={() => setPicker(true)} nativePickerOpen={picker}
+          onOpenGlobalView={openMatrix} nativePickerOpen={false}
           readMetadata={readMetadata ? (image) => readMetadata(image, photoFor(image.id)?.url ?? undefined) : undefined}
           onPositionChange={(position: { imageId: string; index: number }) => {
             move(position.index)
@@ -188,56 +216,47 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
           {actionError ? <p role="alert">{actionError}</p> : null}
         </section> : null}
       </GalleryShell>
-    </div>
 
-    <footer class="event-curation-actions" aria-label="Camera Roll selection" data-magnifier-ignore>
-      <span class="event-curation-count">{selectedIds.size === 1 ? '1 photograph marked' : `${selectedIds.size} photographs marked`}</span>
-      {currentId ? <button type="button" class="event-curation-mark" aria-pressed={currentSelected ? 'true' : 'false'}
-        onClick={() => onToggleSelected(currentId)}>{currentSelected ? 'Unmark this photograph' : 'Mark this photograph'}</button> : null}
-      {onCreateGallery ? <button type="button" class="event-curation-create" disabled={!selectedIds.size || createBusy}
-        onClick={onCreateGallery}>{createBusy ? 'Creating…' : `Create gallery${selectedIds.size ? ` (${selectedIds.size})` : ''}`}</button> : null}
-      {selectedIds.size ? <button type="button" class="event-curation-clear" disabled={createBusy} onClick={onClearSelection}>Clear</button> : null}
-      {createError ? <span class="event-curation-error" role="alert">{createError}</span> : null}
-    </footer>
+      <footer class="event-curation-actions" aria-label="Camera Roll selection" data-magnifier-ignore>
+        <span class="event-curation-count">{selectedIds.size === 1 ? '1 photograph marked' : `${selectedIds.size} photographs marked`}</span>
+        {currentId ? <button type="button" class="event-curation-mark" aria-pressed={currentSelected ? 'true' : 'false'}
+          onClick={() => onToggleSelected(currentId)}>{currentSelected ? 'Unmark this photograph' : 'Mark this photograph'}</button> : null}
+        {onCreateGallery ? <button type="button" class="event-curation-create" disabled={!selectedIds.size || createBusy}
+          onClick={onCreateGallery}>{createBusy ? 'Creating…' : `Create gallery${selectedIds.size ? ` (${selectedIds.size})` : ''}`}</button> : null}
+        {selectedIds.size ? <button type="button" class="event-curation-clear" disabled={createBusy} onClick={onClearSelection}>Clear</button> : null}
+        {createError ? <span class="event-curation-error" role="alert">{createError}</span> : null}
+      </footer>
+    </div> : null}
 
-    {picker ? <section ref={pickerRef} class="viewer-filmstrip event-curation-picker" role="dialog" aria-modal="true" aria-label="Camera Roll photo picker">
-      <header class="viewer-picker-top">
+    {view === 'matrix' ? <section class="viewer-filmstrip event-curation-picker" aria-label={`${title} photographs`}>
+      <div class="viewer-picker-top">
         <div class="viewer-picker-title">
-          <span class="viewer-picker-mode">Camera Roll picker</span>
-          <p class="viewer-picker-desc">Open a photograph to inspect it. Use + to mark it for the gallery.</p>
+          <strong class="viewer-picker-mode">Photo Picker</strong>
+          <p class="viewer-picker-desc">{BROWSE_HINT}</p>
         </div>
-        <div class="viewer-picker-actions">
-          <button type="button" onClick={closePicker}>Close photo picker</button>
+      </div>
+      <div ref={matrixFrameRef} class="viewer-filmstrip-frame">
+        <div class="viewer-filmstrip-track">
+          {group.itemIds.map((id, index) => (
+            <EventAssetPickerPhoto key={id} id={id} active={index === current} client={client}
+              scanDimensions={scanDimensions}
+              onOpen={() => openStrip(index)} />
+          ))}
         </div>
-      </header>
-      <div class="viewer-filmstrip-frame event-curation-picker-frame">
-        {clusters.map((cluster) => <section class="event-curation-section" key={cluster.id} aria-label={formatEventDateSpan(cluster, presentation)}>
-          <header class="event-curation-section-heading">
-            <strong>{formatEventDateSpan(cluster, presentation)}</strong>
-            <span>{cluster.itemIds.length === 1 ? '1 photograph' : `${cluster.itemIds.length} photographs`}</span>
-          </header>
-          <div class="viewer-filmstrip-track event-curation-track">
-            {cluster.itemIds.map((id) => {
-              const index = indexById.get(id) ?? -1
-              return <EventAssetPickerPhoto key={id} id={id} active={index === current} selected={selectedIds.has(id)} client={client}
-                scanDimensions={scanDimensions}
-                onOpen={() => {
-                  closePicker()
-                  if (index >= 0) {
-                    navigation.current?.goTo(index)
-                    move(index)
-                  }
-                }}
-                onToggle={() => onToggleSelected(id)} />
-            })}
-          </div>
-        </section>)}
       </div>
       <footer class="viewer-picker-header">
-        <strong>Camera Roll<span class="viewer-picker-meta">{selectedIds.size === 1 ? '1 marked' : `${selectedIds.size} marked`}</span></strong>
+        <strong>
+          <span>{title}</span>
+          <span class="viewer-picker-meta">{formatMediaCount({ stills: group.itemIds.length, videos: 0 })}</span>
+        </strong>
         <div class="viewer-picker-actions">
-          {onCreateGallery ? <button type="button" disabled={!selectedIds.size || createBusy} onClick={onCreateGallery}>{createBusy ? 'Creating…' : `Create gallery${selectedIds.size ? ` (${selectedIds.size})` : ''}`}</button> : null}
-          {selectedIds.size ? <button type="button" disabled={createBusy} onClick={onClearSelection}>Clear</button> : null}
+          <PickerSizer value={pickerItemH} onChange={setPickerItemH} />
+          {selectedIds.size ? <>
+            <span class="viewer-picker-meta">{selectedIds.size === 1 ? '1 marked' : `${selectedIds.size} marked`}</span>
+            {onCreateGallery ? <button type="button" class="viewer-picker-create" disabled={createBusy}
+              onClick={onCreateGallery}>{createBusy ? 'Creating…' : 'Create gallery'}</button> : null}
+          </> : <span class="event-picker-hint">Open a photograph to mark it for a Local gallery</span>}
+          <button type="button" class="viewer-picker-end" onClick={closeViewer}>Close</button>
         </div>
       </footer>
     </section> : null}

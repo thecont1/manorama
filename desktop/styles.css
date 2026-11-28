@@ -817,21 +817,13 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .event-curation-create { border-color: #fc0fc0; background: #fc0fc0; color: white; font-weight: 650; }
 .event-curation-create:disabled { border-color: rgba(244, 240, 232, .2); background: rgba(10, 12, 12, .68); color: rgba(244, 240, 232, .45); }
 .event-curation-error { flex-basis: 100%; color: #ff7d95; font-size: 12px; text-align: center; }
-.event-curation-picker { z-index: 60; }
-.event-curation-picker-frame { padding-block-end: 4px; }
-.event-curation-section { flex: 0 0 100%; }
-.event-curation-section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 18px 16px 8px; color: rgba(244, 240, 232, .72); }
-.event-curation-section-heading strong { font-size: 13px; font-weight: 550; }
-.event-curation-section-heading span { font-size: 11px; color: rgba(244, 240, 232, .46); }
-.event-curation-track { justify-content: flex-start; min-height: 0; }
+.event-picker-hint { color: rgba(244, 240, 232, .52); font-size: 12px; }
+.viewer-picker-create { border-color: #fc0fc0 !important; background: #fc0fc0 !important; color: white !important; font-weight: 650; }
+.viewer-picker-create:disabled { border-color: rgba(244, 240, 232, .2) !important; background: transparent !important; color: rgba(244, 240, 232, .45) !important; }
 .event-curation-cell { display: block; overflow: hidden; }
-.event-curation-cell.is-selected { z-index: 1; box-shadow: inset 0 0 0 3px #fc0fc0, 0 0 0 1px #fc0fc0; }
-.event-curation-cell.is-active:not(.is-selected) { z-index: 1; box-shadow: inset 0 0 0 3px #fc0fc0, 0 0 0 1px #fc0fc0; }
 .event-curation-open { display: block; inline-size: 100%; block-size: 100%; margin: 0; padding: 0; border: 0; background: #111212; color: inherit; cursor: pointer; }
 .event-curation-open:focus-visible { outline: 3px solid #fc0fc0; outline-offset: -3px; }
 .event-curation-placeholder { display: block; inline-size: 100%; block-size: 100%; background: #111212; }
-.event-curation-toggle { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; z-index: 2; display: grid; place-items: center; inline-size: 28px; block-size: 28px; border: 1px solid rgba(244, 240, 232, .42); border-radius: 999px; padding: 0; background: rgba(10, 12, 12, .68); color: rgba(244, 240, 232, .9); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; backdrop-filter: blur(12px); }
-.event-curation-toggle[aria-pressed="true"] { border-color: #fc0fc0; background: #fc0fc0; color: white; font-weight: 700; }
 .event-merge-hint { margin-block: -8px 18px; color: rgba(var(--ink), .52); font-size: 12px; }
 .event-card { position: relative; }
 .event-card-unmerge { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; z-index: 2; border: 1px solid rgba(var(--ink), .18); border-radius: 999px; padding: 4px 8px; background: var(--m-ground); color: rgba(var(--ink), .68); font-size: 11px; cursor: pointer; }

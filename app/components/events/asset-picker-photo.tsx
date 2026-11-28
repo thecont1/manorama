@@ -13,21 +13,16 @@ const GUESSED_HEIGHT = 800
  * the bitmap floats at its intrinsic size inside the aspect box (invariant
  * 13 applies to thumbnails exactly as it applies to the stage).
  *
- * The selection toggle is optional chrome: the curation picker marks frames
- * for creation, while a referenced gallery's picker only navigates — the
- * record's membership was fixed at creation and editing is a separate
- * surface entirely.
+ * Cells are purely navigational everywhere — the curation matrix keeps the
+ * production picker's clean cells and marking lives in the strip viewer,
+ * while a referenced gallery's membership was fixed at creation.
  */
-export function EventAssetPickerPhoto({ id, active, selected, client, scanDimensions, onOpen, onToggle }: {
+export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen }: {
   id: string
   active: boolean
-  /** Selection chrome is curation-only; omit both props and the cell is
-   *  purely navigational. */
-  selected?: boolean
   client: EventAssetClient
   scanDimensions: Readonly<Record<string, EventAssetDimensions>>
   onOpen: () => void
-  onToggle?: () => void
 }) {
   const [photo, setPhoto] = useState<EventAssetPhoto | null>(null)
   const ref = useRef<HTMLSpanElement | null>(null)
@@ -52,7 +47,7 @@ export function EventAssetPickerPhoto({ id, active, selected, client, scanDimens
     ? { width: photo.width, height: photo.height }
     : scanDimensions[id] ?? { width: GUESSED_WIDTH, height: GUESSED_HEIGHT }
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
-  return <span ref={ref} class={`viewer-filmstrip-item event-curation-cell${active ? ' is-active' : ''}${selected ? ' is-selected' : ''}`}
+  return <span ref={ref} class={`viewer-filmstrip-item event-curation-cell${active ? ' is-active' : ''}`}
     style={{ aspectRatio: `${dims.width} / ${dims.height}` }}>
     <button type="button" class="event-curation-open" aria-label={active ? 'Current photograph' : 'Inspect photograph'}
       aria-current={active ? 'true' : 'false'} onClick={onOpen}>
@@ -61,8 +56,5 @@ export function EventAssetPickerPhoto({ id, active, selected, client, scanDimens
         style={{ maxInlineSize: `min(100%, ${photo.width / dpr}px)`, maxBlockSize: `min(100%, ${photo.height / dpr}px)` }} />
         : <span class="event-curation-placeholder" aria-hidden="true" />}
     </button>
-    {onToggle ? <button type="button" class="event-curation-toggle" aria-pressed={selected ? 'true' : 'false'}
-      aria-label={selected ? 'Unmark photograph' : 'Mark photograph'}
-      onClick={(event) => { event.stopPropagation(); onToggle() }}>{selected ? '✓' : '+'}</button> : null}
   </span>
 }

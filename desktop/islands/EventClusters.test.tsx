@@ -350,7 +350,7 @@ describe('Camera Roll rail', () => {
     expect(attempts).toBe(6)
   })
 
-  test('a card opens the shared viewer at its first frame and returns focus without rescanning', async () => {
+  test('a card opens the photograph matrix, drilling into the strip and back without rescanning', async () => {
     const deps = fake()
     const host: { open: boolean; close: (() => void) | null; positions: { index: number; total: number }[] } = { open: false, close: null, positions: [] }
     await mountMode(deps, {
@@ -360,15 +360,28 @@ describe('Camera Roll rail', () => {
     await until(() => !!root.querySelector('[data-event-card] .event-card-open'))
     const card = root.querySelector<HTMLButtonElement>('[data-event-card] .event-card-open')!
     click(card)
-    await until(() => !!root.querySelector('.event-curation'))
+    // The matrix is the event's root view: it opens without mounting the
+    // strip, so no viewer-original leases are requested yet.
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
     expect(host.open).toBe(true)
     expect(typeof host.close).toBe('function')
+    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer')).toHaveLength(0)
+    expect(root.querySelectorAll('.event-curation .viewer-filmstrip-track .event-curation-open')).toHaveLength(2)
+    // Drilling into a cell opens the strip viewer at that frame, with the
+    // production chrome pills — and only now do viewer leases flow.
+    click(root.querySelectorAll<HTMLButtonElement>('.event-curation .event-curation-open')[1])
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library]'))
+    expect(root.querySelector('.event-curation .viewer-filmstrip')).toBeNull()
     expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer').map((call) => call.args?.ids)).toEqual([['2026/03/a.jpg', '2026/03/b.jpg']])
-    expect(root.querySelector('.event-curation [data-curtain]')).toBeNull()
-    expect(host.positions.at(-1)).toEqual({ index: 0, total: 2 })
-    const chromeExit = root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-library]')
-    expect(chromeExit).not.toBeNull()
-    click(chromeExit!)
+    expect(host.positions.at(-1)).toEqual({ index: 1, total: 2 })
+    // The library pill returns to the matrix rather than leaving — the
+    // strip is the drill-in and the matrix is home.
+    click(root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-library]')!)
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+    expect(root.querySelector('.event-curation [data-chrome-library]')).toBeNull()
+    expect(host.open).toBe(true)
+    // The matrix's own Close is the way out, and focus returns to the card.
+    click(button('Close'))
     await until(() => !root.querySelector('.event-curation'))
     expect(host.open).toBe(false)
     expect(host.close).toBeNull()
@@ -387,6 +400,8 @@ describe('Camera Roll rail', () => {
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     click(root.querySelector('.event-card-open'))
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+    click(root.querySelector('.event-curation .event-curation-open'))
     await until(() => !!root.querySelector('[data-event-placeholder]'))
     expect(root.textContent).toContain('Not downloaded')
     expect(root.textContent).not.toMatch(/Download this photo|Download photo/i)
@@ -412,19 +427,25 @@ describe('Camera Roll rail', () => {
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(2)
   })
 
-  test('the event picker is a wrapping matrix with the active photograph marked', async () => {
+  test('the event matrix is the production picker surface with the active photograph marked', async () => {
     const deps = fake()
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     click(root.querySelector('.event-card-open'))
-    await until(() => !!root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-position]'))
-    click(root.querySelector('.event-curation [data-chrome-position]'))
     await until(() => !!root.querySelector('.event-curation-picker'))
-    expect(root.querySelectorAll('.event-curation-track .event-curation-open')).toHaveLength(2)
-    expect(root.querySelector('.event-curation-track .event-curation-open[aria-current="true"]')?.getAttribute('aria-label')).toBe('Current photograph')
+    // Flat across the event, production classes only, no per-cell selection
+    // chrome — marking lives in the strip, the matrix purely navigates.
+    const track = root.querySelector('.event-curation-picker .viewer-filmstrip-track')
+    expect(track?.classList.contains('event-curation-track')).toBe(false)
+    expect(track?.querySelectorAll('.event-curation-open')).toHaveLength(2)
+    expect(track?.querySelector('.event-curation-toggle')).toBeNull()
+    expect(track?.querySelector('.event-curation-open[aria-current="true"]')?.getAttribute('aria-label')).toBe('Current photograph')
+    // Where Reorder would sit in a gallery's picker, the camera roll
+    // communicates that photographs can be marked into a Local gallery.
+    expect(root.querySelector('.event-curation-picker .viewer-picker-actions')?.textContent).toContain('Local gallery')
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
-    expect(css).toMatch(/\.event-curation-track \{[\s\S]*?justify-content: flex-start;/)
     expect(css).toMatch(/\.event-curation-cell \{[\s\S]*?display: block;/)
+    expect(css).not.toMatch(/\.event-curation-toggle/)
   })
 })
 

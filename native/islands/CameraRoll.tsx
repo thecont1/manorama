@@ -169,7 +169,6 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
         onMerge={(sourceId, targetId) => setMerges((current) => mergeEventClusterIds(current, sourceId, targetId))}
         onUnmerge={(group) => setMerges((current) => unmergeEventClusterIds(current, group.clusterIds))} />}
     {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
-      clusters={events.scan?.clusters.filter((cluster) => selected.cluster.clusterIds.includes(cluster.id)) ?? [selected.cluster]}
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
       onClearSelection={() => setSelectedIds(new Set())}

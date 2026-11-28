@@ -30,19 +30,24 @@ const fake = (patch: Partial<EventClusteringBridge> = {}) => {
   const released: string[] = []
   const cancelled: string[] = []
   const listeners = new Map<string, (value: unknown) => void>()
+  // Asset requests are recorded at the bridge boundary even when a test
+  // patches the implementation — a pending-request fixture must not go blind
+  // to the requests it is measuring.
+  const { getEventAssetImage: patchedAssets, ...restPatch } = patch
+  const defaultAssets: EventClusteringBridge['getEventAssetImage'] = async (request) => ({ items: request.ids.map((id) => ({ id, url: request.purpose === 'thumbnail' ? thumb : original, width: 20, height: 10, state: 'ready' as const })) })
   const bridge: EventClusteringBridge = {
     getRawDumpStatus: async () => { probes++; return { configured, authorization, label: 'Camera Roll', isAvailable: authorization === 'authorized' || authorization === 'limited', lastIndexedAt: null, eventCount: 2, selectedPhotoCount: 1203, downloadCloudOnOpen: false } },
     scanRawDumpEvents: async () => { scans++; return { clusters: [first, second], screenshotCount: 0, rootPath: null } },
     pickRawDumpRoot: async () => { configured = true; listeners.get('eventLibraryChanged')?.({}); return { label: 'Camera Roll', itemCount: 1203, rootPath: null } },
     clearRawDumpRoot: async () => { configured = false; listeners.get('eventLibraryChanged')?.({}); return null },
-    getEventAssetImage: async (request) => { requests.push(request); return { items: request.ids.map((id) => ({ id, url: request.purpose === 'thumbnail' ? thumb : original, width: 20, height: 10, state: 'ready' })) } },
+    getEventAssetImage: async (request) => { requests.push(request); return (patchedAssets ?? defaultAssets)(request) },
     cancelEventAssetImage: async ({ ids }) => { cancelled.push(...ids); return null },
     releaseEventAssetImages: async ({ urls }) => { released.push(...urls); return null },
     setEventCloudDownload: async () => null, presentLimitedLibraryPicker: async () => null,
     openEventPhotosSettings: async () => null, openEventAssetInPhotos: async () => null,
     copyEventAssets: async () => ({ rootPath: '/x', copied: 1, failed: [], renamed: {} }),
     addListener: async (event, listener) => { listeners.set(event, listener); return { remove: async () => { if (listeners.get(event) === listener) listeners.delete(event) } } },
-    ...patch,
+    ...restPatch,
   }
   return { client: createEventClustering(bridge, () => 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>'), requests, released, cancelled, listeners,
     get scans() { return scans }, get probes() { return probes },
@@ -200,11 +205,21 @@ describe('Camera Roll Library mode', () => {
     expect(deps.requests.every((item) => item.purpose === 'thumbnail' && item.allowNetwork === false)).toBe(true)
     const card = root.querySelector<HTMLButtonElement>('.event-card-open')!
     card.click()
-    await until(() => !!root.querySelector('.event-curation') && deps.requests.some((item) => item.purpose === 'viewer'))
+    // The matrix is the event's root view — no viewer-original leases flow
+    // until a cell drill-in mounts the strip.
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
     expect(overlayDepth()).toBe(1)
+    expect(deps.requests.some((item) => item.purpose === 'viewer')).toBe(false)
+    ;(root.querySelector<HTMLButtonElement>('.event-curation .event-curation-open')!).click()
+    await until(() => deps.requests.some((item) => item.purpose === 'viewer'))
     expect(deps.requests.filter((item) => item.purpose === 'viewer').map((item) => item.ids)).toEqual([['a', 'b']])
     expect(root.querySelector('[data-chrome-library]')).not.toBeNull()
+    // The library pill returns to the matrix — the strip is the drill-in.
     ;(root.querySelector('[data-chrome-library]') as HTMLButtonElement).click()
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+    expect(root.querySelector('.event-curation')).not.toBeNull()
+    // The matrix Close is the way out; focus returns to the card.
+    button('Close').click()
     await settle()
     expect(root.querySelector('.event-curation')).toBeNull()
     expect(root.querySelectorAll('.event-card')).toHaveLength(2)
@@ -215,21 +230,26 @@ describe('Camera Roll Library mode', () => {
     expect(closed).toBe(true)
   })
 
-  test('picker and event viewer unwind without leaving the mode', async () => {
+  test('matrix and strip unwind in order without leaving the mode', async () => {
     const deps = fake()
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     ;(root.querySelector<HTMLButtonElement>('.event-card-open')!).click()
-    await until(() => !!root.querySelector('.event-curation'))
+    // The matrix opens first, flat across the event with clean cells.
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    expect(overlayDepth()).toBe(1)
+    expect(root.querySelectorAll('.event-curation-picker .viewer-filmstrip-track .event-curation-open')).toHaveLength(2)
+    expect(root.querySelector('.event-curation-picker .event-curation-toggle')).toBeNull()
+    // Drilling into a cell mounts the strip; the position pill returns to
+    // the matrix rather than leaving.
+    ;(root.querySelector<HTMLButtonElement>('.event-curation-picker .event-curation-open')!).click()
     await until(() => !!root.querySelector('.event-curation [data-chrome-position]'))
+    expect(root.querySelector('.event-curation-picker')).toBeNull()
     ;(root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-position]')!).click()
     await until(() => !!root.querySelector('.event-curation-picker'))
-    expect(overlayDepth()).toBe(2)
-    expect(root.querySelectorAll('.event-curation-track .event-curation-open')).toHaveLength(2)
-    closeTopOverlay(); await settle()
-    expect(root.querySelector('.event-curation-picker')).toBeNull()
     expect(root.querySelector('.event-curation')).not.toBeNull()
     expect(overlayDepth()).toBe(1)
+    // Escape in the matrix leaves the event entirely.
     escape(); await settle()
     expect(root.querySelector('.event-curation')).toBeNull()
     expect(root.querySelectorAll('.event-card')).toHaveLength(2)
@@ -242,7 +262,9 @@ describe('Camera Roll Library mode', () => {
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     ;(root.querySelector<HTMLButtonElement>('.event-card-open')!).click()
-    await until(() => !!root.querySelector('.event-curation'))
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+    ;(root.querySelector<HTMLButtonElement>('.event-curation .event-curation-open')!).click()
+    await until(() => deps.requests.some((item) => item.purpose === 'viewer'))
     deps.permission('denied')
     await until(() => !root.querySelector('.event-curation') && deps.cancelled.includes('a'))
     pending.resolve({ items: ['a', 'b'].map((id) => ({ id, url: original, width: 20, height: 10, state: 'ready' as const })) })

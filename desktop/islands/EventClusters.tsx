@@ -363,7 +363,6 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
       </div>
       : <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation} onMerge={mergeCards} onUnmerge={unmergeCard} />}
     {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
-      clusters={events.scan?.clusters.filter((cluster) => selected.cluster.clusterIds.includes(cluster.id)) ?? [selected.cluster]}
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
       onClearSelection={() => setSelectedIds(new Set())}

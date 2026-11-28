@@ -180,7 +180,7 @@ export default function ReferencedGalleryViewer({ record, client, initialIndex, 
         </div>
       </header>
       <div class="viewer-filmstrip-frame event-curation-picker-frame">
-        <div class="viewer-filmstrip-track event-curation-track">
+        <div class="viewer-filmstrip-track">
           {itemIds.map((id) => {
             const index = indexById.get(id) ?? -1
             return <EventAssetPickerPhoto key={id} id={id} active={index === current} client={client}
