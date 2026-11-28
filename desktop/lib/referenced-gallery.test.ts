@@ -1,0 +1,211 @@
+import { describe, expect, test } from 'bun:test'
+import { MAX_GALLERY_ITEMS } from '../../packages/core/imagesource'
+import type { RawDumpScanResult } from '../../packages/core/event-clustering'
+import { deserializeLocalCatalogue, newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from './catalogue'
+import {
+  buildReferencedRecord,
+  isReferencedRecord,
+  scanMemberIds,
+  validateReferencedRecord,
+} from './referenced-gallery'
+
+const DEVICE_ID = '1f2e3d4c-5b6a-4978-8a7b-6c5d4e3f2a1b'
+const RECORD_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+const NOW = '2026-11-28T00:00:00.000Z'
+
+const scan = (over: Partial<RawDumpScanResult> = {}): RawDumpScanResult => ({
+  clusters: [
+    {
+      id: 'evt-1',
+      startDate: 1_760_000_000_000,
+      endDate: 1_760_000_100_000,
+      isMultiDay: false,
+      coverItemId: '2026/10/IMG_1.jpg',
+      itemIds: ['2026/10/IMG_1.jpg', '2026/10/IMG_2.jpg'],
+      subDays: null,
+    },
+    {
+      id: 'evt-2',
+      startDate: 1_760_100_000_000,
+      endDate: 1_760_100_100_000,
+      isMultiDay: false,
+      coverItemId: '2026/10/IMG_3.jpg',
+      itemIds: ['2026/10/IMG_3.jpg'],
+      subDays: null,
+    },
+  ],
+  screenshotCount: 0,
+  rootPath: '/Volumes/DUMP',
+  dimensions: {
+    '2026/10/IMG_1.jpg': { width: 4032, height: 3024 },
+    '2026/10/IMG_2.jpg': { width: 3024, height: 4032 },
+  },
+  byteSizes: { '2026/10/IMG_1.jpg': 2_400_000 },
+  ...over,
+})
+
+const entries = (ids: string[]) =>
+  ids.map((id) => ({ id, name: id.split('/').pop()! }))
+
+describe('buildReferencedRecord', () => {
+  test('assembles the selection in order, dims riding the scan', () => {
+    const built = buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'Kerala fortnight',
+      entries: entries(['2026/10/IMG_2.jpg', '2026/10/IMG_1.jpg', '2026/10/IMG_3.jpg']),
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    })!
+    expect(built).not.toBeNull()
+    expect(built.items.map((item) => item.id)).toEqual([
+      '2026/10/IMG_2.jpg',
+      '2026/10/IMG_1.jpg',
+      '2026/10/IMG_3.jpg',
+    ])
+    // The selection order is the persisted order — not scan order.
+    expect(built.items[0]).toMatchObject({ width: 3024, height: 4032 })
+    expect(built.items[1]).toMatchObject({ width: 4032, height: 3024 })
+    // A member the scan never measured carries no dims rather than a guess.
+    expect(built.items[2].width).toBeUndefined()
+    expect(built.itemCount).toBe(3)
+    expect(built.reference).toEqual({ kind: 'event-scan' })
+    expect(built.addedAt).toBe(NOW)
+    expect(built.lastSeenAt).toBe(NOW)
+  })
+
+  test('the item path is the scan id verbatim — never a filesystem path', () => {
+    const built = buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'x',
+      entries: entries(['2026/10/IMG_1.jpg']),
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    })!
+    expect(built.items[0].path).toBe('2026/10/IMG_1.jpg')
+    expect(built.items[0].name).toBe('IMG_1.jpg')
+  })
+
+  test('duplicate ids collapse to their first position rather than doubling a frame', () => {
+    const built = buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'x',
+      entries: entries(['2026/10/IMG_1.jpg', '2026/10/IMG_2.jpg', '2026/10/IMG_1.jpg']),
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    })!
+    expect(built.items.map((item) => item.id)).toEqual(['2026/10/IMG_1.jpg', '2026/10/IMG_2.jpg'])
+  })
+
+  test('rejects what cannot honestly become a gallery', () => {
+    const base = {
+      id: RECORD_ID,
+      title: 'x',
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    }
+    expect(buildReferencedRecord({ ...base, entries: [] })).toBeNull()
+    expect(buildReferencedRecord({ ...base, entries: entries(['2026/10/IMG_1.jpg']), title: '  ' })).toBeNull()
+    expect(buildReferencedRecord({ ...base, entries: [{ id: '', name: 'x.jpg' }] })).toBeNull()
+    expect(buildReferencedRecord({ ...base, entries: [{ id: 'a.jpg', name: '' }] })).toBeNull()
+    const oversized = entries(Array.from({ length: MAX_GALLERY_ITEMS + 1 }, (_, i) => `f/${i}.jpg`))
+    // Never a silent truncation: the user picked those frames.
+    expect(buildReferencedRecord({ ...base, entries: oversized })).toBeNull()
+    expect(buildReferencedRecord({ ...base, entries: entries(Array.from({ length: MAX_GALLERY_ITEMS }, (_, i) => `f/${i}.jpg`)) })).not.toBeNull()
+  })
+})
+
+describe('isReferencedRecord', () => {
+  test('distinguishes the two record kinds', () => {
+    const referenced = buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'x',
+      entries: entries(['2026/10/IMG_1.jpg']),
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    })!
+    expect(isReferencedRecord(referenced)).toBe(true)
+    const folder: LocalGalleryRecord = {
+      id: RECORD_ID,
+      title: 'CARD',
+      rootPath: '/Volumes/CARD',
+      sourceKind: 'card',
+      itemCount: 0,
+      items: [],
+      addedAt: NOW,
+      lastSeenAt: NOW,
+    }
+    expect(isReferencedRecord(folder)).toBe(false)
+  })
+})
+
+describe('scanMemberIds', () => {
+  test('unions every event in scan order', () => {
+    expect([...scanMemberIds(scan())]).toEqual(['2026/10/IMG_1.jpg', '2026/10/IMG_2.jpg', '2026/10/IMG_3.jpg'])
+  })
+})
+
+describe('validateReferencedRecord', () => {
+  test('partitions membership without editing the record', () => {
+    const record = buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'x',
+      entries: entries(['2026/10/IMG_1.jpg', '2026/10/IMG_2.jpg', '2026/10/IMG_3.jpg']),
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    })!
+    const members = scanMemberIds(scan())
+    // One member gone from the scan — the dump re-declared or the frame deleted.
+    members.delete('2026/10/IMG_2.jpg')
+    const validation = validateReferencedRecord(record, members)
+    expect(validation.present).toEqual(['2026/10/IMG_1.jpg', '2026/10/IMG_3.jpg'])
+    expect(validation.missing).toEqual(['2026/10/IMG_2.jpg'])
+    expect(validation.complete).toBe(false)
+    // The record itself is untouched — degradation is a display state, not
+    // an edit.
+    expect(record.items).toHaveLength(3)
+    const full = validateReferencedRecord(record, scanMemberIds(scan()))
+    expect(full.complete).toBe(true)
+    expect(full.missing).toEqual([])
+  })
+})
+
+describe('catalogue persistence of referenced records', () => {
+  const referenced = () =>
+    buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'Kerala fortnight',
+      entries: entries(['2026/10/IMG_1.jpg']),
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    })!
+
+  test('a referenced record round-trips intact', () => {
+    const cat = { ...newCatalogue(DEVICE_ID, 'This Mac'), galleries: [referenced()] }
+    expect(deserializeLocalCatalogue(serializeLocalCatalogue(cat))).toEqual(cat)
+  })
+
+  test('an empty rootPath parses only when the record is referenced', () => {
+    const mobile = { ...referenced(), rootPath: '' }
+    const cat = { ...newCatalogue(DEVICE_ID, 'Phone'), galleries: [mobile] }
+    expect(deserializeLocalCatalogue(serializeLocalCatalogue(cat))).toEqual(cat)
+    // A folder record with no path is still nonsense — reference or none,
+    // the relaxation belongs to the marker alone.
+    const bare = { ...mobile, reference: undefined }
+    delete (bare as Record<string, unknown>).reference
+    const broken = { ...newCatalogue(DEVICE_ID, 'Phone'), galleries: [bare] }
+    expect(deserializeLocalCatalogue(serializeLocalCatalogue(broken))).toBeNull()
+  })
+
+  test('an unknown reference kind fails closed', () => {
+    const foreign = JSON.parse(JSON.stringify({ ...referenced(), reference: { kind: 'event-scan-v2' } }))
+    const cat = { ...newCatalogue(DEVICE_ID, 'This Mac'), galleries: [foreign] }
+    expect(deserializeLocalCatalogue(serializeLocalCatalogue(cat))).toBeNull()
+  })
+})
