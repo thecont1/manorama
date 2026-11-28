@@ -44,3 +44,18 @@
   .event-curation-actions { justify-content: flex-start; }
   .event-curation-count { flex-basis: 100%; text-align: center; }
 }
+
+/* The creation sheet is the shared component's chrome — same structure as
+   the desktop styles, because the sheet is the same sheet on both. */
+.event-create-sheet { position: fixed; inset: 0; z-index: 140; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, .48); }
+.event-create-card { inline-size: min(100%, 26rem); padding: 22px; border: 1px solid rgba(244,240,232,.14); border-radius: 14px; background: var(--m-ground, #141616); color: var(--m-ink, #f4f0e8); box-shadow: 0 24px 80px rgba(0, 0, 0, .34); }
+.event-create-card h3 { margin: 0 0 16px; font-size: 20px; }
+.event-create-field { display: grid; gap: 7px; margin-block-end: 14px; font-size: 13px; }
+.event-create-field input { min-height: 44px; border: 1px solid rgba(244,240,232,.2); border-radius: 8px; padding: 8px 10px; background: transparent; color: inherit; font: inherit; }
+.event-create-outcomes { display: grid; gap: 10px; margin: 14px 0 0; padding: 0; border: 0; }
+.event-create-outcome { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid color-mix(in oklab, currentColor 18%, transparent); border-radius: 10px; cursor: pointer; }
+.event-create-outcome:has(input:checked) { border-color: color-mix(in oklab, currentColor 55%, transparent); background: color-mix(in oklab, currentColor 6%, transparent); }
+.event-create-outcome input { margin-block-start: 3px; accent-color: #ff2d88; }
+.event-create-outcome strong { display: block; font-size: 0.95rem; }
+.event-create-outcome small { display: block; opacity: 0.72; font-size: 0.82rem; line-height: 1.35; margin-block-start: 2px; }
+.event-create-actions { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 18px; }
