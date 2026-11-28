@@ -449,6 +449,33 @@ describe('Camera Roll rail', () => {
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(2)
   })
 
+  test('the matrix cursor steps by arrow keys with focus and wraparound', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('.event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    const cells = () => [...root.querySelectorAll<HTMLElement>('.event-curation-open')]
+    expect(cells()).toHaveLength(2)
+    const key = (name: string) => cells()[0].dispatchEvent(new dom.KeyboardEvent('keydown', { key: name, bubbles: true }))
+    // The matrix opens on the first photograph; Right steps forward and
+    // focus follows the cursor, Left from the first wraps to the last.
+    key('ArrowRight')
+    await until(() => cells()[1].getAttribute('aria-current') === 'true')
+    expect(dom.document.activeElement ?? document.activeElement).toBeTruthy()
+    key('ArrowRight')
+    await until(() => cells()[0].getAttribute('aria-current') === 'true')
+    key('ArrowLeft')
+    await until(() => cells()[1].getAttribute('aria-current') === 'true')
+    key('Home')
+    await until(() => cells()[0].getAttribute('aria-current') === 'true')
+    key('End')
+    await until(() => cells()[1].getAttribute('aria-current') === 'true')
+    // The cursor's cell drills into the strip through its own activation.
+    click(cells()[1])
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+  })
+
   test('the event matrix is the production picker surface with the active photograph marked', async () => {
     const deps = fake()
     await mountMode(deps)

@@ -180,6 +180,41 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
     if (viewRef.current === 'strip') void requestWindow(index)
   }
 
+  // The matrix steps its cursor by keyboard exactly like the production
+  // picker: Left and Right move through the filmstrip order with
+  // wraparound, Home and End jump to the edges, and focus with the scroll
+  // follows the cursor — the cell under it drills in with Enter or Space
+  // through its own native button activation. The listener lives on the
+  // host so it catches keys wherever focus sits inside the dialog, and the
+  // strip is never disturbed: its own arrows belong to the embedded viewer.
+  const stepMatrix = (key: string) => {
+    const frame = matrixFrameRef.current
+    const cells = frame ? [...frame.querySelectorAll<HTMLElement>('.event-curation-open')] : []
+    if (!cells.length) return
+    const at = Math.max(0, cells.findIndex((el) => el.getAttribute('aria-current') === 'true'))
+    const next = key === 'Home' ? 0 : key === 'End' ? cells.length - 1 : (at + (key === 'ArrowRight' ? 1 : -1) + cells.length) % cells.length
+    move(next)
+    cells[next]?.focus()
+    cells[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const onKey = (event: KeyboardEvent) => {
+      if (viewRef.current !== 'matrix') return
+      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.defaultPrevented) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+        event.preventDefault()
+        stepMatrix(event.key)
+      }
+    }
+    host.addEventListener('keydown', onKey)
+    return () => host.removeEventListener('keydown', onKey)
+  })
+
   const openStrip = (index: number) => {
     if (index >= 0) {
       currentRef.current = index

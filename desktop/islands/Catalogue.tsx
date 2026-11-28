@@ -768,6 +768,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // The pane's exit is a fade, not a cut — it stays mounted for the
   // length of the animation, then the Library returns in the same commit.
   const [settingsClosing, setSettingsClosing] = useState(false)
+  // Quiet view belongs to the Galleries library alone — the Camera Roll
+  // mode, the Settings sheet and anything else outside the library never
+  // wears the dim. The toggle state persists across those excursions; the
+  // effect simply suspends and resumes with the library itself.
+  const quietActive = quiet && !cameraRollOpen && !settingsOpen && !settingsClosing
   const settingsCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [ownerSlugDraft, setOwnerSlugDraft] = useState('')
   const [settingsNote, setSettingsNote] = useState<string | null>(null)
@@ -3869,7 +3874,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
             copyright; the cards scroll beside it. */}
         {/* Anchors in the rail (the Free tier's upgrade mailto) open in the
             system browser — the same interception the Settings surface uses. */}
-        <aside class={quiet ? 'admin-rail lib-quiet-rail' : 'admin-rail'} onClick={interceptSettingsLink}>
+        <aside class={quietActive ? 'admin-rail lib-quiet-rail' : 'admin-rail'} onClick={interceptSettingsLink}>
           <div class="admin-brand">
             <img class="admin-brand-mark" src="/manorama-merged-logo.png" alt="manorama" width="280" height="94" />
             <p class="admin-version">version {buildCommit}</p>
@@ -4001,7 +4006,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           />
           <p class="admin-copyright">© 2026 Mahesh Shantaram / <a {...externalAnchor(AUTHOR_URL)}>thecontrarian.in</a><br />Photographs in galleries belong to their respective owners.</p>
         </aside>
-        <section class={quiet ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
+        <section class={quietActive ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
           {cameraRollOpen && !settingsOpen && !settingsClosing ? (
             <CameraRoll
               actionsRef={cameraRollActions}

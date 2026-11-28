@@ -433,6 +433,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // Quiet view: sinks every word on the Library to a whisper so only the
   // photographs remain. Session-level — a launch opens with the words on.
   const [quiet, setQuiet] = useState(false)
+  // Quiet view belongs to the Galleries library alone — the Camera Roll
+  // mode and every screen outside the library never wears the dim. The
+  // toggle state persists across those excursions; the effect suspends
+  // and resumes with the library itself.
+  const quietActive = quiet && !cameraRollOpen && nav.screen.kind === 'library'
   const [deviceListFailed, setDeviceListFailed] = useState(false)
   const [accountRevision, setAccountRevision] = useState(0)
   const [billingNote, setBillingNote] = useState<string | null>(null)
@@ -2661,7 +2666,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           </p>
         ) : null}
         {signedIn && tierKnown && accountGalleries ? (
-          <footer class={quiet ? 'native-lib-foot lib-quiet' : 'native-lib-foot'} hidden={nav.screen.kind === 'settings' || undefined}>
+          <footer class={quietActive ? 'native-lib-foot lib-quiet' : 'native-lib-foot'} hidden={nav.screen.kind === 'settings' || undefined}>
             <button type="button" class="native-lib-foot-open" onClick={() => dispatchNav({ type: 'open-settings' })}>
               <span class="native-lib-foot-copy">
                 <span class="native-lib-foot-line">
@@ -2693,7 +2698,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         </footer>
         </div>
       </aside>
-      <section ref={observeLibraryPane} tabIndex={-1} class={quiet ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
+      <section ref={observeLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
         {cameraRollOpen && nav.screen.kind === 'library' ? <CameraRoll actionsRef={cameraRollActions} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
         {pendingUpdate ? (
           <div class="app-update-banner" role="status">
