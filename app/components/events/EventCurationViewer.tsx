@@ -13,6 +13,7 @@ import {
 } from '../../../packages/core/event-clustering'
 import type { GalleryImage, GalleryMediaItem } from '../../../packages/core/imagesource'
 import { useEventAssetWindow, type EventAssetClient, type EventAssetPhoto } from './asset-window'
+import { EventAssetPickerPhoto } from './asset-picker-photo'
 
 export type EventCurationPhoto = EventAssetPhoto
 
@@ -60,53 +61,6 @@ export const eventCurationImages = (
     }
     return image
   })
-
-function PickerPhoto({ id, active, selected, client, scanDimensions, onOpen, onToggle }: {
-  id: string
-  active: boolean
-  selected: boolean
-  client: EventCurationClient
-  scanDimensions: Readonly<Record<string, EventAssetDimensions>>
-  onOpen: () => void
-  onToggle: () => void
-}) {
-  const [photo, setPhoto] = useState<EventCurationPhoto | null>(null)
-  const ref = useRef<HTMLSpanElement | null>(null)
-  useEffect(() => {
-    let alive = true
-    let requested = false
-    const load = () => {
-      if (requested) return
-      requested = true
-      void client.images({ ids: [id], purpose: 'thumbnail', maxPixelSize: 512 })
-        .then(([item]) => { if (alive) setPhoto(item) })
-        .catch(() => {})
-    }
-    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) { load(); observer?.disconnect() }
-    }, { rootMargin: '240px' })
-    if (observer && ref.current) observer.observe(ref.current)
-    else load()
-    return () => { alive = false; observer?.disconnect() }
-  }, [id, client])
-  const dims = photo && photo.width > 0 && photo.height > 0
-    ? { width: photo.width, height: photo.height }
-    : scanDimensions[id] ?? { width: GUESSED_WIDTH, height: GUESSED_HEIGHT }
-  const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
-  return <span ref={ref} class={`viewer-filmstrip-item event-curation-cell${active ? ' is-active' : ''}${selected ? ' is-selected' : ''}`}
-    style={{ aspectRatio: `${dims.width} / ${dims.height}` }}>
-    <button type="button" class="event-curation-open" aria-label={active ? 'Current photograph' : 'Inspect photograph'}
-      aria-current={active ? 'true' : 'false'} onClick={onOpen}>
-      {photo?.src ? <img src={photo.src} alt="" loading="lazy" width={photo.width} height={photo.height}
-        class={photo.src ? 'is-loaded' : ''}
-        style={{ maxInlineSize: `min(100%, ${photo.width / dpr}px)`, maxBlockSize: `min(100%, ${photo.height / dpr}px)` }} />
-        : <span class="event-curation-placeholder" aria-hidden="true" />}
-    </button>
-    <button type="button" class="event-curation-toggle" aria-pressed={selected ? 'true' : 'false'}
-      aria-label={selected ? 'Unmark photograph' : 'Mark photograph'}
-      onClick={(event) => { event.stopPropagation(); onToggle() }}>{selected ? '✓' : '+'}</button>
-  </span>
-}
 
 export default function EventCurationViewer({ group, clusters, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata }: {
   group: EventClusterGroup
@@ -265,7 +219,7 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
           <div class="viewer-filmstrip-track event-curation-track">
             {cluster.itemIds.map((id) => {
               const index = indexById.get(id) ?? -1
-              return <PickerPhoto key={id} id={id} active={index === current} selected={selectedIds.has(id)} client={client}
+              return <EventAssetPickerPhoto key={id} id={id} active={index === current} selected={selectedIds.has(id)} client={client}
                 scanDimensions={scanDimensions}
                 onOpen={() => {
                   closePicker()

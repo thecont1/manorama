@@ -840,6 +840,12 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .event-create-card h3 { margin: 0 0 16px; font-size: 20px; }
 .event-create-field { display: grid; gap: 7px; margin-block-end: 14px; font-size: 13px; }
 .event-create-field input { min-height: var(--m-touch); border: 1px solid rgba(var(--ink), .2); border-radius: 8px; padding: 8px 10px; background: transparent; color: inherit; font: inherit; }
+.event-create-outcomes { display: grid; gap: 10px; margin: 14px 0 0; padding: 0; border: 0; }
+.event-create-outcome { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid color-mix(in oklab, currentColor 18%, transparent); border-radius: 10px; cursor: pointer; }
+.event-create-outcome:has(input:checked) { border-color: color-mix(in oklab, currentColor 55%, transparent); background: color-mix(in oklab, currentColor 6%, transparent); }
+.event-create-outcome input { margin-block-start: 3px; accent-color: #ff2d88; }
+.event-create-outcome strong { display: block; font-size: 0.95rem; }
+.event-create-outcome small { display: block; opacity: 0.72; font-size: 0.82rem; line-height: 1.35; margin-block-start: 2px; }
 .event-create-actions { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 18px; }
 @media (max-width: 520px) {
   .event-stale { align-items: flex-start; flex-direction: column; }

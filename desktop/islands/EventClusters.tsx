@@ -19,6 +19,7 @@ import {
   type EventClusterGroup,
   type EventMergeMap,
   type EventPresentationOptions,
+  type RawDumpScanResult,
 } from '../../packages/core/event-clustering'
 import {
   eventClusteringClient,
@@ -240,7 +241,7 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ client, native, presentation, onClose, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery }: SharedProps & {
+export default function CameraRoll({ client, native, presentation, onClose, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery }: SharedProps & {
   onClose: () => void
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
@@ -248,6 +249,7 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
   onPositionChange?: (position: { index: number; total: number }) => void
   onViewerOpenChange?: EventViewerOpenChange
   onRegisterCreatedGallery?: EventGalleryRegistration
+  onRegisterReferencedGallery?: (ids: string[], title: string, scan: RawDumpScanResult) => Promise<void>
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
@@ -257,6 +259,7 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
   const [createTitle, setCreateTitle] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [createOutcome, setCreateOutcome] = useState<'linked' | 'copy'>('linked')
   const viewerReturnFocus = useRef<HTMLElement | null>(null)
   const validSelection = selected !== null && selected.revision === events.sourceRevision
     && events.status?.configured === true && events.status.isAvailable
@@ -294,6 +297,11 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
     setCreateError(null)
     setCreateOpen(true)
   }
+  const finishCreation = () => {
+    setSelectedIds(new Set())
+    setCreateOpen(false)
+    setSelected(null)
+  }
   const confirmCreate = async () => {
     if (!onRegisterCreatedGallery || createBusy) return
     const ids = chosen
@@ -302,6 +310,12 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
     setCreateBusy(true)
     setCreateError(null)
     try {
+      if (createOutcome === 'linked') {
+        if (!onRegisterReferencedGallery || !events.scan) return
+        await onRegisterReferencedGallery(ids, title, events.scan)
+        finishCreation()
+        return
+      }
       const parentPath = await pickGalleryFolder()
       if (!parentPath) return
       const copy = await events.client.copyAssets({ ids, parentPath, folderName: galleryFolderNameForTitle(title) })
@@ -310,9 +324,7 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
         return
       }
       await onRegisterCreatedGallery(copy.rootPath, title, copy)
-      setSelectedIds(new Set())
-      setCreateOpen(false)
-      setSelected(null)
+      finishCreation()
     } catch {
       setCreateError('The gallery could not be created.')
     } finally {
@@ -363,15 +375,31 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
           <span>Gallery title</span>
           <input value={createTitle} maxlength={120} autofocus onInput={(event) => setCreateTitle((event.currentTarget as HTMLInputElement).value)} />
         </label>
-        <p class="m-note">{chosen.length === 1 ? '1 photograph' : `${chosen.length} photographs`} will be copied into their own folder. The Camera Roll stays untouched.</p>
-        <p class="m-note">{copyTotal.bytes > 0
+        <fieldset class="event-create-outcomes">
+          <label class="event-create-outcome">
+            <input type="radio" name="event-create-outcome" checked={createOutcome === 'linked'} onChange={() => setCreateOutcome('linked')} />
+            <span>
+              <strong>Keep linked</strong>
+              <small>The gallery stays connected to the Camera Roll. No copies, no extra space — the photos live where they already are.</small>
+            </span>
+          </label>
+          <label class="event-create-outcome">
+            <input type="radio" name="event-create-outcome" checked={createOutcome === 'copy'} onChange={() => setCreateOutcome('copy')} />
+            <span>
+              <strong>Keep a copy</strong>
+              <small>The photos are copied into their own folder, byte-for-byte. The gallery is independent — deleting from the Camera Roll changes nothing.</small>
+            </span>
+          </label>
+        </fieldset>
+        {createOutcome === 'copy' ? <p class="m-note">{copyTotal.bytes > 0
           ? `${copyTotal.complete ? 'About' : 'At least'} ${formatBytes(copyTotal.bytes)} of disk space will be used.`
-          : 'Original files are copied byte-for-byte; large selections can use significant disk space.'}</p>
+          : 'Original files are copied byte-for-byte; large selections can use significant disk space.'}</p> : null}
         {createError ? <p class="m-note" role="alert">{createError}</p> : null}
         <div class="event-create-actions">
           <button type="button" class="admin-button" disabled={createBusy} onClick={() => setCreateOpen(false)}>Cancel</button>
-          <button type="button" class="admin-button admin-button--solid" disabled={createBusy || !createTitle.trim() || !chosen.length}
-            onClick={() => { void confirmCreate() }}>{createBusy ? 'Copying…' : 'Choose destination'}</button>
+          <button type="button" class="admin-button admin-button--solid" disabled={createBusy || !createTitle.trim() || !chosen.length
+            || (createOutcome === 'linked' && !onRegisterReferencedGallery)}
+            onClick={() => { void confirmCreate() }}>{createBusy ? 'Creating…' : createOutcome === 'copy' ? 'Choose destination' : 'Create gallery'}</button>
         </div>
       </div>
     </section> : null}

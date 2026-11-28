@@ -17,6 +17,7 @@ import {
   scanLocalDirectory,
   toGalleryMediaItem,
   type LocalGalleryItem,
+  baseName,
 } from '../lib/local-scan'
 import {
   deserializeLocalCatalogue,
@@ -43,6 +44,9 @@ import {
   toggleSelection,
   type DroppedFolderCandidate,
 } from '../lib/folder-drop'
+import { buildReferencedRecord, isReferencedRecord } from '../lib/referenced-gallery'
+import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
+import { eventClusteringClient, getRawDumpStatus } from '../lib/event-clustering'
 import { assetUrl, commitDroppedRoots, discardDroppedRoots, isDesktopRuntime, onFolderDrop, pathExists, pickGalleryFolder, readDirEntries, readFileBytes, readFileRange, registerSavedGalleryRoots, revealGalleryRoot, sharePost } from '../lib/tauri'
 import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
 import { invoke } from '@tauri-apps/api/core'
@@ -1424,6 +1428,16 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       }
       await registerSavedGalleryRoots().catch(() => {})
       const avail = await probeAllAvailability(next.galleries, pathExists)
+      // Referenced records carry no folder of their own — their
+      // availability is the scan's: a gallery of links is present exactly
+      // when the Camera Roll it points into can still be reached.
+      if (next.galleries.some((gallery) => isReferencedRecord(gallery))) {
+        const status = await getRawDumpStatus().catch(() => null)
+        const scanUp = Boolean(status?.configured && status.isAvailable)
+        for (const gallery of next.galleries) {
+          if (isReferencedRecord(gallery)) avail[gallery.id] = scanUp ? 'available' : 'unavailable'
+        }
+      }
       if (!active) return
       setCatalogue(next)
       setAvailability(avail)
@@ -1616,6 +1630,31 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Registration tail for a linked Camera Roll creation. Nothing copies:
+   *  the record is the frozen selection itself, and serving resolves the
+   *  scan ids through the lease window when the gallery opens. */
+  const registerReferencedEventGallery = async (ids: string[], title: string, scan: import('../../packages/core/event-clustering').RawDumpScanResult) => {
+    const now = new Date().toISOString()
+    const record = buildReferencedRecord({
+      id: crypto.randomUUID(),
+      title,
+      entries: ids.map((id) => ({ id, name: baseName(id) })),
+      scan,
+      rootPath: scan.rootPath ?? '',
+      now,
+    })
+    if (!record) throw new Error('The gallery could not be created')
+    setAvailability((previous) => ({ ...previous, [record.id]: 'available' }))
+    const saved = await persistCatalogue((latest) => ({
+      ...latest,
+      galleries: [...latest.galleries.filter((g) => g.id !== record.id), record],
+    }))
+    if (!saved) throw new Error('The catalogue could not be saved locally')
+    setNotice(`${record.title} added — linked to the Camera Roll.`)
+    scrollToGalleryCard(record.id)
+    void runSync(saved, session)
   }
 
   /** Registration tail for a Camera Roll extraction. The copy bridge has
@@ -3209,6 +3248,36 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     )
   }
 
+  // Referenced viewing: same stage, different serving. The record owns no
+  // bytes, so originals arrive through the lease window the scan already
+  // authorizes, and a frame the scan can no longer serve wears its honest
+  // state in place rather than dropping out of the user's arrangement.
+  if (localViewerBundle && isReferencedRecord(localViewerBundle.record)
+    && availability[localViewerBundle.record.id] !== 'unavailable') {
+    const { record } = localViewerBundle
+    return (
+      <>
+        <div class="desktop-titlebar" data-tauri-drag-region />
+        <ReferencedGalleryViewer
+          key={`${record.id}:${viewerState?.index ?? 0}`}
+          record={record}
+          client={eventClusteringClient()}
+          initialIndex={viewerState?.index ?? 0}
+          navigationRef={navigationRef}
+          readMetadata={async (image, assetUrl) => {
+            if (!assetUrl) return undefined
+            const { readEmbeddedMetadata } = await import('../../packages/core/embedded-metadata')
+            const { readEventAssetRange } = await import('../lib/event-clustering')
+            return readEmbeddedMetadata((start, length) => readEventAssetRange(assetUrl, start, length)).catch(() => undefined)
+          }}
+          {...chromeProps}
+          onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}
+          onClose={() => setViewerState(null)}
+        />
+      </>
+    )
+  }
+
   // Full-screen viewing: the shared Viewer, fed by manifest items pointing
   // at convertFileSrc URLs. The viewer heals guessed dims to the real
   // natural size on load — nothing is upscaled or re-encoded.
@@ -3861,6 +3930,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}
               onViewerOpenChange={handleEventViewerOpenChange}
               onRegisterCreatedGallery={registerCreatedEventGallery}
+              onRegisterReferencedGallery={registerReferencedEventGallery}
             />
           ) : <>
           {pendingUpdate ? (
@@ -4265,10 +4335,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               onCaption={(caption) => updateCaption(detailsRecord, caption)}
               publishedUrl={publishedUrlFor(detailsRecord)}
               onPublish={() => { if (window.history.state?.manoramaDetails) shareResetSkipRef.current = true; closeDetails(); openShareForGallery(detailsRecord.id) }}
-              onReorder={() => { closeDetails(); openViewer(detailsRecord.id, 0, true) }}
-              onRefresh={() => rescan(detailsRecord)}
+              onReorder={isReferencedRecord(detailsRecord) ? undefined : () => { closeDetails(); openViewer(detailsRecord.id, 0, true) }}
+              onRefresh={isReferencedRecord(detailsRecord) ? undefined : () => rescan(detailsRecord)}
               onRemove={() => remove(detailsRecord)}
-              onRevealFolder={() => { void revealFolder(detailsRecord) }}
+              onRevealFolder={isReferencedRecord(detailsRecord) ? undefined : () => { void revealFolder(detailsRecord) }}
             />
           </div>
         </Sheet>
