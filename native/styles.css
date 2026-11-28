@@ -802,6 +802,9 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   gap: 16px;
   margin-bottom: 8px;
 }
+/* The mode toggle belongs to the title — it reads as the Library's own
+   switch, not as a far-edge action. */
+.native-library-heading { justify-content: flex-start; gap: 12px; flex-wrap: wrap; }
 .native-library-heading h1,
 .native-settings-heading h1 { margin: 0; font-size: var(--m-fs-title); line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variation-settings: "opsz" 36; }
 

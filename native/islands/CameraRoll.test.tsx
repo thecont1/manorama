@@ -6,7 +6,7 @@ import { render } from 'hono/jsx/dom'
 import { closeTopOverlay, overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
 import { createEventClustering, type EventClusteringBridge } from '../lib/event-clustering'
 import type { EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
-import CameraRoll, { CameraRollFolderAction, CameraRollPill } from './CameraRoll'
+import CameraRoll, { CameraRollFolderAction, LibraryModeToggle } from './CameraRoll'
 import GalleryList from './GalleryList'
 
 const first: EventCluster = {
@@ -97,8 +97,8 @@ afterEach(async () => {
   for (const [key, value] of Object.entries(previous)) globals[key] = value
 })
 
-const mountMode = async (deps: ReturnType<typeof fake>, onClose = () => {}, onOpenSettings = () => {}) => {
-  render(<CameraRoll client={deps.client} presentation={{ locale: 'en-GB', calendar: 'gregory' }} onClose={onClose} onOpenSettings={onOpenSettings} />, root)
+const mountMode = async (deps: ReturnType<typeof fake>, _onClose = () => {}, onOpenSettings = () => {}) => {
+  render(<CameraRoll client={deps.client} presentation={{ locale: 'en-GB', calendar: 'gregory' }} onOpenSettings={onOpenSettings} />, root)
   await until(() => !!root.querySelector('[data-camera-roll-mode]'))
 }
 
@@ -119,7 +119,7 @@ describe('Camera Roll Library mode', () => {
       expect(root.querySelector('[data-screen="settings"]')!.textContent).not.toContain('Re-index')
       expect(root.textContent).not.toContain('Download iCloud photos')
       const source = readFileSync(new URL('./GalleryList.tsx', import.meta.url), 'utf8')
-      expect(source).toContain('<CameraRollPill')
+      expect(source).toContain('<LibraryModeToggle')
       expect(source).toContain('<CameraRoll ')
       expect(source).toContain("navRef.current.screen.kind === 'library'")
       expect(source).not.toMatch(/useEventClustering|EventSection|EventViewer|enterEvent|eventOpen/)
@@ -160,18 +160,20 @@ describe('Camera Roll Library mode', () => {
     expect(overlayDepth()).toBe(0)
   })
 
-  test('the supported pill activates Camera Roll without scanning', async () => {
+  test('the supported mode toggle activates Camera Roll without scanning', async () => {
     const deps = fake()
     let trigger: HTMLElement | null = null
-    function PillFixture() {
-      const [selected, setSelected] = useState(false)
-      return <CameraRollPill client={deps.client} active={selected} onActivate={(next) => { trigger = next; setSelected((value) => !value) }} />
+    function ModeFixture() {
+      const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
+      return <LibraryModeToggle client={deps.client} mode={mode} onMode={(next: 'galleries' | 'camera-roll', from: HTMLElement) => { trigger = from; setMode(next) }} />
     }
-    render(<PillFixture />, root)
+    render(<ModeFixture />, root)
     await until(() => !!button('Camera Roll'))
+    expect(button('Galleries').getAttribute('aria-pressed')).toBe('true')
     expect(button('Camera Roll').getAttribute('aria-pressed')).toBe('false')
     button('Camera Roll').click()
     await until(() => button('Camera Roll').getAttribute('aria-pressed') === 'true')
+    expect(button('Galleries').getAttribute('aria-pressed')).toBe('false')
     expect(trigger).toBe(button('Camera Roll'))
     expect(deps.scans).toBe(0)
     expect(deps.requests).toHaveLength(0)
@@ -226,8 +228,9 @@ describe('Camera Roll Library mode', () => {
     expect(dom.document.activeElement).toBe(card as unknown as typeof dom.document.activeElement)
     expect(deps.released).toContain(original)
     expect(deps.scans).toBe(1)
-    ;(root.querySelector('[aria-label="Back to galleries"]') as HTMLButtonElement).click()
-    expect(closed).toBe(true)
+    // The mode owns no back chrome of its own — the toggle is the way back.
+    expect(root.querySelector('[aria-label="Back to galleries"]')).toBeNull()
+    expect(closed).toBe(false)
   })
 
   test('matrix and strip unwind in order without leaving the mode', async () => {
@@ -280,7 +283,7 @@ describe('Camera Roll Library mode', () => {
   test('clearing the folder removes the event list without touching a gallery catalogue', async () => {
     const deps = fake()
     function Fixture() {
-      return <><CameraRollFolderAction client={deps.client} /><CameraRoll client={deps.client} onClose={() => {}} onOpenSettings={() => {}} /></>
+      return <><CameraRollFolderAction client={deps.client} /><CameraRoll client={deps.client} onOpenSettings={() => {}} /></>
     }
     render(<Fixture />, root)
     await until(() => root.querySelectorAll('.event-card').length === 2)

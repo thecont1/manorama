@@ -75,7 +75,7 @@ import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import { desktopScreen, showPasteFallback } from '../lib/welcome'
 import ShareFlow from './ShareFlow'
 import LocalGalleryDetails from './LocalGalleryDetails'
-import CameraRoll, { CameraRollFolderAction, CameraRollPill, type EventViewerOpenChange } from './EventClusters'
+import CameraRoll, { CameraRollFolderAction, LibraryModeToggle, type EventViewerOpenChange } from './EventClusters'
 import { DropFoldersSheet, DropVeil } from './DropFoldersSheet'
 import { Sheet } from '../../app/components/ui/Sheet'
 import { QuietIcon, SettingsIcon, LinkIcon, SourceIcon } from '../../app/components/admin-icons'
@@ -528,6 +528,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [accountViewer, setAccountViewer] = useState<AccountViewerState | null>(null)
   const [cameraRollOpen, setCameraRollOpen] = useState(false)
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
+  const cameraRollActions = useRef<{ rescan(): Promise<void> } | null>(null)
+  const [rescanBusy, setRescanBusy] = useState(false)
   const closeCameraRoll = () => {
     setCameraRollOpen(false)
     requestAnimationFrame(() => cameraRollTriggerRef.current?.focus())
@@ -3872,27 +3874,46 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
             <p class="admin-version">version {buildCommit}</p>
           </div>
           <div class="admin-library-heading">
-            <h1 class="admin-galleries-heading" id="galleries-heading">Library</h1>
-            <div class="admin-heading-actions">
-              <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => setAddChooserOpen(true)} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
-              <CameraRollPill active={cameraRollOpen} onActivate={(trigger) => {
+            <div class="admin-library-titlebar">
+              <h1 class="admin-galleries-heading" id="galleries-heading">Library</h1>
+              {/* The Library is one product with two mutually exclusive
+                  modes — the toggle sits with the title so the modes read
+                  as peers, and the row below carries the active mode's
+                  own actions. */}
+              <LibraryModeToggle mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
                 cameraRollTriggerRef.current = trigger
-                if (cameraRollOpen) closeCameraRoll()
-                else setCameraRollOpen(true)
+                if (next === 'camera-roll') setCameraRollOpen(true)
+                else closeCameraRoll()
               }} />
-              {/* Quiet view: sinks every word in the gallery list to a
-                  whisper so only the photographs remain. The rail dims to
-                  half — the toggle stays the way back. */}
-              <button
-                type="button"
-                class="admin-button lib-quiet-toggle"
-                aria-pressed={quiet ? 'true' : 'false'}
-                aria-label={quiet ? 'Show the words' : 'Quiet view — hide the words'}
-                title={quiet ? 'Show the words' : 'Quiet view — hide the words'}
-                onClick={() => { syncQuietFade(document.querySelector('.gallery-list')); setQuiet((on) => !on) }}
-              >
-                <QuietIcon />
-              </button>
+            </div>
+            <div class="admin-heading-actions">
+              {cameraRollOpen ? <>
+                {/* The Camera Roll's row: a fresh scan on demand — new
+                    photographs land in the folder faster than the change
+                    listener is asked to care about — and the same Settings
+                    sheet either mode carries. */}
+                <button type="button" class="admin-button" disabled={rescanBusy}
+                  onClick={() => {
+                    if (!cameraRollActions.current || rescanBusy) return
+                    setRescanBusy(true)
+                    void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
+                  }}>{rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
+              </> : <>
+                <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => setAddChooserOpen(true)} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
+                {/* Quiet view: sinks every word in the gallery list to a
+                    whisper so only the photographs remain. The rail dims to
+                    half — the toggle stays the way back. */}
+                <button
+                  type="button"
+                  class="admin-button lib-quiet-toggle"
+                  aria-pressed={quiet ? 'true' : 'false'}
+                  aria-label={quiet ? 'Show the words' : 'Quiet view — hide the words'}
+                  title={quiet ? 'Show the words' : 'Quiet view — hide the words'}
+                  onClick={() => { syncQuietFade(document.querySelector('.gallery-list')); setQuiet((on) => !on) }}
+                >
+                  <QuietIcon />
+                </button>
+              </>}
               <button
                 type="button"
                 class="admin-button admin-settings-pill"
@@ -3967,7 +3988,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         <section class={quiet ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
           {cameraRollOpen && !settingsOpen && !settingsClosing ? (
             <CameraRoll
-              onClose={closeCameraRoll}
+              actionsRef={cameraRollActions}
               navigationRef={navigationRef}
               {...chromeProps}
               onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}

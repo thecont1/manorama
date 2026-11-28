@@ -18,10 +18,16 @@ import { useEventClustering } from '../lib/event-clustering-state'
 import EventSection from './EventSection'
 import '../styles/event-clustering.css'
 
-export function CameraRollPill({ client, active, onActivate }: {
+export type LibraryMode = 'galleries' | 'camera-roll'
+
+/** The Library's one-of-two-modes switch, seated next to the Library title —
+ *  the modes are peers, so the control reads as the mode switch it is rather
+ *  than one more action in the row. Unsupported shells render no toggle at
+ *  all: with one mode there is nothing to switch. */
+export function LibraryModeToggle({ client, mode, onMode }: {
   client?: EventClusteringClient
-  active: boolean
-  onActivate: (trigger: HTMLElement) => void
+  mode: LibraryMode
+  onMode: (mode: LibraryMode, trigger: HTMLElement) => void
 }) {
   const [available, setAvailable] = useState(false)
   useEffect(() => {
@@ -30,8 +36,12 @@ export function CameraRollPill({ client, active, onActivate }: {
     return () => { live = false }
   }, [client])
   if (!available) return null
-  return <button type="button" class="m-btn m-btn--secondary camera-roll-pill" aria-pressed={active ? 'true' : 'false'}
-    onClick={(event) => onActivate(event.currentTarget as HTMLElement)}>Camera Roll</button>
+  return <div class="library-mode-toggle" role="group" aria-label="Library mode">
+    <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
+      onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
+    <button type="button" aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
+      onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
+  </div>
 }
 
 export function CameraRollFolderAction({ client }: { client?: EventClusteringClient }) {
@@ -90,10 +100,12 @@ export type CameraRollCreation = {
   scan: import('../../packages/core/event-clustering').RawDumpScanResult
 }
 
-export default function CameraRoll({ client, presentation, onClose, onOpenSettings, onCreateGallery }: {
+export default function CameraRoll({ client, presentation, actionsRef, onOpenSettings, onCreateGallery }: {
   client?: EventClusteringClient
   presentation?: EventPresentationOptions
-  onClose: () => void
+  /** The host row's action wiring: the scan controller lives inside the
+   *  mode while the row lives in the host's rail. */
+  actionsRef?: { current: { rescan(): Promise<void> } | null }
   onOpenSettings: () => void
   /** Receives the whole creation decision — the ids in selection order,
    *  the title as typed, and what keeping the photographs means. What a
@@ -101,6 +113,7 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
   onCreateGallery?: (creation: CameraRollCreation) => Promise<void> | void
 }) {
   const events = useEventClustering(client)
+  if (actionsRef) actionsRef.current = { rescan: async () => { await events.refresh(true) } }
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [merges, setMerges] = useState<EventMergeMap>({})
@@ -150,11 +163,7 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
       setCreateBusy(false)
     }
   }
-  return <section class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
-    <header class="camera-roll-heading">
-      <button type="button" class="m-btn m-btn--quiet" onClick={onClose} aria-label="Back to galleries">‹ Galleries</button>
-      <h2 id="camera-roll-title">Camera Roll</h2>
-    </header>
+  return <section class="camera-roll-mode" data-camera-roll-mode aria-label="Camera Roll">
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : !events.status.configured ? <div class="lib-empty">
         <h3>No Camera Roll folder</h3>

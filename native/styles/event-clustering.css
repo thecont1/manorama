@@ -1,7 +1,3 @@
-.camera-roll-pill { flex: none; white-space: nowrap; }
-.camera-roll-pill[aria-pressed="true"] { border-color: var(--pink, #ff1493); color: var(--pink, #ff1493); }
-.camera-roll-heading { display: flex; align-items: center; gap: .75rem; margin-block-end: 1.25rem; }
-.camera-roll-heading h2 { margin: 0; font-size: clamp(1.75rem, 6vw, 2.5rem); line-height: 1; letter-spacing: -.04em; }
 .event-curation { position: fixed; inset: 0; z-index: 100; isolation: isolate; background: var(--bg, #0a0a0a); color: var(--text, #eee); }
 .event-curation .gallery-shell { min-height: 100%; }
 .event-section { container: events / inline-size; }
@@ -53,3 +49,11 @@
 .event-create-outcome strong { display: block; font-size: 0.95rem; }
 .event-create-outcome small { display: block; opacity: 0.72; font-size: 0.82rem; line-height: 1.35; margin-block-start: 2px; }
 .event-create-actions { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 18px; }
+
+/* The Library's mode switch — one product, two mutually exclusive modes.
+   The active segment reads as selected rather than accented: this is
+   navigation, not an action. */
+.library-mode-toggle { display: inline-flex; align-items: center; gap: .125rem; padding: .125rem; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
+.library-mode-toggle button { border: 0; border-radius: 999px; padding: .4rem .8rem; min-height: 2.25rem; background: transparent; color: rgba(var(--ink), .62); font: inherit; font-size: .82rem; cursor: pointer; }
+.library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
+.library-mode-toggle button:focus-visible { outline: 2px solid var(--pink, #ff1493); outline-offset: 2px; }

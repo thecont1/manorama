@@ -43,9 +43,16 @@ type SharedProps = {
   presentation?: EventPresentationOptions
 }
 
-export function CameraRollPill({ client, native, active, onActivate }: SharedProps & {
-  active: boolean
-  onActivate: (trigger: HTMLElement) => void
+export type LibraryMode = 'galleries' | 'camera-roll'
+
+/** The Library's one-of-two-modes switch, seated next to the Library title.
+ *  The Library IS the product and the two modes are peers — a segmented
+ *  toggle reads as the mode switch it is, where a lone pill in the action
+ *  row read as one more action. Unsupported shells render no toggle at all:
+ *  with one mode there is nothing to switch. */
+export function LibraryModeToggle({ client, native, mode, onMode }: SharedProps & {
+  mode: LibraryMode
+  onMode: (mode: LibraryMode, trigger: HTMLElement) => void
 }) {
   const bridge = client ?? eventClusteringClient()
   const [available, setAvailable] = useState(false)
@@ -56,8 +63,12 @@ export function CameraRollPill({ client, native, active, onActivate }: SharedPro
     return () => { live = false }
   }, [bridge, native])
   if (!available) return null
-  return <button type="button" class="admin-button camera-roll-pill" aria-pressed={active ? 'true' : 'false'}
-    onClick={(event) => onActivate(event.currentTarget as HTMLElement)}>Camera Roll</button>
+  return <div class="library-mode-toggle" role="group" aria-label="Library mode">
+    <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
+      onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
+    <button type="button" aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
+      onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
+  </div>
 }
 
 export function CameraRollFolderAction({ client, native, onDeclarationChanged }: SharedProps & {
@@ -242,8 +253,11 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ client, native, presentation, onClose, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery }: SharedProps & {
-  onClose: () => void
+export default function CameraRoll({ client, native, presentation, actionsRef, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery }: SharedProps & {
+  /** The host row's action wiring: the mode registers what its chrome can
+   *  do here, because the scan controller lives inside the mode while the
+   *  row lives in the host's rail. */
+  actionsRef?: { current: { rescan(): Promise<void> } | null }
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
   onChromeFocus?: (control: ViewerChromeControl) => void
@@ -256,6 +270,7 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
   onPublishCreatedGallery?: (rootPath: string) => void
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
+  if (actionsRef) actionsRef.current = { rescan: async () => { await events.refresh(true) } }
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [merges, setMerges] = useState<EventMergeMap>({})
@@ -341,17 +356,7 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
       setCreateBusy(false)
     }
   }
-  return <section class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
-    <header class="camera-roll-heading">
-      <button type="button" class="camera-roll-back" aria-label="Back to galleries" onClick={onClose}>‹ Galleries</button>
-      <div class="camera-roll-titlebar">
-        <h2 id="camera-roll-title">Camera Roll</h2>
-        {events.status ? <button type="button" class="camera-roll-folder-action" disabled={folderBusy}
-          onClick={() => { void chooseFolder() }}>
-          {events.status.configured ? 'Change folder' : 'Choose folder'}
-        </button> : null}
-      </div>
-    </header>
+  return <section class="camera-roll-mode" data-camera-roll-mode aria-label="Camera Roll">
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : !events.status.configured ? <div class="lib-empty">
         <p class="m-note">No Camera Roll folder</p>

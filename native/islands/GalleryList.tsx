@@ -82,7 +82,7 @@ import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../lib/fold
 import Paywall from './Paywall'
 import Privacy from './Privacy'
 import Settings from './Settings'
-import CameraRoll, { CameraRollPill, type CameraRollCreation } from './CameraRoll'
+import CameraRoll, { LibraryModeToggle, type CameraRollCreation } from './CameraRoll'
 import Welcome from './Welcome'
 import Diptych, { type DiptychFrame } from './Diptych'
 import GlobalView from './GlobalView'
@@ -378,6 +378,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [addOpen, setAddOpen] = useState(false)
   const [cameraRollOpen, setCameraRollOpen] = useState(false)
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
+  const cameraRollActions = useRef<{ rescan(): Promise<void> } | null>(null)
+  const [rescanBusy, setRescanBusy] = useState(false)
   const closeCameraRoll = () => {
     setCameraRollOpen(false)
     requestAnimationFrame(() => cameraRollTriggerRef.current?.focus())
@@ -2576,14 +2578,28 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       <aside class="native-library-rail" style={libraryRegionStyle(libraryControlRegion)} aria-label="Library controls">
         <div class="native-library-tools">
         <img class="m-topbar-logo" src="/manorama-merged-logo.png" alt="manorama" width="140" height="47" />
-        <div class="native-library-heading"><h1>Library</h1></div>
-        <div class="native-library-actions">
-        <button type="button" class="m-btn m-btn--primary" onClick={() => { setError(null); setAddChooserOpen(true) }}><svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Gallery</button>
-        <CameraRollPill active={cameraRollOpen} onActivate={(trigger) => {
+        <div class="native-library-heading"><h1>Library</h1>
+        {/* The Library is one product with two mutually exclusive modes —
+            the toggle sits with the title so the modes read as peers, and
+            the row below carries the active mode's own actions. */}
+        <LibraryModeToggle mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
           cameraRollTriggerRef.current = trigger
-          if (cameraRollOpen) closeCameraRoll()
-          else setCameraRollOpen(true)
+          if (next === 'camera-roll') setCameraRollOpen(true)
+          else closeCameraRoll()
         }} />
+        </div>
+        <div class="native-library-actions">
+        {cameraRollOpen ? <>
+        {/* The Camera Roll's row: a fresh scan on demand, and the same
+            Settings sheet either mode carries. */}
+        <button type="button" class="m-btn m-btn--secondary" disabled={rescanBusy}
+          onClick={() => {
+            if (!cameraRollActions.current || rescanBusy) return
+            setRescanBusy(true)
+            void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
+          }}>{rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
+        </> : <>
+        <button type="button" class="m-btn m-btn--primary" onClick={() => { setError(null); setAddChooserOpen(true) }}><svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Gallery</button>
         {/* Quiet view: sinks every word on the Library to a whisper so only
             the photographs remain. The topbar carries it and stays legible —
             it is the way back. */}
@@ -2597,6 +2613,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         >
           <QuietIcon />
         </button>
+        </>}
         <button
           type="button"
           class="m-btn m-btn--quiet m-iconbtn"
@@ -2659,7 +2676,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         </div>
       </aside>
       <section ref={observeLibraryPane} tabIndex={-1} class={quiet ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
-        {cameraRollOpen && nav.screen.kind === 'library' ? <CameraRoll onClose={closeCameraRoll} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
+        {cameraRollOpen && nav.screen.kind === 'library' ? <CameraRoll actionsRef={cameraRollActions} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
         {pendingUpdate ? (
           <div class="app-update-banner" role="status">
             <span class="app-update-text">manorama <strong>v{pendingUpdate.version}</strong> is available.</span>
