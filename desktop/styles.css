@@ -775,7 +775,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .drop-folders-foot .drop-folders-add { margin-left: auto; }
 
 .admin-library-heading { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
-.admin-heading-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.admin-heading-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.admin-heading-actions > :first-child { margin-inline-end: 8px; }
 .camera-roll-mode { min-inline-size: 0; }
 /* The sheet header speaks the Library view's language: a quiet navigation
    whisper above, the title wearing the lib-section-title look, and the folder
@@ -841,6 +842,6 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .library-mode-toggle button { border: 0; border-radius: 999px; padding: 5px 12px; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12.5px; letter-spacing: .01em; cursor: pointer; }
 .library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
 .library-mode-toggle button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
-.admin-library-titlebar { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 16px; margin-block-end: 10px; }
+.admin-library-titlebar { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 16px; }
 .admin-library-titlebar .library-mode-toggle { flex: none; }
 .admin-library-titlebar h1 { margin: 0; }

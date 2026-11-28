@@ -77,7 +77,7 @@ export const QuietIcon = () => (
    44px button instead of sitting at 20px like its siblings. The 2px stroke
    sits level with the filled Quiet glyph beside it in the rail. */
 export const FolderIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3 7a2 2 0 0 1 2 -2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z" />
   </svg>
 )

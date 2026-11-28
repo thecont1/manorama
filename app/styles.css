@@ -1866,7 +1866,7 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 /* The mark's PNG carries ~29% of transparent padding under the wordmark,
    so "under the logo" means inside the image box: the build tag is
    anchored into that dead zone, proportional at every rail width. */
-.admin-brand { position: relative; margin-bottom: 18px; }
+.admin-brand { position: relative; margin-bottom: 34px; }
 /* The mark hangs left of the rail column for a hang-indent — capped at
    -16px so the M's leading stem clears the page's minimum 20px padding
    even at the narrowest viewport (the PNG's own ~5px inset at this size
@@ -1880,7 +1880,7 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 .admin-copyright a { color: inherit; }
 .admin-library-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .admin-heading-actions { display: flex; align-items: center; gap: 10px; }
-.admin-library-sub { margin: 10px 0 28px; color: rgba(var(--ink), .55); font-size: 13px; }
+.admin-library-sub { margin: 20px 0 28px; color: rgba(var(--ink), .55); font-size: 13px; }
 
 /* The Library's left rail — mark, heading, Add/Settings, tier line and
    the sponsored slot — is one sticky column while the gallery cards
@@ -1962,8 +1962,8 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 .admin-rail .account-ad-media { width: 100%; }
 .admin-upgrade-link { color: rgb(var(--ink)); text-underline-offset: 3px; }
 .admin-add-pill { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 999px; padding: 9px 18px; margin: 0; min-height: var(--m-touch); font-family: var(--m-font); font-size: 15px; font-weight: 650; }
-.admin-settings-pill { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; }
-.lib-quiet-toggle { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; }
+.admin-settings-pill { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; border-color: rgba(var(--ink), .38); color: rgba(var(--ink), .85); }
+.lib-quiet-toggle { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; border-color: rgba(var(--ink), .38); color: rgba(var(--ink), .85); }
 .lib-quiet-toggle[aria-pressed="true"] { border-color: rgb(var(--ink)); background: rgb(var(--ink)); color: #161817; }
 html.light .lib-quiet-toggle[aria-pressed="true"] { color: #e9e5dc; }
 
