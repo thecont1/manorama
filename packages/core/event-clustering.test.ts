@@ -2,7 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import {
   MAX_EVENT_MEMBERS,
   collisionSafeCopyName,
+  dominantEventForSelection,
+  eventClusterGroups,
+  galleryFolderNameForTitle,
+  mergeEventClusterIds,
   orderedSelection,
+  selectedByteTotal,
+  unmergeEventClusterIds,
   parseCopyEventAssetsResult,
   toggleSelection,
   RAW_DUMP_NOT_CONFIGURED,
@@ -220,7 +226,7 @@ describe('parseRawDumpStatus', () => {
 
 describe('parseRawDumpScanResult and parseRawDumpPick', () => {
   test('a scan reply that is not an object reads as nothing indexed', () => {
-    expect(parseRawDumpScanResult(null)).toEqual({ clusters: [], screenshotCount: 0, rootPath: null })
+    expect(parseRawDumpScanResult(null)).toEqual({ clusters: [], screenshotCount: 0, rootPath: null, dimensions: {}, byteSizes: {} })
     expect(parseRawDumpScanResult('nope').clusters).toEqual([])
   })
 
@@ -645,5 +651,77 @@ describe('selection algebra', () => {
     expect(orderedSelection(new Set(['d', 'b']), dumpOrder)).toEqual(['b', 'd'])
     expect(orderedSelection(new Set(['x', 'c']), dumpOrder)).toEqual(['c', 'x'])
     expect(orderedSelection(new Set(), dumpOrder)).toEqual([])
+  })
+})
+
+
+describe('scan dimensions and byte sizes', () => {
+  test('scan parsing carries truthful dimensions and sizes and drops corrupt rows', () => {
+    const scan = parseRawDumpScanResult({
+      clusters: [],
+      screenshotCount: 0,
+      rootPath: '/dump',
+      dimensions: {
+        'a.jpg': { width: 4032, height: 3024 },
+        'bad.jpg': { width: 0, height: 3024 },
+        '../evil.jpg': { width: 10, height: 10 },
+      },
+      byteSizes: { 'a.jpg': 4_500_000, 'bad.jpg': -1, 'zero.jpg': 0 },
+    })
+    expect(scan.dimensions).toEqual({ 'a.jpg': { width: 4032, height: 3024 } })
+    expect(scan.byteSizes).toEqual({ 'a.jpg': 4_500_000 })
+  })
+
+  test('selectedByteTotal sums known rows and reports incompleteness honestly', () => {
+    expect(selectedByteTotal(new Set(['a', 'b']), { a: 10, b: 20 })).toEqual({ bytes: 30, complete: true })
+    expect(selectedByteTotal(new Set(['a', 'missing']), { a: 10 })).toEqual({ bytes: 10, complete: false })
+  })
+})
+
+describe('session merge algebra', () => {
+  const cluster = (id: string, start: number, end: number, items: string[]): EventCluster => ({
+    id: id as EventCluster['id'],
+    startDate: start,
+    endDate: end,
+    isMultiDay: false,
+    coverItemId: items[0],
+    itemIds: items,
+  })
+  // These ids satisfy the wire pattern used by every scan reply.
+  const a = cluster('evt_0000000000000000000a', 1000, 2000, ['a1', 'a2'])
+  const b = cluster('evt_0000000000000000000b', 3000, 4000, ['b1'])
+  const c = cluster('evt_0000000000000000000c', 5000, 6000, ['c1'])
+
+  test('clubbing unions clusters without touching the scan records', () => {
+    const merges = mergeEventClusterIds({}, a.id, b.id)
+    const groups = eventClusterGroups([a, b, c], merges)
+    expect(groups).toHaveLength(2)
+    expect(groups[0].clusterIds).toEqual([a.id, b.id])
+    expect(groups[0].itemIds).toEqual(['a1', 'a2', 'b1'])
+    expect(groups[0].startDate).toBe(1000)
+    expect(groups[0].endDate).toBe(4000)
+    expect(a.itemIds).toEqual(['a1', 'a2'])
+  })
+
+  test('merge direction is deterministic and unmerge isolates the whole club', () => {
+    const first = mergeEventClusterIds({}, b.id, a.id)
+    const second = mergeEventClusterIds(first, a.id, b.id)
+    expect(eventClusterGroups([a, b], second)).toHaveLength(1)
+    const clubbed = mergeEventClusterIds(second, b.id, c.id)
+    expect(eventClusterGroups([a, b, c], clubbed)).toHaveLength(1)
+    const apart = unmergeEventClusterIds(clubbed, [a.id, b.id, c.id])
+    expect(eventClusterGroups([a, b, c], apart).map((group) => group.clusterIds)).toEqual([[a.id], [b.id], [c.id]])
+  })
+
+  test('the dominant selection event seeds the creation title', () => {
+    expect(dominantEventForSelection([a, b, c], new Set(['c1', 'b1']))?.id).toBe(b.id)
+    expect(dominantEventForSelection([a, b, c], new Set(['a2', 'b1', 'c1']))?.id).toBe(a.id)
+    expect(dominantEventForSelection([a, b, c], new Set())).toBeNull()
+  })
+
+  test('galleryFolderNameForTitle removes path syntax without redesigning the title', () => {
+    expect(galleryFolderNameForTitle('Kerala / March \\ 2026')).toBe('Kerala March 2026')
+    expect(galleryFolderNameForTitle('../')).toBe('Camera Roll selection')
+    expect(galleryFolderNameForTitle('  Trip.  ')).toBe('Trip')
   })
 })

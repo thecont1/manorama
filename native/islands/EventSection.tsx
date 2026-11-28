@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import {
   deviceEventPresentation,
+  eventClusterGroups,
   formatEventCardLabel,
   formatEventDateSpan,
   formatEventFrameCount,
   formatEventPreviewState,
   formatSelectedPhotoCount,
-  type EventCluster,
+  type EventClusterGroup,
   type EventPresentationOptions,
 } from '../../packages/core/event-clustering'
 import type { EventClusteringController } from '../lib/event-clustering-state'
 import type { EventClusteringClient, EventPhoto } from '../lib/event-clustering'
 import '../styles/event-clustering.css'
 
-function EventCard({ cluster, client, revision, onOpen, presentation }: { cluster: EventCluster; client: EventClusteringClient; revision: number; onOpen: (event: EventCluster, index: number, trigger?: HTMLElement) => void; presentation: EventPresentationOptions }) {
+function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge }: { cluster: EventClusterGroup; client: EventClusteringClient; revision: number; onOpen: (event: EventClusterGroup, index: number, trigger?: HTMLElement) => void; presentation: EventPresentationOptions; clubbed: boolean; onMerge: (sourceId: string, targetId: string) => void; onUnmerge: (cluster: EventClusterGroup) => void }) {
   const [cover, setCover] = useState<EventPhoto | null>(null)
   const ref = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -45,24 +46,39 @@ function EventCard({ cluster, client, revision, onOpen, presentation }: { cluste
   }, [client, cluster.coverItemId, revision])
   const span = formatEventDateSpan(cluster, presentation)
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
-  return <li ref={ref} class="event-card">
-    <button type="button" class="event-card-open" onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
+  return <li ref={ref} class="event-card" data-event-card={cluster.id}
+    onDragOver={(event: DragEvent) => { event.preventDefault() }}
+    onDrop={(event: DragEvent) => {
+      event.preventDefault()
+      const sourceId = event.dataTransfer?.getData('text/plain')
+      if (sourceId && sourceId !== cluster.id) onMerge(sourceId, cluster.id)
+    }}>
+    <button type="button" class="event-card-open" draggable
+      onDragStart={(event: DragEvent) => {
+        event.dataTransfer?.setData('text/plain', cluster.id)
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+      }}
+      onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
       <span class="event-card-cover">
         {cover?.src ? <img src={cover.src} alt="" loading="lazy" width={cover.width} height={cover.height}
           style={{ maxInlineSize: `min(100%, ${cover.width / dpr}px)`, maxBlockSize: `min(100%, ${cover.height / dpr}px)`, aspectRatio: `${cover.width} / ${cover.height}` }} />
           : <span class="m-note">{formatEventPreviewState(cover?.state, presentation)}</span>}
       </span>
-      <strong>{span}</strong><span class="m-note">{formatEventFrameCount(cluster, presentation)}</span>
+      <strong>{span}</strong><span class="m-note">{formatEventFrameCount(cluster, presentation)}{clubbed ? ' · clubbed' : ''}</span>
     </button>
+    {clubbed ? <button type="button" class="event-card-unmerge" onClick={() => onUnmerge(cluster)}>Ungroup</button> : null}
   </li>
 }
 
-export default function EventSection({ events, onOpen, presentation }: { events: EventClusteringController; onOpen: (event: EventCluster, index: number, trigger?: HTMLElement) => void; presentation?: EventPresentationOptions }) {
+export default function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge }: { events: EventClusteringController; groups?: EventClusterGroup[]; onOpen: (event: EventClusterGroup, index: number, trigger?: HTMLElement) => void; presentation?: EventPresentationOptions; onMerge?: (sourceId: string, targetId: string) => void; onUnmerge?: (cluster: EventClusterGroup) => void }) {
   const [accessError, setAccessError] = useState<string | null>(null)
   if (!events.status?.configured) return null
   const limited = events.status.authorization === 'limited'
   const resolved = presentation ?? deviceEventPresentation()
   const formatted = { ...resolved, messages: { ...resolved.messages, cloudOnly: resolved.messages?.cloudOnly ?? 'In iCloud' } }
+  const shownGroups = groups ?? eventClusterGroups(events.scan?.clusters ?? [])
+  const mergeCards = onMerge ?? (() => {})
+  const unmergeCard = onUnmerge ?? (() => {})
   return <section class="native-account event-section" aria-labelledby="native-events-title" data-event-section>
     <h3 class="lib-section-title" id="native-events-title">Event groups</h3>
     {limited ? <>
@@ -77,6 +93,6 @@ export default function EventSection({ events, onOpen, presentation }: { events:
       : events.error ? <><p class="m-note" role="alert">{events.error}</p><button type="button" class="m-btn m-btn--quiet" onClick={() => { void events.refresh() }}>Try again</button></>
       : !events.scan ? <p class="m-note" role="status">Reading events…</p>
       : !events.scan.clusters.length ? <p class="m-note">No events in the selected photos.</p>
-      : <ul class="event-grid" role="list">{events.scan.clusters.map((cluster) => <EventCard key={cluster.id} cluster={cluster} client={events.client} revision={events.sourceRevision} onOpen={onOpen} presentation={formatted} />)}</ul>}
+      : <><p class="m-note event-merge-hint">Drag one event onto another to club them for this session.</p><ul class="event-grid" role="list">{shownGroups.map((cluster) => <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} client={events.client} revision={events.sourceRevision} clubbed={cluster.clusterIds.length > 1} onMerge={mergeCards} onUnmerge={unmergeCard} onOpen={onOpen} presentation={formatted} />)}</ul></>}
   </section>
 }

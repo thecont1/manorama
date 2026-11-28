@@ -124,6 +124,19 @@ final class RawDumpEventStore: @unchecked Sendable {
         return Memo.Stamp(size: Int64(size), modified: modified.timeIntervalSince1970)
     }
 
+
+    /// Whether every id is a member of the persisted scan index. Copying is
+    /// the one place where syntactic validity is not enough: a renderer may
+    /// never turn a well-formed path into authority the scan did not grant.
+    func containsIndexedItems(_ ids: [String]) -> Bool {
+        stateLock.lock()
+        let memoized = memo?.index
+        stateLock.unlock()
+        guard let index = memoized ?? readIndex() else { return false }
+        let members = Set(index.itemCache.keys)
+        return ids.allSatisfy { members.contains($0) }
+    }
+
     // MARK: Reading and writing
 
     /// The cache as it stands on disk, or nil — missing, unreadable, or

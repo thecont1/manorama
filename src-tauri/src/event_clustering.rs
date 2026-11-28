@@ -1,6 +1,7 @@
 //! Rust-owned raw-dump policy. No renderer paths, pixel decoding, provider
 //! mutation or network access. The portable core owns metadata and grouping.
 use crate::private_store::{self, StorePaths};
+use crate::same_path;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use manorama_events::{
@@ -703,6 +704,15 @@ pub(crate) struct AssetItem {
     height: u32,
     state: &'static str,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CopyReply {
+    root_path: String,
+    copied: usize,
+    failed: Vec<String>,
+    renamed: HashMap<String, String>,
+}
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 4096
@@ -1274,6 +1284,10 @@ pub(crate) async fn get_event_asset_image(
         let (generation, source, root) = {
             let inner = state.0.lock().map_err(|e| e.to_string())?;
             let source = inner.source.clone().ok_or("No raw dump configured")?;
+            let index = inner.index.as_ref().ok_or("Camera Roll has not been indexed")?;
+            if ids.iter().any(|id| !index.item_cache.contains_key(id)) {
+                return Err("copy_event_assets id is outside the scan index".into());
+            }
             let root = open_source_root(&source)?;
             (inner.generation, source, root)
         };
@@ -1306,6 +1320,225 @@ pub(crate) async fn get_event_asset_image(
             items.push(item);
         }
         Ok(AssetReply { items })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn collision_safe_copy_name(name: &str, taken: &std::collections::HashSet<String>) -> String {
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let (stem, extension) = dot.map_or((name, ""), |dot| (&name[..dot], &name[dot..]));
+    if !taken.contains(&name.to_lowercase()) {
+        return name.to_owned();
+    }
+    for suffix in 2.. {
+        let candidate = format!("{stem}-{suffix}{extension}");
+        if !taken.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn path_within(path: &Path, root: &Path) -> bool {
+    path == root || path.starts_with(root)
+}
+
+fn approved_destination_parent(paths: &StorePaths, named: &str) -> Result<PathBuf, String> {
+    if named.is_empty() || named.len() > 4096 || named.chars().any(|c| c.is_control()) {
+        return Err("copy_event_assets needs parentPath".into());
+    }
+    let named_path = PathBuf::from(named);
+    let approved = private_store::roots_at(paths)?
+        .iter()
+        .any(|root| same_path(Path::new(root), &named_path));
+    if !approved {
+        return Err("the destination folder is not a granted library folder".into());
+    }
+    let parent = std::fs::canonicalize(&named_path)
+        .map_err(|_| "the destination folder is unavailable".to_string())?;
+    if !parent.is_dir() {
+        return Err("the destination folder is unavailable".into());
+    }
+    Ok(parent)
+}
+
+fn valid_copy_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(|c| c.is_control())
+}
+
+fn create_gallery_folder(parent: &Path, folder_name: &str) -> Result<(PathBuf, String), String> {
+    let mut taken = std::collections::HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            taken.insert(entry.file_name().to_string_lossy().to_lowercase());
+        }
+    }
+    let first = collision_safe_copy_name(folder_name, &taken);
+    for suffix in 0..10_000u32 {
+        let name = if suffix == 0 {
+            first.clone()
+        } else {
+            collision_safe_copy_name(&format!("{folder_name}-{suffix}"), &taken)
+        };
+        let candidate = parent.join(&name);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok((candidate, name)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                taken.insert(name.to_lowercase());
+                continue;
+            }
+            Err(_) => return Err("the gallery folder could not be created".into()),
+        }
+    }
+    Err("the gallery folder could not be created".into())
+}
+
+/// Copy picked originals byte-exact into a fresh gallery folder. The source
+/// half never leaves the capability path: `open_verified_file` revalidates
+/// the pinned chain and identity before bytes move. The destination half is
+/// an explicitly picker-granted library parent, never a renderer-invented
+/// path. Streaming copies bytes verbatim — no decode, no re-encode, no
+/// metadata rewrite — and the byte count is verified after each copy.
+fn copy_verified_assets(
+    root: &Dir,
+    root_path: &Path,
+    ids: &[String],
+    destination_parent: &Path,
+    folder_name: &str,
+) -> Result<CopyReply, String> {
+    let (gallery_root, _) = create_gallery_folder(destination_parent, folder_name)?;
+    let mut copied = 0usize;
+    let mut failed = Vec::new();
+    let mut renamed = HashMap::new();
+    let mut taken_names = std::collections::HashSet::new();
+
+    for id in ids {
+        let outcome = (|| -> Result<(u64, String), String> {
+            let (parent, name, ancestors) = bound_member(root, root_path, id)?;
+            let metadata = parent
+                .symlink_metadata(&name)
+                .map_err(|_| "Event asset is missing".to_string())?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() || !local(&metadata) {
+                return Err("Event asset is unavailable".into());
+            }
+            let identity = FileIdentity::from_member(&parent, &name, &metadata)?;
+            let member = VerifiedMember {
+                parent: Arc::new(parent),
+                name,
+                identity,
+                mime: image_mime(id),
+                ancestors,
+            };
+            let mut source = open_verified_file(&member)?;
+            let expected = source
+                .metadata()
+                .map_err(|_| "Event asset is unavailable".to_string())?
+                .len();
+            let leaf = Path::new(id)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("Invalid event asset id")?;
+            let landing = collision_safe_copy_name(leaf, &taken_names);
+            taken_names.insert(landing.to_lowercase());
+            let destination = gallery_root.join(&landing);
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+                .map_err(|_| "Event asset could not be copied".to_string())?;
+            let written = std::io::copy(&mut source, &mut output)
+                .map_err(|_| "Event asset could not be copied".to_string())?;
+            output
+                .sync_all()
+                .map_err(|_| "Event asset could not be copied".to_string())?;
+            drop(output);
+            if written != expected || !member_chain_is_current(&member) {
+                let _ = std::fs::remove_file(&destination);
+                return Err("Event asset changed during copy".into());
+            }
+            Ok((expected, landing))
+        })();
+        match outcome {
+            Ok((_, landing)) => {
+                copied += 1;
+                let leaf = Path::new(id)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                if landing != leaf {
+                    renamed.insert(id.clone(), landing);
+                }
+            }
+            Err(_) => failed.push(id.clone()),
+        }
+    }
+    if copied == 0 {
+        let _ = std::fs::remove_dir(&gallery_root);
+    }
+    Ok(CopyReply {
+        root_path: gallery_root.to_string_lossy().to_string(),
+        copied,
+        failed,
+        renamed,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn copy_event_assets(
+    app: AppHandle,
+    ids: Vec<String>,
+    parent_path: String,
+    folder_name: String,
+) -> Result<CopyReply, String> {
+    if ids.is_empty() || ids.len() > 5000 {
+        return Err("copy_event_assets needs 1 to 5000 unique valid ids".into());
+    }
+    if ids.iter().any(|id| !valid_id(id)) {
+        return Err("Invalid event asset id".into());
+    }
+    let unique: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if unique.len() != ids.len() {
+        return Err("copy_event_assets needs 1 to 5000 unique valid ids".into());
+    }
+    if !valid_copy_folder_name(&folder_name) {
+        return Err("copy_event_assets needs a plain folderName".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<EventState>();
+        let (generation, source, root) = {
+            let inner = state.0.lock().map_err(|e| e.to_string())?;
+            let source = inner.source.clone().ok_or("No raw dump configured")?;
+            let index = inner.index.as_ref().ok_or("Camera Roll has not been indexed")?;
+            if ids.iter().any(|id| !index.item_cache.contains_key(id)) {
+                return Err("copy_event_assets id is outside the scan index".into());
+            }
+            let root = open_source_root(&source)?;
+            (inner.generation, source, root)
+        };
+        let parent = approved_destination_parent(&state.0.lock().map_err(|e| e.to_string())?.paths, &parent_path)?;
+        let dump_root = std::fs::canonicalize(&source.root_path)
+            .map_err(|_| "Raw dump is unavailable".to_string())?;
+        // Extraction must leave the haystack byte-for-byte untouched. A
+        // destination inside the dump would make the copy itself a source
+        // mutation and contaminate the next scan.
+        if path_within(&parent, &dump_root) {
+            return Err("the destination folder cannot be inside the Camera Roll".into());
+        }
+        let reply = copy_verified_assets(&root, &source.root_path, &ids, &parent, &folder_name)?;
+        let inner = state.0.lock().map_err(|e| e.to_string())?;
+        if inner.generation != generation
+            || source.root_identity.is_none()
+            || root_path_identity(&source.root_path).ok() != source.root_identity
+        {
+            return Err("Raw dump changed during asset copy".into());
+        }
+        Ok(reply)
     })
     .await
     .map_err(|e| e.to_string())?

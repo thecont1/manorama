@@ -84,7 +84,7 @@ describe('Capacitor event wrapper', () => {
     let conversions = 0
     const client = createEventClustering(deps.bridge, () => { conversions++; return 'converted' })
     expect(await client.pick()).toEqual({ label: 'Camera Roll', itemCount: 2, rootPath: null })
-    expect(await client.scan()).toEqual({ clusters: [], screenshotCount: 0, rootPath: null })
+    expect(await client.scan()).toEqual({ clusters: [], screenshotCount: 0, rootPath: null, dimensions: {}, byteSizes: {} })
     expect((await client.images({ ids: ['a'], purpose: 'viewer' }))[0].src).toBeNull()
     expect(conversions).toBe(0)
     await expect(client.images({ ids: ['../a'], purpose: 'viewer' })).rejects.toThrow()

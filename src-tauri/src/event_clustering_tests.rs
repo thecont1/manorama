@@ -1048,3 +1048,50 @@ fn clear_and_root_change_stop_replace_watchers_without_mutex_deadlock() {
     fs::write(fixture.b.join("old.png"), png(1, 1)).unwrap();
     assert!(rx.recv_timeout(Duration::from_millis(900)).is_err());
 }
+
+#[test]
+fn copy_verified_assets_streams_bytes_exactly_and_flattens_collision_safely() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.a.join("2026/03")).unwrap();
+    fs::create_dir_all(fixture.a.join("other")).unwrap();
+    let first = [b"first-original\x00\xff".as_slice(), &png(640, 480)].concat();
+    let second = [b"second-original\x01xfe".as_slice(), &png(320, 200)].concat();
+    fs::write(fixture.a.join("2026/03/photo.jpg"), &first).unwrap();
+    fs::write(fixture.a.join("other/photo.jpg"), &second).unwrap();
+    let destination = fixture.b.join("destination");
+    fs::create_dir_all(&destination).unwrap();
+    let root = open_root(&fixture.a).unwrap();
+    let reply = copy_verified_assets(
+        &root,
+        &fixture.a,
+        &["2026/03/photo.jpg".into(), "other/photo.jpg".into()],
+        &destination,
+        "Trip",
+    )
+    .unwrap();
+    assert_eq!(reply.copied, 2);
+    assert!(reply.failed.is_empty());
+    assert_eq!(reply.renamed.get("other/photo.jpg").map(String::as_str), Some("photo-2.jpg"));
+    let gallery = PathBuf::from(reply.root_path);
+    assert_eq!(fs::read(gallery.join("photo.jpg")).unwrap(), first);
+    assert_eq!(fs::read(gallery.join("photo-2.jpg")).unwrap(), second);
+}
+
+#[test]
+fn copy_verified_assets_removes_the_folder_when_nothing_copied() {
+    let fixture = Fixture::new();
+    let destination = fixture.b.join("destination");
+    fs::create_dir_all(&destination).unwrap();
+    let root = open_root(&fixture.a).unwrap();
+    let reply = copy_verified_assets(
+        &root,
+        &fixture.a,
+        &["missing.jpg".into()],
+        &destination,
+        "Trip",
+    )
+    .unwrap();
+    assert_eq!(reply.copied, 0);
+    assert_eq!(reply.failed, vec!["missing.jpg"]);
+    assert!(!PathBuf::from(reply.root_path).exists());
+}

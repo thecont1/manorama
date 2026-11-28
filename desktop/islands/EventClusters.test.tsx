@@ -7,7 +7,8 @@ import { overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
 import type { EventAssetRequest, EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
 import { createEventClustering, type RawDumpBridge } from '../lib/event-clustering'
 import CameraRoll, { CameraRollFolderAction, CameraRollPill } from './EventClusters'
-import { eventViewerImages } from './EventViewer'
+import { eventCurationImages } from '../../app/components/events/EventCurationViewer'
+import { eventClusterGroups } from '../../packages/core/event-clustering'
 
 const at = (year: number, month: number, day: number, hour = 12) =>
   new Date(year, month - 1, day, hour, 0, 0, 0).getTime()
@@ -359,16 +360,16 @@ describe('Camera Roll rail', () => {
     await until(() => !!root.querySelector('[data-event-card] .event-card-open'))
     const card = root.querySelector<HTMLButtonElement>('[data-event-card] .event-card-open')!
     click(card)
-    await until(() => !!root.querySelector('.event-viewer'))
+    await until(() => !!root.querySelector('.event-curation'))
     expect(host.open).toBe(true)
     expect(typeof host.close).toBe('function')
-    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer').map((call) => call.args?.ids)).toEqual([['2026/03/a.jpg']])
-    expect(root.querySelector('.event-viewer [data-curtain]')).toBeNull()
+    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer').map((call) => call.args?.ids)).toEqual([['2026/03/a.jpg', '2026/03/b.jpg']])
+    expect(root.querySelector('.event-curation [data-curtain]')).toBeNull()
     expect(host.positions.at(-1)).toEqual({ index: 0, total: 2 })
-    const chromeExit = root.querySelector<HTMLButtonElement>('.event-viewer [data-chrome-library]')
+    const chromeExit = root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-library]')
     expect(chromeExit).not.toBeNull()
     click(chromeExit!)
-    await until(() => !root.querySelector('.event-viewer'))
+    await until(() => !root.querySelector('.event-curation'))
     expect(host.open).toBe(false)
     expect(host.close).toBeNull()
     expect(dom.document.activeElement).toBe(card)
@@ -401,9 +402,9 @@ describe('Camera Roll rail', () => {
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     click(root.querySelector('.event-card-open'))
-    await until(() => !!root.querySelector('.event-viewer'))
+    await until(() => !!root.querySelector('.event-curation'))
     deps.emitChanged()
-    await until(() => !root.querySelector('.event-viewer') && !!button('Re-scan'))
+    await until(() => !root.querySelector('.event-curation') && !!button('Re-scan'))
     expect(root.textContent).toContain('Folder changed since this was indexed')
     expect(overlayDepth()).toBe(0)
     click(button('Re-scan'))
@@ -416,24 +417,25 @@ describe('Camera Roll rail', () => {
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     click(root.querySelector('.event-card-open'))
-    await until(() => !!root.querySelector<HTMLButtonElement>('.event-viewer [data-chrome-position]'))
-    click(root.querySelector('.event-viewer [data-chrome-position]'))
-    await until(() => !!root.querySelector('.event-picker'))
-    expect(root.querySelectorAll('.event-picker-grid button')).toHaveLength(2)
-    expect(root.querySelector('.event-picker-grid button[aria-current="true"]')?.getAttribute('aria-label')).toBe('Open photograph')
+    await until(() => !!root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-position]'))
+    click(root.querySelector('.event-curation [data-chrome-position]'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    expect(root.querySelectorAll('.event-curation-track .event-curation-open')).toHaveLength(2)
+    expect(root.querySelector('.event-curation-track .event-curation-open[aria-current="true"]')?.getAttribute('aria-label')).toBe('Current photograph')
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
-    expect(css).toMatch(/\.event-picker-grid \{[\s\S]*?gap: 0;/)
-    expect(css).toMatch(/\.event-picker-grid button \{[\s\S]*?block-size: 18dvh;/)
+    expect(css).toMatch(/\.event-curation-track \{[\s\S]*?justify-content: flex-start;/)
+    expect(css).toMatch(/\.event-curation-cell \{[\s\S]*?display: block;/)
   })
 })
 
 describe('event viewer contract and host wiring', () => {
   test('unavailable members remain truthful vector blanks until native replies', () => {
-    const images = eventViewerImages(first, {
+    const group = eventClusterGroups([first])[0]
+    const images = eventCurationImages(group, {
       '2026/03/a.jpg': { id: '2026/03/a.jpg', url: null, src: null, width: 0, height: 0, state: 'cloudOnly' },
       '2026/03/b.jpg': { id: '2026/03/b.jpg', url: lease, src: lease, width: 4032, height: 3024, state: 'ready' },
-    })
-    expect(images[0]).toMatchObject({ src: eventViewerImages(first, {})[0].src, width: 1, height: 1, fidelity: 'unknown' })
+    }, {})
+    expect(images[0]).toMatchObject({ width: 1200, height: 800, fidelity: 'unknown' })
     expect(images[0].src).toMatch(/^data:image\/svg\+xml/)
     expect(images[1]).toMatchObject({ src: lease, width: 4032, height: 3024, fidelity: 'original' })
   })

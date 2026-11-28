@@ -1550,6 +1550,9 @@ final class NativeBridge {
               folderName != ".", folderName != ".." else {
             throw BridgeError.badArguments("copy_event_assets needs a plain folderName")
         }
+        guard rawDumpStore.containsIndexedItems(ids) else {
+            throw BridgeError.failed("copy_event_assets id is outside the scan index")
+        }
         let source: EventAssetSource
         do {
             source = try eventAssetRoot()
@@ -1560,6 +1563,14 @@ final class NativeBridge {
         // paths are lookup keys, bookmarks are grants.
         guard let parentURL = folderStore.grantIfKnown(parentPath) else {
             throw BridgeError.failed("the destination folder is not a granted library folder")
+        }
+        // Extraction leaves the haystack byte-for-byte untouched. A
+        // destination at or inside the dump would make the copy itself a
+        // source mutation and contaminate the next scan.
+        let canonicalParent = parentURL.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalDump = source.root.canonicalPath
+        if canonicalParent == canonicalDump || canonicalParent.hasPrefix(canonicalDump + "/") {
+            throw BridgeError.failed("the destination folder cannot be inside the Camera Roll")
         }
         let outcome: EventAssetSupport.CopyOutcome
         do {

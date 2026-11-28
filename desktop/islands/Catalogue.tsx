@@ -69,8 +69,7 @@ import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import { desktopScreen, showPasteFallback } from '../lib/welcome'
 import ShareFlow from './ShareFlow'
 import LocalGalleryDetails from './LocalGalleryDetails'
-import CameraRoll, { CameraRollFolderAction, CameraRollPill } from './EventClusters'
-import type { EventViewerOpenChange } from './EventViewer'
+import CameraRoll, { CameraRollFolderAction, CameraRollPill, type EventViewerOpenChange } from './EventClusters'
 import { DropFoldersSheet, DropVeil } from './DropFoldersSheet'
 import { Sheet } from '../../app/components/ui/Sheet'
 import { QuietIcon, SettingsIcon, LinkIcon, SourceIcon } from '../../app/components/admin-icons'
@@ -1102,7 +1101,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Nothing in the Library uses native drag and drop.
   useEffect(() => {
     const prevent = (event: DragEvent) => {
-      if ((event.target as HTMLElement | null)?.closest?.('.desktop-catalogue')) event.preventDefault()
+      const target = event.target as HTMLElement | null
+      if (target?.closest?.('.desktop-catalogue') && !target.closest('[data-event-card]')) event.preventDefault()
     }
     document.addEventListener('dragstart', prevent)
     return () => document.removeEventListener('dragstart', prevent)
@@ -1616,6 +1616,34 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Registration tail for a Camera Roll extraction. The copy bridge has
+   *  already produced a real folder inside a user-picked parent; this scans
+   *  and persists it through exactly the same catalogue/sync path as a
+   *  manually added local gallery. */
+  const registerCreatedEventGallery = async (rootPath: string, title: string, copy: { copied: number; failed: string[] }) => {
+    const scan = await scanLocalDirectory(rootPath, readDirEntries)
+    if (!scan.items.length) throw new Error('The copied gallery folder is empty')
+    const now = new Date().toISOString()
+    const built = buildLocalRecord(rootPath, scan, now)
+    const record: LocalGalleryRecord = {
+      ...built,
+      title: title.trim().slice(0, 120) || built.title,
+    }
+    const replaced = (catalogueRef.current ?? catalogue)?.galleries.find((g) => normalizeRootPath(g.rootPath) === record.rootPath)
+    setAvailability((previous) => ({ ...previous, [record.id]: 'available' }))
+    const saved = await persistCatalogue((latest) => ({
+      ...latest,
+      galleries: [...latest.galleries.filter((g) => normalizeRootPath(g.rootPath) !== record.rootPath), record],
+    }))
+    if (!saved) throw new Error('The catalogue could not be saved locally')
+    if (session && replaced) void removeDeviceGallery(base, session.token, replaced)
+    setNotice(copy.failed.length
+      ? `${record.title} added with ${copy.copied} photos. ${copy.failed.length} could not be copied.`
+      : `${record.title} added with ${copy.copied} photos.`)
+    scrollToGalleryCard(record.id)
+    void runSync(saved, session)
   }
 
   /** A ghost is a synced row this Mac owns but no longer has a record for —
@@ -3832,6 +3860,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               {...chromeProps}
               onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}
               onViewerOpenChange={handleEventViewerOpenChange}
+              onRegisterCreatedGallery={registerCreatedEventGallery}
             />
           ) : <>
           {pendingUpdate ? (

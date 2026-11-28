@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import { ActionRow } from '../../app/components/ui/ActionRow'
-import type { EventCluster, EventPresentationOptions } from '../../packages/core/event-clustering'
+import EventCurationViewer from '../../app/components/events/EventCurationViewer'
+import {
+  eventClusterGroups,
+  mergeEventClusterIds,
+  toggleSelection,
+  unmergeEventClusterIds,
+  type EventClusterGroup,
+  type EventMergeMap,
+  type EventPresentationOptions,
+} from '../../packages/core/event-clustering'
 import { eventClusteringClient, isEventClusteringAvailable, type EventClusteringClient } from '../lib/event-clustering'
 import { useEventClustering } from '../lib/event-clustering-state'
 import EventSection from './EventSection'
-import EventViewer from './EventViewer'
 import '../styles/event-clustering.css'
 
 export function CameraRollPill({ client, active, onActivate }: {
@@ -67,23 +75,43 @@ export function CameraRollFolderAction({ client }: { client?: EventClusteringCli
   </>
 }
 
-export default function CameraRoll({ client, presentation, onClose, onOpenSettings }: {
+export default function CameraRoll({ client, presentation, onClose, onOpenSettings, onCreateGallery }: {
   client?: EventClusteringClient
   presentation?: EventPresentationOptions
   onClose: () => void
   onOpenSettings: () => void
+  onCreateGallery?: (ids: string[]) => Promise<void> | void
 }) {
   const events = useEventClustering(client)
-  const [selected, setSelected] = useState<{ cluster: EventCluster; index: number; revision: number } | null>(null)
+  const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [merges, setMerges] = useState<EventMergeMap>({})
+  const [createBusy, setCreateBusy] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
   const viewerReturnFocus = useRef<HTMLElement | null>(null)
   const validSelection = selected && selected.revision === events.sourceRevision && events.status?.configured && events.status.isAvailable
   useEffect(() => {
     if (selected && !validSelection) setSelected(null)
   }, [validSelection])
-  const openEvent = (cluster: EventCluster, index: number, trigger?: HTMLElement) => {
+  const groups = eventClusterGroups(events.scan?.clusters ?? [], merges)
+  const openEvent = (cluster: EventClusterGroup, index: number, trigger?: HTMLElement) => {
     if (!events.status?.configured || !events.status.isAvailable) return
     viewerReturnFocus.current = trigger ?? document.activeElement as HTMLElement | null
     setSelected({ cluster, index, revision: events.sourceRevision })
+  }
+  const create = async () => {
+    if (!onCreateGallery || createBusy || !selectedIds.size) return
+    setCreateBusy(true)
+    setCreateError(null)
+    try {
+      await onCreateGallery(groups.flatMap((group) => group.itemIds).filter((id) => selectedIds.has(id)))
+      setSelectedIds(new Set())
+      setSelected(null)
+    } catch {
+      setCreateError('The gallery could not be created.')
+    } finally {
+      setCreateBusy(false)
+    }
   }
   return <section class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
     <header class="camera-roll-heading">
@@ -100,9 +128,16 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
         <button type="button" class="m-btn m-btn--secondary" onClick={() => { void events.client.settings().catch(() => {}) }}>Photos settings</button>
         <button type="button" class="m-btn m-btn--quiet" onClick={() => { void events.refresh(true) }}>Try again</button>
       </div>
-      : <EventSection events={events} onOpen={openEvent} presentation={presentation} />}
-    {validSelection && selected ? <EventViewer key={selected.cluster.id} cluster={selected.cluster} initialIndex={selected.index}
-      client={events.client} downloadCloudOnOpen={events.status?.downloadCloudOnOpen === true}
+      : <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation}
+        onMerge={(sourceId, targetId) => setMerges((current) => mergeEventClusterIds(current, sourceId, targetId))}
+        onUnmerge={(group) => setMerges((current) => unmergeEventClusterIds(current, group.clusterIds))} />}
+    {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
+      clusters={events.scan?.clusters.filter((cluster) => selected.cluster.clusterIds.includes(cluster.id)) ?? [selected.cluster]}
+      initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
+      selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
+      onClearSelection={() => setSelectedIds(new Set())}
+      onCreateGallery={onCreateGallery ? () => { void create() } : undefined} createBusy={createBusy} createError={createError}
+      presentation={presentation}
       returnFocus={viewerReturnFocus.current} onClose={() => setSelected(null)} /> : null}
   </section>
 }
