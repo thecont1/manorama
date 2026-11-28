@@ -415,8 +415,12 @@ class EventClusteringPlugin : Plugin() {
                     main.post { call.reject("Some photographs are not part of the scanned Camera Roll") }
                     return@execute
                 }
-                val base = bridge.context.getExternalFilesDir(null) ?: bridge.context.filesDir
-                val root = File(File(base, "manorama-galleries"), folderName)
+                // Inside the same root the catalogue resolves through
+                // Capacitor's Directory.Library — filesDir plus the shared
+                // "Application Support/LocalGalleries" path — so a record
+                // written against that root finds these bytes unchanged.
+                val base = File(bridge.context.filesDir, "Application Support")
+                val root = File(File(base, "LocalGalleries"), folderName)
                 if (!root.mkdirs() && !root.isDirectory) {
                     main.post { call.reject("The gallery folder could not be created") }
                     return@execute

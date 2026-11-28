@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import { ActionRow } from '../../app/components/ui/ActionRow'
 import EventCurationViewer from '../../app/components/events/EventCurationViewer'
+import EventCreationSheet, { type EventCreationOutcome } from '../../app/components/events/EventCreationSheet'
 import {
   eventClusterGroups,
   mergeEventClusterIds,
@@ -9,6 +10,8 @@ import {
   type EventClusterGroup,
   type EventMergeMap,
   type EventPresentationOptions,
+  dominantEventForSelection,
+  formatEventDateSpan,
 } from '../../packages/core/event-clustering'
 import { eventClusteringClient, isEventClusteringAvailable, type EventClusteringClient } from '../lib/event-clustering'
 import { useEventClustering } from '../lib/event-clustering-state'
@@ -75,12 +78,27 @@ export function CameraRollFolderAction({ client }: { client?: EventClusteringCli
   </>
 }
 
+export type CameraRollCreation = {
+  ids: string[]
+  title: string
+  outcome: EventCreationOutcome
+  /** Scan-time displayed dims for the chosen ids — the parent never sees
+   *  the scan itself, so the honest pixel boxes travel with the decision. */
+  dimensions: Readonly<Record<string, { width: number; height: number }>>
+  /** The scan the selection was made against — a linked registration
+   *  validates membership against exactly this scan, no other. */
+  scan: import('../../packages/core/event-clustering').RawDumpScanResult
+}
+
 export default function CameraRoll({ client, presentation, onClose, onOpenSettings, onCreateGallery }: {
   client?: EventClusteringClient
   presentation?: EventPresentationOptions
   onClose: () => void
   onOpenSettings: () => void
-  onCreateGallery?: (ids: string[]) => Promise<void> | void
+  /** Receives the whole creation decision — the ids in selection order,
+   *  the title as typed, and what keeping the photographs means. What a
+   *  linked or copied gallery is made of is the parent's business. */
+  onCreateGallery?: (creation: CameraRollCreation) => Promise<void> | void
 }) {
   const events = useEventClustering(client)
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
@@ -88,6 +106,9 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
   const [merges, setMerges] = useState<EventMergeMap>({})
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createTitle, setCreateTitle] = useState('')
+  const [createOutcome, setCreateOutcome] = useState<EventCreationOutcome>('linked')
   const viewerReturnFocus = useRef<HTMLElement | null>(null)
   const validSelection = selected && selected.revision === events.sourceRevision && events.status?.configured && events.status.isAvailable
   useEffect(() => {
@@ -99,13 +120,29 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
     viewerReturnFocus.current = trigger ?? document.activeElement as HTMLElement | null
     setSelected({ cluster, index, revision: events.sourceRevision })
   }
+  const chosen = groups.flatMap((group) => group.itemIds).filter((id) => selectedIds.has(id))
+  const openCreate = () => {
+    const dominant = dominantEventForSelection(events.scan?.clusters ?? [], selectedIds)
+    setCreateTitle((dominant ? formatEventDateSpan(dominant, presentation) : 'Camera Roll selection').slice(0, 120))
+    setCreateError(null)
+    setCreateOpen(true)
+  }
   const create = async () => {
-    if (!onCreateGallery || createBusy || !selectedIds.size) return
+    if (!onCreateGallery || createBusy || !chosen.length) return
+    const title = createTitle.trim().slice(0, 120)
+    if (!title) return
     setCreateBusy(true)
     setCreateError(null)
     try {
-      await onCreateGallery(groups.flatMap((group) => group.itemIds).filter((id) => selectedIds.has(id)))
+      if (!events.scan) return
+      const dimensions: Record<string, { width: number; height: number }> = {}
+      for (const id of chosen) {
+        const dims = events.scan.dimensions?.[id]
+        if (dims) dimensions[id] = dims
+      }
+      await onCreateGallery({ ids: chosen, title, outcome: createOutcome, dimensions, scan: events.scan })
       setSelectedIds(new Set())
+      setCreateOpen(false)
       setSelected(null)
     } catch {
       setCreateError('The gallery could not be created.')
@@ -136,8 +173,17 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
       onClearSelection={() => setSelectedIds(new Set())}
-      onCreateGallery={onCreateGallery ? () => { void create() } : undefined} createBusy={createBusy} createError={createError}
+      onCreateGallery={onCreateGallery ? openCreate : undefined} createBusy={createBusy} createError={createError}
       presentation={presentation}
       returnFocus={viewerReturnFocus.current} onClose={() => setSelected(null)} /> : null}
+    {createOpen ? <EventCreationSheet
+      title={createTitle} onTitleChange={setCreateTitle}
+      outcome={createOutcome} onOutcomeChange={setCreateOutcome}
+      busy={createBusy} error={createError}
+      copyNote="Original files are copied byte-for-byte; large selections can use significant space on this device."
+      confirmLabel="Create gallery"
+      canConfirm={chosen.length > 0}
+      onCancel={() => setCreateOpen(false)}
+      onConfirm={() => { void create() }} /> : null}
   </section>
 }

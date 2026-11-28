@@ -31,6 +31,7 @@ import { useEventClustering, type EventClusteringController } from '../lib/event
 import { hasMacosShell } from '../lib/shell'
 import { isDesktopRuntime, pickGalleryFolder } from '../lib/tauri'
 import EventCurationViewer from '../../app/components/events/EventCurationViewer'
+import EventCreationSheet from '../../app/components/events/EventCreationSheet'
 import type { CopyEventAssetsResult } from '../../packages/core/event-clustering'
 
 const nativeGate = (native: boolean | undefined): boolean =>
@@ -368,40 +369,16 @@ export default function CameraRoll({ client, native, presentation, onClose, navi
         const { readEventAssetRange } = await import('../lib/event-clustering')
         return readEmbeddedMetadata((start, length) => readEventAssetRange(assetUrl, start, length)).catch(() => undefined)
       }} /> : null}
-    {createOpen ? <section class="event-create-sheet" role="dialog" aria-modal="true" aria-labelledby="event-create-title">
-      <div class="event-create-card">
-        <h3 id="event-create-title">Create gallery</h3>
-        <label class="event-create-field">
-          <span>Gallery title</span>
-          <input value={createTitle} maxlength={120} autofocus onInput={(event) => setCreateTitle((event.currentTarget as HTMLInputElement).value)} />
-        </label>
-        <fieldset class="event-create-outcomes">
-          <label class="event-create-outcome">
-            <input type="radio" name="event-create-outcome" checked={createOutcome === 'linked'} onChange={() => setCreateOutcome('linked')} />
-            <span>
-              <strong>Keep linked</strong>
-              <small>The gallery stays connected to the Camera Roll. No copies, no extra space — the photos live where they already are.</small>
-            </span>
-          </label>
-          <label class="event-create-outcome">
-            <input type="radio" name="event-create-outcome" checked={createOutcome === 'copy'} onChange={() => setCreateOutcome('copy')} />
-            <span>
-              <strong>Keep a copy</strong>
-              <small>The photos are copied into their own folder, byte-for-byte. The gallery is independent — deleting from the Camera Roll changes nothing.</small>
-            </span>
-          </label>
-        </fieldset>
-        {createOutcome === 'copy' ? <p class="m-note">{copyTotal.bytes > 0
-          ? `${copyTotal.complete ? 'About' : 'At least'} ${formatBytes(copyTotal.bytes)} of disk space will be used.`
-          : 'Original files are copied byte-for-byte; large selections can use significant disk space.'}</p> : null}
-        {createError ? <p class="m-note" role="alert">{createError}</p> : null}
-        <div class="event-create-actions">
-          <button type="button" class="admin-button" disabled={createBusy} onClick={() => setCreateOpen(false)}>Cancel</button>
-          <button type="button" class="admin-button admin-button--solid" disabled={createBusy || !createTitle.trim() || !chosen.length
-            || (createOutcome === 'linked' && !onRegisterReferencedGallery)}
-            onClick={() => { void confirmCreate() }}>{createBusy ? 'Creating…' : createOutcome === 'copy' ? 'Choose destination' : 'Create gallery'}</button>
-        </div>
-      </div>
-    </section> : null}
+    {createOpen ? <EventCreationSheet
+      title={createTitle} onTitleChange={setCreateTitle}
+      outcome={createOutcome} onOutcomeChange={setCreateOutcome}
+      busy={createBusy} error={createError}
+      copyNote={copyTotal.bytes > 0
+        ? `${copyTotal.complete ? 'About' : 'At least'} ${formatBytes(copyTotal.bytes)} of disk space will be used.`
+        : 'Original files are copied byte-for-byte; large selections can use significant disk space.'}
+      confirmLabel={createOutcome === 'copy' ? 'Choose destination' : 'Create gallery'}
+      canConfirm={chosen.length > 0 && (createOutcome !== 'linked' || Boolean(onRegisterReferencedGallery))}
+      onCancel={() => setCreateOpen(false)}
+      onConfirm={() => { void confirmCreate() }} /> : null}
   </section>
 }

@@ -8,6 +8,7 @@ import {
   type LocalCatalogue,
   type LocalGalleryRecord,
 } from '../../desktop/lib/catalogue'
+import { isReferencedRecord } from '../../desktop/lib/referenced-gallery'
 import {
   DESKTOP_IMAGE_EXTENSIONS,
   galleryTitleForRoot,
@@ -181,8 +182,10 @@ export const removeLocalGallery = async (
   const bridge = deps.bridge ?? productionBridge()
   const store = deps.store ?? filesystemStore
   const catalogue = await loadLocalCatalogueStrict(store)
-  const { exists } = await bridge.exists({ path: record.rootPath })
-  if (exists) await bridge.removeGallery({ path: record.rootPath })
+  if (!isReferencedRecord(record)) {
+    const { exists } = await bridge.exists({ path: record.rootPath })
+    if (exists) await bridge.removeGallery({ path: record.rootPath })
+  }
   catalogue.galleries = catalogue.galleries.filter((gallery) => gallery.id !== record.id)
   await saveLocalCatalogue(catalogue, store)
   const token = await getSessionToken()

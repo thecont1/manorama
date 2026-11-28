@@ -68,6 +68,11 @@ import { loadGlobalViewEnabled, saveGlobalViewEnabled } from '../lib/global-view
 import { beginProviderSignIn, clearPendingQuickAdd, clearSessionToken, getOwnerSlug, getPendingQuickAdd, getSessionToken, setOwnerSlug as persistOwnerSlug, type AuthProvider, type NativeGallerySelection } from '../lib/session'
 import { requestReorderClose } from '../lib/reorder-close-guard'
 import { addLocalGallery, loadLocalCatalogue, localGalleriesRootUri, localGalleryManifest, removeLocalGallery } from '../lib/local-gallery'
+import { addExtractedEventGallery } from '../lib/event-extraction'
+import { eventClusteringClient } from '../lib/event-clustering'
+import { isReferencedRecord } from '../../desktop/lib/referenced-gallery'
+import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
+import { addReferencedEventGallery } from '../lib/event-referenced'
 import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
 import { fetchRangeReader } from '../../app/lib/embedded-metadata-client'
 import type { LocalCatalogue, LocalGalleryRecord } from '../../desktop/lib/catalogue'
@@ -77,7 +82,7 @@ import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../lib/fold
 import Paywall from './Paywall'
 import Privacy from './Privacy'
 import Settings from './Settings'
-import CameraRoll, { CameraRollPill } from './CameraRoll'
+import CameraRoll, { CameraRollPill, type CameraRollCreation } from './CameraRoll'
 import Welcome from './Welcome'
 import Diptych, { type DiptychFrame } from './Diptych'
 import GlobalView from './GlobalView'
@@ -325,6 +330,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [localOpen, setLocalOpen] = useState(true)
   const [hiddenOpen, setHiddenOpen] = useState(false)
   const [manifest, setManifest] = useState<GalleryManifest | null>(null)
+  const [referencedRecord, setReferencedRecord] = useState<LocalGalleryRecord | null>(null)
   const [settings, setSettings] = useState<GallerySettings | null>(null)
   const [plate, setPlate] = useState<Awaited<ReturnType<typeof adFrameFor>>>(null)
   const [accountAd, setAccountAd] = useState<AdFrame | null>(null)
@@ -1222,6 +1228,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     dispatchNav({ type: 'open-library' })
     positionRef.current = null
     setManifest(null)
+    setReferencedRecord(null)
     setSettings(null)
     setSelection({ owner: '', slug: '' })
     setStatus('idle')
@@ -1244,6 +1251,18 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     // so a stale continuation can neither install its manifest nor surface
     // its error over the newer screen.
     const openToken = ++openGenerationRef.current
+    if (isReferencedRecord(record)) {
+      if (openGenerationRef.current !== openToken) return
+      positionRef.current = null
+      setSelection({ owner: '', slug: '' })
+      setVaultProgress(null)
+      setManifest(null)
+      setReferencedRecord(record)
+      setStatus('idle')
+      setError(null)
+      dispatchNav({ type: 'open-gallery', gallery: { kind: 'local', galleryId: record.id } })
+      return
+    }
     let built: GalleryManifest
     try {
       built = localGalleryManifest(record, await localGalleriesRootUri())
@@ -1255,11 +1274,33 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     positionRef.current = null
     setSelection({ owner: '', slug: '' })
     setVaultProgress(null)
+    setReferencedRecord(null)
     setManifest(built)
     setSettings(loadGallerySettings(record.id, built))
     setStatus('idle')
     setError(null)
     dispatchNav({ type: 'open-gallery', gallery: { kind: 'local', galleryId: record.id } })
+  }
+
+  /** The whole creation decision arrives from the Camera Roll sheet: the
+   *  ids in selection order, the title as typed, and what keeping the
+   *  photographs means. A copy extracts into the container; a link freezes
+   *  the selection itself. Either way the library reloads so the new card
+   *  is there when the mode closes. */
+  const createEventGallery = async (creation: CameraRollCreation) => {
+    if (creation.outcome === 'copy') {
+      const result = await addExtractedEventGallery(base, {
+        ids: creation.ids, title: creation.title, dimensions: creation.dimensions,
+      })
+      if (result.kind !== 'added') throw new Error('None of those photographs could be copied.')
+    } else {
+      const result = await addReferencedEventGallery(base, {
+        ids: creation.ids, title: creation.title, scan: creation.scan,
+      })
+      if (result.kind !== 'added') throw new Error('The gallery could not be created.')
+    }
+    setLocalCatalogue(await loadLocalCatalogue())
+    setAccountRevision((revision) => revision + 1)
   }
 
   const addLocalFolder = async () => {
@@ -1809,6 +1850,23 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     (nav.screen.kind === 'details' ||
       (nav.screen.kind === 'reorder' && nav.screen.detailsFrom === 'viewer')) &&
     nav.viewer !== null
+
+  if (referencedRecord && nav.screen.kind === 'viewer') {
+    return (
+      <ReferencedGalleryViewer
+        key={referencedRecord.id}
+        record={referencedRecord}
+        client={eventClusteringClient()}
+        initialIndex={0}
+        readMetadata={async (_image, assetUrl) => {
+          if (!assetUrl) return undefined
+          return readEmbeddedMetadata(fetchRangeReader(assetUrl)).catch(() => undefined)
+        }}
+        {...chromeProps}
+        onClose={returnToGalleries}
+      />
+    )
+  }
 
   if (manifest && settings) {
     const source = new BundledSource(manifest)
@@ -2601,7 +2659,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         </div>
       </aside>
       <section ref={observeLibraryPane} tabIndex={-1} class={quiet ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
-        {cameraRollOpen && nav.screen.kind === 'library' ? <CameraRoll onClose={closeCameraRoll} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} /> : <>
+        {cameraRollOpen && nav.screen.kind === 'library' ? <CameraRoll onClose={closeCameraRoll} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
         {pendingUpdate ? (
           <div class="app-update-banner" role="status">
             <span class="app-update-text">manorama <strong>v{pendingUpdate.version}</strong> is available.</span>
@@ -2787,7 +2845,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     ) : null}
     {removeLocalRecord ? (
       <Sheet open onClose={() => { if (!localAddBusy) setRemoveLocalRecord(null) }} title={`Remove “${removeLocalRecord.title}” from ${nativeDeviceLabel()}?`} dismissible={!localAddBusy}>
-        <p>This removes the copied photographs and the gallery from this device. The originals stay where they were picked from.</p>
+        <p>{isReferencedRecord(removeLocalRecord)
+          ? 'This removes the gallery from this device. The photographs stay in the Camera Roll — nothing was ever copied.'
+          : 'This removes the copied photographs and the gallery from this device. The originals stay where they were picked from.'}</p>
         <div class="m-form-inline">
           <button type="button" class="m-btn m-btn--destructive" disabled={localAddBusy} onClick={() => void confirmRemoveLocal()}>
             {localAddBusy ? 'Removing…' : 'Remove gallery'}

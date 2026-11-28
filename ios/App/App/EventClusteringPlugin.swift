@@ -686,11 +686,15 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
                 DispatchQueue.main.async { call.reject("Some photographs are not part of the scanned Camera Roll") }
                 return
             }
-            guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            // Inside the LocalGalleries root, exactly where a picked
+            // folder's copy would land: the record model, the removal
+            // guard and the manifest resolution then treat an extraction
+            // and an import as the same kind of thing — which they are.
+            guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
                 DispatchQueue.main.async { call.reject("The app container is unavailable") }
                 return
             }
-            let root = documents.appendingPathComponent("manorama-galleries", isDirectory: true)
+            let root = support.appendingPathComponent("LocalGalleries", isDirectory: true)
                 .appendingPathComponent(folderName, isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
