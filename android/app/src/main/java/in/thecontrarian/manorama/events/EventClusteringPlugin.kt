@@ -200,6 +200,8 @@ class EventClusteringPlugin : Plugin() {
                 .put("clusters", wireClusters(events))
                 .put("screenshotCount", result.getJSONArray("screenshotItemIds").length())
                 .put("rootPath", JSObject.NULL)
+                .put("dimensions", wireDimensions(items))
+                .put("byteSizes", wireByteSizes(items))
             main.post { call.resolve(payload) }
         }
     }
@@ -574,6 +576,33 @@ class EventClusteringPlugin : Plugin() {
             stateStore.indexFile.delete()
             null
         }
+    }
+
+    /// Displayed-pixel dimensions keyed by member id, projected from the
+    /// same records the events were clustered from. Ids MediaStore never
+    /// measured are absent rather than guessed — the picker's layout falls
+    /// back per frame instead of inheriting a wrong aspect for every frame.
+    private fun wireDimensions(items: List<JSONObject>): JSObject {
+        val out = JSObject()
+        items.forEach { item ->
+            if (item.has("width") && item.has("height")) {
+                val entry = JSObject()
+                entry.put("width", item.getInt("width"))
+                entry.put("height", item.getInt("height"))
+                out.put(item.getString("id"), entry)
+            }
+        }
+        return out
+    }
+
+    /// Original byte lengths keyed by member id, for truthful copy sizing.
+    /// Never a decoded or re-encoded measure.
+    private fun wireByteSizes(items: List<JSONObject>): JSObject {
+        val out = JSObject()
+        items.forEach { item ->
+            if (item.has("byteSize")) out.put(item.getString("id"), item.getLong("byteSize"))
+        }
+        return out
     }
 
     private fun wireClusters(events: JSONArray): JSONArray = JSONArray().also { output ->

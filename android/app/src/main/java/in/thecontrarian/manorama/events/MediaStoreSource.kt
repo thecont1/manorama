@@ -35,6 +35,15 @@ internal data class MediaRecord(
                 latitude?.let { put("latitude", it) }
                 longitude?.let { put("longitude", it) }
             }
+            // Zero is MediaStore for "not measured", not a geometry: the
+            // core validates dimensions as a positive pair and a byte size
+            // as nonzero, so an unanswered column is omitted rather than
+            // emitted as a value that cannot be true.
+            if (width > 0 && height > 0) {
+                put("width", width)
+                put("height", height)
+            }
+            if (size > 0) put("byteSize", size)
         }
 
     fun hasLocalFile(): Boolean = localPath?.let { File(it).let { file -> file.isFile && file.canRead() } } == true

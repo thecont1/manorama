@@ -34,6 +34,13 @@ struct RawDumpScanOutcome {
     let report: RawDumpScanReport
     let rootPath: String
     let label: String
+    /// Displayed-pixel dimensions keyed by member id, projected from the
+    /// same cache the events were clustered from. Ids whose headers never
+    /// yielded geometry — cloud stubs, truncated files — are absent rather
+    /// than guessed.
+    let dimensions: [String: (width: UInt32, height: UInt32)]
+    /// Original byte lengths keyed by member id, for truthful copy sizing.
+    let byteSizes: [String: UInt64]
 }
 
 /// The shell's memory of the raw dump: `events-index.json`.
@@ -276,7 +283,15 @@ final class RawDumpEventStore: @unchecked Sendable {
         }
 
         func outcome(for index: EventIndex, reads: Int) -> RawDumpScanOutcome {
-            RawDumpScanOutcome(
+            var dimensions: [String: (width: UInt32, height: UInt32)] = [:]
+            var byteSizes: [String: UInt64] = [:]
+            for (id, item) in index.itemCache {
+                if let width = item.width, let height = item.height {
+                    dimensions[id] = (width, height)
+                }
+                if let size = item.byteSize { byteSizes[id] = size }
+            }
+            return RawDumpScanOutcome(
                 report: RawDumpScanReport(
                     clusters: index.events,
                     screenshotCount: index.screenshotItemIds.count,
@@ -285,7 +300,9 @@ final class RawDumpEventStore: @unchecked Sendable {
                     lastIndexedAt: index.source.lastIndexedAt
                 ),
                 rootPath: root.url.path,
-                label: label
+                label: label,
+                dimensions: dimensions,
+                byteSizes: byteSizes
             )
         }
         let changed = force || !reusable || configChanged || labelChanged || hasAbsent || !pending.isEmpty
@@ -345,13 +362,21 @@ enum RawDumpWire {
     }
 
     static func scan(_ outcome: RawDumpScanOutcome) -> [String: Any] {
-        [
+        var dimensions: [String: Any] = [:]
+        for (id, entry) in outcome.dimensions {
+            dimensions[id] = ["width": Int(entry.width), "height": Int(entry.height)]
+        }
+        var byteSizes: [String: Any] = [:]
+        for (id, size) in outcome.byteSizes { byteSizes[id] = size }
+        return [
             "clusters": outcome.report.clusters.map(cluster),
             "screenshotCount": outcome.report.screenshotCount,
             // Device-local and never sent anywhere: the viewer needs the
             // root to ask the shell's own media handler for an original,
             // and the handler re-checks every request against the grant.
             "rootPath": outcome.rootPath,
+            "dimensions": dimensions,
+            "byteSizes": byteSizes,
         ]
     }
 

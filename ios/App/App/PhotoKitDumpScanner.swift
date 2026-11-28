@@ -202,6 +202,12 @@ final class PhotoKitDumpScanner: NSObject, PHPhotoLibraryChangeObserver {
         let position = asset.location.flatMap {
             CLLocationCoordinate2DIsValid($0.coordinate) ? $0.coordinate : nil
         }
+        // PhotoKit reports display geometry: the pixel counts already carry
+        // the orientation the library renders with, which is why the same
+        // numbers can feed a layout without an EXIF pass. A zero pair is an
+        // asset the library itself has not measured — absent, not zero, so
+        // the picker falls back per frame rather than inheriting a lie.
+        let measured = asset.pixelWidth > 0 && asset.pixelHeight > 0
         return MediaMetadataItem(
             id: asset.localIdentifier,
             timestamp: timestamp,
@@ -214,7 +220,14 @@ final class PhotoKitDumpScanner: NSObject, PHPhotoLibraryChangeObserver {
             // rides the library's own change details, and
             // `EventIndex.needsMetadataRead` — which exists to skip EXIF
             // header reads on a backup folder — has nothing to compare.
-            fileModTime: nil
+            fileModTime: nil,
+            width: measured ? UInt32(asset.pixelWidth) : nil,
+            height: measured ? UInt32(asset.pixelHeight) : nil
+            // No byteSize on this platform: the resource length is not part
+            // of the public PhotoKit surface, and key-value guessing at
+            // undocumented keys is exactly invariant 4's private-API line.
+            // Copy sizing measures during extraction instead, where the
+            // bytes are already in hand.
         )
     }
 }

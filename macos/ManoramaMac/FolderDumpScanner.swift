@@ -46,6 +46,11 @@ struct DumpedFile {
     /// kept in the cloud with a stub here. Governs byte access only: the
     /// item still gets a timestamp from the dates above.
     let pixelsAreLocal: Bool
+    /// The logical length from the directory entry. Present for a stub as
+    /// surely as for a materialized file — the cloud keeps the number even
+    /// when it keeps the bytes — so copy sizing answers honestly for the
+    /// whole dump without opening anything.
+    let byteSize: UInt64
 }
 
 /// What ingesting one file produced, and what it cost.
@@ -134,7 +139,8 @@ enum FolderDumpScanner {
                             timeIntervalSince1970: TimeInterval(info.st_birthtimespec.tv_sec)
                                 + TimeInterval(info.st_birthtimespec.tv_nsec) / 1_000_000_000
                         ),
-                        pixelsAreLocal: logicalSize <= 0 || allocatedSize > 0
+                        pixelsAreLocal: logicalSize <= 0 || allocatedSize > 0,
+                        byteSize: UInt64(max(logicalSize, 0))
                     ))
                 }
             }
@@ -232,6 +238,11 @@ enum FolderDumpScanner {
             pathExtension: file.url.pathExtension,
             fileName: file.url.lastPathComponent
         )
+        // Displayed geometry comes from the same header read the dates did:
+        // never a decode, and absent — not zero — when the header would not
+        // open. The byte length is the directory entry's, which even a
+        // cloud stub carries, so it is stamped on every row regardless.
+        let dimensions = file.pixelsAreLocal ? properties.displayedDimensions : nil
         return MediaMetadataItem(
             id: file.relativePath,
             timestamp: timestamp,
@@ -247,7 +258,10 @@ enum FolderDumpScanner {
             // again", so the row re-reads itself — and only itself — once
             // the file has hydrated, without this adapter remembering
             // which ones it had skipped.
-            fileModTime: file.pixelsAreLocal ? file.modificationDate?.timeIntervalSince1970 : nil
+            fileModTime: file.pixelsAreLocal ? file.modificationDate?.timeIntervalSince1970 : nil,
+            width: dimensions?.width,
+            height: dimensions?.height,
+            byteSize: file.byteSize > 0 ? file.byteSize : nil
         )
     }
 

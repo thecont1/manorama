@@ -444,6 +444,12 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
                         "clusters": Self.wireClusters(result.events),
                         "screenshotCount": result.screenshotItemIds.count,
                         "rootPath": NSNull(),
+                        "dimensions": Self.wireDimensions(self.store.items()),
+                        // No byteSizes key on this platform: the public
+                        // PhotoKit surface does not answer original byte
+                        // lengths, and the contract treats the dictionary
+                        // as optional exactly so a platform can be honest
+                        // about not knowing rather than guess.
                     ])
                 }
             } catch {
@@ -677,6 +683,18 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
     /// core filled it, which is the contract's "present exactly when
     /// isMultiDay" — and seconds become milliseconds here, once, because
     /// the index file keeps seconds and the wire does not.
+    /// Displayed-pixel dimensions keyed by member id, projected from the
+    /// same records the events were clustered from. Assets the library
+    /// never measured are absent rather than guessed.
+    private static func wireDimensions(_ items: [MediaMetadataItem]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for item in items {
+            guard let width = item.width, let height = item.height else { continue }
+            out[item.id] = ["width": Int(width), "height": Int(height)]
+        }
+        return out
+    }
+
     private static func wireClusters(_ events: [EventCluster]) -> [[String: Any]] {
         events.map { event in
             var payload: [String: Any] = [

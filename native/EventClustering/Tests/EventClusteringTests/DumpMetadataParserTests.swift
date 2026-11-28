@@ -219,13 +219,28 @@ final class EventIndexTests: XCTestCase {
     func testModTimeComparisonDrivesIncrementalReads() {
         var index = EventIndex(source: fingerprint(), config: ClusteringConfig())
         index.itemCache = [
-            "a.jpg": MediaMetadataItem(id: "a.jpg", timestamp: Date(timeIntervalSince1970: 1), fileModTime: 1_000),
-            "b.jpg": MediaMetadataItem(id: "b.jpg", timestamp: Date(timeIntervalSince1970: 1), fileModTime: 1_000),
+            "a.jpg": MediaMetadataItem(id: "a.jpg", timestamp: Date(timeIntervalSince1970: 1), fileModTime: 1_000, byteSize: 2_400_000),
+            "b.jpg": MediaMetadataItem(id: "b.jpg", timestamp: Date(timeIntervalSince1970: 1), fileModTime: 1_000, byteSize: 2_400_000),
         ]
         XCTAssertFalse(index.needsMetadataRead(id: "a.jpg", fileModTime: 1_000.4), "untouched file, cached header")
         XCTAssertTrue(index.needsMetadataRead(id: "a.jpg", fileModTime: 1_500), "rewritten file")
         XCTAssertTrue(index.needsMetadataRead(id: "c.jpg", fileModTime: 1_000), "new file")
         XCTAssertTrue(index.needsMetadataRead(id: "b.jpg", fileModTime: nil), "unreadable mod time is looked at, not trusted")
+    }
+
+    func testRowsFromBeforeDisplayMetadataReReadOnce() {
+        // A cache persisted before the scan measured geometry carries rows
+        // with no byteSize. Every row ingestion writes has one — even a
+        // headerless file's, because the length comes from the directory
+        // entry — so the absence is a generation marker, and the healing
+        // read is exactly once rather than a rescan of the whole dump.
+        var index = EventIndex(source: fingerprint(), config: ClusteringConfig())
+        index.itemCache = [
+            "old.jpg": MediaMetadataItem(id: "old.jpg", timestamp: Date(timeIntervalSince1970: 1), fileModTime: 1_000),
+            "new.jpg": MediaMetadataItem(id: "new.jpg", timestamp: Date(timeIntervalSince1970: 1), fileModTime: 1_000, byteSize: 2_400_000),
+        ]
+        XCTAssertTrue(index.needsMetadataRead(id: "old.jpg", fileModTime: 1_000), "pre-metadata row heals even when untouched")
+        XCTAssertFalse(index.needsMetadataRead(id: "new.jpg", fileModTime: 1_000), "current-generation row does not pay for the old one's age")
     }
 
     func testPruningRemovesGoneFilesFromCacheButNotFromEvents() {
