@@ -7,24 +7,19 @@ import {
   formatEventDateSpan,
   type EventAssetDimensions,
   type EventAssetImage,
-  type EventAssetRequest,
   type EventCluster,
   type EventClusterGroup,
   type EventPresentationOptions,
 } from '../../../packages/core/event-clustering'
 import type { GalleryImage, GalleryMediaItem } from '../../../packages/core/imagesource'
+import { useEventAssetWindow, type EventAssetClient, type EventAssetPhoto } from './asset-window'
 
-export type EventCurationPhoto = EventAssetImage & { src: string | null }
+export type EventCurationPhoto = EventAssetPhoto
 
 /** The small lease surface the curation viewer needs. Desktop and mobile
  *  clients both already satisfy it; the structural type keeps this island
  *  platform-free while the shells keep their own transport rules. */
-export type EventCurationClient = {
-  images(request: EventAssetRequest): Promise<EventCurationPhoto[]>
-  reveal?(id: string): Promise<unknown>
-  release?(urls: string[]): Promise<unknown>
-  close(): unknown
-}
+export type EventCurationClient = EventAssetClient
 
 const GUESSED_WIDTH = 1200
 const GUESSED_HEIGHT = 800
@@ -136,19 +131,15 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
   onViewerOpenChange?: (open: boolean, close?: () => void) => void
   readMetadata?: (image: GalleryImage, assetUrl?: string) => Promise<import('../../lib/imagesource').ExifData | undefined>
 }) {
-  const [photos, setPhotos] = useState<Record<string, EventCurationPhoto>>({})
-  const photosRef = useRef<Record<string, EventCurationPhoto>>({})
+  const { photos, photoFor, busy, requestWindow, closeWindow, isLive } = useEventAssetWindow(client, group.itemIds)
   const [current, setCurrent] = useState(initialIndex)
   const [picker, setPicker] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const pickerRef = useRef<HTMLElement | null>(null)
   const activation = useRef<{ release(): void } | null>(null)
   const pickerActivation = useRef<{ release(): void } | null>(null)
   const finished = useRef(false)
-  const live = useRef(true)
-  const generation = useRef(0)
   const currentRef = useRef(initialIndex)
   const localNavigation = useRef<{ goTo(index: number): void } | null>(null)
   const navigation = navigationRef ?? localNavigation
@@ -174,57 +165,9 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
     onCloseRef.current()
   }
 
-  const releasePhotos = (items: EventCurationPhoto[]) => {
-    const urls = items.flatMap((item) => item.url ? [item.url] : [])
-    if (urls.length && client.release) void client.release(urls).catch(() => {})
-  }
-
-  const requestWindow = async (index: number) => {
-    if (!group.itemIds.length) return
-    const token = ++generation.current
-    const start = Math.max(0, index - 1)
-    const ids = group.itemIds.slice(start, Math.min(group.itemIds.length, index + 2))
-    const missing = ids.filter((id) => photosRef.current[id]?.state !== 'ready')
-    if (!missing.length) return
-    setBusy(true)
-    setActionError(null)
-    try {
-      const items = await client.images({ ids: missing, purpose: 'viewer' })
-      if (!live.current || generation.current !== token) {
-        releasePhotos(items)
-        return
-      }
-      const merged = { ...photosRef.current }
-      for (const item of items) merged[item.id] = item
-      // Viewer originals are the expensive lease. Keep a small moving window;
-      // thumbnails have their own transport and are not part of this map.
-      const keep = new Set(group.itemIds.slice(Math.max(0, index - 4), Math.min(group.itemIds.length, index + 5)))
-      const dropped: EventCurationPhoto[] = []
-      for (const [id, item] of Object.entries(merged)) {
-        if (!keep.has(id)) {
-          dropped.push(item)
-          delete merged[id]
-        }
-      }
-      photosRef.current = merged
-      releasePhotos(dropped)
-      setPhotos(merged)
-    } catch {
-      if (live.current && generation.current === token) {
-        const failed = { ...photosRef.current }
-        for (const id of missing) failed[id] = { id, url: null, src: null, width: 0, height: 0, state: 'failed' }
-        photosRef.current = failed
-        setPhotos(failed)
-      }
-    } finally {
-      if (live.current && generation.current === token) setBusy(false)
-    }
-  }
-
   useEffect(() => {
     const host = hostRef.current
     if (!host?.isConnected || activation.current || finished.current) return
-    live.current = true
     const releaseOverlay = pushOverlay({ host, onEscape: closeViewer, returnFocus })
     onViewerOpenChangeRef.current?.(true, closeViewer)
     host.focus()
@@ -234,10 +177,8 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
       activation.current = null
       finished.current = true
       observer.disconnect()
-      live.current = false
-      generation.current++
+      closeWindow()
       onViewerOpenChangeRef.current?.(false)
-      void client.close()
       releaseOverlay()
     } }
     void requestWindow(currentRef.current)
@@ -269,7 +210,7 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
     if (!currentId || !client.reveal) return
     setActionError(null)
     try { await client.reveal(currentId) }
-    catch { if (live.current) setActionError('This photograph could not be revealed.') }
+    catch { if (isLive()) setActionError('This photograph could not be revealed.') }
   }
 
   return <div ref={hostRef} class="event-curation" role="dialog" aria-modal="true" aria-label="Camera Roll curation" tabIndex={-1}>
@@ -279,7 +220,7 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
           allowFullscreen={false} onReturnToGalleries={closeViewer} initialIndex={initialIndex}
           navigationRef={navigation} chromeRef={chromeRef} onChromeFocus={onChromeFocus}
           onOpenGlobalView={() => setPicker(true)} nativePickerOpen={picker}
-          readMetadata={readMetadata ? (image) => readMetadata(image, photosRef.current[image.id]?.url ?? undefined) : undefined}
+          readMetadata={readMetadata ? (image) => readMetadata(image, photoFor(image.id)?.url ?? undefined) : undefined}
           onPositionChange={(position: { imageId: string; index: number }) => {
             move(position.index)
             onPositionChange?.({ index: position.index, total: group.itemIds.length })
@@ -287,7 +228,7 @@ export default function EventCurationViewer({ group, clusters, initialIndex, cli
         {currentPhoto?.state !== 'ready' ? <section class="event-curation-status" aria-label="Photograph availability" data-event-placeholder>
           <p role="status">{busy ? 'Opening photograph…' : currentPhoto?.state === 'cloudOnly' ? 'Not downloaded' : currentPhoto?.state === 'missing' ? 'Photo unavailable' : currentPhoto?.state === 'failed' ? 'Couldn’t open this photograph' : 'Opening photograph…'}</p>
           <div class="event-curation-status-actions">
-            {!busy && currentPhoto?.state === 'failed' ? <button type="button" class="admin-button" onClick={() => { void requestWindow(current) }}>Try again</button> : null}
+            {!busy && currentPhoto?.state === 'failed' ? <button type="button" class="admin-button" onClick={() => { setActionError(null); void requestWindow(current) }}>Try again</button> : null}
             {!busy && client.reveal && (currentPhoto?.state === 'cloudOnly' || currentPhoto?.state === 'missing') ? <button type="button" class="admin-button admin-button--solid" onClick={() => { void reveal() }}>Reveal in folder</button> : null}
           </div>
           {actionError ? <p role="alert">{actionError}</p> : null}
