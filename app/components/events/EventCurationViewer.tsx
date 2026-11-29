@@ -275,7 +275,7 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
       </footer>
     </div> : null}
 
-    {view === 'matrix' ? <section class="viewer-filmstrip event-curation-picker" aria-label={`${title} photographs`}>
+    {view === 'matrix' ? <section class="viewer-filmstrip event-curation-picker" style={{ '--picker-item-h': `${pickerItemH}dvh` }} aria-label={`${title} photographs`}>
       <div class="viewer-picker-top">
         <div class="viewer-picker-title">
           <strong class="viewer-picker-mode">Photo Picker</strong>

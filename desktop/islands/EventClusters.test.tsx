@@ -296,6 +296,13 @@ describe('Camera Roll rail', () => {
     expect(css).toContain('overflow-wrap: anywhere')
   })
 
+  test('the drag handle spells draggable as the string true — the empty attribute parses as auto and no drag ever starts', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    expect(root.querySelector('.event-card-open')?.getAttribute('draggable')).toBe('true')
+  })
+
   test('event covers are lazy, intrinsic and use only native-returned URLs', async () => {
     const deps = fake()
     await mountMode(deps)
@@ -495,6 +502,9 @@ describe('Camera Roll rail', () => {
     expect(track?.querySelectorAll('.event-curation-open')).toHaveLength(2)
     expect(track?.querySelector('.event-curation-toggle')).toBeNull()
     expect(track?.querySelector('.event-curation-open[aria-current="true"]')?.getAttribute('aria-label')).toBe('Current photograph')
+    // The remembered size is the matrix's own custom property, not only the
+    // slider's live drag — without it the stylesheet default wins on mount.
+    expect(root.querySelector<HTMLElement>('.event-curation-picker')?.style.getPropertyValue('--picker-item-h')).toBe('12dvh')
     // Where Reorder would sit in a gallery's picker, the camera roll
     // communicates that photographs can be marked into a Local gallery.
     expect(root.querySelector('.event-curation-picker .viewer-picker-actions')?.textContent).toContain('Local gallery')

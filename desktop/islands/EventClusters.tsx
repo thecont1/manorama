@@ -218,7 +218,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
       if (sourceId && sourceId !== cluster.id) onMerge(sourceId, cluster.id)
       onTargetLeave(cluster.id)
     }}>
-    <button type="button" class="event-card-open" draggable
+    <button type="button" class="event-card-open" draggable="true"
       onDragStart={(event: DragEvent) => {
         event.dataTransfer?.setData('text/plain', cluster.id)
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
