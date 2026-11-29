@@ -604,6 +604,8 @@ final class NativeBridge {
             return try await revealEventAsset(args)
         case "copy_event_assets":
             return try await copyEventAssets(args)
+        case "rotate_event_asset":
+            return try await rotateEventAsset(args)
 
         case "plugin:opener|open_url":
             guard let raw = args["url"] as? String,
@@ -1536,6 +1538,35 @@ final class NativeBridge {
     /// id is authorized against the scan index — the same boundary the
     /// lease path uses — and the parent path is only a lookup key: a path
     /// that matches no bookmark grants nothing.
+    private func rotateEventAsset(_ args: [String: Any]) async throws -> [String: Any] {
+        guard let id = args["id"] as? String,
+              EventAssetSupport.validID(id, imageExtensions: FolderDumpScanner.imageExtensions) else {
+            throw BridgeError.badArguments("rotate_event_asset needs a valid id")
+        }
+        // Rotation writes inside the raw dump — the only write that exists —
+        // so the scan-index boundary holds exactly as it does for copies:
+        // an id the scan does not know is not this shell's photograph to turn.
+        guard rawDumpStore.containsIndexedItems([id]) else {
+            throw BridgeError.failed("rotate_event_asset id is outside the scan index")
+        }
+        let source: EventAssetSource
+        do {
+            source = try eventAssetRoot()
+        } catch let error as EventAssetSupportError {
+            throw eventAssetBridgeError(error)
+        }
+        do {
+            try await offMain {
+                try EventAssetSupport.rotate(root: source.root, id: id, imageExtensions: FolderDumpScanner.imageExtensions)
+            }
+            try confirmEventAssetRoot(source)
+        } catch let error as EventAssetSupportError {
+            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
+            throw eventAssetBridgeError(error)
+        }
+        return ["rotated": true]
+    }
+
     private func copyEventAssets(_ args: [String: Any]) async throws -> [String: Any] {
         guard let ids = args["ids"] as? [String], !ids.isEmpty, ids.count <= 5000,
               Set(ids).count == ids.count,

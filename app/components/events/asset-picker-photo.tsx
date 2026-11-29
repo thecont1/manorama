@@ -17,7 +17,7 @@ const GUESSED_HEIGHT = 800
  * production picker's clean cells and marking lives in the strip viewer,
  * while a referenced gallery's membership was fixed at creation.
  */
-export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen, marked, onToggleMark }: {
+export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen, marked, onToggleMark, onRotate, rotateBusy }: {
   id: string
   active: boolean
   client: EventAssetClient
@@ -29,6 +29,11 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
    *  instead of a drill-in deep. */
   marked?: boolean
   onToggleMark?: () => void
+  /** A clockwise quarter-turn of the original — the raw dump's one write.
+   *  Absent where the shell cannot answer it, exactly as the mark is absent
+   *  where membership is fixed. */
+  onRotate?: () => void
+  rotateBusy?: boolean
 }) {
   const [photo, setPhoto] = useState<EventAssetPhoto | null>(null)
   const ref = useRef<HTMLSpanElement | null>(null)
@@ -62,8 +67,17 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
         style={{ maxInlineSize: `min(100%, ${photo.width / dpr}px)`, maxBlockSize: `min(100%, ${photo.height / dpr}px)` }} />
         : <span class="event-curation-placeholder" aria-hidden="true" />}
     </button>
-    {onToggleMark ? <span class="event-cell-actions">
-      <button type="button" class={`event-cell-action${marked ? ' is-marked' : ''}`}
+    {onToggleMark || onRotate ? <span class="event-cell-actions">
+      {onRotate ? <button type="button" class="event-cell-action"
+        aria-label="Rotate photograph clockwise" title="Rotate photograph clockwise"
+        disabled={rotateBusy}
+        onClick={(event: MouseEvent) => { event.stopPropagation(); onRotate() }}>
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path d="M8 2a6 6 0 1 1-6 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          <path d="M8 5V1L5 3z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round" />
+        </svg>
+      </button> : null}
+      {onToggleMark ? <button type="button" class={`event-cell-action${marked ? ' is-marked' : ''}`}
         aria-label={marked ? 'Unmark this photograph' : 'Mark this photograph'}
         aria-pressed={marked ? 'true' : 'false'}
         title={marked ? 'Unmark this photograph' : 'Mark this photograph'}
@@ -71,7 +85,7 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
           <path d="M4 2h8v12l-4-3-4 3z" fill={marked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
         </svg>
-      </button>
+      </button> : null}
     </span> : null}
   </span>
 }

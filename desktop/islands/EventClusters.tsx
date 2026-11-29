@@ -464,7 +464,7 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
       presentation={presentation}
       returnFocus={viewerReturnFocus.current} onClose={() => setSelected(null)}
       navigationRef={navigationRef} chromeRef={chromeRef} onChromeFocus={onChromeFocus}
-      onPositionChange={onPositionChange} onViewerOpenChange={onViewerOpenChange}
+      onPositionChange={onPositionChange} onAssetsMutated={() => { void events.refresh(true) }} onViewerOpenChange={onViewerOpenChange}
       readMetadata={async (_image, assetUrl) => {
         if (!assetUrl) return undefined
         const { readEmbeddedMetadata } = await import('../../packages/core/embedded-metadata')

@@ -170,6 +170,9 @@ export const createEventClustering = (
     },
     async reveal(id: string) { await revealEventAsset(id, bridge) },
     async copyAssets(request: CopyEventAssetsRequest) { return copyEventAssets(request, bridge) },
+    async rotate(id: string) {
+      await bridge.invoke('rotate_event_asset', { id })
+    },
     async changes(listener: () => void) { return onRawDumpChanged(listener, bridge) },
     close() { generation++ },
   }

@@ -196,6 +196,7 @@ export default function CameraRoll({ client, presentation, actionsRef, onOpenSet
     {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
+      onAssetsMutated={() => { void events.refresh(true) }}
       onClearSelection={() => setSelectedIds(new Set())}
       onCreateGallery={onCreateGallery ? openCreate : undefined} createBusy={createBusy} createError={createError}
       presentation={presentation}

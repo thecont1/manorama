@@ -516,6 +516,101 @@ enum EventAssetSupport {
     /// manifests travel as part of the bytes. Each member's retained FDs
     /// and a byte-count comparison after the copy close the substitution
     /// window as far as a path-based copy API allows.
+    /// One clockwise quarter-turn of a JPEG's EXIF orientation, written as
+    /// two bytes in place — the only write manorama ever performs inside
+    /// the raw dump. Nothing re-encodes: the pixels, the ICC profile and
+    /// the C2PA manifest keep their bytes exactly; the file's size never
+    /// changes because an existing orientation entry is patched, never
+    /// inserted. Anything else — a HEIC, a PNG, a JPEG whose camera wrote
+    /// no orientation tag — is refused honestly rather than rewritten.
+    enum RotateError: Error {
+        case notJPEG, noOrientationTag, malformed, writeFailed
+    }
+    static func rotateJPEGInPlace(at url: URL) throws {
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        // The EXIF segment lives in the earliest APP markers; 64KB covers
+        // every camera-originated layout while bounded against hostile ones.
+        guard let head = try handle.read(upToCount: 64 * 1024), head.count > 4,
+              head[0] == 0xFF, head[1] == 0xD8 else { throw RotateError.notJPEG }
+        // Walk the marker stream to the first EXIF APP1.
+        var cursor = 2
+        var exifRange: Range<Int>?
+        while cursor + 4 <= head.count, head[cursor] == 0xFF {
+            let marker = head[cursor + 1]
+            if marker == 0xD8 || marker == 0x01 || (0xD0...0xD7).contains(marker) { cursor += 2; continue }
+            let length = (Int(head[cursor + 2]) << 8) | Int(head[cursor + 3])
+            guard length >= 2, cursor + 2 + length <= head.count else { throw RotateError.malformed }
+            if marker == 0xE1,
+               head[cursor + 4] == 0x45, head[cursor + 5] == 0x78, head[cursor + 6] == 0x69,
+               head[cursor + 7] == 0x66, head[cursor + 8] == 0, head[cursor + 9] == 0 {
+                exifRange = (cursor + 10)..<(cursor + 2 + length)
+                break
+            }
+            if marker == 0xDA { break }
+            cursor += 2 + length
+        }
+        guard let tiffStart = exifRange?.lowerBound, tiffStart + 8 <= head.count else { throw RotateError.noOrientationTag }
+        // The TIFF header answers its own byte order; every read follows it.
+        let littleEndian = head[tiffStart] == 0x49 && head[tiffStart + 1] == 0x49
+        let bigEndian = head[tiffStart] == 0x4D && head[tiffStart + 1] == 0x4D
+        guard littleEndian || bigEndian else { throw RotateError.malformed }
+        func u16(_ at: Int) -> Int {
+            littleEndian ? Int(head[at]) | (Int(head[at + 1]) << 8) : (Int(head[at]) << 8) | Int(head[at + 1])
+        }
+        func u32(_ at: Int) -> Int {
+            littleEndian
+                ? Int(head[at]) | (Int(head[at + 1]) << 8) | (Int(head[at + 2]) << 16) | (Int(head[at + 3]) << 24)
+                : (Int(head[at]) << 24) | (Int(head[at + 1]) << 16) | (Int(head[at + 2]) << 8) | Int(head[at + 3])
+        }
+        guard u16(tiffStart + 2) == 42 else { throw RotateError.malformed }
+        let ifd0 = tiffStart + u32(tiffStart + 4)
+        guard ifd0 + 2 <= head.count else { throw RotateError.malformed }
+        let entries = u16(ifd0)
+        guard entries > 0, entries < 512, ifd0 + 2 + entries * 12 <= head.count else { throw RotateError.malformed }
+        var patchOffset: Int?
+        var current = 1
+        for entry in 0..<entries {
+            let base = ifd0 + 2 + entry * 12
+            guard base + 12 <= head.count else { throw RotateError.malformed }
+            if u16(base) == 0x0112, u16(base + 2) == 3, u32(base + 4) == 1 {
+                patchOffset = base + 8
+                current = u16(base + 8)
+                break
+            }
+        }
+        guard let offset = patchOffset, (1...8).contains(current) else { throw RotateError.noOrientationTag }
+        // A quarter-turn clockwise, preserving any mirror component the
+        // camera recorded: the rotation advances, the reflection survives.
+        let next: Int = [1: 6, 6: 3, 3: 8, 8: 1, 2: 7, 7: 4, 4: 5, 5: 2][current] ?? 6
+        let bytes: [UInt8] = littleEndian
+            ? [UInt8(next & 0xFF), 0]
+            : [UInt8(0), UInt8(next & 0xFF)]
+        try handle.seek(toOffset: UInt64(offset))
+        try handle.write(contentsOf: Data(bytes))
+        try handle.synchronize()
+    }
+
+    /// The raw dump's one mutation: a clockwise quarter-turn of a JPEG in
+    /// place. The member is authorized exactly as a read is — same chain
+    /// verification, same dataless refusal — and the write is refused for
+    /// anything but a JPEG whose camera wrote an orientation tag, since
+    /// insertion would rewrite the file around the bytes.
+    static func rotate(root: VerifiedRoot, id: String, imageExtensions: Set<String>) throws {
+        let member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
+        guard !member.isDataless, member.isStillCurrent() else { throw EventAssetSupportError.missing }
+        do {
+            try rotateJPEGInPlace(at: member.fileURL)
+        } catch RotateError.notJPEG {
+            throw EventAssetSupportError.badArguments("only JPEG photographs can be rotated losslessly")
+        } catch RotateError.noOrientationTag {
+            throw EventAssetSupportError.badArguments("this photograph carries no orientation tag to rotate")
+        } catch {
+            throw EventAssetSupportError.unavailable("the photograph could not be rotated")
+        }
+        guard member.isStillCurrent() else { throw EventAssetSupportError.reselectionRequired }
+    }
+
     static func copy(
         root: VerifiedRoot,
         ids: [String],

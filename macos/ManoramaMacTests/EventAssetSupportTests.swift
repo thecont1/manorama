@@ -76,6 +76,58 @@ final class EventAssetSupportTests {
         guard let rootIdentity = NativeFileIdentity(directoryAt: root) else {
             throw NSError(domain: "EventAssetSupportTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "missing root identity"])
         }
+
+        // ══ Rotation: the raw dump's one write, proven byte for byte. A
+        //    minimal JPEG carries a big-endian EXIF orientation of 1; a
+        //    clockwise turn must change exactly two bytes — the value reads
+        //    6 — and nothing else in the file may move.
+        func minimalJPEG(orientation: Int, littleEndian: Bool) -> Data {
+            var bytes: [UInt8] = [0xFF, 0xD8]
+            // APP1: marker, length, "Exif\0\0", TIFF header, one IFD entry.
+            var tiff: [UInt8] = littleEndian ? [0x49, 0x49] : [0x4D, 0x4D]
+            func u16(_ value: Int) -> [UInt8] {
+                littleEndian ? [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)] : [UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
+            }
+            func u32(_ value: Int) -> [UInt8] {
+                littleEndian
+                    ? [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF), UInt8((value >> 16) & 0xFF), UInt8((value >> 24) & 0xFF)]
+                    : [UInt8((value >> 24) & 0xFF), UInt8((value >> 16) & 0xFF), UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
+            }
+            tiff += u16(42) + u32(8)          // magic, IFD0 at offset 8
+            tiff += u16(1)                     // one entry
+            tiff += u16(0x0112) + u16(3) + u32(1) + u16(orientation) + [0, 0]  // orientation SHORT
+            tiff += u32(0)                     // no next IFD
+            let exifPayload: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0, 0] + tiff
+            let length = exifPayload.count + 2
+            bytes += [0xFF, 0xE1, UInt8((length >> 8) & 0xFF), UInt8(length & 0xFF)] + exifPayload
+            bytes += [0xFF, 0xD9]              // EOI — the image bytes stand in
+            return Data(bytes)
+        }
+        for endianness in [true, false] {
+            let name = endianness ? "little" : "big"
+            let jpegURL = temporary.appendingPathComponent("rotate-\(name).jpg")
+            try minimalJPEG(orientation: 1, littleEndian: endianness).write(to: jpegURL)
+            let before = try Data(contentsOf: jpegURL)
+            try EventAssetSupport.rotateJPEGInPlace(at: jpegURL)
+            let after = try Data(contentsOf: jpegURL)
+            check("rotate \(name)-endian: size unchanged", before.count == after.count)
+            let changed = zip(before, after).enumerated().filter { $0.element.0 != $0.element.1 }.map { $0.offset }
+            check("rotate \(name)-endian: surgery touches at most two bytes", changed.count <= 2, "\(changed)")
+            // The orientation value advanced one clockwise quarter-turn.
+            check("rotate \(name)-endian: lands on orientation 6", after == minimalJPEG(orientation: 6, littleEndian: endianness))
+            // A second turn advances to 3 — the cycle holds.
+            try EventAssetSupport.rotateJPEGInPlace(at: jpegURL)
+            check("rotate \(name)-endian: second turn lands on 3", try Data(contentsOf: jpegURL) == minimalJPEG(orientation: 3, littleEndian: endianness))
+        }
+        // Refusals are honest: a PNG is not a JPEG, and a JPEG without an
+        // orientation tag cannot be patched without rewriting the file.
+        let pngURL = temporary.appendingPathComponent("rotate.png")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).write(to: pngURL)
+        let pngRefused: Bool = {
+            do { try EventAssetSupport.rotateJPEGInPlace(at: pngURL); return false } catch { return true }
+        }()
+        check("rotate refuses a PNG", pngRefused)
+
         let verifiedRoot = try EventAssetSupport.openRoot(root, expected: rootIdentity)
         let registry = EventAssetRegistry()
         let sourceID = UUID()

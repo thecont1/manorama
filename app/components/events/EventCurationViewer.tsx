@@ -73,7 +73,7 @@ export const eventCurationImages = (
  *  communication that opened photographs can be marked into a Local gallery,
  *  which becomes the count and the Create affordance the moment anything is
  *  marked. */
-export default function EventCurationViewer({ group, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata }: {
+export default function EventCurationViewer({ group, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata, onAssetsMutated }: {
   group: EventClusterGroup
   initialIndex: number
   client: EventCurationClient
@@ -93,6 +93,9 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
   onPositionChange?: (position: { index: number; total: number }) => void
   onViewerOpenChange?: (open: boolean, close?: () => void) => void
   readMetadata?: (image: GalleryImage, assetUrl?: string) => Promise<import('../../lib/imagesource').ExifData | undefined>
+  /** The camera roll's one write — a clockwise quarter-turn of the
+   *  original. Absent where the shell cannot answer it. */
+  onAssetsMutated?: () => void
 }) {
   const { photos, photoFor, busy, requestWindow, closeWindow, isLive } = useEventAssetWindow(client, group.itemIds)
   // A one-photograph event has no matrix worth the name — one cell is not a
@@ -231,6 +234,26 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
     setView('strip')
   }
 
+  // The rotation tick remounts a cell after its original turns: the lease
+  // cache key carries the file's modified time, so fresh pixels answer the
+  // remount immediately with their corrected dimensions.
+  const [rotationTick, setRotationTick] = useState<Record<string, number>>({})
+  const [rotateBusy, setRotateBusy] = useState<string | null>(null)
+  const clientRotate = (client as { rotate?: (id: string) => Promise<void> }).rotate
+  const rotate = (id: string) => {
+    if (!clientRotate || rotateBusy) return
+    setRotateBusy(id)
+    setActionError(null)
+    void clientRotate(id).then(() => {
+      setRotationTick((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }))
+      // The index must never disagree with the folder it describes — the
+      // rotation changed both the orientation and the display dimensions.
+      onAssetsMutated?.()
+    }).catch((reason) => {
+      if (isLive()) setActionError(reason instanceof Error && reason.message ? reason.message : 'This photograph could not be rotated.')
+    }).finally(() => setRotateBusy(null))
+  }
+
   const reveal = async () => {
     if (!currentId || !client.reveal) return
     setActionError(null)
@@ -279,6 +302,7 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
         </div>
         </div>
         {createError ? <span class="event-curation-error" role="alert">{createError}</span> : null}
+        {actionError ? <span class="event-curation-error" role="alert">{actionError}</span> : null}
       </footer>
     </div> : null}
 
@@ -292,9 +316,10 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
       <div ref={matrixFrameRef} class="viewer-filmstrip-frame">
         <div class="viewer-filmstrip-track">
           {group.itemIds.map((id, index) => (
-            <EventAssetPickerPhoto key={id} id={id} active={index === current} client={client}
+            <EventAssetPickerPhoto key={`${id}:${rotationTick[id] ?? 0}`} id={id} active={index === current} client={client}
               scanDimensions={scanDimensions}
               marked={selectedIds.has(id)} onToggleMark={() => onToggleSelected(id)}
+              onRotate={clientRotate ? () => rotate(id) : undefined} rotateBusy={rotateBusy === id}
               onOpen={() => openStrip(index)} />
           ))}
         </div>

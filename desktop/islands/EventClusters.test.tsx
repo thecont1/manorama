@@ -517,7 +517,7 @@ describe('Camera Roll rail', () => {
     await until(() => !!root.querySelector('.event-card-open'))
     click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
     await until(() => !!root.querySelector('.event-curation-picker'))
-    const first_mark = root.querySelector<HTMLButtonElement>('.event-curation-picker .event-cell-action')!
+    const first_mark = root.querySelector<HTMLButtonElement>('.event-curation-picker .event-cell-action[aria-pressed]')!
     expect(first_mark.getAttribute('aria-pressed')).toBe('false')
     click(first_mark)
     await until(() => first_mark.getAttribute('aria-pressed') === 'true')
@@ -542,7 +542,7 @@ describe('Camera Roll rail', () => {
     expect(track?.classList.contains('event-curation-track')).toBe(false)
     expect(track?.querySelectorAll('.event-curation-open')).toHaveLength(2)
     expect(track?.querySelector('.event-curation-toggle')).toBeNull()
-    expect(track?.querySelectorAll('.event-cell-action')).toHaveLength(2)
+    expect(track?.querySelectorAll('.event-cell-action[aria-pressed]')).toHaveLength(2)
     expect(track?.querySelector('.event-curation-open[aria-current="true"]')?.getAttribute('aria-label')).toBe('Current photograph')
     // The remembered size is the matrix's own custom property, not only the
     // slider's live drag — without it the stylesheet default wins on mount.
