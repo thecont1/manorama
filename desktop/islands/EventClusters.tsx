@@ -199,6 +199,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
     else load()
     return () => { alive = false; observer?.disconnect() }
   }, [client, cluster.coverItemId, revision])
+  const dragCleanup = useRef<(() => void) | null>(null)
   const span = formatEventDateSpan(cluster, presentation)
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   const intrinsicCover = cover !== null && cover.src !== null && cover.width > 0 && cover.height > 0
@@ -223,10 +224,11 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
       onDragStart={(event: DragEvent) => {
         event.dataTransfer?.setData('text/plain', cluster.id)
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-        applyEventDragImage(event.dataTransfer, `${span} · ${formatEventFrameCount(cluster, presentation)}`)
+        const coverImg = (event.currentTarget as HTMLElement).querySelector<HTMLImageElement>('.event-card-cover img')
+        dragCleanup.current = applyEventDragImage(event.dataTransfer, coverImg, `${span} · ${formatEventFrameCount(cluster, presentation)}`)
         onLiftStart(cluster.id)
       }}
-      onDragEnd={onLiftEnd}
+      onDragEnd={() => { dragCleanup.current?.(); dragCleanup.current = null; onLiftEnd() }}
       onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
       <span class="event-card-cover" style={intrinsicCover ? {
         aspectRatio: `${cover.width} / ${cover.height}`,

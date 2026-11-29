@@ -851,40 +851,16 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 /* The lifted card vacates its slot: the print is travelling with the
    pointer, so the grid position empties to a dashed hairline rather than
    showing a dimmed photograph that reads as damage. */
-.event-card--lifted .event-card-open { opacity: 1; filter: none; }
-.event-card--lifted .event-card-cover { outline: 1px dashed rgba(252, 15, 192, .65); outline-offset: -1px; }
-.event-card--lifted .event-card-cover img { opacity: .1; filter: saturate(.4); }
-.event-card--lifted .event-card-cover .m-note { opacity: .3; }
-.event-card--lifted .event-card-open strong,
-.event-card--lifted .event-card-open .m-note { opacity: .35; }
 
-/* The drag chip is the honest drag image: the shell's custom-scheme cover
-   cannot composite into the native snapshot, so dates and count travel
-   with the pointer instead of a broken-image glyph. */
-.event-drag-chip {
-  padding: 6px 10px;
-  border: 1px solid rgba(252, 15, 192, .8);
-  border-radius: 999px;
-  background: rgba(18, 16, 18, .92);
-  color: rgba(244, 240, 232, .95);
-  font: 500 12px/1.2 inherit;
-  white-space: nowrap;
-}
 .event-card--drop-target .event-card-cover {
   transform: scale(1.025);
   box-shadow: 0 0 0 2px rgba(252, 15, 192, .9), 0 10px 28px rgba(0, 0, 0, .5);
 }
-@keyframes event-card-absorb {
-  0% { transform: scale(.955); }
   55% { transform: scale(1.012); }
   100% { transform: scale(1); }
 }
-@keyframes event-card-halo {
-  0% { box-shadow: 0 0 0 3px rgba(252, 15, 192, .85), 0 8px 30px rgba(252, 15, 192, .3); }
-  100% { box-shadow: 0 0 0 0 rgba(252, 15, 192, 0), 0 0 0 rgba(252, 15, 192, 0); }
-}
-.event-card--settling .event-card-open { animation: event-card-absorb .45s cubic-bezier(.25, 1, .5, 1); }
-.event-card--settling .event-card-cover { animation: event-card-halo .9s ease-out; }
+.event-card--settling .event-card-open { animation: event-card-absorb .95s cubic-bezier(.25, 1, .5, 1); }
+.event-card--settling .event-card-cover { animation: event-card-absorb-halo 1.15s ease-out; }
 @media (prefers-reduced-motion: reduce) {
   .event-card .event-card-open, .event-card-cover { transition: none; }
   .event-card--settling .event-card-open, .event-card--settling .event-card-cover { animation: none; }
@@ -918,3 +894,50 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .admin-library-titlebar { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 16px; }
 .admin-library-titlebar .library-mode-toggle { flex: none; }
 .admin-library-titlebar h1 { margin: 0; }
+
+/* Captions breathe inside the card rather than sticking to its edges. */
+.event-card-open strong,
+.event-card-open .m-note { padding-inline: 6px; }
+.event-card-open .m-note { padding-block-end: 5px; }
+
+/* The lifted source dims in place — the owner watches their photograph
+   fade where it stood while its miniature travels with the pointer. The
+   vacant-slot treatment hid the photograph entirely and read as damage. */
+.event-card--lifted .event-card-open { opacity: .38; filter: saturate(.5); transition: opacity .18s ease; }
+.event-card--lifted .event-card-cover { outline: none; }
+.event-card--lifted .event-card-cover img { opacity: 1; filter: none; }
+.event-card--lifted .event-card-cover .m-note { opacity: 1; }
+.event-card--lifted .event-card-open strong,
+.event-card--lifted .event-card-open .m-note { opacity: 1; }
+
+/* The drag image is the cover itself, miniaturized — a polaroid-sized
+   print with the event's dates beneath it. */
+.event-drag-chip {
+  width: 96px;
+  border: 1px solid rgba(244, 240, 232, .35);
+  border-radius: 4px;
+  background: rgba(18, 16, 18, .94);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+  overflow: hidden;
+  color: rgba(244, 240, 232, .95);
+  font: 500 10px/1.3 inherit;
+  white-space: nowrap;
+}
+.event-drag-chip img { display: block; width: 96px; height: auto; max-height: 96px; object-fit: contain; background: rgba(0,0,0,.4); }
+.event-drag-chip[data-empty] { width: auto; padding: 6px 10px; border-radius: 999px; font-size: 12px; }
+
+/* The absorb reads as an act, not a blink: nearly a second from catch to
+   rest, with the halo blooming twice — once as the card lands and once as
+   it settles — so the eye can follow source into target. */
+@keyframes event-card-absorb {
+  0% { transform: scale(.94); }
+  38% { transform: scale(1.02); }
+  62% { transform: scale(.995); }
+  100% { transform: scale(1); }
+}
+@keyframes event-card-absorb-halo {
+  0% { box-shadow: 0 0 0 3px rgba(252, 15, 192, .95), 0 0 34px rgba(252, 15, 192, .55); }
+  45% { box-shadow: 0 0 0 2px rgba(252, 15, 192, .55), 0 0 22px rgba(252, 15, 192, .3); }
+  70% { box-shadow: 0 0 0 2px rgba(252, 15, 192, .6), 0 0 24px rgba(252, 15, 192, .34); }
+  100% { box-shadow: 0 0 0 0 rgba(252, 15, 192, 0), 0 0 0 rgba(252, 15, 192, 0); }
+}
