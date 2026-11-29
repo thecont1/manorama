@@ -229,17 +229,11 @@ const asMemberIds = (value: unknown): string[] | null => {
   const ids: string[] = []
   const seen = new Set<string>()
   for (const entry of value) {
-    // A member the boundary cannot safely name — a Linux file called
-    // `IMG:2024.jpg` is legal there but not on Windows — is skipped on its
-    // own rather than voiding the event's other photographs. A duplicate
-    // still voids: the engine's list is a set, so a repeat is corruption,
-    // not a filename.
-    if (!isMemberId(entry)) continue
-    if (seen.has(entry)) return null
+    if (!isMemberId(entry) || seen.has(entry)) return null
     seen.add(entry)
     ids.push(entry)
   }
-  return ids.length ? ids : null
+  return ids
 }
 
 /**

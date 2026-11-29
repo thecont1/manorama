@@ -174,6 +174,15 @@ internal class MediaStoreSource(private val context: Context) {
         val relative = if (Build.VERSION.SDK_INT >= 29) stringOrNull(MediaStore.Images.Media.RELATIVE_PATH) else null
         val screenshot = name.orEmpty().lowercase().let { it.contains("screenshot") || it.contains("screen_shot") || it.contains("screen-shot") } ||
             relative.orEmpty().lowercase().contains("screenshot")
+        // MediaStore answers dimensions as stored — pre-rotation — so a
+        // quarter-turned photograph swaps its geometry before the record is
+        // born. The ORIENTATION column is deprecated yet still the only cheap
+        // answer; the alternative is an EXIF open per photograph.
+        val storedWidth = int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0)
+        val storedHeight = int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0)
+        val quarterTurn = int(MediaStore.Images.Media.ORIENTATION).let { it == 90 || it == 270 }
+        val displayWidth = if (quarterTurn) storedHeight else storedWidth
+        val displayHeight = if (quarterTurn) storedWidth else storedHeight
         return MediaRecord(
             id = getString(getColumnIndexOrThrow(MediaStore.Images.Media._ID)),
             timestamp = timestamp / 1000.0,
@@ -184,12 +193,8 @@ internal class MediaStoreSource(private val context: Context) {
             localPath = stringOrNull(MediaStore.Images.Media.DATA),
             mimeType = stringOrNull(MediaStore.Images.Media.MIME_TYPE),
             displayName = name,
-            width = int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0).let { w ->
-                if (int(MediaStore.Images.Media.ORIENTATION).let { it == 90 || it == 270 }) int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0) else w
-            },
-            height = int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0).let { h ->
-                if (int(MediaStore.Images.Media.ORIENTATION).let { it == 90 || it == 270 }) int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0) else h
-            },
+            width = displayWidth,
+            height = displayHeight,
             size = long(MediaStore.Images.Media.SIZE).coerceAtLeast(0),
         )
     }

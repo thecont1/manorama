@@ -132,6 +132,14 @@ fn walk(
             if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
                 continue;
             }
+            // The member-id contract forbids colons — legal in a Linux
+            // filename, meaningless on Windows — so a photograph whose
+            // relative path carries one cannot join the scan at all. Better
+            // absent from the index than present as an id the parse contract
+            // must void, taking its event's other photographs with it.
+            if relative.to_str().is_some_and(|r| r.contains(':')) {
+                continue;
+            }
             found.push(DumpedFile {
                 path: display_root.join(&relative),
                 relative_path: relative
@@ -223,7 +231,7 @@ fn read_header(file: &DumpedFile) -> io::Result<ImageHeaderProperties> {
     // screenshot or a messaging save without EXIF still measures, and both
     // reads hit the same pages, so the probe costs the scan nothing it was
     // not already paying.
-    let container = probe_container_dimensions(file);
+    let (container, is_iso_container) = probe_container_dimensions(file);
     let mut reader = BufReader::new(HeaderWindow {
         file: handle.into_std(),
         position: 0,
@@ -302,7 +310,6 @@ fn read_header(file: &DumpedFile) -> io::Result<ImageHeaderProperties> {
     // applied inside iso_dimensions — so the EXIF orientation applies only
     // to the formats whose container answer is unrotated (JPEG SOF, PNG).
     // Applying both would turn a rotated HEIC twice.
-    let is_iso_container = bytes.get(4..8) == Some(b"ftyp");
     let orientation = if is_iso_container { None } else { numeric(Tag::Orientation) };
     if let Some(dimensions) = container.or(exif_dimensions) {
         let (width, height) = dims::displayed_dimensions(dimensions, orientation);
@@ -320,21 +327,30 @@ fn read_header(file: &DumpedFile) -> io::Result<ImageHeaderProperties> {
 /// no dimensions rather than a scan that reads whole photographs. The probe
 /// reopens through the pinned parent — never the display path — so a swap
 /// between the EXIF pass and this read cannot escape the granted tree.
-fn probe_container_dimensions(file: &DumpedFile) -> Option<(u32, u32)> {
+fn probe_container_dimensions(file: &DumpedFile) -> (Option<(u32, u32)>, bool) {
     const PROBE_BYTES: u64 = 64 * 1024;
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    let handle = file.parent.open_with(&file.bound_name, &options).ok()?;
-    if !local(&handle.metadata().ok()?) {
-        return None;
+    let probe = (|| {
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        let handle = file.parent.open_with(&file.bound_name, &options).ok()?;
+        if !local(&handle.metadata().ok()?) {
+            return None;
+        }
+        let mut prefix = Vec::new();
+        handle
+            .into_std()
+            .take(PROBE_BYTES)
+            .read_to_end(&mut prefix)
+            .ok()?;
+        Some(prefix)
+    })();
+    match probe {
+        None => (None, false),
+        Some(prefix) => (
+            dims::container_dimensions(&prefix),
+            prefix.get(4..8) == Some(b"ftyp"),
+        ),
     }
-    let mut prefix = Vec::new();
-    handle
-        .into_std()
-        .take(PROBE_BYTES)
-        .read_to_end(&mut prefix)
-        .ok()?;
-    dims::container_dimensions(&prefix)
 }
 
 /// Injection is for header-provider tests; the locality gate runs BEFORE the
