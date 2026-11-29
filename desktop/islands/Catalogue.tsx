@@ -3887,10 +3887,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           <div class="admin-library-heading">
             <div class="admin-library-titlebar">
               <h1 class="admin-galleries-heading" id="galleries-heading">Library</h1>
-              {/* The Library is one product with two mutually exclusive
-                  modes — the toggle sits with the title so the modes read
-                  as peers, and the row below carries the active mode's
-                  own actions. */}
+            </div>
+            {/* The Library is one product with two mutually exclusive modes
+                — the toggle answers the title directly beneath it, a breath
+                of air, then the row carrying the active mode's actions. */}
+            <div class="admin-library-mode-row">
               <LibraryModeToggle mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
                 cameraRollTriggerRef.current = trigger
                 if (next === 'camera-roll') setCameraRollOpen(true)

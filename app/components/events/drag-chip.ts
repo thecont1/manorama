@@ -16,7 +16,7 @@ export const applyEventDragImage = (
   if (!dataTransfer || typeof document === 'undefined') return () => {}
   const chip = document.createElement('div')
   chip.className = 'event-drag-chip'
-  chip.style.cssText = 'position:fixed;top:0;left:0;z-index:-1;pointer-events:none'
+  chip.style.cssText = 'position:fixed;top:-400px;left:-400px;pointer-events:none'
   if (cover?.src) {
     const img = document.createElement('img')
     img.src = cover.currentSrc || cover.src

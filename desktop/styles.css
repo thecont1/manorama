@@ -775,8 +775,11 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .drop-folders-foot .drop-folders-add { margin-left: auto; }
 
 .admin-library-heading { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
-.admin-heading-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.admin-heading-actions > :first-child { margin-inline-end: 8px; }
+.admin-heading-actions { display: flex; align-items: center; justify-content: flex-start; gap: 10px; flex-wrap: wrap; }
+.admin-library-mode-row { margin-block-start: 6px; }
+/* The toggle answers the title; the actions follow a breath later, not on
+   the same exhale — 6px within the pair, 12px before the row. */
+.admin-library-mode-row + .admin-heading-actions { margin-block-start: 8px; }
 .camera-roll-mode { min-inline-size: 0; }
 /* The sheet header speaks the Library view's language: a quiet navigation
    whisper above, the title wearing the lib-section-title look, and the folder
