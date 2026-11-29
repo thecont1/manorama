@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
-import { applyEventDragImage } from '../../app/components/events/drag-chip'
+import { beginEventDragSession } from '../../app/components/events/drag-chip'
 import {
   deviceEventPresentation,
   eventClusterGroups,
@@ -70,7 +70,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
         event.dataTransfer?.setData('text/plain', cluster.id)
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
         const coverImg = (event.currentTarget as HTMLElement).querySelector<HTMLImageElement>('.event-card-cover img')
-        dragCleanup.current = applyEventDragImage(event.dataTransfer, coverImg, `${span} · ${formatEventFrameCount(cluster, presentation)}`)
+        dragCleanup.current = beginEventDragSession(event, coverImg, `${span} · ${formatEventFrameCount(cluster, presentation)}`)
         onLiftStart(cluster.id)
       }}
       onDragEnd={() => { dragCleanup.current?.(); dragCleanup.current = null; onLiftEnd() }}

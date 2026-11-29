@@ -1,32 +1,65 @@
-/** The drag image is the event's own cover, miniaturized — the owner is
- *  moving photographs, and the thing in the air should look like them.
+/** The merge drag's preview is painted by the page, not the OS.
  *
- *  Two failure modes shaped this: the browser's automatic snapshot of the
- *  card cannot composite custom-scheme assets (it draws the broken-file
- *  glyph), and a drag-image node removed after one frame — or parked at
- *  negative coordinates — is gone before WebKit's asynchronous snapshotter
- *  captures it, which produces the same glyph. So the clone is rendered in
- *  the viewport corner beneath the app surface, where the snapshotter can
- *  always reach it, and it lives until dragend. The caller owns cleanup. */
-export const applyEventDragImage = (
-  dataTransfer: DataTransfer | null,
+ *  Every OS-level avenue in a WKWebView is a dead end: the automatic
+ *  snapshot cannot composite custom-scheme assets and draws the shell's
+ *  broken-file glyph, and setDragImage's offscreen stand-in captures just
+ *  as little. Native drag kit cannot redecorate a drag the web content
+ *  owns. What always works is what drag libraries do — the native image is
+ *  a transparent pixel (nothing to composite, so nothing can fail), and
+ *  the preview the owner actually sees is an in-page element tracking the
+ *  pointer through dragover, rendered by the same engine that paints the
+ *  covers without complaint. */
+const TRANSPARENT_PIXEL =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+
+export const beginEventDragSession = (
+  dragEvent: DragEvent,
   cover: HTMLImageElement | null,
   label: string,
 ): (() => void) => {
+  const { dataTransfer } = dragEvent
   if (!dataTransfer || typeof document === 'undefined') return () => {}
-  const chip = document.createElement('div')
-  chip.className = 'event-drag-chip'
-  chip.style.cssText = 'position:fixed;top:-400px;left:-400px;pointer-events:none'
+
+  // The native drag image becomes nothing — a 1×1 transparent GIF parked
+  // offscreen for the snapshotter's lifetime.
+  const pixel = document.createElement('img')
+  pixel.src = TRANSPARENT_PIXEL
+  pixel.alt = ''
+  pixel.style.cssText = 'position:fixed;top:-400px;left:-400px;pointer-events:none'
+  document.body.appendChild(pixel)
+  dataTransfer.setDragImage(pixel, 0, 0)
+
+  // The visible preview: the event's own cover, miniaturized, with its
+  // dates beneath — the print the owner is carrying.
+  const preview = document.createElement('div')
+  preview.className = 'event-drag-preview'
   if (cover?.src) {
     const img = document.createElement('img')
     img.src = cover.currentSrc || cover.src
     img.alt = ''
-    chip.appendChild(img)
-  } else {
-    chip.textContent = label
-    chip.dataset.empty = 'true'
+    preview.appendChild(img)
   }
-  document.body.appendChild(chip)
-  dataTransfer.setDragImage(chip, 40, 40)
-  return () => chip.remove()
+  const caption = document.createElement('span')
+  caption.textContent = label
+  preview.appendChild(caption)
+  preview.style.cssText = 'position:fixed;top:0;left:0;z-index:1000;pointer-events:none;will-change:transform'
+  document.body.appendChild(preview)
+
+  const track = (x: number, y: number) => {
+    preview.style.transform = `translate3d(${x - 48}px, ${y - 48}px, 0)`
+  }
+  track(dragEvent.clientX, dragEvent.clientY)
+  // dragover bubbles continuously as the pointer travels — it is the only
+  // drag event whose coordinates the page may read mid-gesture.
+  const follow = (event: Event) => {
+    const drag = event as DragEvent
+    if (drag.clientX || drag.clientY) track(drag.clientX, drag.clientY)
+  }
+  document.addEventListener('dragover', follow, true)
+
+  return () => {
+    document.removeEventListener('dragover', follow, true)
+    preview.remove()
+    pixel.remove()
+  }
 }
