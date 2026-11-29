@@ -260,6 +260,8 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
   const [targetId, setTargetId] = useState<string | null>(null)
   const [settledId, setSettledId] = useState<string | null>(null)
   const mergeWithSettle = (sourceId: string, target: string) => {
+    setLiftedId(null)
+    setTargetId(null)
     setSettledId(target)
     onMerge(sourceId, target)
   }

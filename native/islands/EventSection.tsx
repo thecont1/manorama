@@ -100,6 +100,11 @@ export default function EventSection({ events, groups, onOpen, presentation, onM
   const [targetId, setTargetId] = useState<string | null>(null)
   const [settledId, setSettledId] = useState<string | null>(null)
   const mergeCards = (sourceId: string, target: string) => {
+    // The merge ends the gesture: the source element unmounts in the rekey
+    // before dragend can reach it, so the lift must be cleared here or the
+    // merged group — which now includes the source — keeps the vacant slot.
+    setLiftedId(null)
+    setTargetId(null)
     setSettledId(target)
     mergeCardsRaw(sourceId, target)
   }
