@@ -856,9 +856,6 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   transform: scale(1.025);
   box-shadow: 0 0 0 2px rgba(252, 15, 192, .9), 0 10px 28px rgba(0, 0, 0, .5);
 }
-  55% { transform: scale(1.012); }
-  100% { transform: scale(1); }
-}
 .event-card--settling .event-card-open { animation: event-card-absorb .95s cubic-bezier(.25, 1, .5, 1); }
 .event-card--settling .event-card-cover { animation: event-card-absorb-halo 1.15s ease-out; }
 @media (prefers-reduced-motion: reduce) {
