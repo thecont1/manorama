@@ -1583,7 +1583,14 @@ final class NativeBridge {
                     folderName: folderName
                 )
             }
-            try confirmEventAssetRoot(source)
+            do {
+                try confirmEventAssetRoot(source)
+            } catch {
+                // The copy cannot be vouched for against a root that moved:
+                // the gallery this operation owned leaves with the failure.
+                try? FileManager.default.removeItem(atPath: outcome.rootPath)
+                throw error
+            }
         } catch let error as EventAssetSupportError {
             if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
             throw eventAssetBridgeError(error)

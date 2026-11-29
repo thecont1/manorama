@@ -141,7 +141,7 @@ const formatBytes = (bytes: number): string => {
   return `${value >= 10 || power === 0 ? Math.round(value) : value.toFixed(1)} ${units[power]}`
 }
 
-function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave }: {
+function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave, mergeArmed, onMergeKey }: {
   cluster: EventClusterGroup
   client: EventClusteringClient
   revision: number
@@ -157,6 +157,8 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
   onLiftEnd: () => void
   onTargetEnter: (id: string) => void
   onTargetLeave: (id: string) => void
+  mergeArmed: boolean
+  onMergeKey: (key: string) => void
 }) {
   const [cover, setCover] = useState<EventPhoto | null>(null)
   const ref = useRef<HTMLElement | null>(null)
@@ -200,11 +202,12 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
     return () => { alive = false; observer?.disconnect() }
   }, [client, cluster.coverItemId, revision])
   const dragCleanup = useRef<(() => void) | null>(null)
+  useEffect(() => () => { dragCleanup.current?.() }, [])
   const span = formatEventDateSpan(cluster, presentation)
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   const intrinsicCover = cover !== null && cover.src !== null && cover.width > 0 && cover.height > 0
   return <li ref={ref} data-event-card={cluster.id}
-    class={`lib-compact-card event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}`}
+    class={`lib-compact-card event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}${mergeArmed ? ' event-card--merge-armed' : ''}`}
     onDragEnter={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragOver={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragLeave={(event: DragEvent) => {
@@ -229,6 +232,13 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
         onLiftStart(cluster.id)
       }}
       onDragEnd={() => { dragCleanup.current?.(); dragCleanup.current = null; onLiftEnd() }}
+      onKeyDown={(event: KeyboardEvent) => {
+        if (event.key === 'm' || event.key === 'M' || event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          onMergeKey(event.key)
+        }
+      }}
       onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
       <span class="event-card-cover" style={intrinsicCover ? {
         aspectRatio: `${cover.width} / ${cover.height}`,
@@ -261,11 +271,23 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
   const [liftedId, setLiftedId] = useState<string | null>(null)
   const [targetId, setTargetId] = useState<string | null>(null)
   const [settledId, setSettledId] = useState<string | null>(null)
+  // The keyboard merge: M arms the focused card, M on a second card clubs
+  // them, Escape disarms — the drag gesture's keyboard-operable peer.
+  const [armedMergeId, setArmedMergeId] = useState<string | null>(null)
   const mergeWithSettle = (sourceId: string, target: string) => {
     setLiftedId(null)
     setTargetId(null)
     setSettledId(target)
     onMerge(sourceId, target)
+  }
+  const mergeKey = (cluster: EventClusterGroup) => (key: string) => {
+    if (key === 'Escape') { setArmedMergeId(null); return }
+    if (armedMergeId === null) setArmedMergeId(cluster.id)
+    else if (armedMergeId === cluster.id) setArmedMergeId(null)
+    else if (!cluster.clusterIds.includes(armedMergeId)) {
+      mergeWithSettle(armedMergeId, cluster.id)
+      setArmedMergeId(null)
+    }
   }
   if (events.error) return <div class="lib-empty">
     <p class="m-note" role="alert">{events.error}</p>
@@ -278,7 +300,8 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
       <span>Folder changed since this was indexed.</span>
       <button type="button" class="admin-button" disabled={events.busy} onClick={() => { void events.refresh(true) }}>Re-scan</button>
     </div> : null}
-    <p class="m-note event-merge-hint">Drag one event onto another to club them for this session.</p>
+    <p class="m-note event-merge-hint">Drag one event onto another to club them for this session — or press M on the source, then M on the target.</p>
+    <span class="visually-hidden" role="status">{armedMergeId ? 'Merge source chosen. Focus the target event and press M to club them, or Escape to cancel.' : ''}</span>
     <ul class="lib-compact-grid event-grid" role="list">{groups.map((cluster) =>
       <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} client={events.client} revision={events.sourceRevision}
         clubbed={cluster.clusterIds.length > 1} onMerge={mergeWithSettle} onUnmerge={onUnmerge}
@@ -288,6 +311,8 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
         onLiftStart={(id) => { setLiftedId(id); setTargetId(null) }}
         onLiftEnd={() => { setLiftedId(null); setTargetId(null) }}
         onTargetEnter={(id) => { if (liftedId && !cluster.clusterIds.includes(liftedId)) setTargetId(id) }}
+        mergeArmed={armedMergeId !== null && cluster.clusterIds.includes(armedMergeId)}
+        onMergeKey={mergeKey(cluster)}
         onTargetLeave={(id) => { setTargetId((current) => current === id ? null : current) }}
         onOpen={onOpen} presentation={formatted} />)}</ul>
   </>
@@ -342,7 +367,13 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
     if (folderBusy) return
     setFolderBusy(true)
     try {
-      if (await events.client.pick()) await events.refresh()
+      if (await events.client.pick()) {
+        // A new folder is a new library: the selection and any open
+        // creation belong to the folder that was.
+        setSelectedIds(new Set())
+        setCreateOpen(false)
+        await events.refresh()
+      }
     } catch { /* the controller surfaces read failures in its own error state */ }
     finally { setFolderBusy(false) }
   }

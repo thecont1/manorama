@@ -2339,6 +2339,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 
   const rescan = async (record: LocalGalleryRecord) => {
     if (!catalogue) return
+    // A linked gallery has no folder of its own: rescanning its root path
+    // would replace the scan's photographs with whatever directory contents
+    // happened to answer. Refresh belongs to the gallery it references.
+    if (isReferencedRecord(record)) throw new Error('A linked gallery is refreshed from the gallery it references.')
     setNotice(`Refreshing “${record.title}”…`)
     // A remounted card needs its scope granted again — runtime scopes do
     // not survive eject + relaunch.

@@ -15,7 +15,7 @@ import type { EventClusteringController } from '../lib/event-clustering-state'
 import type { EventClusteringClient, EventPhoto } from '../lib/event-clustering'
 import '../styles/event-clustering.css'
 
-function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave }: { cluster: EventClusterGroup; client: EventClusteringClient; revision: number; onOpen: (event: EventClusterGroup, index: number, trigger?: HTMLElement) => void; presentation: EventPresentationOptions; clubbed: boolean; onMerge: (sourceId: string, targetId: string) => void; onUnmerge: (cluster: EventClusterGroup) => void; lifted: boolean; dropTarget: boolean; settling: boolean; onLiftStart: (id: string) => void; onLiftEnd: () => void; onTargetEnter: (id: string) => void; onTargetLeave: (id: string) => void }) {
+function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave, mergeArmed, onMergeKey }: { cluster: EventClusterGroup; client: EventClusteringClient; revision: number; onOpen: (event: EventClusterGroup, index: number, trigger?: HTMLElement) => void; presentation: EventPresentationOptions; clubbed: boolean; onMerge: (sourceId: string, targetId: string) => void; onUnmerge: (cluster: EventClusterGroup) => void; lifted: boolean; dropTarget: boolean; settling: boolean; onLiftStart: (id: string) => void; onLiftEnd: () => void; onTargetEnter: (id: string) => void; onTargetLeave: (id: string) => void; mergeArmed: boolean; onMergeKey: (key: string) => void }) {
   const [cover, setCover] = useState<EventPhoto | null>(null)
   const ref = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -46,10 +46,11 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
     return () => { alive = false; observer?.disconnect() }
   }, [client, cluster.coverItemId, revision])
   const dragCleanup = useRef<(() => void) | null>(null)
+  useEffect(() => () => { dragCleanup.current?.() }, [])
   const span = formatEventDateSpan(cluster, presentation)
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   return <li ref={ref} data-event-card={cluster.id}
-    class={`event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}`}
+    class={`event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}${mergeArmed ? ' event-card--merge-armed' : ''}`}
     onDragEnter={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragOver={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragLeave={(event: DragEvent) => {
@@ -74,6 +75,13 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
         onLiftStart(cluster.id)
       }}
       onDragEnd={() => { dragCleanup.current?.(); dragCleanup.current = null; onLiftEnd() }}
+      onKeyDown={(event: KeyboardEvent) => {
+        if (event.key === 'm' || event.key === 'M' || event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          onMergeKey(event.key)
+        }
+      }}
       onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
       <span class="event-card-cover">
         {cover?.src ? <img src={cover.src} alt="" loading="lazy" width={cover.width} height={cover.height}
@@ -101,6 +109,7 @@ export default function EventSection({ events, groups, onOpen, presentation, onM
   const [liftedId, setLiftedId] = useState<string | null>(null)
   const [targetId, setTargetId] = useState<string | null>(null)
   const [settledId, setSettledId] = useState<string | null>(null)
+  const [armedMergeId, setArmedMergeId] = useState<string | null>(null)
   const mergeCards = (sourceId: string, target: string) => {
     // The merge ends the gesture: the source element unmounts in the rekey
     // before dragend can reach it, so the lift must be cleared here or the
@@ -109,6 +118,15 @@ export default function EventSection({ events, groups, onOpen, presentation, onM
     setTargetId(null)
     setSettledId(target)
     mergeCardsRaw(sourceId, target)
+  }
+  const mergeKey = (cluster: EventClusterGroup) => (key: string) => {
+    if (key === 'Escape') { setArmedMergeId(null); return }
+    if (armedMergeId === null) setArmedMergeId(cluster.id)
+    else if (armedMergeId === cluster.id) setArmedMergeId(null)
+    else if (!cluster.clusterIds.includes(armedMergeId)) {
+      mergeCards(armedMergeId, cluster.id)
+      setArmedMergeId(null)
+    }
   }
   const unmergeCard = onUnmerge ?? (() => {})
   return <section class="native-account event-section" aria-labelledby="native-events-title" data-event-section>
@@ -125,7 +143,7 @@ export default function EventSection({ events, groups, onOpen, presentation, onM
       : events.error ? <><p class="m-note" role="alert">{events.error}</p><button type="button" class="m-btn m-btn--quiet" onClick={() => { void events.refresh() }}>Try again</button></>
       : !events.scan ? <p class="m-note" role="status">Reading events…</p>
       : !events.scan.clusters.length ? <p class="m-note">No events in the selected photos.</p>
-      : <><p class="m-note event-merge-hint">Drag one event onto another to club them for this session.</p><ul class="event-grid" role="list">{shownGroups.map((cluster) => <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} client={events.client} revision={events.sourceRevision} clubbed={cluster.clusterIds.length > 1} onMerge={mergeCards} onUnmerge={unmergeCard}
+      : <><p class="m-note event-merge-hint">Drag one event onto another to club them for this session — or press M on the source, then M on the target.</p><ul class="event-grid" role="list">{shownGroups.map((cluster) => <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} client={events.client} revision={events.sourceRevision} clubbed={cluster.clusterIds.length > 1} onMerge={mergeCards} onUnmerge={unmergeCard}
           lifted={liftedId !== null && cluster.clusterIds.includes(liftedId)}
           dropTarget={targetId !== null && targetId !== liftedId && cluster.id === targetId}
           settling={settledId !== null && cluster.clusterIds.includes(settledId) && cluster.clusterIds.length > 1}
@@ -133,6 +151,6 @@ export default function EventSection({ events, groups, onOpen, presentation, onM
           onLiftEnd={() => { setLiftedId(null); setTargetId(null) }}
           onTargetEnter={(id) => { if (liftedId && !cluster.clusterIds.includes(liftedId)) setTargetId(id) }}
           onTargetLeave={(id) => { setTargetId((current) => current === id ? null : current) }}
-          onOpen={onOpen} presentation={formatted} />)}</ul></>}
+          mergeArmed={armedMergeId !== null && cluster.clusterIds.includes(armedMergeId)} onMergeKey={mergeKey(cluster)} onOpen={onOpen} presentation={formatted} />)}</ul></>}
   </section>
 }

@@ -440,12 +440,16 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
                     $0.header = EventSourceStateStore.Header(lastIndexedAt: indexedAt, eventCount: result.events.count)
                     $0.selectedPhotoCount = self.store.itemCount
                 }
+                // The store answers on the plugin queue alone — the reply
+                // carries a captured value across to main rather than
+                // reading the store inside the main-queue closure.
+                let dimensions = Self.wireDimensions(self.store.items())
                 DispatchQueue.main.async {
                     call.resolve([
                         "clusters": Self.wireClusters(result.events),
                         "screenshotCount": result.screenshotItemIds.count,
                         "rootPath": NSNull(),
-                        "dimensions": Self.wireDimensions(self.store.items()),
+                        "dimensions": dimensions,
                         // No byteSizes key on this platform: the public
                         // PhotoKit surface does not answer original byte
                         // lengths, and the contract treats the dictionary

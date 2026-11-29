@@ -59,6 +59,15 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write('SIMULATOR_ID=' + sorted(matches)[-1][1] + '\n')
           PY
+      # Both matrix legs clone every SPM repository into RUNNER_TEMP — sixteen
+      # concurrent unauthenticated clones, several of them the enormous ads
+      # SDKs, which is exactly what git endpoints throttle. The cache key is
+      # the resolved dependency set: unchanged dependencies clone nothing.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/event-spm
+          key: event-spm-${{ runner.os }}-${{ hashFiles('ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'ios/App/CapApp-SPM/Package.resolved') }}
+          restore-keys: event-spm-${{ runner.os }}-
       - name: Build simulator tests (no signing or upload)
         run: |
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \

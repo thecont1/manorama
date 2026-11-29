@@ -1306,22 +1306,26 @@ pub(crate) async fn get_event_asset_image(
     let _ = purpose;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<EventState>();
-        let (generation, source, root) = {
+        let (generation, source, root, indexed) = {
             let inner = state.0.lock().map_err(|e| e.to_string())?;
             let source = inner.source.clone().ok_or("No raw dump configured")?;
             let index = inner.index.as_ref().ok_or("Camera Roll has not been indexed")?;
-            if ids.iter().any(|id| !index.item_cache.contains_key(id)) {
-                return Err("copy_event_assets id is outside the scan index".into());
-            }
+            let indexed: std::collections::HashSet<String> = ids.iter().filter(|id| index.item_cache.contains_key(*id)).cloned().collect();
             let root = open_source_root(&source)?;
-            (inner.generation, source, root)
+            (inner.generation, source, root, indexed)
         };
         let root_identity = source
             .root_identity
             .ok_or("Raw dump grant must be selected again")?;
         let prepared = ids
             .into_iter()
-            .map(|id| prepare_asset(&root, &source.root_path, id))
+            // An id the scan does not know is a missing photograph, not a
+            // failed batch — and never a disk read: the index is the boundary
+            // of what this shell vouches for.
+            .map(|id| match indexed.contains(&id) {
+                true => prepare_asset(&root, &source.root_path, id),
+                false => (AssetItem { id, url: None, width: 0, height: 0, state: "missing" }, None),
+            })
             .collect::<Vec<_>>();
         let mut items = Vec::with_capacity(prepared.len());
         let mut inner = state.0.lock().map_err(|e| e.to_string())?;
@@ -1389,12 +1393,14 @@ fn approved_destination_parent(paths: &StorePaths, named: &str) -> Result<PathBu
 }
 
 fn valid_copy_folder_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\\'])
-        && !name.chars().any(|c| c.is_control())
+    if name.is_empty() || name.len() > 255 || name.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    // Exactly one normal component: separators, `.`/`..`, and Windows
+    // prefixes — including drive-relative spellings like `C:gallery` —
+    // all fail this by construction rather than by enumeration.
+    let mut components = std::path::Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
 }
 
 fn create_gallery_folder(parent: &Path, folder_name: &str) -> Result<(PathBuf, String), String> {
@@ -1477,12 +1483,24 @@ fn copy_verified_assets(
                 .create_new(true)
                 .open(&destination)
                 .map_err(|_| "Event asset could not be copied".to_string())?;
-            let written = std::io::copy(&mut source, &mut output)
-                .map_err(|_| "Event asset could not be copied".to_string())?;
-            output
-                .sync_all()
-                .map_err(|_| "Event asset could not be copied".to_string())?;
+            let outcome = (|output: &mut std::fs::File| {
+                let written = std::io::copy(&mut source, output)
+                    .map_err(|_| "Event asset could not be copied".to_string())?;
+                output
+                    .sync_all()
+                    .map_err(|_| "Event asset could not be copied".to_string())?;
+                Ok(written)
+            })(&mut output);
             drop(output);
+            let written = match outcome {
+                Ok(written) => written,
+                Err(error) => {
+                    // A partial write is not a photograph: the exclusively
+                    // created destination leaves with the failure.
+                    let _ = std::fs::remove_file(&destination);
+                    return Err(error);
+                }
+            };
             if written != expected || !member_chain_is_current(&member) {
                 let _ = std::fs::remove_file(&destination);
                 return Err("Event asset changed during copy".into());
@@ -1561,6 +1579,10 @@ pub(crate) async fn copy_event_assets(
             || source.root_identity.is_none()
             || root_path_identity(&source.root_path).ok() != source.root_identity
         {
+            // The copy cannot be trusted against an index that moved: the
+            // folder this call created leaves with the failure, and the
+            // error text is unchanged.
+            let _ = std::fs::remove_dir_all(&reply.root_path);
             return Err("Raw dump changed during asset copy".into());
         }
         Ok(reply)

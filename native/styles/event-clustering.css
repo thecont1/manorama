@@ -153,3 +153,19 @@
 }
 .event-drag-preview img { display: block; width: 96px; height: auto; max-height: 96px; object-fit: contain; background: rgba(0, 0, 0, .4); }
 .event-drag-preview span { display: block; padding: 3px 6px 4px; overflow: hidden; text-overflow: ellipsis; }
+
+/* The keyboard-armed merge source wears the pink the drop target wears —
+   the armed state must be as visible as the drag gesture it peers with. */
+.event-card--merge-armed > .event-card-open {
+  outline: 2px solid var(--m-shocking-pink, #ff2d78);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -229,11 +229,17 @@ const asMemberIds = (value: unknown): string[] | null => {
   const ids: string[] = []
   const seen = new Set<string>()
   for (const entry of value) {
-    if (!isMemberId(entry) || seen.has(entry)) return null
+    // A member the boundary cannot safely name — a Linux file called
+    // `IMG:2024.jpg` is legal there but not on Windows — is skipped on its
+    // own rather than voiding the event's other photographs. A duplicate
+    // still voids: the engine's list is a set, so a repeat is corruption,
+    // not a filename.
+    if (!isMemberId(entry)) continue
+    if (seen.has(entry)) return null
     seen.add(entry)
     ids.push(entry)
   }
-  return ids
+  return ids.length ? ids : null
 }
 
 /**
@@ -788,6 +794,18 @@ export type EventClusterGroup = EventCluster & {
  *  Constituent event order is chronological; because scan events do not
  *  overlap in time, concatenating their chronological member lists preserves
  *  capture order across the club. */
+/** Distinct local calendar days spanned by the members' own spans. */
+const spansCalendarDays = (members: readonly EventCluster[]): boolean => {
+  const days = new Set<number>()
+  for (const member of members) {
+    for (const instant of [member.startDate, member.endDate]) {
+      const date = new Date(instant)
+      days.add(date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate())
+    }
+  }
+  return days.size > 1
+}
+
 export const eventClusterGroups = (clusters: readonly EventCluster[], merges: Readonly<EventMergeMap> = {}): EventClusterGroup[] => {
   const byRoot = new Map<string, EventCluster[]>()
   for (const cluster of clusters) {
@@ -805,7 +823,12 @@ export const eventClusterGroups = (clusters: readonly EventCluster[], merges: Re
       id: first.id,
       startDate: first.startDate,
       endDate: last.endDate,
-      isMultiDay: members.some((cluster) => cluster.isMultiDay) || first.startDate !== last.endDate,
+      // A merged group is multi-day when its members fall on different
+      // calendar days — the raw timestamp comparison this replaces was true
+      // of every real merge, since distinct events never share an instant.
+      // The calendar is the runtime's local one: the scan clusters in the
+      // device's own days, and this projection answers for the same owner.
+      isMultiDay: members.some((cluster) => cluster.isMultiDay) || spansCalendarDays(members),
       coverItemId: first.coverItemId,
       itemIds,
       subDays: null,
@@ -830,7 +853,7 @@ export const dominantEventForSelection = (clusters: readonly EventCluster[], sel
 /** A user title as a plain folder name. The title itself may contain any
  *  display punctuation; only the filesystem spelling is constrained. */
 export const galleryFolderNameForTitle = (title: string): string => {
-  const cleaned = title.replace(/[\\/\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+  const cleaned = title.replace(/[\\/<>"|?*\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
     .replace(/^\.+/, '').replace(/[.\s]+$/, '')
   return cleaned.slice(0, 120) || 'Camera Roll selection'
 }

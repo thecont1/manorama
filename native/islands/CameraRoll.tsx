@@ -119,7 +119,12 @@ export default function CameraRoll({ client, presentation, actionsRef, onOpenSet
     // is the whole interaction, and a successful pick earns its scan.
     chooseFolder: async () => {
       try {
-        if (await events.client.pick()) await events.refresh()
+        if (await events.client.pick()) {
+          // A new folder is a new library, as on desktop.
+          setSelectedIds(new Set())
+          setCreateOpen(false)
+          await events.refresh()
+        }
       } catch { /* the controller surfaces read failures in its own error state */ }
     },
   }

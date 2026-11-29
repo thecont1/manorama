@@ -486,7 +486,9 @@ describe('Camera Roll rail', () => {
     await until(() => cells()[1].getAttribute('aria-current') === 'true')
     // The cursor's cell drills into the strip through its own activation.
     click(cells()[1])
-    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+    // The matrix itself carries the filmstrip class, so the wait must name
+    // the strip's own chrome — only the drilled-in strip renders it.
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library], .event-curation [data-chrome-position]'))
   })
 
   test('the event matrix is the production picker surface with the active photograph marked', async () => {

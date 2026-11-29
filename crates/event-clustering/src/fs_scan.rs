@@ -298,7 +298,12 @@ fn read_header(file: &DumpedFile) -> io::Result<ImageHeaderProperties> {
         (Some(width), Some(height)) if width > 0 && height > 0 => Some((width, height)),
         _ => None,
     };
-    let orientation = numeric(Tag::Orientation);
+    // ISO dimensions already carry their rotation — irot is container truth,
+    // applied inside iso_dimensions — so the EXIF orientation applies only
+    // to the formats whose container answer is unrotated (JPEG SOF, PNG).
+    // Applying both would turn a rotated HEIC twice.
+    let is_iso_container = bytes.get(4..8) == Some(b"ftyp");
+    let orientation = if is_iso_container { None } else { numeric(Tag::Orientation) };
     if let Some(dimensions) = container.or(exif_dimensions) {
         let (width, height) = dims::displayed_dimensions(dimensions, orientation);
         if width <= 65535 && height <= 65535 {

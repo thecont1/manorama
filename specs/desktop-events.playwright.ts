@@ -349,7 +349,7 @@ test('Camera Roll is axe-clean at desktop and enlarged phone text, including Vie
   await mode.screenshot({ path: testInfo.outputPath('camera-roll-phone-large-text.png'), animations: 'disabled' })
 
   await mode.getByRole('button', { name: READY_TRIP_LABEL, exact: true }).click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
   await expect.poll(() => viewer.locator('img[src^="http://manorama-event.localhost/"]').first()
     .evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(640)
@@ -376,7 +376,7 @@ test('a day opens its first member; both viewer exits restore Camera Roll and tr
 
   const secondDay = page.locator('[data-event-day="2026-03-13"]')
   await secondDay.click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
   await expect(viewer.locator('[data-chrome-position]'))
     .toHaveText(`${TRIP.itemIds.indexOf(SECOND_DAY.itemIds[0]) + 1} of ${TRIP.itemIds.length}`)
@@ -498,7 +498,7 @@ test('cloud-only covers and originals never download; reveal is the sole explici
   expect(network.leases()).toEqual([])
 
   await cloudCard.click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
   const placeholder = viewer.locator('[data-event-placeholder]')
   await expect(placeholder).toBeVisible()
@@ -533,7 +533,7 @@ test('a source revision cancels a late viewer reply before it reaches the DOM or
   const leasesBeforeViewer = network.leases().length
   const card = page.getByRole('button', { name: READY_AFTERNOON_LABEL, exact: true })
   await card.click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
   await expect.poll(async () => (await assetCalls(page)).some((call) => call.args?.purpose === 'viewer')).toBe(true)
   await expect.poll(() => pendingEventAssets(page)).toBe(1)

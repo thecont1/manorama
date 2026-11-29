@@ -39,7 +39,10 @@ internal data class MediaRecord(
             // core validates dimensions as a positive pair and a byte size
             // as nonzero, so an unanswered column is omitted rather than
             // emitted as a value that cannot be true.
-            if (width > 0 && height > 0) {
+            // Zero is MediaStore for "not measured", and the core validates
+            // a positive pair bounded at 65535 — a dimension outside that
+            // contract omits the pair whole rather than fail the scan.
+            if (width in 1..65535 && height in 1..65535) {
                 put("width", width)
                 put("height", height)
             }
@@ -181,8 +184,12 @@ internal class MediaStoreSource(private val context: Context) {
             localPath = stringOrNull(MediaStore.Images.Media.DATA),
             mimeType = stringOrNull(MediaStore.Images.Media.MIME_TYPE),
             displayName = name,
-            width = int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0),
-            height = int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0),
+            width = int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0).let { w ->
+                if (int(MediaStore.Images.Media.ORIENTATION).let { it == 90 || it == 270 }) int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0) else w
+            },
+            height = int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0).let { h ->
+                if (int(MediaStore.Images.Media.ORIENTATION).let { it == 90 || it == 270 }) int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0) else h
+            },
             size = long(MediaStore.Images.Media.SIZE).coerceAtLeast(0),
         )
     }
@@ -216,6 +223,9 @@ internal class MediaStoreSource(private val context: Context) {
                 MediaStore.Images.Media.LONGITUDE,
                 MediaStore.Images.Media.SIZE,
                 @Suppress("DEPRECATION") MediaStore.Images.Media.DATA,
+                // Deprecated since Q yet still the only cheap rotation
+                // answer — the alternative is an EXIF open per photograph.
+                @Suppress("DEPRECATION") MediaStore.Images.Media.ORIENTATION,
             ))
             if (Build.VERSION.SDK_INT >= 29) {
                 add(MediaStore.Images.Media.RELATIVE_PATH)

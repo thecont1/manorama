@@ -48,6 +48,9 @@ export const graduateReferencedRecord = async (
   const usedCopyNames = new Set<string>()
   const failed: string[] = []
   for (const item of record.items) {
+    // Hidden members stay hidden: they claim neither a copy name nor a
+    // failure, exactly as they will not appear in the graduated gallery.
+    if (record.hidden?.includes(item.id)) continue
     const copyName = input.copy.renamed[item.id]
     if (!copyName) { failed.push(item.id); continue }
     const scanned = byCopyName.get(copyName)
@@ -67,7 +70,7 @@ export const graduateReferencedRecord = async (
       ...record,
       rootPath: input.copy.rootPath,
       items: ordered,
-      itemCount: input.copy.copied,
+      itemCount: ordered.length,
       reference: undefined,
       lastSeenAt: input.now ?? new Date().toISOString(),
     },
