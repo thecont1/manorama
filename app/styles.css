@@ -1872,7 +1872,7 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
    even at the narrowest viewport (the PNG's own ~5px inset at this size
    is what -28px was spending and occasionally clipping). */
 .admin-brand-mark { display: block; width: min(306px, calc(100% + 28px)); height: auto; margin-left: -16px; }
-.admin-version { position: absolute; left: 2px; top: calc(71% + 3px); margin: 0; font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; line-height: 1; color: rgba(var(--ink), .38); }
+.admin-version { position: absolute; left: 3px; top: calc(71% + 3px); margin: 0; font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; line-height: 1; color: rgba(var(--ink), .38); }
 /* The copyright is the rail's last line — it sits directly under the
    sponsored slot, and when the day switch has suppressed the slot it
    keeps the bottom anchor itself. */
