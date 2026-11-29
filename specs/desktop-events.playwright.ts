@@ -336,11 +336,26 @@ test('Camera Roll is axe-clean at desktop and enlarged phone text, including Vie
   await mode.getByRole('button', { name: READY_TRIP_LABEL, exact: true }).click()
   const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
+  const matrix = viewer.locator('.event-curation-picker')
+  await expect(matrix).toBeVisible()
   await expect.poll(() => viewer.locator('img[src^="http://manorama-event.localhost/"]').first()
     .evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(640)
+  await viewer.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)))
+  expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+
+  // The matrix scans clean; the strip underneath it must as well.
+  await matrix.locator('.event-curation-open').first().click()
+  await expect(matrix).toHaveCount(0)
+  await expect(viewer.locator('[data-chrome-position]')).toHaveText(`1 of ${TRIP.itemIds.length}`)
+  await viewer.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)))
   expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
   await viewer.screenshot({ path: testInfo.outputPath('camera-roll-phone-viewer-large-text.png'), animations: 'disabled' })
+
+  // The library pill climbs to the matrix, and Close is the way out.
   await viewer.locator('[data-chrome-library]').click()
+  await expect(matrix).toBeVisible()
+  await viewer.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(viewer).toHaveCount(0)
   await expect(mode).toBeVisible()
 
   await openSettings(page)
@@ -429,11 +444,14 @@ test('an unconfigured source shows the declaration path without scanning or load
   expect(await assetCalls(page)).toHaveLength(0)
   expect(network.leases()).toEqual([])
 
+  // The folder is assignable in place — no detour through Settings: the
+  // pick command fires from the empty state itself, and the scan follows
+  // the declaration rather than anticipating it.
+  const beforePick = await eventCommands(page)
   await page.getByRole('button', { name: 'Choose folder', exact: true }).click()
-  await expect(page.locator('.web-settings')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Folder Choose folder', exact: true })).toBeVisible()
-  await expectQuietEventCommands(page)
-  expect(network.leases()).toEqual([])
+  await expect.poll(async () => (await commandsSince(page, beforePick))
+    .some((call) => call.command === 'pick_raw_dump_root')).toBe(true)
+  await expect(page.locator('.web-settings')).toHaveCount(0)
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 })
@@ -539,13 +557,13 @@ test('a source revision cancels a late viewer reply before it reaches the DOM or
   await emitRawDumpChanged(page)
   await expect(viewer).toHaveCount(0)
   await expect(page.getByText('Folder changed since this was indexed.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Re-scan', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Re-scan the changed folder', exact: true })).toBeVisible()
   await releaseEventAssets(page)
   await expect.poll(() => pendingEventAssets(page)).toBe(0)
   expect(network.leases()).toHaveLength(leasesBeforeViewer)
   await expect.poll(() => rawDumpListenerCount(page)).toBe(1)
 
-  await page.getByRole('button', { name: 'Re-scan', exact: true }).click()
+  await page.getByRole('button', { name: 'Re-scan the changed folder', exact: true }).click()
   await expect(page.getByText('Folder changed since this was indexed.', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: READY_AFTERNOON_LABEL, exact: true })).toBeVisible()
   const scans = await scanCalls(page)
@@ -574,11 +592,13 @@ test.describe('intrinsic event covers', () => {
     ]
     const clusters: EventCluster[] = shapes.map((shape, index) => {
       const id = `synthetic/covers/${shape.name}.jpg`
-      const startDate = Date.UTC(2026, 2, index + 1, 9)
+      // Newest first: the grid renders recency-first, so the shape order
+      // the assertions compare against must descend in time with it.
+      const startDate = Date.UTC(2026, 2, 20 - index, 9)
       return {
         id: `evt_${String(index + 1).repeat(20)}`,
         startDate,
-        endDate: Date.UTC(2026, 2, index + 1, 10),
+        endDate: Date.UTC(2026, 2, 20 - index, 10),
         isMultiDay: false,
         coverItemId: id,
         itemIds: [id],

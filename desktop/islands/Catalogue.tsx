@@ -437,13 +437,22 @@ const DetailsPreviewStrip = ({ gallery, galleryUrl, onOpen }: {
  *  same items the viewer manifest builds, in the same order, so a tap's
  *  index lands on the same photograph. Hidden items stay out rather than
  *  being badged: they are not in the viewer's manifest at all. */
+/** Where a referenced item's serving path can be joined into the local
+ *  channel — the macOS shell serves any path inside a granted root, and
+ *  the dump is one. Everywhere else the item keeps its scan id, which no
+ *  channel resolves: the surface degrades blank rather than asking the
+ *  shell for a path its asset scope forbids. Lease-backed covers are the
+ *  honest answer there and their own piece of work. */
+const referencedLocalPath = (record: LocalGalleryRecord, item: LocalGalleryItem): string =>
+  hasMacosShell() ? referencedServingPath(record, item) : item.path
+
 const detailsStripGallery = (record: LocalGalleryRecord): Pick<GallerySummary, 'id' | 'slug' | 'title' | 'imageCount' | 'images'> => ({
   id: record.id,
   slug: record.id,
   title: record.title,
   imageCount: record.itemCount,
   images: visibleItemsFor(record).map((raw) => {
-    const item = isReferencedRecord(record) ? { ...raw, path: referencedServingPath(record, raw) } : raw
+    const item = isReferencedRecord(record) ? { ...raw, path: referencedLocalPath(record, raw) } : raw
     const image = toGalleryMediaItem(item, assetUrl)
     // The summary-preview shape the strip types its items on: the
     // `variants` key must be present even though local items carry none.
@@ -3739,7 +3748,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 onClick={() => openViewer(record.id, index)}
               >
                 <img
-                  src={assetUrl(isReferencedRecord(record) ? referencedServingPath(record, item) : item.path)}
+                  src={assetUrl(isReferencedRecord(record) ? referencedLocalPath(record, item) : item.path)}
                   alt=""
                   loading="lazy"
                   draggable={false}
@@ -3790,7 +3799,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       >
         {cover ? (
           <CompactCoverImg
-            src={assetUrl(isReferencedRecord(record) ? referencedServingPath(record, cover) : cover.path)}
+            src={assetUrl(isReferencedRecord(record) ? referencedLocalPath(record, cover) : cover.path)}
             storedWidth={cover.width}
             storedHeight={cover.height}
             onNaturalSize={(width, height) => recordDims(cover.id, width, height)}

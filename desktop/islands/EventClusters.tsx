@@ -298,7 +298,7 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
   return <>
     {events.stale ? <div class="event-stale" role="status">
       <span>Folder changed since this was indexed.</span>
-      <button type="button" class="admin-button" disabled={events.busy} onClick={() => { void events.refresh(true) }}>Re-scan</button>
+      <button type="button" class="admin-button" aria-label="Re-scan the changed folder" disabled={events.busy} onClick={() => { void events.refresh(true) }}>Re-scan</button>
     </div> : null}
     <p class="m-note event-merge-hint">Drag one event onto another to club them for this session — or press M on the source, then M on the target.</p>
     <span class="visually-hidden" role="status">{armedMergeId ? 'Merge source chosen. Focus the target event and press M to club them, or Escape to cancel.' : ''}</span>

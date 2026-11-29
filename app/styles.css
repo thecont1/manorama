@@ -1254,7 +1254,7 @@ body.magnifier-paused * { cursor: auto !important; }
    controls live in the bottom bar's right side. */
 .viewer-picker-title { display: flex; flex-direction: column; gap: 3px; flex: 1 1 auto; min-width: 0; }
 .viewer-picker-mode { font-family: var(--m-font); font-size: 17px; font-weight: 600; letter-spacing: -.01em; color: #f4f1ea; }
-.viewer-picker-desc { margin: 0; font-size: 13px; color: rgba(244, 240, 232, .62); }
+.viewer-picker-desc { margin: 0; font-size: 13px; color: #b7b4ae; }
 /* The bottom bar's right-side control cluster — sizer, mode switch,
    and the mode's terminal action in that order. */
 .viewer-picker-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
@@ -1275,7 +1275,7 @@ body.magnifier-paused * { cursor: auto !important; }
   color: rgba(244, 240, 232, .88);
 }
 .viewer-picker-header strong { display: flex; flex-direction: column; gap: 3px; font-size: 15px; font-weight: 500; letter-spacing: .01em; }
-.viewer-picker-meta { color: rgba(244, 240, 232, .58); font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; font-weight: 400; letter-spacing: .02em; }
+.viewer-picker-meta { color: #b7b4ae; font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; font-weight: 400; letter-spacing: .02em; }
 :is(.viewer-picker-header, .viewer-picker-top) button { border: 1px solid rgba(244, 240, 232, .24); padding: 8px 13px; background: transparent; color: rgba(244, 240, 232, .82); font: inherit; font-size: 12px; cursor: pointer; }
 :is(.viewer-picker-header, .viewer-picker-top) button:hover,
 :is(.viewer-picker-header, .viewer-picker-top) button:focus-visible { border-color: rgba(244, 240, 232, .8); color: #fff; outline: none; }

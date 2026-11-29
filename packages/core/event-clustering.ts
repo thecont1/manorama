@@ -883,11 +883,11 @@ export type CopyEventAssetsRequest = {
   folderName: string
 }
 
-/** What the copy answers. `renamed` maps an asset id to the filename it
- *  actually landed under when a collision forced a suffix — deterministic,
- *  so the same dump copied twice produces the same layout. `failed` names
- *  the ids that could not be copied; a partial result is reported, never
- *  hidden. */
+/** What the copy answers. `renamed` maps every copied asset id to the
+ *  filename it actually landed under — its own leaf name for a clean copy,
+ *  the deterministic collision suffix when the name was taken, so the same
+ *  dump copied twice produces the same layout. `failed` names the ids that
+ *  could not be copied; a partial result is reported, never hidden. */
 export type CopyEventAssetsResult = {
   rootPath: string
   copied: number
@@ -895,16 +895,25 @@ export type CopyEventAssetsResult = {
   renamed: Record<string, string>
 }
 
+/** A filename a copy landed under: one path component, carrying the same
+ *  character discipline as an asset id (no separators, no `:` — a colon in
+ *  a member id is refused end to end — no control characters, no
+ *  traversal), bounded like the ids it answers to. */
+export const isCopyLandingName = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 1024
+  && !/[\u0000-\u001f\u007f/\\:]/.test(value)
+  && value !== '.' && value !== '..'
+
 export const parseCopyEventAssetsResult = (value: unknown): CopyEventAssetsResult | null => {
   const body = asObject(value)
-  if (!body || typeof body.rootPath !== 'string' || body.rootPath.length === 0
+  if (!body || typeof body.rootPath !== 'string' || body.rootPath.length === 0 || body.rootPath.length > 4096
     || !Number.isInteger(body.copied) || (body.copied as number) < 0
     || !Array.isArray(body.failed) || !body.failed.every(isEventAssetId)) return null
   const renamed = asObject(body.renamed)
   if (!renamed) return null
   const clean: Record<string, string> = {}
   for (const [id, name] of Object.entries(renamed)) {
-    if (!isEventAssetId(id) || typeof name !== 'string' || name.length === 0 || name.includes('/')) return null
+    if (!isEventAssetId(id) || !isCopyLandingName(name)) return null
     clean[id] = name
   }
   return { rootPath: body.rootPath, copied: body.copied as number, failed: body.failed as string[], renamed: clean }
@@ -938,8 +947,8 @@ export const toggleSelection = (selected: ReadonlySet<string>, id: string): Set<
 }
 
 /** The selection in dump order rather than insertion order — creation
- *  copies in capture order so the gallery reads as a timeline, not as the
- *  order the user happened to tap in. `dumpOrder` is the flattened item id
+ *  copies land in the scan's own recency-first sequence, not in the order
+ *  the user happened to tap in. `dumpOrder` is the flattened item id
  *  sequence across all clusters; ids absent from it keep their insertion
  *  order at the end. */
 export const orderedSelection = (selected: ReadonlySet<string>, dumpOrder: readonly string[]): string[] => {

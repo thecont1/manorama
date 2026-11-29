@@ -810,11 +810,11 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
    the goal the bar exists for. */
 .event-curation-bar { pointer-events: auto; display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 4px; max-inline-size: 100%; padding: 5px; border: 1px solid rgba(244, 240, 232, .14); border-radius: 999px; background: rgba(10, 12, 12, .62); backdrop-filter: blur(18px); }
 .event-curation-state, .event-curation-act { display: flex; align-items: center; gap: 2px; }
-.event-curation-count { padding: 8px 10px; color: rgba(244, 240, 232, .6); font-size: 13px; cursor: default; white-space: nowrap; }
+.event-curation-count { padding: 8px 10px; color: #b7b4ae; font-size: 13px; cursor: default; white-space: nowrap; }
 .event-curation-divider { inline-size: 1px; block-size: 20px; margin-inline: 5px; background: rgba(244, 240, 232, .16); }
 .event-curation-mark, .event-curation-create, .event-curation-clear, .event-curation-rotate { min-height: 34px; border: 0; border-radius: 999px; padding: 7px 12px; background: transparent; color: rgba(244, 240, 232, .78); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
 .event-curation-mark:hover, .event-curation-clear:hover, .event-curation-rotate:hover:not(:disabled), .event-curation-mark:focus-visible, .event-curation-clear:focus-visible, .event-curation-rotate:focus-visible { background: rgba(244, 240, 232, .1); color: rgba(244, 240, 232, .95); }
-.event-curation-clear { color: rgba(244, 240, 232, .5); }
+.event-curation-clear { color: #b7b4ae; }
 .event-curation-rotate { color: rgba(244, 240, 232, .5); }
 .event-curation-rotate:disabled { opacity: .5; cursor: default; }
 .event-curation-mark[aria-pressed="true"]::before { content: ''; display: inline-block; inline-size: 6px; block-size: 6px; margin-inline-end: 7px; border-radius: 50%; background: #fc0fc0; vertical-align: 1px; }
@@ -824,7 +824,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .lib-create-pill { background: #fc0fc0 !important; border-color: #fc0fc0 !important; color: white !important; font-weight: 650; }
 .lib-create-pill:hover, .lib-create-pill:focus-visible { background: #ff2ec8 !important; }
 .event-curation-error { flex-basis: 100%; color: #ff7d95; font-size: 12px; text-align: center; }
-.event-picker-hint { color: rgba(244, 240, 232, .52); font-size: 12px; }
+.event-picker-hint { color: #b7b4ae; font-size: 12px; }
 .viewer-picker-create { border-color: #fc0fc0 !important; background: #fc0fc0 !important; color: white !important; font-weight: 650; }
 .viewer-picker-create:disabled { border-color: rgba(244, 240, 232, .2) !important; background: transparent !important; color: rgba(244, 240, 232, .45) !important; }
 .event-curation-cell { display: block; overflow: hidden; }
