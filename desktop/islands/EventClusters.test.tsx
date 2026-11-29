@@ -557,7 +557,7 @@ describe('Camera Roll rail', () => {
     const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null } = { current: null }
     await mountMode(deps, { actionsRef, onSelectionCountChange: (count) => counts.push(count), onRegisterCreatedGallery: async () => {} })
     await until(() => !!root.querySelector('.event-card-open'))
-    expect(actionsRef.current?.createFromSelection).toBeTypeOf('function')
+    expect(typeof actionsRef.current?.createFromSelection).toBe('function')
     // No marks, no entrance — a creation with nothing marked is nonsense.
     actionsRef.current?.createFromSelection?.()
     expect(root.querySelector('#event-create-title')).toBeNull()

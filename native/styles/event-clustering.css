@@ -62,8 +62,8 @@
 /* The Library's mode switch — one product, two mutually exclusive modes.
    The active segment reads as selected rather than accented: this is
    navigation, not an action. */
-.library-mode-toggle { display: inline-flex; align-items: center; gap: .125rem; padding: .125rem; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
-.library-mode-toggle button { border: 0; border-radius: 999px; padding: .4rem .8rem; min-height: 2.25rem; background: transparent; color: rgba(var(--ink), .62); font: inherit; font-size: .82rem; cursor: pointer; }
+.library-mode-toggle { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center; gap: .125rem; padding: .125rem; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
+.library-mode-toggle button { border: 0; border-radius: 999px; padding: .4rem .8rem; width: 100%; text-align: center; min-height: 2.25rem; background: transparent; color: rgba(var(--ink), .62); font: inherit; font-size: .82rem; cursor: pointer; }
 .library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
 .library-mode-toggle button:focus-visible { outline: 2px solid var(--pink, #ff1493); outline-offset: 2px; }
 
