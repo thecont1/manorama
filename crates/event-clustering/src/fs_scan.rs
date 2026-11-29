@@ -479,6 +479,12 @@ fn scan_walk(
             if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
                 continue;
             }
+            // The member-id contract forbids colons, exactly as in walk —
+            // one filter in both walkers, or the fd-pinning path emits
+            // precisely the ids the live scan learned to refuse.
+            if relative.to_str().is_some_and(|r| r.contains(':')) {
+                continue;
+            }
             let file = DumpedFile {
                 path: display_root.join(&relative),
                 relative_path: relative

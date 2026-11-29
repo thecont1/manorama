@@ -4,7 +4,7 @@ import type { LocalGalleryRecord } from '../../desktop/lib/catalogue'
 import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
 import { syncDeviceGalleries } from '../../desktop/lib/sync'
 import {
-  loadLocalCatalogue,
+  loadLocalCatalogueStrict,
   saveLocalCatalogue,
   type LocalCatalogueStore,
 } from './local-gallery'
@@ -48,7 +48,7 @@ export const addReferencedEventGallery = async (
     now: new Date().toISOString(),
   })
   if (!record) return { kind: 'empty' }
-  const catalogue = await loadLocalCatalogue(deps.store)
+  const catalogue = await loadLocalCatalogueStrict(deps.store)
   catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
   await saveLocalCatalogue(catalogue, deps.store)
   const token = await getSessionToken()

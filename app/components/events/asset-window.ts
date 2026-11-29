@@ -89,11 +89,14 @@ export const useEventAssetWindow = (
 
   const requestWindow = async (index: number) => {
     if (!itemIds.length) return
-    const token = ++generation.current
     const start = Math.max(0, index - 1)
     const ids = itemIds.slice(start, Math.min(itemIds.length, index + 2))
     const missing = ids.filter((id) => photosRef.current[id]?.state !== 'ready')
+    // Nothing to fetch is nothing superseded: the generation only advances
+    // when a fetch actually starts, or a no-op call would stale the token
+    // an in-flight request is about to answer against.
     if (!missing.length) return
+    const token = ++generation.current
     setBusy(true)
     try {
       const items = await client.images({ ids: missing, purpose: 'viewer' })

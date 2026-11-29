@@ -5,7 +5,7 @@ import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
 import { syncDeviceGalleries } from '../../desktop/lib/sync'
 import { eventClusteringClient, type EventClusteringClient } from './event-clustering'
 import {
-  loadLocalCatalogue,
+  loadLocalCatalogueStrict,
   saveLocalCatalogue,
   type LocalCatalogueStore,
 } from './local-gallery'
@@ -79,7 +79,7 @@ export const addExtractedEventGallery = async (
     addedAt: now,
     lastSeenAt: now,
   }
-  const catalogue = await loadLocalCatalogue(deps.store)
+  const catalogue = await loadLocalCatalogueStrict(deps.store)
   catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
   await saveLocalCatalogue(catalogue, deps.store)
   const token = await getSessionToken()

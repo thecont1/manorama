@@ -849,7 +849,18 @@ export const dominantEventForSelection = (clusters: readonly EventCluster[], sel
 export const galleryFolderNameForTitle = (title: string): string => {
   const cleaned = title.replace(/[\\/<>"|?*\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
     .replace(/^\.+/, '').replace(/[.\s]+$/, '')
-  return cleaned.slice(0, 120) || 'Camera Roll selection'
+  const capped = cleaned.slice(0, 120)
+  // …and never longer than 255 UTF-8 bytes — the filesystem component
+  // limit — with the cut made at a character boundary, never inside one.
+  let out = ''
+  let bytes = 0
+  for (const char of capped) {
+    const cost = new TextEncoder().encode(char).length
+    if (bytes + cost > 255) break
+    out += char
+    bytes += cost
+  }
+  return out || 'Camera Roll selection'
 }
 
 /** Sum the sizes the scan knows. Missing rows contribute zero rather than

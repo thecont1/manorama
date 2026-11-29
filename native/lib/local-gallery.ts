@@ -105,7 +105,7 @@ export const saveLocalCatalogue = async (catalogue: LocalCatalogue, store: Local
  *  file must not do that — an empty stand-in would silently drop every
  *  other gallery's record. Confirmed-missing still mints a fresh catalogue;
  *  a read failure or a present-but-unparseable file propagates. */
-const loadLocalCatalogueStrict = async (store: LocalCatalogueStore): Promise<LocalCatalogue> => {
+export const loadLocalCatalogueStrict = async (store: LocalCatalogueStore = filesystemStore): Promise<LocalCatalogue> => {
   const stored = await store.load()
   if (stored === null) return newCatalogue(await nativeDeviceId(), nativeDeviceLabel())
   const parsed = deserializeLocalCatalogue(stored)

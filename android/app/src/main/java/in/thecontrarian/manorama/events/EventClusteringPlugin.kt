@@ -474,6 +474,8 @@ class EventClusteringPlugin : Plugin() {
             } else {
                 source.openInputStream(uri) ?: return false
             }
+            val expectedBytes = record.localPath?.takeIf { record.hasLocalFile() }?.let { File(it).length().takeIf { length -> length > 0 } }
+            var written = 0L
             input.use { stream ->
                 FileOutputStream(target).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -482,10 +484,19 @@ class EventClusteringPlugin : Plugin() {
                         val count = stream.read(buffer)
                         if (count < 0) break
                         output.write(buffer, 0, count)
+                        written += count
                     }
                     output.flush()
                     output.fd.sync()
                 }
+            }
+            // A copy is the bytes or it is nothing: a zero-byte landing or a
+            // short copy against a known source length is a failure wearing
+            // success's clothes, so it goes through the deletion-and-failure
+            // path like any other.
+            if (written == 0L || (expectedBytes != null && written != expectedBytes)) {
+                target.delete()
+                return false
             }
             lastCopiedName = name
             true

@@ -188,7 +188,7 @@
   inline-size: 26px; block-size: 26px; margin: 0; padding: 0;
   border: 0; border-radius: 6px;
   background: rgba(12, 14, 14, .72); color: rgba(255, 255, 255, .88);
-  cursor: pointer; backdrop-filter: blur(6px);
+  cursor: pointer;
 }
 .event-cell-action:hover { background: rgba(12, 14, 14, .9); color: #fff; }
 .event-cell-action.is-marked { color: #fc0fc0; }

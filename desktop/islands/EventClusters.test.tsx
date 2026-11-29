@@ -475,7 +475,7 @@ describe('Camera Roll rail', () => {
     // focus follows the cursor, Left from the first wraps to the last.
     key('ArrowRight')
     await until(() => cells()[1].getAttribute('aria-current') === 'true')
-    expect(dom.document.activeElement ?? document.activeElement).toBeTruthy()
+    expect(dom.document.activeElement ?? document.activeElement).toBe(cells()[1])
     key('ArrowRight')
     await until(() => cells()[0].getAttribute('aria-current') === 'true')
     key('ArrowLeft')

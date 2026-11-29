@@ -77,6 +77,10 @@ export const graduateReferencedRecord = async (
       items: ordered,
       itemCount: ordered.length,
       reference: undefined,
+      // Hidden stays behind with the reference: the entries name scan ids,
+      // not the copy folder's, and the members they hid never crossed — so
+      // nothing in the graduated gallery could wear them.
+      hidden: undefined,
       lastSeenAt: input.now ?? new Date().toISOString(),
     },
   }

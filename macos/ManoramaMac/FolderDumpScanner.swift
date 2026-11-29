@@ -112,6 +112,13 @@ enum FolderDumpScanner {
                     }
                     let path = directory + "/" + name
                     let relative = relativeDirectory.isEmpty ? name : relativeDirectory + "/" + name
+                    // The member-id contract forbids colons, exactly as the
+                    // Rust walkers refuse them — better absent from the scan
+                    // than an id the parse contract must void, taking the
+                    // photograph's event with it. A colon in a directory's
+                    // name taints every child, so the filter stands ahead of
+                    // the directory descent rather than at the leaf.
+                    if relative.contains(":") { continue }
                     var info = stat()
                     guard lstat(path, &info) == 0 else {
                         if errno == ENOENT { continue }
@@ -554,7 +561,9 @@ enum EventAssetSupport {
             if marker == 0xDA { break }
             cursor += 2 + length
         }
-        guard let tiffStart = exifRange?.lowerBound, tiffStart + 8 <= head.count else { throw RotateError.noOrientationTag }
+        guard let exif = exifRange, exif.lowerBound + 8 <= exif.upperBound else { throw RotateError.noOrientationTag }
+        let tiffStart = exif.lowerBound
+        let exifEnd = exif.upperBound
         // The TIFF header answers its own byte order; every read follows it.
         let littleEndian = head[tiffStart] == 0x49 && head[tiffStart + 1] == 0x49
         let bigEndian = head[tiffStart] == 0x4D && head[tiffStart + 1] == 0x4D
@@ -569,14 +578,14 @@ enum EventAssetSupport {
         }
         guard u16(tiffStart + 2) == 42 else { throw RotateError.malformed }
         let ifd0 = tiffStart + u32(tiffStart + 4)
-        guard ifd0 + 2 <= head.count else { throw RotateError.malformed }
+        guard ifd0 + 2 <= exifEnd else { throw RotateError.malformed }
         let entries = u16(ifd0)
-        guard entries > 0, entries < 512, ifd0 + 2 + entries * 12 <= head.count else { throw RotateError.malformed }
+        guard entries > 0, entries < 512, ifd0 + 2 + entries * 12 <= exifEnd else { throw RotateError.malformed }
         var patchOffset: Int?
         var current = 1
         for entry in 0..<entries {
             let base = ifd0 + 2 + entry * 12
-            guard base + 12 <= head.count else { throw RotateError.malformed }
+            guard base + 12 <= exifEnd else { throw RotateError.malformed }
             if u16(base) == 0x0112, u16(base + 2) == 3, u32(base + 4) == 1 {
                 patchOffset = base + 8
                 current = u16(base + 8)
