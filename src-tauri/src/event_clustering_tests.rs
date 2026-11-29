@@ -185,6 +185,42 @@ fn gallery_picker_and_catalogue_refuse_active_dump() {
         .guard_catalogue(&fixture.catalogue(&[&fixture.b]))
         .is_ok());
 }
+
+#[test]
+fn scan_referenced_records_never_trip_the_dump_guard() {
+    // A linked gallery's rootPath IS the dump — a creation-time hint, never
+    // a folder the record owns. The guard must exempt the reference kind or
+    // every catalogue write carrying a linked creation is rejected.
+    let fixture = Fixture::new();
+    let state = fixture.picked();
+    let inner = state.0.lock().unwrap();
+    let referenced = serde_json::json!({
+        "version": 1,
+        "galleries": [{
+            "rootPath": fixture.a,
+            "reference": { "kind": "event-scan" }
+        }]
+    })
+    .to_string();
+    assert!(inner.guard_catalogue(&referenced).is_ok());
+    // The exemption is narrow: a folder record at the same path still trips,
+    // and a misspelled kind is no exemption at all.
+    let folder = serde_json::json!({
+        "version": 1,
+        "galleries": [{ "rootPath": fixture.a }]
+    })
+    .to_string();
+    assert!(inner.guard_catalogue(&folder).is_err());
+    let lookalike = serde_json::json!({
+        "version": 1,
+        "galleries": [{
+            "rootPath": fixture.a,
+            "reference": { "kind": "event_scan" }
+        }]
+    })
+    .to_string();
+    assert!(inner.guard_catalogue(&lookalike).is_err());
+}
 #[test]
 fn rejected_drop_batch_does_not_commit_earlier_root() {
     let fixture = Fixture::new();

@@ -921,7 +921,13 @@ final class NativeBridge {
         let catalogue = try JSONSerialization.jsonObject(with: Data(contents.utf8)) as? [String: Any]
         let galleries = catalogue?["galleries"] as? [[String: Any]] ?? []
         return galleries.compactMap { gallery in
-            (gallery["rootPath"] as? String).map { URL(fileURLWithPath: $0) }
+            // A scan-referenced record owns no folder: its rootPath is a
+            // creation-time hint — the dump itself, since the photographs
+            // live there — never a filesystem root the guard could collide
+            // with. Counting it would reject every catalogue write carrying
+            // a linked gallery.
+            if (gallery["reference"] as? [String: Any])?["kind"] as? String == "event-scan" { return nil }
+            return (gallery["rootPath"] as? String).map { URL(fileURLWithPath: $0) }
         }
     }
 

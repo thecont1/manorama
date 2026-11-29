@@ -892,6 +892,27 @@ final class BoundaryTests {
             ]), encoding: .utf8)!
             check("a different gallery root can coexist with the dump",
                   invokeError("write_private_file", ["name": "catalogue.json", "contents": otherGalleryJSON]) == nil)
+            // A linked gallery's rootPath IS the dump — a creation-time
+            // hint, never a folder the record owns. The guard must exempt
+            // the scan-reference kind or every linked creation is rejected.
+            let linkedJSON = String(data: try! JSONSerialization.data(withJSONObject: [
+                "version": 1, "galleries": [[
+                    "rootPath": dumpRoot.path,
+                    "reference": ["kind": "event-scan"]
+                ]]
+            ]), encoding: .utf8)!
+            check("a scan-referenced record at the dump writes cleanly",
+                  invokeError("write_private_file", ["name": "catalogue.json", "contents": linkedJSON]) == nil)
+            _ = invoke("delete_private_file", ["name": "catalogue.json"])
+            let lookalikeJSON = String(data: try! JSONSerialization.data(withJSONObject: [
+                "version": 1, "galleries": [[
+                    "rootPath": dumpRoot.path,
+                    "reference": ["kind": "event_scan"]
+                ]]
+            ]), encoding: .utf8)!
+            check("a misspelled reference kind is no exemption",
+                  invokeError("write_private_file", ["name": "catalogue.json", "contents": lookalikeJSON])?
+                      .contains("camera-roll dump") == true)
             _ = invoke("delete_private_file", ["name": "catalogue.json"])
             // The nudge: touch a file and wait for the watch to say so.
             try? FileManager.default.setAttributes(

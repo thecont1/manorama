@@ -264,6 +264,18 @@ fn catalogue_roots(contents: &str) -> Result<Vec<PathBuf>, String> {
         .ok_or("Invalid catalogue galleries")?;
     galleries
         .iter()
+        .filter(|gallery| {
+            // A scan-referenced record owns no folder: its rootPath is a
+            // creation-time hint at most — never read for serving — so the
+            // dump-collision guard has nothing to guard against it. Without
+            // the exemption, linking a selection (whose hint IS the dump)
+            // poisons every catalogue write from then on.
+            gallery
+                .get("reference")
+                .and_then(|r| r.get("kind"))
+                .and_then(|k| k.as_str())
+                != Some("event-scan")
+        })
         .map(|gallery| {
             gallery
                 .get("rootPath")
