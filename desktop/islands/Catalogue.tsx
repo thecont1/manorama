@@ -44,7 +44,7 @@ import {
   toggleSelection,
   type DroppedFolderCandidate,
 } from '../lib/folder-drop'
-import { buildReferencedRecord, isReferencedRecord } from '../lib/referenced-gallery'
+import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath } from '../lib/referenced-gallery'
 import { graduateReferencedRecord } from '../lib/event-graduation'
 import { galleryFolderNameForTitle } from '../../packages/core/event-clustering'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
@@ -442,7 +442,8 @@ const detailsStripGallery = (record: LocalGalleryRecord): Pick<GallerySummary, '
   slug: record.id,
   title: record.title,
   imageCount: record.itemCount,
-  images: visibleItemsFor(record).map((item) => {
+  images: visibleItemsFor(record).map((raw) => {
+    const item = isReferencedRecord(record) ? { ...raw, path: referencedServingPath(record, raw) } : raw
     const image = toGalleryMediaItem(item, assetUrl)
     // The summary-preview shape the strip types its items on: the
     // `variants` key must be present even though local items carry none.
@@ -3171,12 +3172,19 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       const dims = dimsRef.current.get(item.id)
       return dims ? { ...item, width: dims.w, height: dims.h } : item
     }
+    // A linked gallery serves through the same channel a folder-backed
+    // one does: the dump is a granted root, the member id is the relative
+    // path within it, and the join is all the serving view ever needed.
+    const servingItems = isReferencedRecord(record) ? referencedServingItems(record) : record.items
+    const servingVisible = isReferencedRecord(record)
+      ? servingItems.filter((item) => !(record.hidden ?? []).includes(item.id))
+      : visibleItemsFor(record)
     const manifest: GalleryManifest = {
       slug: record.id,
       title: record.title,
       caption: record.caption ?? '',
       date: '',
-      images: visibleItemsFor(record).map((item) => toGalleryMediaItem(withDims(item), assetUrl)),
+      images: servingVisible.map((item) => toGalleryMediaItem(withDims(item), assetUrl)),
     }
     // The picker's Edit mode for locals: same draft the API editor builds
     // (every item's orderKey, the hidden keys), persisted into the
@@ -3185,7 +3193,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const localEditStore = {
       load: async (): Promise<PickerEditItem[]> => {
         const hidden = new Set(record.hidden ?? [])
-        return record.items.map((raw) => {
+        return servingItems.map((raw) => {
           const item = withDims(raw)
           return {
             id: item.id,
@@ -3314,6 +3322,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // authorizes, and a frame the scan can no longer serve wears its honest
   // state in place rather than dropping out of the user's arrangement.
   if (localViewerBundle && isReferencedRecord(localViewerBundle.record)
+    && (!localViewerBundle.record.rootPath || !hasMacosShell())
     && availability[localViewerBundle.record.id] !== 'unavailable') {
     const { record } = localViewerBundle
     return (
@@ -3346,7 +3355,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const { record, manifest, settings, localEditStore } = localViewerBundle
     // Embedded IPTC/XMP is read lazily when a still's Info sheet opens —
     // image.id is the catalogue item's relative path key, `path` the file.
-    const itemPathById = new Map(record.items.map((item) => [item.id, item.path]))
+    const itemPathById = new Map(
+      (isReferencedRecord(record) ? referencedServingItems(record) : record.items).map((item) => [item.id, item.path]),
+    )
     return (
       <>
         <div class="desktop-titlebar" data-tauri-drag-region />
@@ -3728,7 +3739,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 onClick={() => openViewer(record.id, index)}
               >
                 <img
-                  src={assetUrl(item.path)}
+                  src={assetUrl(isReferencedRecord(record) ? referencedServingPath(record, item) : item.path)}
                   alt=""
                   loading="lazy"
                   draggable={false}
@@ -3779,7 +3790,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       >
         {cover ? (
           <CompactCoverImg
-            src={assetUrl(cover.path)}
+            src={assetUrl(isReferencedRecord(record) ? referencedServingPath(record, cover) : cover.path)}
             storedWidth={cover.width}
             storedHeight={cover.height}
             onNaturalSize={(width, height) => recordDims(cover.id, width, height)}

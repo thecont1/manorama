@@ -114,6 +114,35 @@ export const buildReferencedRecord = (options: {
   }
 }
 
+/**
+ * The serving view of a referenced record's items: `path` joined onto the
+ * dump root so the ordinary local-media channel — `assetUrl`, the scheme
+ * handler's granted-root containment check, `readFileRange` — answers
+ * exactly as it does for a folder the gallery owns. The dump is a root
+ * the user granted through the picker, so this is not a capability
+ * widening: the bytes served are the ones the lease window already
+ * authorizes, through the channel a local gallery already uses, and the
+ * member that vanishes fails to load precisely the way a deleted file in
+ * a folder gallery does — the equivalence is the point.
+ *
+ * The id is never rewritten: membership validation keeps answering
+ * against the scan, and only the serving path is joined. A record with
+ * no rootPath — mobile-created, where no filesystem root exists — joins
+ * to nothing and the lease-backed viewer remains its serving path.
+ */
+export const referencedServingItems = (record: LocalGalleryRecord): LocalGalleryItem[] => {
+  const root = record.rootPath.replace(/\/+$/, '')
+  if (!root) return record.items
+  return record.items.map((item) => ({ ...item, path: `${root}/${item.id}` }))
+}
+
+/** The one-item form of the serving join — card covers, strip frames and
+ *  preview slots that hold a single item rather than the list. */
+export const referencedServingPath = (record: LocalGalleryRecord, item: LocalGalleryItem): string => {
+  const root = record.rootPath.replace(/\/+$/, '')
+  return root ? `${root}/${item.id}` : item.path
+}
+
 export type ReferencedValidation = {
   /** Ids the current scan still knows, in record order. */
   present: string[]

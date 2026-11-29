@@ -5,6 +5,7 @@ import { deserializeLocalCatalogue, newCatalogue, serializeLocalCatalogue, type 
 import {
   buildReferencedRecord,
   isReferencedRecord,
+  referencedServingItems,
   scanMemberIds,
   validateReferencedRecord,
 } from './referenced-gallery'
@@ -207,5 +208,43 @@ describe('catalogue persistence of referenced records', () => {
     const foreign = JSON.parse(JSON.stringify({ ...referenced(), reference: { kind: 'event-scan-v2' } }))
     const cat = { ...newCatalogue(DEVICE_ID, 'This Mac'), galleries: [foreign] }
     expect(deserializeLocalCatalogue(serializeLocalCatalogue(cat))).toBeNull()
+  })
+})
+
+describe('referencedServingItems', () => {
+  const record = (): LocalGalleryRecord => buildReferencedRecord({
+    id: RECORD_ID,
+    title: 'Kerala fortnight',
+    entries: entries(['2026/10/IMG_1.jpg', '2026/10/IMG_3.jpg']),
+    scan: scan(),
+    rootPath: '/Volumes/DUMP',
+    now: NOW,
+  })!
+
+  test('the serving path joins the dump root and the member id', () => {
+    const served = referencedServingItems(record())
+    expect(served.map((item) => item.path)).toEqual([
+      '/Volumes/DUMP/2026/10/IMG_1.jpg',
+      '/Volumes/DUMP/2026/10/IMG_3.jpg',
+    ])
+    // The id is never rewritten — membership validation keeps answering
+    // against the scan; only the serving path is joined.
+    expect(served.map((item) => item.id)).toEqual(['2026/10/IMG_1.jpg', '2026/10/IMG_3.jpg'])
+  })
+
+  test('a trailing slash on the root does not double', () => {
+    const joined = referencedServingItems({ ...record(), rootPath: '/Volumes/DUMP/' })
+    expect(joined[0].path).toBe('/Volumes/DUMP/2026/10/IMG_1.jpg')
+  })
+
+  test('a record with no root joins to nothing — the lease viewer keeps serving it', () => {
+    const joined = referencedServingItems({ ...record(), rootPath: '' })
+    expect(joined[0].path).toBe('2026/10/IMG_1.jpg')
+  })
+
+  test('the join never mutates the record itself', () => {
+    const original = record()
+    referencedServingItems(original)
+    expect(original.items[0].path).toBe('2026/10/IMG_1.jpg')
   })
 })
