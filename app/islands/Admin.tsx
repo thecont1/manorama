@@ -1021,9 +1021,9 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           </div>
         </div>
         <p class="admin-library-sub">{tier === 'pro' ? (
-          <>You are a manorama <strong>Visionary</strong> hosting <strong>{retainedCount}</strong> of {PAID_RETAINED_LIMIT} Cloud galleries.</>
+          <>You are a manorama <strong>Visionary</strong> hosting <strong>{retainedCount}</strong> of {PAID_RETAINED_LIMIT} Cloud galleries{deviceGalleries.length ? <> plus <strong>{deviceGalleries.length}</strong> Local {deviceGalleries.length === 1 ? 'gallery' : 'galleries'} on personal devices</> : null}.</>
         ) : (
-          <>You are a manorama <strong>Free User</strong> hosting <strong>{retainedCount}</strong> of {FREE_RETAINED_LIMIT} Cloud galleries{temporaryCount ? <> and <strong>{temporaryCount}</strong> temporary {temporaryCount === 1 ? 'gallery' : 'galleries'}</> : null}. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
+          <>You are a manorama <strong>Free User</strong> hosting <strong>{retainedCount}</strong> of {FREE_RETAINED_LIMIT} Cloud galleries{temporaryCount ? <> and <strong>{temporaryCount}</strong> temporary {temporaryCount === 1 ? 'gallery' : 'galleries'}</> : null}{deviceGalleries.length ? <> plus <strong>{deviceGalleries.length}</strong> Local {deviceGalleries.length === 1 ? 'gallery' : 'galleries'} on personal devices</> : null}. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
         )}</p>
         {adsShow && accountAd ? (
           /* The sponsored panel sits between the Library heading and the
