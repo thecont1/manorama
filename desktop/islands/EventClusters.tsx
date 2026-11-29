@@ -444,7 +444,8 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
       setCreateBusy(false)
     }
   }
-  return <section class="camera-roll-mode" data-camera-roll-mode aria-label="Camera Roll">
+  return <section class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
+    <h2 id="camera-roll-title" class="lib-section-title camera-roll-section-title">Camera Roll{events.scan ? <span class="lib-section-count"> ({groups.length})</span> : null}</h2>
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : !events.status.configured ? <div class="lib-empty">
         <p class="m-note">No Camera Roll folder</p>

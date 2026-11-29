@@ -169,3 +169,33 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* The hover actions — marking one hover away instead of a drill-in deep.
+   Hidden controls carry no pointer events: a click meant for the photograph
+   must never land on an invisible button. Keyboard focus reveals them the
+   same way the pointer does. */
+.event-curation-cell { position: relative; }
+.event-cell-actions {
+  position: absolute; inset-block-start: 4px; inset-inline-end: 4px;
+  display: flex; gap: 4px; z-index: 2;
+  opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.event-curation-cell:hover .event-cell-actions,
+.event-curation-cell:focus-within .event-cell-actions { opacity: 1; pointer-events: auto; }
+.event-cell-action {
+  display: grid; place-items: center;
+  inline-size: 26px; block-size: 26px; margin: 0; padding: 0;
+  border: 0; border-radius: 6px;
+  background: rgba(12, 14, 14, .72); color: rgba(255, 255, 255, .88);
+  cursor: pointer; backdrop-filter: blur(6px);
+}
+.event-cell-action:hover { background: rgba(12, 14, 14, .9); color: #fff; }
+.event-cell-action.is-marked { color: #fc0fc0; }
+.event-cell-action:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 1px; opacity: 1; pointer-events: auto; }
+@media (hover: none) {
+  /* Touch has no hover to reveal them — the strip's marking bar is the
+     same distance it always was, and a persistent chrome would crowd
+     every cell of the matrix. */
+  .event-cell-actions { display: none; }
+}

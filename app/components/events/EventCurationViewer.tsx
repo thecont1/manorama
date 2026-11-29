@@ -95,7 +95,11 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
   readMetadata?: (image: GalleryImage, assetUrl?: string) => Promise<import('../../lib/imagesource').ExifData | undefined>
 }) {
   const { photos, photoFor, busy, requestWindow, closeWindow, isLive } = useEventAssetWindow(client, group.itemIds)
-  const [view, setView] = useState<'matrix' | 'strip'>('matrix')
+  // A one-photograph event has no matrix worth the name — one cell is not a
+  // picker, it is a detour. The card drills straight into the strip, and
+  // every step that would return to the matrix leaves the event instead.
+  const singleton = group.itemIds.length === 1
+  const [view, setView] = useState<'matrix' | 'strip'>(singleton ? 'strip' : 'matrix')
   const [current, setCurrent] = useState(initialIndex)
   const [pickerItemH, setPickerItemHState] = useState(loadPickerItemH)
   const setPickerItemH = (height: number) => { savePickerItemH(height); setPickerItemHState(height) }
@@ -129,6 +133,9 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
     onCloseRef.current()
   }
   const openMatrix = () => setView('matrix')
+  // The strip's way back: the matrix when there is one, the Library when
+  // the event never had one.
+  const leaveStrip = () => { if (singleton) closeViewer(); else openMatrix() }
 
   // Escape follows the same hierarchy as the chrome pills: in the strip it
   // steps back to the matrix; in the matrix it leaves the event. The overlay
@@ -138,7 +145,7 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
     if (!host?.isConnected || activation.current || finished.current) return
     const releaseOverlay = pushOverlay({
       host,
-      onEscape: () => { if (viewRef.current === 'strip') setView('matrix'); else closeViewer() },
+      onEscape: () => { if (viewRef.current === 'strip' && !singleton) setView('matrix'); else closeViewer() },
       returnFocus,
     })
     onViewerOpenChangeRef.current?.(true, closeViewer)
@@ -235,9 +242,9 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
     {view === 'strip' ? <div>
       <GalleryShell settings={settings} mediaCount={{ stills: group.itemIds.length, videos: 0 }} entered landmark={false}>
         <Viewer slug={group.id} galleryTitle={settings.title} images={images} settings={settings}
-          allowFullscreen={false} onReturnToGalleries={openMatrix} initialIndex={currentRef.current}
+          allowFullscreen={false} onReturnToGalleries={leaveStrip} initialIndex={currentRef.current}
           navigationRef={navigation} chromeRef={chromeRef} onChromeFocus={onChromeFocus}
-          onOpenGlobalView={openMatrix} nativePickerOpen={false}
+          onOpenGlobalView={leaveStrip} nativePickerOpen={false}
           readMetadata={readMetadata ? (image) => readMetadata(image, photoFor(image.id)?.url ?? undefined) : undefined}
           onPositionChange={(position: { imageId: string; index: number }) => {
             move(position.index)
@@ -287,6 +294,7 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
           {group.itemIds.map((id, index) => (
             <EventAssetPickerPhoto key={id} id={id} active={index === current} client={client}
               scanDimensions={scanDimensions}
+              marked={selectedIds.has(id)} onToggleMark={() => onToggleSelected(id)}
               onOpen={() => openStrip(index)} />
           ))}
         </div>

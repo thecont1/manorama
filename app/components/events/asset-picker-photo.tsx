@@ -17,12 +17,18 @@ const GUESSED_HEIGHT = 800
  * production picker's clean cells and marking lives in the strip viewer,
  * while a referenced gallery's membership was fixed at creation.
  */
-export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen }: {
+export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen, marked, onToggleMark }: {
   id: string
   active: boolean
   client: EventAssetClient
   scanDimensions: Readonly<Record<string, EventAssetDimensions>>
   onOpen: () => void
+  /** The cell stays purely navigational where membership is fixed — a
+   *  referenced gallery passes neither prop and renders no actions. Where
+   *  the camera roll is gathering a gallery, the mark sits one hover away
+   *  instead of a drill-in deep. */
+  marked?: boolean
+  onToggleMark?: () => void
 }) {
   const [photo, setPhoto] = useState<EventAssetPhoto | null>(null)
   const ref = useRef<HTMLSpanElement | null>(null)
@@ -56,5 +62,16 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
         style={{ maxInlineSize: `min(100%, ${photo.width / dpr}px)`, maxBlockSize: `min(100%, ${photo.height / dpr}px)` }} />
         : <span class="event-curation-placeholder" aria-hidden="true" />}
     </button>
+    {onToggleMark ? <span class="event-cell-actions">
+      <button type="button" class={`event-cell-action${marked ? ' is-marked' : ''}`}
+        aria-label={marked ? 'Unmark this photograph' : 'Mark this photograph'}
+        aria-pressed={marked ? 'true' : 'false'}
+        title={marked ? 'Unmark this photograph' : 'Mark this photograph'}
+        onClick={(event: MouseEvent) => { event.stopPropagation(); onToggleMark() }}>
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path d="M4 2h8v12l-4-3-4 3z" fill={marked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+        </svg>
+      </button>
+    </span> : null}
   </span>
 }

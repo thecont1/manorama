@@ -491,18 +491,58 @@ describe('Camera Roll rail', () => {
     await until(() => !!root.querySelector('.event-curation [data-chrome-library], .event-curation [data-chrome-position]'))
   })
 
+  test('a one-photograph event drills straight into the strip and its way back is the Library', async () => {
+    const deps = fake()
+    const host: { open: boolean; close: (() => void) | null } = { open: false, close: null }
+    await mountMode(deps, {
+      onViewerOpenChange: (open, close) => { host.open = open; host.close = close ?? null },
+    })
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_abcdef0123456789abcd"] .event-card-open'))
+    // No matrix worth the name: the strip's chrome answers directly, and
+    // the picker never mounts.
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library]'))
+    expect(root.querySelector('.event-curation-picker')).toBeNull()
+    // The library pill leaves the event entirely — stepping back to a
+    // one-cell matrix would be a detour, not a home.
+    click(root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-library]')!)
+    await until(() => !root.querySelector('.event-curation'))
+    expect(host.open).toBe(false)
+    expect(root.querySelector('.event-curation-picker')).toBeNull()
+  })
+
+  test('the matrix mark toggles the selection without opening the photograph', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    const first_mark = root.querySelector<HTMLButtonElement>('.event-curation-picker .event-cell-action')!
+    expect(first_mark.getAttribute('aria-pressed')).toBe('false')
+    click(first_mark)
+    await until(() => first_mark.getAttribute('aria-pressed') === 'true')
+    // The matrix stays — marking is not navigation — and the strip's bar
+    // would count one marked photograph the moment anyone drills in.
+    expect(root.querySelector('.event-curation-picker')).toBeTruthy()
+    expect(root.querySelector('.event-curation [data-chrome-library]')).toBeNull()
+    click(first_mark)
+    await until(() => first_mark.getAttribute('aria-pressed') === 'false')
+  })
+
   test('the event matrix is the production picker surface with the active photograph marked', async () => {
     const deps = fake()
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
     await until(() => !!root.querySelector('.event-curation-picker'))
-    // Flat across the event, production classes only, no per-cell selection
-    // chrome — marking lives in the strip, the matrix purely navigates.
+    // Flat across the event, production classes only. The cell's one action
+    // is the mark — a hover away rather than a drill-in deep, per the owner's
+    // direction — and it never swallows the photograph's own activation.
     const track = root.querySelector('.event-curation-picker .viewer-filmstrip-track')
     expect(track?.classList.contains('event-curation-track')).toBe(false)
     expect(track?.querySelectorAll('.event-curation-open')).toHaveLength(2)
     expect(track?.querySelector('.event-curation-toggle')).toBeNull()
+    expect(track?.querySelectorAll('.event-cell-action')).toHaveLength(2)
     expect(track?.querySelector('.event-curation-open[aria-current="true"]')?.getAttribute('aria-label')).toBe('Current photograph')
     // The remembered size is the matrix's own custom property, not only the
     // slider's live drag — without it the stylesheet default wins on mount.
