@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
+import { applyEventDragImage } from '../../app/components/events/drag-chip'
 import {
   deviceEventPresentation,
   eventClusterGroups,
@@ -47,7 +48,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
   const span = formatEventDateSpan(cluster, presentation)
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   return <li ref={ref} data-event-card={cluster.id}
-    class={`event-card${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}`}
+    class={`event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}`}
     onDragEnter={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragOver={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragLeave={(event: DragEvent) => {
@@ -67,6 +68,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
       onDragStart={(event: DragEvent) => {
         event.dataTransfer?.setData('text/plain', cluster.id)
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+        applyEventDragImage(event.dataTransfer, `${span} · ${formatEventFrameCount(cluster, presentation)}`)
         onLiftStart(cluster.id)
       }}
       onDragEnd={onLiftEnd}

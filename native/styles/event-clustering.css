@@ -66,3 +66,41 @@
 .library-mode-toggle button { border: 0; border-radius: 999px; padding: .4rem .8rem; min-height: 2.25rem; background: transparent; color: rgba(var(--ink), .62); font: inherit; font-size: .82rem; cursor: pointer; }
 .library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
 .library-mode-toggle button:focus-visible { outline: 2px solid var(--pink, #ff1493); outline-offset: 2px; }
+
+/* A clubbed event is a stack of prints: two offset sheets behind the
+   cover say "several events merged" before the caption is ever read. */
+.event-card--clubbed .event-card-open { position: relative; }
+.event-card--clubbed .event-card-open::before,
+.event-card--clubbed .event-card-open::after {
+  position: absolute;
+  z-index: -1;
+  inset: 4px -4px -4px 4px;
+  border: 1px solid rgba(244, 240, 232, .28);
+  background: rgba(244, 240, 232, .06);
+  content: '';
+  pointer-events: none;
+}
+.event-card--clubbed .event-card-open::after { inset: 8px -8px -8px 8px; opacity: .55; }
+
+/* The lifted card vacates its slot: the print is travelling with the
+   pointer, so the grid position empties to a dashed hairline rather than
+   showing a dimmed photograph that reads as damage. */
+.event-card--lifted .event-card-open { opacity: 1; filter: none; }
+.event-card--lifted .event-card-cover { outline: 1px dashed rgba(252, 15, 192, .65); outline-offset: -1px; }
+.event-card--lifted .event-card-cover img { opacity: .1; filter: saturate(.4); }
+.event-card--lifted .event-card-cover .m-note { opacity: .3; }
+.event-card--lifted .event-card-open strong,
+.event-card--lifted .event-card-open .m-note { opacity: .35; }
+
+/* The drag chip is the honest drag image: the shell's custom-scheme cover
+   cannot composite into the native snapshot, so dates and count travel
+   with the pointer instead of a broken-image glyph. */
+.event-drag-chip {
+  padding: 6px 10px;
+  border: 1px solid rgba(252, 15, 192, .8);
+  border-radius: 999px;
+  background: rgba(18, 16, 18, .92);
+  color: rgba(244, 240, 232, .95);
+  font: 500 12px/1.2 inherit;
+  white-space: nowrap;
+}

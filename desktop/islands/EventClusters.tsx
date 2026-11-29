@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
+import { applyEventDragImage } from '../../app/components/events/drag-chip'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import type { ViewerChromeControl, ViewerChromeHandle } from '../../app/islands/Viewer'
 import {
@@ -202,7 +203,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   const intrinsicCover = cover !== null && cover.src !== null && cover.width > 0 && cover.height > 0
   return <li ref={ref} data-event-card={cluster.id}
-    class={`lib-compact-card event-card${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}`}
+    class={`lib-compact-card event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}`}
     onDragEnter={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragOver={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragLeave={(event: DragEvent) => {
@@ -222,6 +223,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
       onDragStart={(event: DragEvent) => {
         event.dataTransfer?.setData('text/plain', cluster.id)
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+        applyEventDragImage(event.dataTransfer, `${span} · ${formatEventFrameCount(cluster, presentation)}`)
         onLiftStart(cluster.id)
       }}
       onDragEnd={onLiftEnd}
