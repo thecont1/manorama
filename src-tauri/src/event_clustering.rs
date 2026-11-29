@@ -1522,13 +1522,11 @@ fn copy_verified_assets(
         match outcome {
             Ok((_, landing)) => {
                 copied += 1;
-                let leaf = Path::new(id)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("");
-                if landing != leaf {
-                    renamed.insert(id.clone(), landing);
-                }
+                // Every landed name is reported, not only the collision-
+                // suffixed ones: the record maps each source id back to the
+                // file that now holds it, and the shared contract (and both
+                // mobile shells) already answer the whole map.
+                renamed.insert(id.clone(), landing);
             }
             Err(_) => failed.push(id.clone()),
         }
