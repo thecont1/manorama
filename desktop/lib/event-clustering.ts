@@ -2,11 +2,14 @@ import {
   isEventAssetId,
   isEventAssetLeaseUrl,
   isEventAssetRequest,
+  parseCopyEventAssetsResult,
   parseEventAssetImages,
   parseRawDumpPick,
   parseRawDumpScanResult,
   parseRawDumpStatus,
   type EventAssetImage,
+  type CopyEventAssetsRequest,
+  type CopyEventAssetsResult,
   type EventAssetRequest,
   type RawDumpPick,
   type RawDumpScanResult,
@@ -83,6 +86,24 @@ export const getEventAssetImage = async (
   return items
 }
 
+
+export const copyEventAssets = async (
+  options: CopyEventAssetsRequest,
+  bridge: RawDumpBridge = tauriBridge(),
+): Promise<CopyEventAssetsResult> => {
+  if (!Array.isArray(options.ids) || options.ids.length === 0 || options.ids.length > 5000
+    || new Set(options.ids).size !== options.ids.length || !options.ids.every(isEventAssetId)
+    || typeof options.parentPath !== 'string' || !options.parentPath
+    || typeof options.folderName !== 'string' || !options.folderName
+    || options.folderName.includes('/') || options.folderName.includes('\\')
+    || options.folderName === '.' || options.folderName === '..') {
+    throw new Error('Invalid event photograph copy request')
+  }
+  const result = parseCopyEventAssetsResult(await bridge.invoke('copy_event_assets', options))
+  if (!result) throw new Error('The event photograph copy reply could not be read')
+  return result
+}
+
 export const revealEventAsset = async (id: string, bridge: RawDumpBridge = tauriBridge()): Promise<void> => {
   if (!isEventAssetId(id)) throw new Error('Invalid event photograph identifier')
   await bridge.invoke('reveal_event_asset', { id })
@@ -148,6 +169,10 @@ export const createEventClustering = (
       return items.map((item) => ({ ...item, src: eventAssetSrc(item.url) }))
     },
     async reveal(id: string) { await revealEventAsset(id, bridge) },
+    async copyAssets(request: CopyEventAssetsRequest) { return copyEventAssets(request, bridge) },
+    async rotate(id: string) {
+      await bridge.invoke('rotate_event_asset', { id })
+    },
     async changes(listener: () => void) { return onRawDumpChanged(listener, bridge) },
     close() { generation++ },
   }

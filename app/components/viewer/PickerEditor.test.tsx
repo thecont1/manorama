@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { flushSync } from 'hono/jsx/dom'
 import { unmountTracker } from '../../../test/unmount'
-import PickerEditor, { loadGalleryItems, PickerEditButton, type PickerEditActions, type PickerEditItem } from './PickerEditor'
+import PickerEditor, { loadGalleryItems, loadPickerItemH, PickerEditButton, savePickerItemH, type PickerEditActions, type PickerEditItem } from './PickerEditor'
 
 const globals = globalThis as Record<string, unknown>
 let dom: Window
@@ -431,5 +431,32 @@ describe('the Edit affordance', () => {
     flushSync(() => { mounts.mount(<PickerEditButton temporary loading={false} onBegin={() => {}} />, container as unknown as HTMLElement) })
     expect(container.querySelector('button')).toBeNull()
     expect(container.textContent).toContain('temporary gallery cannot be edited')
+  })
+})
+
+describe('the picker size memory', () => {
+  test('the stored size round-trips, the default holds without one, and the slider range validates', () => {
+    const storage = new Map<string, string>()
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    } })
+    try {
+      expect(loadPickerItemH()).toBe(12)
+      savePickerItemH(18)
+      expect(loadPickerItemH()).toBe(18)
+      // Outside the slider's own range the memory never happened — an
+      // owner who once dragged to an edge the slider no longer offers
+      // must not open on a size they cannot reproduce.
+      savePickerItemH(40)
+      expect(loadPickerItemH()).toBe(12)
+      storage.set('manorama:picker-item-h', 'not-a-number')
+      expect(loadPickerItemH()).toBe(12)
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+      else delete (globalThis as Record<string, unknown>).localStorage
+    }
   })
 })

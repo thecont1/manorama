@@ -43,6 +43,15 @@ public struct MediaMetadataItem: Identifiable, Codable, Hashable, Sendable {
     /// to re-read the EXIF header at all. Nil on platforms where the
     /// asset store is authoritative (PhotoKit answers metadata in memory).
     public let fileModTime: TimeInterval?
+    /// Displayed-pixel width — the orientation-adjusted geometry a layout
+    /// needs, never a decoded bitmap measure. Optional because ingestion
+    /// is additive: a cache persisted before geometry existed decodes
+    /// with nil and heals on the next scan rather than invalidating.
+    public let width: UInt32?
+    public let height: UInt32?
+    /// Original byte length, for truthful copy sizing. Never a decoded or
+    /// re-encoded measure.
+    public let byteSize: UInt64?
 
     public init(
         id: String,
@@ -51,7 +60,10 @@ public struct MediaMetadataItem: Identifiable, Codable, Hashable, Sendable {
         longitude: Double? = nil,
         isScreenshot: Bool = false,
         burstIdentifier: String? = nil,
-        fileModTime: TimeInterval? = nil
+        fileModTime: TimeInterval? = nil,
+        width: UInt32? = nil,
+        height: UInt32? = nil,
+        byteSize: UInt64? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -60,6 +72,9 @@ public struct MediaMetadataItem: Identifiable, Codable, Hashable, Sendable {
         self.isScreenshot = isScreenshot
         self.burstIdentifier = burstIdentifier
         self.fileModTime = fileModTime
+        self.width = width
+        self.height = height
+        self.byteSize = byteSize
     }
 
     /// The coordinate, when the item carries a usable pair.

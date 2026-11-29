@@ -1,16 +1,33 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import { ActionRow } from '../../app/components/ui/ActionRow'
-import type { EventCluster, EventPresentationOptions } from '../../packages/core/event-clustering'
+import EventCurationViewer from '../../app/components/events/EventCurationViewer'
+import EventCreationSheet, { type EventCreationOutcome } from '../../app/components/events/EventCreationSheet'
+import {
+  eventClusterGroups,
+  mergeEventClusterIds,
+  toggleSelection,
+  unmergeEventClusterIds,
+  type EventClusterGroup,
+  type EventMergeMap,
+  type EventPresentationOptions,
+  dominantEventForSelection,
+  formatEventDateSpan,
+} from '../../packages/core/event-clustering'
 import { eventClusteringClient, isEventClusteringAvailable, type EventClusteringClient } from '../lib/event-clustering'
 import { useEventClustering } from '../lib/event-clustering-state'
 import EventSection from './EventSection'
-import EventViewer from './EventViewer'
 import '../styles/event-clustering.css'
 
-export function CameraRollPill({ client, active, onActivate }: {
+export type LibraryMode = 'galleries' | 'camera-roll'
+
+/** The Library's one-of-two-modes switch, seated next to the Library title —
+ *  the modes are peers, so the control reads as the mode switch it is rather
+ *  than one more action in the row. Unsupported shells render no toggle at
+ *  all: with one mode there is nothing to switch. */
+export function LibraryModeToggle({ client, mode, onMode }: {
   client?: EventClusteringClient
-  active: boolean
-  onActivate: (trigger: HTMLElement) => void
+  mode: LibraryMode
+  onMode: (mode: LibraryMode, trigger: HTMLElement) => void
 }) {
   const [available, setAvailable] = useState(false)
   useEffect(() => {
@@ -19,8 +36,12 @@ export function CameraRollPill({ client, active, onActivate }: {
     return () => { live = false }
   }, [client])
   if (!available) return null
-  return <button type="button" class="m-btn m-btn--secondary camera-roll-pill" aria-pressed={active ? 'true' : 'false'}
-    onClick={(event) => onActivate(event.currentTarget as HTMLElement)}>Camera Roll</button>
+  return <div class="library-mode-toggle" role="group" aria-label="Library mode">
+    <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
+      onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
+    <button type="button" aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
+      onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
+  </div>
 }
 
 export function CameraRollFolderAction({ client }: { client?: EventClusteringClient }) {
@@ -67,29 +88,98 @@ export function CameraRollFolderAction({ client }: { client?: EventClusteringCli
   </>
 }
 
-export default function CameraRoll({ client, presentation, onClose, onOpenSettings }: {
+export type CameraRollCreation = {
+  ids: string[]
+  title: string
+  outcome: EventCreationOutcome
+  /** Scan-time displayed dims for the chosen ids — the parent never sees
+   *  the scan itself, so the honest pixel boxes travel with the decision. */
+  dimensions: Readonly<Record<string, { width: number; height: number }>>
+  /** The scan the selection was made against — a linked registration
+   *  validates membership against exactly this scan, no other. */
+  scan: import('../../packages/core/event-clustering').RawDumpScanResult
+}
+
+export default function CameraRoll({ client, presentation, actionsRef, onOpenSettings, onCreateGallery }: {
   client?: EventClusteringClient
   presentation?: EventPresentationOptions
-  onClose: () => void
+  /** The host row's action wiring: the scan controller lives inside the
+   *  mode while the row lives in the host's rail. */
+  actionsRef?: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null }
   onOpenSettings: () => void
+  /** Receives the whole creation decision — the ids in selection order,
+   *  the title as typed, and what keeping the photographs means. What a
+   *  linked or copied gallery is made of is the parent's business. */
+  onCreateGallery?: (creation: CameraRollCreation) => Promise<void> | void
 }) {
   const events = useEventClustering(client)
-  const [selected, setSelected] = useState<{ cluster: EventCluster; index: number; revision: number } | null>(null)
+  if (actionsRef) actionsRef.current = {
+    rescan: async () => { await events.refresh(true) },
+    // The folder is re-assignable straight from the mode row — the pick
+    // is the whole interaction, and a successful pick earns its scan.
+    chooseFolder: async () => {
+      try {
+        if (await events.client.pick()) {
+          // A new folder is a new library, as on desktop.
+          setSelectedIds(new Set())
+          setCreateOpen(false)
+          await events.refresh()
+        }
+      } catch { /* the controller surfaces read failures in its own error state */ }
+    },
+  }
+  const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [merges, setMerges] = useState<EventMergeMap>({})
+  const [createBusy, setCreateBusy] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createTitle, setCreateTitle] = useState('')
+  const [createOutcome, setCreateOutcome] = useState<EventCreationOutcome>('linked')
   const viewerReturnFocus = useRef<HTMLElement | null>(null)
   const validSelection = selected && selected.revision === events.sourceRevision && events.status?.configured && events.status.isAvailable
   useEffect(() => {
     if (selected && !validSelection) setSelected(null)
   }, [validSelection])
-  const openEvent = (cluster: EventCluster, index: number, trigger?: HTMLElement) => {
+  // Recency-first, as on desktop: the scan's ascending order is the
+  // clustering's contract, not the owner's reading order.
+  const groups = eventClusterGroups(events.scan?.clusters ?? [], merges).sort((a, b) => b.startDate - a.startDate)
+  const openEvent = (cluster: EventClusterGroup, index: number, trigger?: HTMLElement) => {
     if (!events.status?.configured || !events.status.isAvailable) return
     viewerReturnFocus.current = trigger ?? document.activeElement as HTMLElement | null
     setSelected({ cluster, index, revision: events.sourceRevision })
   }
-  return <section class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
-    <header class="camera-roll-heading">
-      <button type="button" class="m-btn m-btn--quiet" onClick={onClose} aria-label="Back to galleries">‹ Galleries</button>
-      <h2 id="camera-roll-title">Camera Roll</h2>
-    </header>
+  const chosen = groups.flatMap((group) => group.itemIds).filter((id) => selectedIds.has(id))
+  const openCreate = () => {
+    const dominant = dominantEventForSelection(events.scan?.clusters ?? [], selectedIds)
+    setCreateTitle((dominant ? formatEventDateSpan(dominant, presentation) : 'Camera Roll selection').slice(0, 120))
+    setCreateError(null)
+    setCreateOpen(true)
+  }
+  const create = async () => {
+    if (!onCreateGallery || createBusy || !chosen.length) return
+    const title = createTitle.trim().slice(0, 120)
+    if (!title) return
+    setCreateBusy(true)
+    setCreateError(null)
+    try {
+      if (!events.scan) return
+      const dimensions: Record<string, { width: number; height: number }> = {}
+      for (const id of chosen) {
+        const dims = events.scan.dimensions?.[id]
+        if (dims) dimensions[id] = dims
+      }
+      await onCreateGallery({ ids: chosen, title, outcome: createOutcome, dimensions, scan: events.scan })
+      setSelectedIds(new Set())
+      setCreateOpen(false)
+      setSelected(null)
+    } catch {
+      setCreateError('The gallery could not be created.')
+    } finally {
+      setCreateBusy(false)
+    }
+  }
+  return <section class="camera-roll-mode" data-camera-roll-mode aria-label="Camera Roll">
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : !events.status.configured ? <div class="lib-empty">
         <h3>No Camera Roll folder</h3>
@@ -100,9 +190,25 @@ export default function CameraRoll({ client, presentation, onClose, onOpenSettin
         <button type="button" class="m-btn m-btn--secondary" onClick={() => { void events.client.settings().catch(() => {}) }}>Photos settings</button>
         <button type="button" class="m-btn m-btn--quiet" onClick={() => { void events.refresh(true) }}>Try again</button>
       </div>
-      : <EventSection events={events} onOpen={openEvent} presentation={presentation} />}
-    {validSelection && selected ? <EventViewer key={selected.cluster.id} cluster={selected.cluster} initialIndex={selected.index}
-      client={events.client} downloadCloudOnOpen={events.status?.downloadCloudOnOpen === true}
+      : <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation}
+        onMerge={(sourceId, targetId) => setMerges((current) => mergeEventClusterIds(current, sourceId, targetId))}
+        onUnmerge={(group) => setMerges((current) => unmergeEventClusterIds(current, group.clusterIds))} />}
+    {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
+      initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
+      selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
+      onAssetsMutated={() => { void events.refresh(true) }}
+      onClearSelection={() => setSelectedIds(new Set())}
+      onCreateGallery={onCreateGallery ? openCreate : undefined} createBusy={createBusy} createError={createError}
+      presentation={presentation}
       returnFocus={viewerReturnFocus.current} onClose={() => setSelected(null)} /> : null}
+    {createOpen ? <EventCreationSheet
+      title={createTitle} onTitleChange={setCreateTitle}
+      outcome={createOutcome} onOutcomeChange={setCreateOutcome}
+      busy={createBusy} error={createError}
+      copyNote="Original files are copied byte-for-byte; large selections can use significant space on this device."
+      confirmLabel="Create gallery"
+      canConfirm={chosen.length > 0}
+      onCancel={() => setCreateOpen(false)}
+      onConfirm={() => { void create() }} /> : null}
   </section>
 }

@@ -5,7 +5,6 @@ import { render } from 'hono/jsx/dom'
 import { useEventClustering } from '../lib/event-clustering-state'
 import type { EventClusteringClient } from '../lib/event-clustering'
 import EventSection from './EventSection'
-import { eventPhotoWindow, eventViewerImages } from './EventViewer'
 import type { EventClusteringController } from '../lib/event-clustering-state'
 import type { EventCluster } from '../../packages/core/event-clustering'
 
@@ -25,11 +24,10 @@ describe('native event presentation', () => {
     expect(String(<EventSection events={controller({ status: null })} onOpen={() => {}} />)).toBe('')
     expect(String(<EventSection events={controller({ status: { configured: false, label: null, isAvailable: false, eventCount: 0, lastIndexedAt: null } })} onOpen={() => {}} />)).toBe('')
   })
-  test('date, count and subday controls follow natural DOM order with no nested buttons', () => {
+  test('date and count render with no nested buttons', () => {
     const html = String(<EventSection events={controller()} onOpen={() => {}} presentation={{ locale: 'en-GB', calendar: 'gregory' }} />)
     expect(html).toMatch(/12\s*–\s*13 Mar 2026/)
     expect(html).toContain('2 photographs')
-    expect(html.indexOf('12 Mar</button>')).toBeLessThan(html.indexOf('13 Mar</button>'))
     expect(html).toContain('role="list"')
     expect(html).not.toMatch(/<button[^>]*>(?:(?!<\/button>)[\s\S])*<button/)
   })
@@ -42,10 +40,8 @@ describe('native event presentation', () => {
       },
     }} />)
     expect(html).toContain('2 Fotos')
-    expect(html).toContain('Mehrtägig')
-    expect(html).toMatch(/role="group" aria-label="Tage in 12\.\s*–\s*13\. März 2026"/)
-    expect(html).toMatch(/aria-label="12\. März \(12\.\s*–\s*13\. März 2026\)"/)
-    expect(html).toMatch(/aria-label="12\.\s*–\s*13\. März 2026, 2 Fotos und Mehrtägig"/)
+    expect(html).not.toContain('Mehrtägig')
+    expect(html).toMatch(/aria-label="12\.\s*–\s*13\. März 2026 und 2 Fotos"/)
   })
   test('indexing, empty, unavailable and scan failure are distinct', () => {
     expect(String(<EventSection events={controller({ scan: null })} onOpen={() => {}} />)).toContain('Reading events')
@@ -60,37 +56,6 @@ describe('native event presentation', () => {
     expect(html).toContain('Choose photos')
     const denied = controller({ status: { ...controller().status!, authorization: 'denied', isAvailable: false } })
     expect(String(<EventSection events={denied} onOpen={() => {}} />)).toContain('Photos access is not available')
-  })
-  test('viewer keeps all members, including every cloud/missing item and events over 1000 photos', () => {
-    const items = eventViewerImages(cluster, { a: { id: 'a', url: null, src: null, width: 1200, height: 800, state: 'cloudOnly' } })
-    expect(items.map((item) => item.id)).toEqual(['a', 'b'])
-    expect(items.every((item) => item.src.startsWith('data:image/svg+xml,'))).toBe(true)
-    expect(items.every((item) => item.width === 1 && item.height === 1)).toBe(true)
-    const huge = { ...cluster, itemIds: Array.from({ length: 1201 }, (_, index) => `id${index}`) }
-    expect(eventViewerImages(huge, {}).length).toBe(1201)
-  })
-  test('a ready original keeps its exact source dimensions and no thumbnail variants', () => {
-    const image = eventViewerImages(cluster, { a: { id: 'a', url: 'file:///original.heic', src: 'capacitor://original.heic', width: 20, height: 10, state: 'ready' } })[0]
-    expect(image.src).toBe('capacitor://original.heic')
-    expect(image.width).toBe(20); expect(image.height).toBe(10); expect(image.variants).toBeUndefined()
-  })
-  test('visited originals stay within the current three-photo window', () => {
-    const ids = Array.from({ length: 40 }, (_, index) => `photo${index}`)
-    let photos: Record<string, import('../lib/event-clustering').EventPhoto> = {}
-    const released: string[] = []
-    for (let index = 0; index < ids.length; index++) {
-      photos[ids[index]] = { id: ids[index], url: `file:///original-${index}.jpg`, src: `capacitor://original-${index}.jpg`, width: 120, height: 80, state: 'ready' }
-      const window = eventPhotoWindow(ids, index, photos)
-      photos = window.retained
-      released.push(...window.released)
-      expect(Object.keys(photos).length).toBeLessThanOrEqual(3)
-      expect(photos[ids[index]]).toBeDefined()
-    }
-    expect(released.length).toBe(38)
-    const jumped = eventPhotoWindow(ids, 0, photos)
-    expect(Object.keys(jumped.retained)).toEqual([])
-    expect(jumped.released.length).toBe(2)
-    expect(ids.length).toBe(40)
   })
   test('a library revision reloads a same-key cover after native cache invalidation', async () => {
     const globals = globalThis as Record<string, unknown>

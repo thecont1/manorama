@@ -126,9 +126,9 @@ Run a deterministic, configurable pipeline on the extracted `MediaMetadataItem` 
 
 ### Layer 4: Persistence & Incremental Sync
 * **Source Declaration Persistence:**
-  * **macOS:** Add `isRawDump: Bool = false` to `FolderStore.Entry` in `folders.json` (enforcing at most one active Raw Dump folder at a time) and persist its security-scoped bookmark there. The raw dump root must **not** appear in the set supplied by `FolderStore.grantedRoots()` / `NativeBridge.rebuildGrantedRoots()`: that set feeds the media handler and the paths resolved by `/local/`, and including the dump root would let renderer-constructed paths reach event media outside the verified-lease protocol. Event media is lease-only — see `docs/event-clustering-bridge-contract.md`. The bookmark exists so native code can open the security scope for scanning and lease fulfilment through `FolderStore.startAccess(_:)` on the `isRawDump` entry; it is never a renderer-facing grant.
-    * *Reveal and path-grant checks, decided:* `reveal_event_asset` does not depend on `grantedRoots` at all — it validates the asset id against the scan index's declared members (as the bridge contract specifies) and asks Finder to reveal only that member, so excluding the dump root does not break reveal.
-    * *Exclusion alone is not sufficient:* a gallery root granted before or after the dump can be the dump's ancestor (or overlap it), and a renderer-supplied path inside the dump would then pass through the gallery grant. The enforcement point is therefore the renderer-facing checks themselves — `NativeBridge.grantedPath` and `LocalMediaResolver` must both deny every path inside the raw dump root, regardless of which gallery roots are granted or when. Either reject overlapping gallery and dump roots at registration, or — the simpler invariant — deny dump descendants unconditionally in both `grantedPath` and the resolver; native-internal scan and lease reads never pass through those renderer-facing checks.
+  * **macOS:** Add `isRawDump: Bool = false` to `FolderStore.Entry` in `folders.json` (enforcing at most one active Raw Dump folder at a time) and persist its security-scoped bookmark there. **Decided, and now load-bearing:** the raw dump root *is* an ordinary member of the set supplied by `FolderStore.grantedRoots()` / `NativeBridge.rebuildGrantedRoots()` — it always has been, because the dump is a folder the user picked under exactly the grant model every gallery root uses. The earlier draft of this paragraph demanded the opposite (a lease-only dump, with `grantedPath` and `LocalMediaResolver` denying every dump descendant); that model was never implemented, and the linked-gallery serving path now depends on the real one: a scan-referenced record carries the dump path as its `rootPath`, and item ids are root-relative scan ids, so joining the two yields a path inside a granted root that `media/local` serves exactly like any local-gallery file — covers, strip frames, the full Viewer, metadata. The containment check in `grantedPath` (symlink resolution plus a re-check against the granted roots) is the enforcement point, unchanged: a member that symlinks out of the tree is refused there, and a path outside every granted root never resolves. What the lease protocol remains for is the *curation* surface — the scan matrix, the strip, the writes (copy, rotate, reveal), where scan-index membership is the authorization boundary — and for shells where the renderer-facing channel cannot reach the dump (see the platform split below). The security posture this implies, stated plainly: a compromised renderer can read dump media on macOS to exactly the extent it can read any user-granted gallery folder — no further, since the same containment check governs both.
+    * *Platform split, decided:* the join-and-serve path applies where the shell's renderer-facing media channel serves any path inside a granted root — macOS today (`hasMacosShell()` is the gate in the desktop bundle). On Windows and Linux the Tauri asset scope deliberately excludes the raw dump, so linked galleries there keep the lease-backed viewer; their covers and strips do not yet lease and render blank — a known gap, not a regression, since they never resolved before. On mobile there is no filesystem `rootPath` at all, so the lease viewer is the only model.
+    * *Reveal and path-grant checks, decided:* `reveal_event_asset` does not depend on `grantedRoots` at all — it validates the asset id against the scan index's declared members (as the bridge contract specifies) and asks Finder to reveal only that member, so the reveal path is indifferent to which model the media channel uses.
   * **iOS:** Persist `cameraRollDumpEnabled: Bool` in `library-prefs.json` (or `device.json` per device ID).
 * **Cached Event Index (`events-index.json`):**
   * Persist in `configDir` via `NativeBridge.write0600(to:data:)`. The parenthetical option that once stood here — registering the index in `NativeBridge.privateFiles` so the web bundle could read it directly via `read_private_file` — is **superseded and must not be implemented**: the index never becomes renderer-readable. The page's way in is the scan command's answer, exactly as `docs/event-clustering-bridge-contract.md` specifies.
@@ -173,3 +173,54 @@ Expose clean, Tauri-compatible `invoke` commands in `NativeBridge.run(_:args:hea
    * Implement `PhotoKitDumpScanner` + `PHPhotoLibraryChangeObserver` incremental updates and wire the identical bridge commands.
 5. **Web Bundle Integration (`packages/core/` & UI):**
    * Add TypeScript types and `invoke` wrappers in `packages/core/`, add the Raw Dump declaration control in Settings, and render clustered event cards (date span, item count, hero cover thumbnail, multi-day badge) that open directly into Manorama's existing photostrip/grid viewer.
+
+---
+
+## 6. Implementation Record — Curation & Creation (feat/camera-roll-curation)
+
+What shipped beyond the scan/clustering foundation above, and the two
+architecture corrections implementation forced:
+
+**Lease-windowed serving is universal.** The original design assumed desktop
+referenced galleries could resolve scan ids as paths and serve them without
+the lease layer. Impossible on both desktop shells: in Tauri `allow_root`
+deliberately excludes the raw dump from gallery `asset:` scope, and on macOS
+media serving requires user-granted security-scoped roots the dump never
+receives. Worse, macOS leases pin file descriptors per member with 64-id
+batch caps, and mobile leases materialize real bytes — batch-minting is
+impossible everywhere. Every viewer that opens scan-member originals shares
+one discipline: the ±4 moving window in `app/components/events/asset-window.ts`
+(`useEventAssetWindow`), first extracted out of `EventCurationViewer` and now
+mounted by `ReferencedGalleryViewer` on all platforms.
+
+**Extraction is a permanent-destination variant of the lease stream.** iOS
+streams `PHAssetResource` chunks; Android copies the content resolver stream;
+both byte-exact, scan-membership-authorized, partial-write-deleting. Mobile
+destinations live inside the LocalGalleries root so records, removal guards
+and manifest resolution treat an extraction and a folder import as the same
+kind of thing.
+
+**The creation vocabulary is plain.** The sheet offers "Keep linked" (the
+selection freezes as a referenced record — scan ids in the user's arrangement,
+served through the lease window), "Keep a copy" (extraction), and on desktop
+"Publish online" (copy first — the copy IS the graduation — then the share
+flow). No jargon anywhere.
+
+**Publishing graduates first.** A referenced record owns no bytes and the
+share lane reads files, so opening the publish flow extracts first and the
+record BECOMES the copy — same id, same gallery, new storage truth
+(`desktop/lib/event-graduation.ts`).
+
+**Known platform divergences, deliberately honest:**
+- iOS scan cannot report byte sizes (no public API); extraction-time
+  measurement is where the honest number first exists.
+- Mobile referenced items carry positional names ("Photo 3") — mobile scan
+  metadata has no filenames; harvesting originals names at creation time is
+  a possible refinement, not a correctness gap.
+- Mobile publish is not offered: provider adapters and share orchestration
+  are portable pure-TS, but the OAuth connect flow needs the Capacitor
+  browser integration plus console registration of mobile redirect URIs
+  (owner-console work).
+- Referenced galleries are view-only: reorder/hide editing needs a
+  lease-backed edit grid, deferred as its own piece of work. Creation order
+  is the ordering control until it lands.

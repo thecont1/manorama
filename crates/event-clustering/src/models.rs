@@ -16,6 +16,19 @@ pub struct MediaMetadataItem {
     pub burst_identifier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_mod_time: Option<f64>,
+    /// Intrinsic displayed-pixel width when the ingestion adapter knows it
+    /// without decoding pixels. Absent rather than guessed: the picker's
+    /// fallback layout is the honest answer for a frame whose header never
+    /// yielded dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Byte length of the original, when enumeration or the asset store
+    /// reports it. Never a decoded or re-encoded size — this is the file
+    /// as it exists, used to answer "how much space does this copy need".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_size: Option<u64>,
 }
 impl MediaMetadataItem {
     pub fn new(id: impl Into<String>, timestamp: f64) -> Self {
@@ -27,6 +40,9 @@ impl MediaMetadataItem {
             is_screenshot: false,
             burst_identifier: None,
             file_mod_time: None,
+            width: None,
+            height: None,
+            byte_size: None,
         }
     }
     pub fn coordinate(&self) -> Option<(f64, f64)> {
@@ -42,6 +58,15 @@ impl MediaMetadataItem {
             .any(|n| !n.is_finite())
         {
             return Err(Error::InvalidInput("non-finite metadata".into()));
+        }
+        match (self.width, self.height) {
+            (Some(width), Some(height))
+                if width > 0 && height > 0 && width <= 65535 && height <= 65535 => {}
+            (None, None) => {}
+            _ => return Err(Error::InvalidInput("invalid dimensions".into())),
+        }
+        if self.byte_size == Some(0) {
+            return Err(Error::InvalidInput("zero byte size".into()));
         }
         Ok(())
     }

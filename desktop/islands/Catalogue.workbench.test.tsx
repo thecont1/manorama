@@ -2920,7 +2920,7 @@ describe('folder drop add', () => {
     expect(container.querySelector('.event-card-open')).not.toBeNull()
     container.querySelector<HTMLElement>('.event-card-open')!.click()
     await settle()
-    expect(container.querySelector('.event-viewer')).not.toBeNull()
+    expect(container.querySelector('.event-curation')).not.toBeNull()
 
     emitDrop('manorama://folder-drag-enter', { folders: 1, files: 0 })
     await settle()

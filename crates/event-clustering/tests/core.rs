@@ -307,8 +307,11 @@ fn cache_invalid_or_unknown_schema_requests_rebuild() {
 #[test]
 fn modification_delta_absolute_one_second_boundary() {
     let mut i = index();
+    // An indexed row carries the byte length enumeration reported; rows
+    // without one are the pre-display-metadata generation and re-read once.
     let mut item = MediaMetadataItem::new("a", 0.0);
     item.file_mod_time = Some(1000.0);
+    item.byte_size = Some(4_500_000);
     i.item_cache.insert("a".into(), item);
     for time in [1000.0, 1000.4, 999.1] {
         assert!(!i.needs_metadata_read("a", Some(time)));
@@ -318,6 +321,22 @@ fn modification_delta_absolute_one_second_boundary() {
     }
     assert!(i.needs_metadata_read("a", None));
     assert!(i.needs_metadata_read("new", Some(1000.0)));
+}
+
+#[test]
+fn rows_from_before_display_metadata_heal_once() {
+    let mut i = index();
+    let mut item = MediaMetadataItem::new("a", 0.0);
+    item.file_mod_time = Some(1000.0);
+    i.item_cache.insert("a".into(), item.clone());
+    // No byte size: written before the scan captured display metadata, so
+    // the row re-reads even though the modification time is unchanged.
+    assert!(i.needs_metadata_read("a", Some(1000.0)));
+    // The re-read writes byte_size — ingestion stamps it from enumeration
+    // even when the header yields nothing — and the row settles.
+    item.byte_size = Some(12);
+    i.item_cache.insert("a".into(), item);
+    assert!(!i.needs_metadata_read("a", Some(1000.0)));
 }
 #[test]
 fn pruning_preserves_events_until_applying_recluster() {

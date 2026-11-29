@@ -116,6 +116,14 @@ public struct EventIndex: Codable, Equatable {
     /// machine with tens of gigabytes of placeholders.
     public func needsMetadataRead(id: String, fileModTime: TimeInterval?) -> Bool {
         guard let cached = itemCache[id] else { return true }
+        // Rows written before the scan captured display metadata re-read
+        // once: ingestion stamps byteSize on every row it writes — even a
+        // headerless file's, because enumeration answers the length without
+        // opening anything — so its absence is a generation marker, never a
+        // state the rewrite cannot escape. (A zero-byte junk file is the one
+        // exception: it reports no size and re-reads each scan, which is a
+        // bounded cost for a file that cannot yield anything anyway.)
+        if cached.byteSize == nil { return true }
         // A file whose mod time cannot be read is treated as changed —
         // the honest default is to look, not to trust.
         guard let fileModTime, let cachedTime = cached.fileModTime else { return true }

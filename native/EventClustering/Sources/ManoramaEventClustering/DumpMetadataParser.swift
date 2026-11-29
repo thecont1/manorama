@@ -24,11 +24,28 @@ public struct ImageHeaderProperties {
     public let exif: [String: Any]
     public let tiff: [String: Any]
     public let gps: [String: Any]
+    /// The container's pixel extent as stored — before orientation. Both
+    /// nil when the header did not answer, which is the honest state for a
+    /// truncated or unparseable file: never zero.
+    public let pixelWidth: UInt32?
+    public let pixelHeight: UInt32?
+    /// EXIF orientation, 1...8, when the container declares one.
+    public let orientation: UInt32?
 
-    public init(exif: [String: Any] = [:], tiff: [String: Any] = [:], gps: [String: Any] = [:]) {
+    public init(
+        exif: [String: Any] = [:],
+        tiff: [String: Any] = [:],
+        gps: [String: Any] = [:],
+        pixelWidth: UInt32? = nil,
+        pixelHeight: UInt32? = nil,
+        orientation: UInt32? = nil
+    ) {
         self.exif = exif
         self.tiff = tiff
         self.gps = gps
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.orientation = orientation
     }
 
     /// ImageIO nests these under brace-wrapped dictionary names, which are
@@ -36,10 +53,34 @@ public struct ImageHeaderProperties {
     /// `kCGImagePropertyTIFFDictionary` and `kCGImagePropertyGPSDictionary`.
     /// Spelled as literals rather than imported so this file stays
     /// Foundation-only; a typo here is caught by the parser's own tests.
+    ///
+    /// The extent and orientation keys sit at the dictionary's top level —
+    /// they belong to the container, not to the EXIF block — so a PNG
+    /// screenshot answers its geometry here exactly the way a camera JPEG
+    /// does, without ever decoding a pixel.
     public init(from properties: [String: Any]) {
         self.exif = (properties["{Exif}"] as? [String: Any]) ?? [:]
         self.tiff = (properties["{TIFF}"] as? [String: Any]) ?? [:]
         self.gps = (properties["{GPS}"] as? [String: Any]) ?? [:]
+        self.pixelWidth = (properties["PixelWidth"] as? NSNumber)?.uint32Value
+        self.pixelHeight = (properties["PixelHeight"] as? NSNumber)?.uint32Value
+        self.orientation = (properties["Orientation"] as? NSNumber)?.uint32Value
+    }
+
+    /// The geometry a layout should plan for: the stored extent with the
+    /// orientation quarter-turns applied. Orientations 5...8 transpose the
+    /// frame; anything outside 1...8 is treated as upright, because a
+    /// corrupt orientation byte must not rotate a photograph the user can
+    /// see is fine.
+    public var displayedDimensions: (width: UInt32, height: UInt32)? {
+        guard let pixelWidth, let pixelHeight, pixelWidth > 0, pixelHeight > 0 else { return nil }
+        guard pixelWidth <= 65535, pixelHeight <= 65535 else { return nil }
+        switch orientation ?? 1 {
+        case 5, 6, 7, 8:
+            return (pixelHeight, pixelWidth)
+        default:
+            return (pixelWidth, pixelHeight)
+        }
     }
 }
 

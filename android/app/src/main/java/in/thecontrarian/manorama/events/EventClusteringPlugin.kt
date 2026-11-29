@@ -27,6 +27,8 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -200,6 +202,8 @@ class EventClusteringPlugin : Plugin() {
                 .put("clusters", wireClusters(events))
                 .put("screenshotCount", result.getJSONArray("screenshotItemIds").length())
                 .put("rootPath", JSObject.NULL)
+                .put("dimensions", wireDimensions(items))
+                .put("byteSizes", wireByteSizes(items))
             main.post { call.resolve(payload) }
         }
     }
@@ -372,6 +376,147 @@ class EventClusteringPlugin : Plugin() {
             activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")))
             call.resolve()
         }
+    }
+
+    /**
+     * Extraction is a permanent-destination variant of the lease stream:
+     * the same content-resolver bytes, the same byte-exact discipline, but
+     * the destination is the app's own container on shared storage — the
+     * piece of the device the user can browse in a file manager and that
+     * still uninstalls with the app. Authorization is scan membership, as
+     * on every shell; one failure never poisons the batch.
+     */
+    @PluginMethod
+    fun copyEventAssets(call: PluginCall) {
+        val ids = call.getArray("ids")?.toList<String>()
+        val folderName = call.getString("folderName")
+        if (ids == null || ids.isEmpty() || ids.size > 5000 || ids.toSet().size != ids.size
+            || !ids.all { MediaStoreSource.isMediaStoreId(it) }
+            || folderName == null || folderName.isEmpty() || folderName.length > 120
+            || folderName.contains('/') || folderName.contains('\\')
+            || folderName == "." || folderName == "..") {
+            call.reject("Invalid copy request")
+            return
+        }
+        try {
+            worker.execute {
+                val state = stateStore.read()
+                if (!state.enabled || !hasPhotoPermission()) {
+                    main.post { call.reject("The Camera Roll is not reachable right now") }
+                    return@execute
+                }
+                // Scan-index membership, not syntactic validity: an id the
+                // index does not know is not this shell's bytes to copy.
+                val records = ids.mapNotNull { id ->
+                    try { source.record(id, state.bucketId) } catch (_: Throwable) { null }
+                }.associateBy { it.id }
+                val missing = ids.filter { !records.containsKey(it) }
+                if (missing.isNotEmpty() && records.isEmpty()) {
+                    main.post { call.reject("Some photographs are not part of the scanned Camera Roll") }
+                    return@execute
+                }
+                // Inside the same root the catalogue resolves through
+                // Capacitor's Directory.Library — filesDir plus the shared
+                // "Application Support/LocalGalleries" path — so a record
+                // written against that root finds these bytes unchanged.
+                val base = File(bridge.context.filesDir, "Application Support")
+                val root = File(File(base, "LocalGalleries"), folderName)
+                if (!root.mkdirs() && !root.isDirectory) {
+                    main.post { call.reject("The gallery folder could not be created") }
+                    return@execute
+                }
+                val renamed = JSONObject()
+                val failed = mutableListOf<String>()
+                val used = mutableSetOf<String>()
+                for (id in ids) {
+                    val record = records[id] ?: run { failed.add(id); continue }
+                    if (!copyOne(record, root, used)) failed.add(id)
+                    else renamed.put(id, lastCopiedName)
+                }
+                if (renamed.length() == 0) {
+                    root.deleteRecursively()
+                    main.post { call.reject("None of those photographs could be copied") }
+                    return@execute
+                }
+                val reply = JSObject()
+                reply.put("rootPath", root.absolutePath)
+                reply.put("copied", renamed.length())
+                reply.put("failed", JSArray(failed))
+                reply.put("renamed", renamed)
+                main.post { call.resolve(reply) }
+            }
+        } catch (_: RejectedExecutionException) {
+            call.reject("The event photograph service is no longer available")
+        }
+    }
+
+    /** The name one member actually landed under — copyOne reports through
+     *  this because the collision-suffixed name is decided inside the write. */
+    private var lastCopiedName: String = ""
+
+    /** Byte-exact streaming into the permanent destination. A partial write
+     *  deletes itself: a truncated original presented as whole is the one
+     *  outcome worse than no copy at all. */
+    private fun copyOne(record: MediaRecord, root: File, used: MutableSet<String>): Boolean {
+        val base = flattenName(record.displayName, record.id)
+        var name = base
+        var suffix = 1
+        while (used.contains(name.lowercase())) {
+            suffix += 1
+            name = suffixName(base, suffix)
+        }
+        used.add(name.lowercase())
+        val target = File(root, name)
+        val uri = source.contentUri(record.id) ?: return false
+        return try {
+            val input = if (record.localPath?.takeIf { record.hasLocalFile() } != null) {
+                FileInputStream(File(record.localPath))
+            } else {
+                source.openInputStream(uri) ?: return false
+            }
+            val expectedBytes = record.localPath?.takeIf { record.hasLocalFile() }?.let { File(it).length().takeIf { length -> length > 0 } }
+            var written = 0L
+            input.use { stream ->
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        written += count
+                    }
+                    output.flush()
+                    output.fd.sync()
+                }
+            }
+            // A copy is the bytes or it is nothing: a zero-byte landing or a
+            // short copy against a known source length is a failure wearing
+            // success's clothes, so it goes through the deletion-and-failure
+            // path like any other.
+            if (written == 0L || (expectedBytes != null && written != expectedBytes)) {
+                target.delete()
+                return false
+            }
+            lastCopiedName = name
+            true
+        } catch (_: Throwable) {
+            target.delete()
+            false
+        }
+    }
+
+    private fun flattenName(original: String?, fallback: String): String {
+        val base = (original ?: "").substringAfterLast('/').substringAfterLast('\\')
+            .replace('/', '_').replace('\\', '_').trim()
+        val chosen = if (base.isEmpty() || base == "." || base == "..") fallback else base
+        return chosen.take(120)
+    }
+
+    private fun suffixName(base: String, suffix: Int): String {
+        val dot = base.lastIndexOf('.')
+        return if (dot <= 0) "$base ($suffix)"
+        else "${base.substring(0, dot)} ($suffix)${base.substring(dot)}"
     }
 
     @PluginMethod
@@ -574,6 +719,33 @@ class EventClusteringPlugin : Plugin() {
             stateStore.indexFile.delete()
             null
         }
+    }
+
+    /// Displayed-pixel dimensions keyed by member id, projected from the
+    /// same records the events were clustered from. Ids MediaStore never
+    /// measured are absent rather than guessed — the picker's layout falls
+    /// back per frame instead of inheriting a wrong aspect for every frame.
+    private fun wireDimensions(items: List<JSONObject>): JSObject {
+        val out = JSObject()
+        items.forEach { item ->
+            if (item.has("width") && item.has("height")) {
+                val entry = JSObject()
+                entry.put("width", item.getInt("width"))
+                entry.put("height", item.getInt("height"))
+                out.put(item.getString("id"), entry)
+            }
+        }
+        return out
+    }
+
+    /// Original byte lengths keyed by member id, for truthful copy sizing.
+    /// Never a decoded or re-encoded measure.
+    private fun wireByteSizes(items: List<JSONObject>): JSObject {
+        val out = JSObject()
+        items.forEach { item ->
+            if (item.has("byteSize")) out.put(item.getString("id"), item.getLong("byteSize"))
+        }
+        return out
     }
 
     private fun wireClusters(events: JSONArray): JSONArray = JSONArray().also { output ->

@@ -35,6 +35,18 @@ internal data class MediaRecord(
                 latitude?.let { put("latitude", it) }
                 longitude?.let { put("longitude", it) }
             }
+            // Zero is MediaStore for "not measured", not a geometry: the
+            // core validates dimensions as a positive pair and a byte size
+            // as nonzero, so an unanswered column is omitted rather than
+            // emitted as a value that cannot be true.
+            // Zero is MediaStore for "not measured", and the core validates
+            // a positive pair bounded at 65535 — a dimension outside that
+            // contract omits the pair whole rather than fail the scan.
+            if (width in 1..65535 && height in 1..65535) {
+                put("width", width)
+                put("height", height)
+            }
+            if (size > 0) put("byteSize", size)
         }
 
     fun hasLocalFile(): Boolean = localPath?.let { File(it).let { file -> file.isFile && file.canRead() } } == true
@@ -162,6 +174,15 @@ internal class MediaStoreSource(private val context: Context) {
         val relative = if (Build.VERSION.SDK_INT >= 29) stringOrNull(MediaStore.Images.Media.RELATIVE_PATH) else null
         val screenshot = name.orEmpty().lowercase().let { it.contains("screenshot") || it.contains("screen_shot") || it.contains("screen-shot") } ||
             relative.orEmpty().lowercase().contains("screenshot")
+        // MediaStore answers dimensions as stored — pre-rotation — so a
+        // quarter-turned photograph swaps its geometry before the record is
+        // born. The ORIENTATION column is deprecated yet still the only cheap
+        // answer; the alternative is an EXIF open per photograph.
+        val storedWidth = int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0)
+        val storedHeight = int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0)
+        val quarterTurn = int(MediaStore.Images.Media.ORIENTATION).let { it == 90 || it == 270 }
+        val displayWidth = if (quarterTurn) storedHeight else storedWidth
+        val displayHeight = if (quarterTurn) storedWidth else storedHeight
         return MediaRecord(
             id = getString(getColumnIndexOrThrow(MediaStore.Images.Media._ID)),
             timestamp = timestamp / 1000.0,
@@ -172,8 +193,8 @@ internal class MediaStoreSource(private val context: Context) {
             localPath = stringOrNull(MediaStore.Images.Media.DATA),
             mimeType = stringOrNull(MediaStore.Images.Media.MIME_TYPE),
             displayName = name,
-            width = int(MediaStore.Images.Media.WIDTH).coerceAtLeast(0),
-            height = int(MediaStore.Images.Media.HEIGHT).coerceAtLeast(0),
+            width = displayWidth,
+            height = displayHeight,
             size = long(MediaStore.Images.Media.SIZE).coerceAtLeast(0),
         )
     }
@@ -207,6 +228,9 @@ internal class MediaStoreSource(private val context: Context) {
                 MediaStore.Images.Media.LONGITUDE,
                 MediaStore.Images.Media.SIZE,
                 @Suppress("DEPRECATION") MediaStore.Images.Media.DATA,
+                // Deprecated since Q yet still the only cheap rotation
+                // answer — the alternative is an EXIF open per photograph.
+                @Suppress("DEPRECATION") MediaStore.Images.Media.ORIENTATION,
             ))
             if (Build.VERSION.SDK_INT >= 29) {
                 add(MediaStore.Images.Media.RELATIVE_PATH)

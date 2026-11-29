@@ -1,12 +1,5 @@
-.camera-roll-pill { flex: none; white-space: nowrap; }
-.camera-roll-pill[aria-pressed="true"] { border-color: var(--pink, #ff1493); color: var(--pink, #ff1493); }
-.camera-roll-heading { display: flex; align-items: center; gap: .75rem; margin-block-end: 1.25rem; }
-.camera-roll-heading h2 { margin: 0; font-size: clamp(1.75rem, 6vw, 2.5rem); line-height: 1; letter-spacing: -.04em; }
-.event-viewer { position: fixed; inset: 0; z-index: 100; background: var(--bg, #0a0a0a); color: var(--text, #eee); }
-/* The shared viewer names its exit Library. Camera Roll supplies its own
-   return control without changing the shared viewer contract. */
-.event-viewer [data-chrome-library] { display: none; }
-.event-viewer-return { position: fixed; inset-block-start: calc(env(safe-area-inset-top, 0px) + .75rem); inset-inline-start: .75rem; z-index: 40; }
+.event-curation { position: fixed; inset: 0; z-index: 100; isolation: isolate; background: var(--bg, #0a0a0a); color: var(--text, #eee); }
+.event-curation .gallery-shell { min-height: 100%; }
 .event-section { container: events / inline-size; }
 .event-grid { display: grid; inline-size: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1.5rem 1rem; padding: 0; list-style: none; }
 .event-card { min-inline-size: 0; }
@@ -19,11 +12,190 @@
 .event-days button { min-block-size: 2.75rem; }
 .event-card-open:focus-visible, .event-days button:focus-visible { outline: 2px solid var(--pink, #ff1493); outline-offset: 4px; }
 @media (hover: hover) { .event-card-open:hover strong { color: var(--pink, #ff1493); } }
-.event-cloud { position: fixed; inset: 20% 1rem auto; z-index: 30; display: grid; justify-items: center; gap: .6rem; margin-inline: auto; max-inline-size: 28rem; color: var(--text, inherit); text-align: center; }
-.event-cloud-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem; }
-.event-picker { position: fixed; inset: 0; z-index: 50; background: var(--bg, #0a0a0a); color: var(--text, #eee); padding: env(safe-area-inset-top, 1rem) 1rem 1rem; overflow-y: auto; overscroll-behavior: contain; }
-.event-picker-grid { display: flex; flex-wrap: wrap; align-content: start; gap: 0; margin-block-start: 1rem; }
-.event-picker-grid button { position: relative; display: grid; place-items: center; block-size: 18dvh; min-inline-size: 2.75rem; max-inline-size: 100%; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
-.event-picker-grid button[aria-current="true"] { outline: 3px solid var(--pink, #ff1493); outline-offset: -3px; }
-.event-picker-grid img { display: block; object-fit: contain; max-inline-size: 100%; max-block-size: 100%; }
-.event-picker-grid button:focus-visible { outline: 3px solid var(--pink, #ff1493); outline-offset: -3px; }
+.event-curation-status { position: fixed; inset: 20% 1rem auto; z-index: 30; display: grid; justify-items: center; gap: .6rem; margin-inline: auto; max-inline-size: 28rem; color: var(--text, inherit); text-align: center; pointer-events: none; }
+.event-curation-status-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem; pointer-events: auto; }
+.event-curation-actions { position: fixed; z-index: 44; inset-inline: max(.75rem, env(safe-area-inset-left)) max(.75rem, env(safe-area-inset-right)); inset-block-end: max(.75rem, env(safe-area-inset-bottom)); display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .5rem; pointer-events: none; }
+.event-curation-actions > * { pointer-events: auto; }
+/* One glass bar, two beats: the selection's state on the left — the count
+   is information, not a button, and Clear is its quiet reset — then a
+   hairline, then the photograph's action, where the one loud element is
+   the goal the bar exists for. */
+.event-curation-bar { pointer-events: auto; display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: .25rem; max-inline-size: 100%; padding: .3rem; border: 1px solid rgba(244,240,232,.14); border-radius: 999px; background: rgba(10,12,12,.62); backdrop-filter: blur(18px); }
+.event-curation-state, .event-curation-act { display: flex; align-items: center; gap: .15rem; }
+.event-curation-count { padding: .5rem .6rem; color: rgba(244,240,232,.6); font-size: .82rem; cursor: default; white-space: nowrap; }
+.event-curation-divider { inline-size: 1px; block-size: 1.25rem; margin-inline: .3rem; background: rgba(244,240,232,.16); }
+.event-curation-mark, .event-curation-create, .event-curation-clear { min-height: 2.2rem; border: 0; border-radius: 999px; padding: .45rem .75rem; background: transparent; color: rgba(244,240,232,.78); font: inherit; font-size: .82rem; cursor: pointer; white-space: nowrap; }
+.event-curation-mark:hover, .event-curation-clear:hover, .event-curation-mark:focus-visible, .event-curation-clear:focus-visible { background: rgba(244,240,232,.1); color: rgba(244,240,232,.95); }
+.event-curation-clear { color: rgba(244,240,232,.5); }
+.event-curation-mark[aria-pressed="true"]::before { content: ''; display: inline-block; inline-size: .4rem; block-size: .4rem; margin-inline-end: .45rem; border-radius: 50%; background: var(--pink, #ff1493); vertical-align: .1rem; }
+.event-curation-create { background: var(--pink, #ff1493); color: white; font-weight: 650; padding-inline: 1rem; }
+.event-curation-create:disabled { background: rgba(244,240,232,.12); color: rgba(244,240,232,.4); }
+.event-curation-error { flex-basis: 100%; color: #ff7d95; font-size: .75rem; text-align: center; }
+.event-picker-hint { color: rgba(244,240,232,.52); font-size: .75rem; }
+.viewer-picker-create { border-color: var(--pink, #ff1493) !important; background: var(--pink, #ff1493) !important; color: white !important; font-weight: 650; }
+.viewer-picker-create:disabled { border-color: rgba(244,240,232,.2) !important; background: transparent !important; color: rgba(244,240,232,.45) !important; }
+.event-curation-cell { display: block; overflow: hidden; }
+.event-curation-open { display: block; inline-size: 100%; block-size: 100%; margin: 0; padding: 0; border: 0; background: #111; color: inherit; cursor: pointer; }
+.event-curation-placeholder { display: block; inline-size: 100%; block-size: 100%; background: #111; }
+.event-merge-hint { margin-block: -.4rem 1rem; color: rgba(244,240,232,.52); font-size: .75rem; }
+.event-card { position: relative; }
+.event-card-unmerge { position: absolute; inset-block-start: .35rem; inset-inline-end: .35rem; z-index: 2; border: 1px solid rgba(244,240,232,.18); border-radius: 999px; padding: .25rem .5rem; background: rgba(10,12,12,.78); color: rgba(244,240,232,.68); font-size: .68rem; cursor: pointer; }
+@media (max-width: 520px) {
+  .event-curation-bar { border-radius: 1.4rem; }
+}
+
+/* The creation sheet is the shared component's chrome — same structure as
+   the desktop styles, because the sheet is the same sheet on both. */
+.event-create-sheet { position: fixed; inset: 0; z-index: 140; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, .48); }
+.event-create-card { inline-size: min(100%, 26rem); padding: 22px; border: 1px solid rgba(244,240,232,.14); border-radius: 14px; background: var(--m-ground, #141616); color: var(--m-ink, #f4f0e8); box-shadow: 0 24px 80px rgba(0, 0, 0, .34); }
+.event-create-card h3 { margin: 0 0 16px; font-size: 20px; }
+.event-create-field { display: grid; gap: 7px; margin-block-end: 14px; font-size: 13px; }
+.event-create-field input { min-height: 44px; border: 1px solid rgba(244,240,232,.2); border-radius: 8px; padding: 8px 10px; background: transparent; color: inherit; font: inherit; }
+.event-create-outcomes { display: grid; gap: 10px; margin: 14px 0 0; padding: 0; border: 0; }
+.event-create-outcome { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid color-mix(in oklab, currentColor 18%, transparent); border-radius: 10px; cursor: pointer; }
+.event-create-outcome:has(input:checked) { border-color: color-mix(in oklab, currentColor 55%, transparent); background: color-mix(in oklab, currentColor 6%, transparent); }
+.event-create-outcome input { margin-block-start: 3px; accent-color: #ff2d88; }
+.event-create-outcome strong { display: block; font-size: 0.95rem; }
+.event-create-outcome small { display: block; opacity: 0.72; font-size: 0.82rem; line-height: 1.35; margin-block-start: 2px; }
+.event-create-actions { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 18px; }
+
+/* The Library's mode switch — one product, two mutually exclusive modes.
+   The active segment reads as selected rather than accented: this is
+   navigation, not an action. */
+.library-mode-toggle { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center; gap: .125rem; padding: .125rem; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
+.library-mode-toggle button { border: 0; border-radius: 999px; padding: .4rem .8rem; width: 100%; text-align: center; min-height: 2.25rem; background: transparent; color: rgba(var(--ink), .62); font: inherit; font-size: .82rem; cursor: pointer; }
+.library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
+.library-mode-toggle button:focus-visible { outline: 2px solid var(--pink, #ff1493); outline-offset: 2px; }
+
+/* A clubbed event is a stack of prints: two offset sheets behind the
+   cover say "several events merged" before the caption is ever read. */
+.event-card--clubbed .event-card-open { position: relative; }
+.event-card--clubbed .event-card-open::before,
+.event-card--clubbed .event-card-open::after {
+  position: absolute;
+  z-index: -1;
+  inset: 4px -4px -4px 4px;
+  border: 1px solid rgba(244, 240, 232, .28);
+  background: rgba(244, 240, 232, .06);
+  content: '';
+  pointer-events: none;
+}
+.event-card--clubbed .event-card-open::after { inset: 8px -8px -8px 8px; opacity: .55; }
+
+/* The lifted card vacates its slot: the print is travelling with the
+   pointer, so the grid position empties to a dashed hairline rather than
+   showing a dimmed photograph that reads as damage. */
+
+/* Captions breathe inside the card rather than sticking to its edges. */
+.event-card-open strong,
+.event-card-open .m-note { padding-inline: 6px; }
+.event-card-open .m-note { padding-block-end: 5px; }
+
+/* The lifted source dims in place — the owner watches their photograph
+   fade where it stood while its miniature travels with the pointer. The
+   vacant-slot treatment hid the photograph entirely and read as damage. */
+.event-card--lifted .event-card-open { opacity: .38; filter: saturate(.5); transition: opacity .18s ease; }
+.event-card--lifted .event-card-cover { outline: none; }
+.event-card--lifted .event-card-cover img { opacity: 1; filter: none; }
+.event-card--lifted .event-card-cover .m-note { opacity: 1; }
+.event-card--lifted .event-card-open strong,
+.event-card--lifted .event-card-open .m-note { opacity: 1; }
+
+/* The drag image is the cover itself, miniaturized — a polaroid-sized
+   print with the event's dates beneath it. */
+.event-drag-chip {
+  width: 96px;
+  border: 1px solid rgba(244, 240, 232, .35);
+  border-radius: 4px;
+  background: rgba(18, 16, 18, .94);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+  overflow: hidden;
+  color: rgba(244, 240, 232, .95);
+  font: 500 10px/1.3 inherit;
+  white-space: nowrap;
+}
+.event-drag-chip img { display: block; width: 96px; height: auto; max-height: 96px; object-fit: contain; background: rgba(0,0,0,.4); }
+.event-drag-chip[data-empty] { width: auto; padding: 6px 10px; border-radius: 999px; font-size: 12px; }
+
+/* The absorb reads as an act, not a blink: nearly a second from catch to
+   rest, with the halo blooming twice — once as the card lands and once as
+   it settles — so the eye can follow source into target. */
+@keyframes event-card-absorb {
+  0% { transform: scale(.94); }
+  38% { transform: scale(1.02); }
+  62% { transform: scale(.995); }
+  100% { transform: scale(1); }
+}
+@keyframes event-card-absorb-halo {
+  0% { box-shadow: 0 0 0 3px rgba(252, 15, 192, .95), 0 0 34px rgba(252, 15, 192, .55); }
+  45% { box-shadow: 0 0 0 2px rgba(252, 15, 192, .55), 0 0 22px rgba(252, 15, 192, .3); }
+  70% { box-shadow: 0 0 0 2px rgba(252, 15, 192, .6), 0 0 24px rgba(252, 15, 192, .34); }
+  100% { box-shadow: 0 0 0 0 rgba(252, 15, 192, 0), 0 0 0 rgba(252, 15, 192, 0); }
+}
+.event-card--settling .event-card-open { animation: event-card-absorb .95s cubic-bezier(.25, 1, .5, 1); }
+.event-card--settling .event-card-cover { animation: event-card-absorb-halo 1.15s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .event-card--settling .event-card-open, .event-card--settling .event-card-cover { animation: none; }
+}
+
+/* The in-page drag preview: a miniature print of the event's cover with
+   its dates on a ribbon — the photograph visibly travelling. */
+.event-drag-preview {
+  width: 96px;
+  border: 1px solid rgba(244, 240, 232, .4);
+  border-radius: 4px;
+  background: rgba(18, 16, 18, .94);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .6);
+  overflow: hidden;
+  color: rgba(244, 240, 232, .95);
+  font: 500 10px/1.3 inherit;
+  white-space: nowrap;
+}
+.event-drag-preview img { display: block; width: 96px; height: auto; max-height: 96px; object-fit: contain; background: rgba(0, 0, 0, .4); }
+.event-drag-preview span { display: block; padding: 3px 6px 4px; overflow: hidden; text-overflow: ellipsis; }
+
+/* The keyboard-armed merge source wears the pink the drop target wears —
+   the armed state must be as visible as the drag gesture it peers with. */
+.event-card--merge-armed > .event-card-open {
+  outline: 2px solid var(--m-shocking-pink, #ff2d78);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The hover actions — marking one hover away instead of a drill-in deep.
+   Hidden controls carry no pointer events: a click meant for the photograph
+   must never land on an invisible button. Keyboard focus reveals them the
+   same way the pointer does. */
+.event-curation-cell { position: relative; }
+.event-cell-actions {
+  position: absolute; inset-block-start: 4px; inset-inline-end: 4px;
+  display: flex; gap: 4px; z-index: 2;
+  opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.event-curation-cell:hover .event-cell-actions,
+.event-curation-cell:focus-within .event-cell-actions { opacity: 1; pointer-events: auto; }
+.event-cell-action {
+  display: grid; place-items: center;
+  inline-size: 26px; block-size: 26px; margin: 0; padding: 0;
+  border: 0; border-radius: 6px;
+  background: rgba(12, 14, 14, .72); color: rgba(255, 255, 255, .88);
+  cursor: pointer;
+}
+.event-cell-action:hover { background: rgba(12, 14, 14, .9); color: #fff; }
+.event-cell-action.is-marked { color: #fc0fc0; }
+.event-cell-action:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 1px; opacity: 1; pointer-events: auto; }
+@media (hover: none) {
+  /* Touch has no hover to reveal them — the strip's marking bar is the
+     same distance it always was, and a persistent chrome would crowd
+     every cell of the matrix. */
+  .event-cell-actions { display: none; }
+}

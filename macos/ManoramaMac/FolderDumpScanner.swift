@@ -46,6 +46,11 @@ struct DumpedFile {
     /// kept in the cloud with a stub here. Governs byte access only: the
     /// item still gets a timestamp from the dates above.
     let pixelsAreLocal: Bool
+    /// The logical length from the directory entry. Present for a stub as
+    /// surely as for a materialized file — the cloud keeps the number even
+    /// when it keeps the bytes — so copy sizing answers honestly for the
+    /// whole dump without opening anything.
+    let byteSize: UInt64
 }
 
 /// What ingesting one file produced, and what it cost.
@@ -107,6 +112,13 @@ enum FolderDumpScanner {
                     }
                     let path = directory + "/" + name
                     let relative = relativeDirectory.isEmpty ? name : relativeDirectory + "/" + name
+                    // The member-id contract forbids colons, exactly as the
+                    // Rust walkers refuse them — better absent from the scan
+                    // than an id the parse contract must void, taking the
+                    // photograph's event with it. A colon in a directory's
+                    // name taints every child, so the filter stands ahead of
+                    // the directory descent rather than at the leaf.
+                    if relative.contains(":") { continue }
                     var info = stat()
                     guard lstat(path, &info) == 0 else {
                         if errno == ENOENT { continue }
@@ -134,7 +146,8 @@ enum FolderDumpScanner {
                             timeIntervalSince1970: TimeInterval(info.st_birthtimespec.tv_sec)
                                 + TimeInterval(info.st_birthtimespec.tv_nsec) / 1_000_000_000
                         ),
-                        pixelsAreLocal: logicalSize <= 0 || allocatedSize > 0
+                        pixelsAreLocal: logicalSize <= 0 || allocatedSize > 0,
+                        byteSize: UInt64(max(logicalSize, 0))
                     ))
                 }
             }
@@ -232,6 +245,11 @@ enum FolderDumpScanner {
             pathExtension: file.url.pathExtension,
             fileName: file.url.lastPathComponent
         )
+        // Displayed geometry comes from the same header read the dates did:
+        // never a decode, and absent — not zero — when the header would not
+        // open. The byte length is the directory entry's, which even a
+        // cloud stub carries, so it is stamped on every row regardless.
+        let dimensions = file.pixelsAreLocal ? properties.displayedDimensions : nil
         return MediaMetadataItem(
             id: file.relativePath,
             timestamp: timestamp,
@@ -247,7 +265,10 @@ enum FolderDumpScanner {
             // again", so the row re-reads itself — and only itself — once
             // the file has hydrated, without this adapter remembering
             // which ones it had skipped.
-            fileModTime: file.pixelsAreLocal ? file.modificationDate?.timeIntervalSince1970 : nil
+            fileModTime: file.pixelsAreLocal ? file.modificationDate?.timeIntervalSince1970 : nil,
+            width: dimensions?.width,
+            height: dimensions?.height,
+            byteSize: file.byteSize > 0 ? file.byteSize : nil
         )
     }
 
@@ -465,6 +486,215 @@ enum EventAssetSupport {
                 throw EventAssetSupportError.failed("Finder could not reveal that event asset")
             }
         }
+    }
+
+    /// Deterministic collision naming, mirroring the shared core contract:
+    /// the suffix lands before the final extension and counts upward until
+    /// the name is free. Case-insensitive because the destination filesystem
+    /// almost always is.
+    static func collisionSafeCopyName(_ name: String, taken: Set<String>) -> String {
+        let ns = name as NSString
+        let ext = ns.pathExtension
+        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
+        if !taken.contains(name.lowercased()) { return name }
+        var index = 2
+        while true {
+            let candidate = "\(stem)-\(index)\(suffix)"
+            if !taken.contains(candidate.lowercased()) { return candidate }
+            index += 1
+        }
+    }
+
+    /// The outcome of one copy run. `renamed` maps asset id to the filename
+    /// it actually landed under; `failed` names the ids that could not be
+    /// copied — cloud placeholders, vanished files, write refusals — and a
+    /// partial result is reported rather than hidden.
+    struct CopyOutcome {
+        let rootPath: String
+        let copied: Int
+        let failed: [String]
+        let renamed: [String: String]
+    }
+
+    /// Copy verified dump members byte-exact into a new folder inside a
+    /// granted destination parent. FileManager.copyItem is a file copy —
+    /// never a decode or re-encode — so ICC profiles, EXIF and C2PA
+    /// manifests travel as part of the bytes. Each member's retained FDs
+    /// and a byte-count comparison after the copy close the substitution
+    /// window as far as a path-based copy API allows.
+    /// One clockwise quarter-turn of a JPEG's EXIF orientation, written as
+    /// two bytes in place — the only write manorama ever performs inside
+    /// the raw dump. Nothing re-encodes: the pixels, the ICC profile and
+    /// the C2PA manifest keep their bytes exactly; the file's size never
+    /// changes because an existing orientation entry is patched, never
+    /// inserted. Anything else — a HEIC, a PNG, a JPEG whose camera wrote
+    /// no orientation tag — is refused honestly rather than rewritten.
+    enum RotateError: Error {
+        case notJPEG, noOrientationTag, malformed, writeFailed
+    }
+    static func rotateJPEGInPlace(at url: URL) throws {
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        // The EXIF segment lives in the earliest APP markers; 64KB covers
+        // every camera-originated layout while bounded against hostile ones.
+        guard let head = try handle.read(upToCount: 64 * 1024), head.count > 4,
+              head[0] == 0xFF, head[1] == 0xD8 else { throw RotateError.notJPEG }
+        // Walk the marker stream to the first EXIF APP1.
+        var cursor = 2
+        var exifRange: Range<Int>?
+        while cursor + 4 <= head.count, head[cursor] == 0xFF {
+            let marker = head[cursor + 1]
+            if marker == 0xD8 || marker == 0x01 || (0xD0...0xD7).contains(marker) { cursor += 2; continue }
+            let length = (Int(head[cursor + 2]) << 8) | Int(head[cursor + 3])
+            guard length >= 2, cursor + 2 + length <= head.count else { throw RotateError.malformed }
+            // The Exif signature read below spans ten bytes and the segment
+            // range starts ten bytes in, so a length field that cannot hold
+            // them (a corrupt APP1 declaring 2–7) is not that segment: the
+            // walk steps over it rather than reading past the window.
+            if marker == 0xE1, length >= 8,
+               head[cursor + 4] == 0x45, head[cursor + 5] == 0x78, head[cursor + 6] == 0x69,
+               head[cursor + 7] == 0x66, head[cursor + 8] == 0, head[cursor + 9] == 0 {
+                exifRange = (cursor + 10)..<(cursor + 2 + length)
+                break
+            }
+            if marker == 0xDA { break }
+            cursor += 2 + length
+        }
+        guard let exif = exifRange, exif.lowerBound + 8 <= exif.upperBound else { throw RotateError.noOrientationTag }
+        let tiffStart = exif.lowerBound
+        let exifEnd = exif.upperBound
+        // The TIFF header answers its own byte order; every read follows it.
+        let littleEndian = head[tiffStart] == 0x49 && head[tiffStart + 1] == 0x49
+        let bigEndian = head[tiffStart] == 0x4D && head[tiffStart + 1] == 0x4D
+        guard littleEndian || bigEndian else { throw RotateError.malformed }
+        func u16(_ at: Int) -> Int {
+            littleEndian ? Int(head[at]) | (Int(head[at + 1]) << 8) : (Int(head[at]) << 8) | Int(head[at + 1])
+        }
+        func u32(_ at: Int) -> Int {
+            littleEndian
+                ? Int(head[at]) | (Int(head[at + 1]) << 8) | (Int(head[at + 2]) << 16) | (Int(head[at + 3]) << 24)
+                : (Int(head[at]) << 24) | (Int(head[at + 1]) << 16) | (Int(head[at + 2]) << 8) | Int(head[at + 3])
+        }
+        guard u16(tiffStart + 2) == 42 else { throw RotateError.malformed }
+        let ifd0 = tiffStart + u32(tiffStart + 4)
+        guard ifd0 + 2 <= exifEnd else { throw RotateError.malformed }
+        let entries = u16(ifd0)
+        guard entries > 0, entries < 512, ifd0 + 2 + entries * 12 <= exifEnd else { throw RotateError.malformed }
+        var patchOffset: Int?
+        var current = 1
+        for entry in 0..<entries {
+            let base = ifd0 + 2 + entry * 12
+            guard base + 12 <= exifEnd else { throw RotateError.malformed }
+            if u16(base) == 0x0112, u16(base + 2) == 3, u32(base + 4) == 1 {
+                patchOffset = base + 8
+                current = u16(base + 8)
+                break
+            }
+        }
+        guard let offset = patchOffset, (1...8).contains(current) else { throw RotateError.noOrientationTag }
+        // A quarter-turn clockwise, preserving any mirror component the
+        // camera recorded: the rotation advances, the reflection survives.
+        let next: Int = [1: 6, 6: 3, 3: 8, 8: 1, 2: 7, 7: 4, 4: 5, 5: 2][current] ?? 6
+        let bytes: [UInt8] = littleEndian
+            ? [UInt8(next & 0xFF), 0]
+            : [UInt8(0), UInt8(next & 0xFF)]
+        try handle.seek(toOffset: UInt64(offset))
+        try handle.write(contentsOf: Data(bytes))
+        try handle.synchronize()
+    }
+
+    /// The raw dump's one mutation: a clockwise quarter-turn of a JPEG in
+    /// place. The member is authorized exactly as a read is — same chain
+    /// verification, same dataless refusal — and the write is refused for
+    /// anything but a JPEG whose camera wrote an orientation tag, since
+    /// insertion would rewrite the file around the bytes.
+    static func rotate(root: VerifiedRoot, id: String, imageExtensions: Set<String>) throws {
+        let member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
+        guard !member.isDataless, member.isStillCurrent() else { throw EventAssetSupportError.missing }
+        do {
+            try rotateJPEGInPlace(at: member.fileURL)
+        } catch RotateError.notJPEG {
+            throw EventAssetSupportError.badArguments("only JPEG photographs can be rotated losslessly")
+        } catch RotateError.noOrientationTag {
+            throw EventAssetSupportError.badArguments("this photograph carries no orientation tag to rotate")
+        } catch {
+            throw EventAssetSupportError.unavailable("the photograph could not be rotated")
+        }
+        guard member.isStillCurrent() else { throw EventAssetSupportError.reselectionRequired }
+    }
+
+    static func copy(
+        root: VerifiedRoot,
+        ids: [String],
+        imageExtensions: Set<String>,
+        destinationParent: URL,
+        folderName: String
+    ) throws -> CopyOutcome {
+        let manager = FileManager.default
+
+        // The gallery folder itself collision-suffixes: a second "Trip"
+        // extraction must never merge into the first.
+        let takenFolders = Set((try? manager.contentsOfDirectory(atPath: destinationParent.path))?
+            .map { $0.lowercased() } ?? [])
+        let galleryFolderName = collisionSafeCopyName(folderName, taken: takenFolders)
+        let galleryRoot = destinationParent.appendingPathComponent(galleryFolderName, isDirectory: true)
+        do {
+            try manager.createDirectory(at: galleryRoot, withIntermediateDirectories: false)
+        } catch {
+            throw EventAssetSupportError.failed("the gallery folder could not be created")
+        }
+
+        var copied = 0
+        var failed: [String] = []
+        var renamed: [String: String] = [:]
+        var takenNames = Set<String>()
+
+        for id in ids {
+            do {
+                let member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
+                guard !member.isDataless, member.isStillCurrent(), let bytes = member.byteCount else {
+                    failed.append(id)
+                    continue
+                }
+                let leaf = (id as NSString).lastPathComponent
+                let landing = collisionSafeCopyName(leaf, taken: takenNames)
+                takenNames.insert(landing.lowercased())
+                let destination = galleryRoot.appendingPathComponent(landing, isDirectory: false)
+                do {
+                    try manager.copyItem(at: member.fileURL, to: destination)
+                } catch {
+                    failed.append(id)
+                    continue
+                }
+                // Verify after: the copy must be a regular file of exactly
+                // the source's size, or the honest answer is failure.
+                var metadata = stat()
+                guard stat(destination.path, &metadata) == 0,
+                      (metadata.st_mode & S_IFMT) == S_IFREG,
+                      UInt64(metadata.st_size) == bytes,
+                      member.isStillCurrent() else {
+                    try? manager.removeItem(at: destination)
+                    failed.append(id)
+                    continue
+                }
+                copied += 1
+                // Every landed name is reported, not only the collision-
+                // suffixed ones: the record has to map each source id back
+                // to the file that now holds it, and the shared contract
+                // (and both mobile shells) already answer the whole map.
+                renamed[id] = landing
+            } catch {
+                failed.append(id)
+            }
+        }
+        // A copy that produced nothing must not leave an empty gallery
+        // folder behind — it never reaches registration, so the directory
+        // would be litter nobody claims.
+        if copied == 0 {
+            try? manager.removeItem(at: galleryRoot)
+        }
+        return CopyOutcome(rootPath: galleryRoot.path, copied: copied, failed: failed, renamed: renamed)
     }
 
     static func validID(_ id: String, imageExtensions: Set<String>) -> Bool {

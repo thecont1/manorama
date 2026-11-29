@@ -45,6 +45,14 @@ export type LocalGalleryRecord = {
    *  yield readable dimensions are not re-probed on every launch; a
    *  manual rescan always can. */
   dimsScannedAt?: string | null
+  /** Marks the record as scan-referenced — the "Keep linked" outcome of
+   *  event creation. The record owns no bytes: item ids and paths are
+   *  scan-member ids verbatim, resolved against the current declared scan
+   *  at serve time, and `rootPath` is a creation-time hint (empty on
+   *  mobile, where no filesystem root exists) that serving never reads.
+   *  `isReferencedRecord` in `referenced-gallery.ts` is the one question
+   *  every path-interpreting consumer asks first. */
+  reference?: { kind: 'event-scan' }
   /** The owner's manual rank inside the Library section the record is
    *  arranged in — for a pinned record that is the strip section alone;
    *  home sections ignore it and keep arrival order, mirroring the cloud
@@ -97,7 +105,20 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
   const record = value as Record<string, unknown>
   if (typeof record.id !== 'string' || !UUID_PATTERN.test(record.id)) return null
   if (typeof record.title !== 'string' || !record.title) return null
-  if (typeof record.rootPath !== 'string' || !record.rootPath) return null
+  // The reference marker parses before the root check because it decides
+  // what the root means: a folder record without a path is nonsense, while
+  // a referenced one may honestly have none (mobile scans have no
+  // filesystem root). An unknown reference kind fails closed — a record
+  // this build cannot interpret must never be served as something it is
+  // not, and the catalogue's defensive strictness treats it like any
+  // other corruption.
+  let reference: { kind: 'event-scan' } | undefined
+  if (record.reference !== undefined) {
+    const marker = record.reference as Record<string, unknown> | null
+    if (!marker || typeof marker !== 'object' || Array.isArray(marker) || marker.kind !== 'event-scan') return null
+    reference = { kind: 'event-scan' }
+  }
+  if (typeof record.rootPath !== 'string' || (!reference && !record.rootPath)) return null
   if (record.sourceKind !== 'folder' && record.sourceKind !== 'card') return null
   if (!Array.isArray(record.items)) return null
   const items = record.items.map(parseItem)
@@ -114,6 +135,7 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
     itemCount: count,
     items: items as LocalGalleryItem[],
     ...(Array.isArray(record.hidden) ? { hidden: record.hidden.filter((id): id is string => typeof id === 'string') } : {}),
+    ...(reference ? { reference } : {}),
     ...(typeof record.pinnedAt === 'string' && record.pinnedAt ? { pinnedAt: record.pinnedAt } : {}),
     ...(typeof record.hiddenAt === 'string' && record.hiddenAt ? { hiddenAt: record.hiddenAt } : {}),
     ...(typeof record.dimsScannedAt === 'string' && record.dimsScannedAt ? { dimsScannedAt: record.dimsScannedAt } : {}),

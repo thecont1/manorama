@@ -231,6 +231,7 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "presentLimitedLibraryPicker", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openEventPhotosSettings", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openEventAssetInPhotos", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "copyEventAssets", returnType: CAPPluginReturnPromise),
     ]
 
     /// Swift owns both the index and this tiny state file. They never enter
@@ -439,11 +440,21 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
                     $0.header = EventSourceStateStore.Header(lastIndexedAt: indexedAt, eventCount: result.events.count)
                     $0.selectedPhotoCount = self.store.itemCount
                 }
+                // The store answers on the plugin queue alone — the reply
+                // carries a captured value across to main rather than
+                // reading the store inside the main-queue closure.
+                let dimensions = Self.wireDimensions(self.store.items())
                 DispatchQueue.main.async {
                     call.resolve([
                         "clusters": Self.wireClusters(result.events),
                         "screenshotCount": result.screenshotItemIds.count,
                         "rootPath": NSNull(),
+                        "dimensions": dimensions,
+                        // No byteSizes key on this platform: the public
+                        // PhotoKit surface does not answer original byte
+                        // lengths, and the contract treats the dictionary
+                        // as optional exactly so a platform can be honest
+                        // about not knowing rather than guess.
                     ])
                 }
             } catch {
@@ -647,6 +658,169 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    // MARK: - copyEventAssets
+
+    /// Extraction is a permanent-destination variant of the lease stream:
+    /// the same PhotoKit resource chunks, the same byte-exact discipline —
+    /// ICC, C2PA and EXIF ride along untouched because nothing here decodes
+    /// — but the destination is a folder inside the app's own container
+    /// rather than a lease the viewer will hand back. Mobile copies live in
+    /// the container by product decision: the gallery the user asked to
+    /// keep is theirs, on their device, reachable in Files.
+    ///
+    /// Authorization is scan-index membership, exactly as on the desktop
+    /// shells: a syntactically valid identifier that the index does not
+    /// know is not this shell's bytes to copy. Byte sizes are measured
+    /// here rather than trusted — this is the platform whose scan cannot
+    /// report them, so extraction is where the honest number first exists.
+    @objc func copyEventAssets(_ call: CAPPluginCall) {
+        guard let ids = call.getArray("ids") as? [String], !ids.isEmpty,
+              ids.allSatisfy({ EventAssetImages.validId($0) }),
+              let folderName = call.getString("folderName"),
+              Self.validFolderName(folderName) else {
+            call.reject("Invalid copy request"); return
+        }
+        queue.async {
+            guard ((try? self.sourceState.read())?.enabled ?? false) else {
+                DispatchQueue.main.async { call.reject("No raw dump is declared on this device") }
+                return
+            }
+            let known = Set(self.store.items().map(\.id))
+            guard ids.allSatisfy(known.contains) else {
+                DispatchQueue.main.async { call.reject("Some photographs are not part of the scanned Camera Roll") }
+                return
+            }
+            // Inside the LocalGalleries root, exactly where a picked
+            // folder's copy would land: the record model, the removal
+            // guard and the manifest resolution then treat an extraction
+            // and an import as the same kind of thing — which they are.
+            guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+                DispatchQueue.main.async { call.reject("The app container is unavailable") }
+                return
+            }
+            let root = support.appendingPathComponent("LocalGalleries", isDirectory: true)
+                .appendingPathComponent(folderName, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            } catch {
+                DispatchQueue.main.async { call.reject("The gallery folder could not be created") }
+                return
+            }
+            var renamed: [String: String] = [:]
+            var failed: [String] = []
+            var used: Set<String> = []
+            // One failure never poisons the rest of the batch: cloud-only
+            // and access-revoked members are ordinary outcomes on this
+            // platform, and the user keeps whatever did copy.
+            for id in ids {
+                switch self.extractOne(id: id, into: root, used: &used) {
+                case .success(let outcome):
+                    renamed[id] = outcome.name
+                case .failure:
+                    failed.append(id)
+                }
+            }
+            let copied = renamed.count
+            if copied == 0 {
+                // Zero-copy cleanup: an empty gallery folder is worse than
+                // none — the user asked for photographs, not a directory.
+                try? FileManager.default.removeItem(at: root)
+                DispatchQueue.main.async {
+                    call.reject("None of those photographs could be copied")
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                call.resolve([
+                    "rootPath": root.path,
+                    "copied": copied,
+                    "failed": failed,
+                    "renamed": renamed,
+                ])
+            }
+        }
+    }
+
+    private enum ExtractOutcome {
+        case success((name: String, bytes: Int))
+        case failure(String)
+    }
+
+    /// One asset, start to finish, on the plugin's serial queue. Chunks are
+    /// appended as PhotoKit delivers them; a failed or cancelled request
+    /// deletes the partial file — a truncated original presented as whole
+    /// is the one outcome worse than no copy at all.
+    private func extractOne(id: String, into root: URL, used: inout Set<String>) -> ExtractOutcome {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              let resource = PHAssetResource.assetResources(for: asset).first(where: {
+                  $0.type == .photo || $0.type == .video || $0.type == .pairedVideo
+              }) ?? PHAssetResource.assetResources(for: asset).first else {
+            return .failure("A photograph could not be read")
+        }
+        let base = Self.flattenedName(resource.originalFilename, fallback: id)
+        var name = base
+        var suffix = 1
+        while used.contains(name.lowercased()) {
+            suffix += 1
+            name = Self.suffixedName(base, suffix)
+        }
+        used.insert(name.lowercased())
+        let target = root.appendingPathComponent(name, isDirectory: false)
+        guard FileManager.default.createFile(atPath: target.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: target) else {
+            return .failure("A photograph could not be written")
+        }
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        var bytes = 0
+        var writeError: String?
+        let done = DispatchSemaphore(value: 0)
+        PHAssetResourceManager.default().requestData(for: resource, options: options,
+            dataReceivedHandler: { data in
+                guard writeError == nil else { return }
+                do {
+                    try handle.write(contentsOf: data)
+                    bytes += data.count
+                } catch {
+                    writeError = "A photograph could not be written"
+                }
+            }, completionHandler: { error in
+                if let error { writeError = writeError ?? error.localizedDescription }
+                done.signal()
+            })
+        done.wait()
+        try? handle.close()
+        if let writeError {
+            try? FileManager.default.removeItem(at: target)
+            return .failure(writeError)
+        }
+        return .success((name: name, bytes: bytes))
+    }
+
+    /// A copy destination folder name is one path component, never a path.
+    private static func validFolderName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 120 && name != "." && name != ".."
+            && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+    }
+
+    /// PhotoKit filenames occasionally arrive empty or pathological; the
+    /// flattened name is the basename with separators stripped, falling
+    /// back to the identifier itself — unique by construction.
+    private static func flattenedName(_ original: String, fallback: String) -> String {
+        let base = (original as NSString).lastPathComponent
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        let trimmed = base.isEmpty || base == "." || base == ".." ? fallback : base
+        return String(trimmed.prefix(120))
+    }
+
+    private static func suffixedName(_ base: String, _ suffix: Int) -> String {
+        let ns = base as NSString
+        let ext = ns.pathExtension
+        let stem = ns.deletingPathExtension
+        return ext.isEmpty ? "\(stem) (\(suffix))" : "\(stem) (\(suffix)).\(ext)"
+    }
+
     // MARK: - Observer
 
     /// Registers the change observer while a dump is active, and folds what
@@ -677,6 +851,18 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
     /// core filled it, which is the contract's "present exactly when
     /// isMultiDay" — and seconds become milliseconds here, once, because
     /// the index file keeps seconds and the wire does not.
+    /// Displayed-pixel dimensions keyed by member id, projected from the
+    /// same records the events were clustered from. Assets the library
+    /// never measured are absent rather than guessed.
+    private static func wireDimensions(_ items: [MediaMetadataItem]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for item in items {
+            guard let width = item.width, let height = item.height else { continue }
+            out[item.id] = ["width": Int(width), "height": Int(height)]
+        }
+        return out
+    }
+
     private static func wireClusters(_ events: [EventCluster]) -> [[String: Any]] {
         events.map { event in
             var payload: [String: Any] = [

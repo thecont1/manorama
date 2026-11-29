@@ -829,6 +829,7 @@ pub fn run() {
             event_clustering::clear_raw_dump_root,
             event_clustering::get_event_asset_image,
             event_clustering::reveal_event_asset,
+            event_clustering::copy_event_assets,
             vault_read,
             vault_write,
             vault_move,

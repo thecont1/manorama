@@ -802,6 +802,14 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   gap: 16px;
   margin-bottom: 8px;
 }
+/* The mode toggle belongs to the title — it reads as the Library's own
+   switch, not as a far-edge action. */
+.native-library-heading { justify-content: flex-start; gap: 12px; flex-wrap: nowrap; }
+.native-library-heading .library-mode-toggle { flex: none; }
+.library-mode-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
+.library-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 11px; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12px; letter-spacing: .01em; cursor: pointer; min-height: 32px; }
+.library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
+.library-mode-toggle button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
 .native-library-heading h1,
 .native-settings-heading h1 { margin: 0; font-size: var(--m-fs-title); line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variation-settings: "opsz" 36; }
 
@@ -898,7 +906,10 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-library-layout .native-library-rail { display: contents; }
 .native-library-tools { grid-area: tools; padding: 12px 20px 16px; min-width: 0; }
 .native-library-tools > .m-topbar-logo { display: block; margin: 0 auto 12px; }
-.native-library-actions { display: flex; gap: 8px; align-items: center; }
+.native-library-actions { display: flex; gap: 10px; align-items: center; }
+/* Settings leads either mode's row — the wider beat after it separates
+   the shared action from the mode's own. */
+.native-library-actions > :first-child { margin-inline-end: 8px; }
 .native-library-actions > .m-btn--primary { padding-inline: 14px; }
 .native-library-actions > .m-iconbtn { width: 44px; height: 44px; flex: none; border: 1px solid var(--m-secondary); border-radius: 50%; }
 .native-library-heading { margin-bottom: 12px; }
@@ -1198,3 +1209,32 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   cursor: pointer; border-radius: 50%;
 }
 .app-update-dismiss:active { color: rgba(var(--ink), 1); }
+
+/* The merge choreography — a print lifted onto another stack. The lifted
+   card ghosts in place: its spot in the grid holds while the native drag
+   image carries the photograph. The card under the pointer magnetizes —
+   the cover rises a breath and the frame wakes in the product's pink,
+   saying this is where the drop lands. The merged card settles with the
+   halo of what it absorbed: one quiet pulse, then the grid is calm again. */
+.event-card .event-card-open { transition: opacity .18s ease, filter .18s ease; }
+.event-card-cover { transition: transform .18s cubic-bezier(.25, 1, .5, 1), box-shadow .18s ease; }
+.event-card--lifted .event-card-open { opacity: .32; filter: saturate(.55); }
+.event-card--drop-target .event-card-cover {
+  transform: scale(1.025);
+  box-shadow: 0 0 0 2px rgba(252, 15, 192, .9), 0 10px 28px rgba(0, 0, 0, .5);
+}
+@keyframes event-card-absorb {
+  0% { transform: scale(.955); }
+  55% { transform: scale(1.012); }
+  100% { transform: scale(1); }
+}
+@keyframes event-card-halo {
+  0% { box-shadow: 0 0 0 3px rgba(252, 15, 192, .85), 0 8px 30px rgba(252, 15, 192, .3); }
+  100% { box-shadow: 0 0 0 0 rgba(252, 15, 192, 0), 0 0 0 rgba(252, 15, 192, 0); }
+}
+.event-card--settling .event-card-open { animation: event-card-absorb .45s cubic-bezier(.25, 1, .5, 1); }
+.event-card--settling .event-card-cover { animation: event-card-halo .9s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .event-card .event-card-open, .event-card-cover { transition: none; }
+  .event-card--settling .event-card-open, .event-card--settling .event-card-cover { animation: none; }
+}

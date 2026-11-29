@@ -110,6 +110,22 @@ export const PickerEditButton = ({ temporary, loading, onBegin }: { temporary: b
  *  hono maps onChange onto input, so it cannot serve as the release
  *  signal), leaving the controlled value untouched mid-drag so its
  *  diff never fires. */
+/** The picker's thumbnail size is a device-level preference — the owner
+ *  tunes it once to their eyes and their screen, and every picker surface
+ *  opens the way they left it. The slider's own range validates the stored
+ *  value; anything outside it never happened. */
+const PICKER_ITEM_H_KEY = 'manorama:picker-item-h'
+export const loadPickerItemH = (): number => {
+  try {
+    const stored = Number(localStorage.getItem(PICKER_ITEM_H_KEY))
+    if (stored >= 8 && stored <= 24) return stored
+  } catch { /* private modes and shell webviews answer what they answer */ }
+  return 12
+}
+export const savePickerItemH = (height: number) => {
+  try { localStorage.setItem(PICKER_ITEM_H_KEY, String(height)) } catch { /* remembering is a courtesy, never a requirement */ }
+}
+
 export const PickerSizer = ({ value, onChange }: { value: number; onChange: (height: number) => void }) => {
   const commit = (event: Event) => onChange(Number((event.currentTarget as HTMLInputElement).value))
   return (

@@ -17,6 +17,7 @@ import {
   scanLocalDirectory,
   toGalleryMediaItem,
   type LocalGalleryItem,
+  baseName,
 } from '../lib/local-scan'
 import {
   deserializeLocalCatalogue,
@@ -43,6 +44,11 @@ import {
   toggleSelection,
   type DroppedFolderCandidate,
 } from '../lib/folder-drop'
+import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath } from '../lib/referenced-gallery'
+import { graduateReferencedRecord } from '../lib/event-graduation'
+import { galleryFolderNameForTitle } from '../../packages/core/event-clustering'
+import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
+import { eventClusteringClient, getRawDumpStatus } from '../lib/event-clustering'
 import { assetUrl, commitDroppedRoots, discardDroppedRoots, isDesktopRuntime, onFolderDrop, pathExists, pickGalleryFolder, readDirEntries, readFileBytes, readFileRange, registerSavedGalleryRoots, revealGalleryRoot, sharePost } from '../lib/tauri'
 import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
 import { invoke } from '@tauri-apps/api/core'
@@ -69,11 +75,10 @@ import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import { desktopScreen, showPasteFallback } from '../lib/welcome'
 import ShareFlow from './ShareFlow'
 import LocalGalleryDetails from './LocalGalleryDetails'
-import CameraRoll, { CameraRollFolderAction, CameraRollPill } from './EventClusters'
-import type { EventViewerOpenChange } from './EventViewer'
+import CameraRoll, { CameraRollFolderAction, LibraryModeToggle, type EventViewerOpenChange } from './EventClusters'
 import { DropFoldersSheet, DropVeil } from './DropFoldersSheet'
 import { Sheet } from '../../app/components/ui/Sheet'
-import { QuietIcon, SettingsIcon, LinkIcon, SourceIcon } from '../../app/components/admin-icons'
+import { QuietIcon, SettingsIcon, LinkIcon, SourceIcon, RefreshIcon, FolderIcon } from '../../app/components/admin-icons'
 import { syncQuietFade } from '../../app/components/library/quiet'
 import { AddGallerySheet } from '../../app/components/AddGallerySheet'
 import OwnerGalleryPanel from '../../app/components/viewer/OwnerGalleryPanel'
@@ -432,12 +437,22 @@ const DetailsPreviewStrip = ({ gallery, galleryUrl, onOpen }: {
  *  same items the viewer manifest builds, in the same order, so a tap's
  *  index lands on the same photograph. Hidden items stay out rather than
  *  being badged: they are not in the viewer's manifest at all. */
+/** Where a referenced item's serving path can be joined into the local
+ *  channel — the macOS shell serves any path inside a granted root, and
+ *  the dump is one. Everywhere else the item keeps its scan id, which no
+ *  channel resolves: the surface degrades blank rather than asking the
+ *  shell for a path its asset scope forbids. Lease-backed covers are the
+ *  honest answer there and their own piece of work. */
+const referencedLocalPath = (record: LocalGalleryRecord, item: LocalGalleryItem): string =>
+  hasMacosShell() ? referencedServingPath(record, item) : item.path
+
 const detailsStripGallery = (record: LocalGalleryRecord): Pick<GallerySummary, 'id' | 'slug' | 'title' | 'imageCount' | 'images'> => ({
   id: record.id,
   slug: record.id,
   title: record.title,
   imageCount: record.itemCount,
-  images: visibleItemsFor(record).map((item) => {
+  images: visibleItemsFor(record).map((raw) => {
+    const item = isReferencedRecord(record) ? { ...raw, path: referencedLocalPath(record, raw) } : raw
     const image = toGalleryMediaItem(item, assetUrl)
     // The summary-preview shape the strip types its items on: the
     // `variants` key must be present even though local items carry none.
@@ -523,6 +538,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [accountViewer, setAccountViewer] = useState<AccountViewerState | null>(null)
   const [cameraRollOpen, setCameraRollOpen] = useState(false)
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
+  const cameraRollActions = useRef<{ rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null>(null)
+  const [rescanBusy, setRescanBusy] = useState(false)
+  const [cameraRollMarks, setCameraRollMarks] = useState(0)
+  const [folderBusy, setFolderBusy] = useState(false)
   const closeCameraRoll = () => {
     setCameraRollOpen(false)
     requestAnimationFrame(() => cameraRollTriggerRef.current?.focus())
@@ -760,6 +779,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // The pane's exit is a fade, not a cut — it stays mounted for the
   // length of the animation, then the Library returns in the same commit.
   const [settingsClosing, setSettingsClosing] = useState(false)
+  // Quiet view belongs to the Galleries library alone — the Camera Roll
+  // mode, the Settings sheet and anything else outside the library never
+  // wears the dim. The toggle state persists across those excursions; the
+  // effect simply suspends and resumes with the library itself.
+  const quietActive = quiet && !cameraRollOpen && !settingsOpen && !settingsClosing
   const settingsCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [ownerSlugDraft, setOwnerSlugDraft] = useState('')
   const [settingsNote, setSettingsNote] = useState<string | null>(null)
@@ -1102,7 +1126,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Nothing in the Library uses native drag and drop.
   useEffect(() => {
     const prevent = (event: DragEvent) => {
-      if ((event.target as HTMLElement | null)?.closest?.('.desktop-catalogue')) event.preventDefault()
+      const target = event.target as HTMLElement | null
+      if (target?.closest?.('.desktop-catalogue') && !target.closest('[data-event-card]')) event.preventDefault()
     }
     document.addEventListener('dragstart', prevent)
     return () => document.removeEventListener('dragstart', prevent)
@@ -1424,6 +1449,16 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       }
       await registerSavedGalleryRoots().catch(() => {})
       const avail = await probeAllAvailability(next.galleries, pathExists)
+      // Referenced records carry no folder of their own — their
+      // availability is the scan's: a gallery of links is present exactly
+      // when the Camera Roll it points into can still be reached.
+      if (next.galleries.some((gallery) => isReferencedRecord(gallery))) {
+        const status = await getRawDumpStatus().catch(() => null)
+        const scanUp = Boolean(status?.configured && status.isAvailable)
+        for (const gallery of next.galleries) {
+          if (isReferencedRecord(gallery)) avail[gallery.id] = scanUp ? 'available' : 'unavailable'
+        }
+      }
       if (!active) return
       setCatalogue(next)
       setAvailability(avail)
@@ -1616,6 +1651,64 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Registration tail for a linked Camera Roll creation. Nothing copies:
+   *  the record is the frozen selection itself, and serving resolves the
+   *  scan ids through the lease window when the gallery opens. */
+  const registerReferencedEventGallery = async (ids: string[], title: string, scan: import('../../packages/core/event-clustering').RawDumpScanResult) => {
+    const now = new Date().toISOString()
+    const record = buildReferencedRecord({
+      id: crypto.randomUUID(),
+      title,
+      entries: ids.map((id) => ({ id, name: baseName(id) })),
+      scan,
+      rootPath: scan.rootPath ?? '',
+      now,
+    })
+    if (!record) throw new Error('The gallery could not be created')
+    setAvailability((previous) => ({ ...previous, [record.id]: 'available' }))
+    const saved = await persistCatalogue((latest) => ({
+      ...latest,
+      galleries: [...latest.galleries.filter((g) => g.id !== record.id), record],
+    }))
+    if (!saved) throw new Error('the catalogue could not be saved locally')
+    setNotice(`${record.title} added — linked to the Camera Roll.`)
+    scrollToGalleryCard(record.id)
+    // The record is written — anything from here is a consequence, never a
+    // creation failure. A sync rejection must not reach the sheet as
+    // "could not be created" for a gallery that safely exists.
+    void Promise.resolve(runSync(saved, session)).catch((error) => {
+      console.error('[camera-roll] post-creation sync failed', error)
+    })
+  }
+
+  /** Registration tail for a Camera Roll extraction. The copy bridge has
+   *  already produced a real folder inside a user-picked parent; this scans
+   *  and persists it through exactly the same catalogue/sync path as a
+   *  manually added local gallery. */
+  const registerCreatedEventGallery = async (rootPath: string, title: string, copy: { copied: number; failed: string[] }) => {
+    const scan = await scanLocalDirectory(rootPath, readDirEntries)
+    if (!scan.items.length) throw new Error('The copied gallery folder is empty')
+    const now = new Date().toISOString()
+    const built = buildLocalRecord(rootPath, scan, now)
+    const record: LocalGalleryRecord = {
+      ...built,
+      title: title.trim().slice(0, 120) || built.title,
+    }
+    const replaced = (catalogueRef.current ?? catalogue)?.galleries.find((g) => normalizeRootPath(g.rootPath) === record.rootPath)
+    setAvailability((previous) => ({ ...previous, [record.id]: 'available' }))
+    const saved = await persistCatalogue((latest) => ({
+      ...latest,
+      galleries: [...latest.galleries.filter((g) => normalizeRootPath(g.rootPath) !== record.rootPath), record],
+    }))
+    if (!saved) throw new Error('The catalogue could not be saved locally')
+    if (session && replaced) void removeDeviceGallery(base, session.token, replaced)
+    setNotice(copy.failed.length
+      ? `${record.title} added with ${copy.copied} photos. ${copy.failed.length} could not be copied.`
+      : `${record.title} added with ${copy.copied} photos.`)
+    scrollToGalleryCard(record.id)
+    void runSync(saved, session)
   }
 
   /** A ghost is a synced row this Mac owns but no longer has a record for —
@@ -2257,6 +2350,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 
   const rescan = async (record: LocalGalleryRecord) => {
     if (!catalogue) return
+    // A linked gallery has no folder of its own: rescanning its root path
+    // would replace the scan's photographs with whatever directory contents
+    // happened to answer. Refresh belongs to the gallery it references.
+    if (isReferencedRecord(record)) throw new Error('A linked gallery is refreshed from the gallery it references.')
     setNotice(`Refreshing “${record.title}”…`)
     // A remounted card needs its scope granted again — runtime scopes do
     // not survive eject + relaunch.
@@ -2380,13 +2477,54 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     resetShare()
   }
 
-  const openShareForGallery = (id: string) => {
+  const presentShare = (id: string) => {
     setShareGalleryId(id)
     setShareStep('choose')
     setShareUploading(false)
     setShareOpen(true)
     shareStepRef.current = 'choose'
     shareUploadingRef.current = false
+  }
+
+  const openShareForGallery = (id: string) => {
+    const record = catalogueRef.current?.galleries.find((gallery) => gallery.id === id)
+      ?? catalogue?.galleries.find((gallery) => gallery.id === id)
+    if (!record || !isReferencedRecord(record)) {
+      presentShare(id)
+      return
+    }
+    // Graduation is the product's own rule: publishing needs bytes the
+    // user controls, so a linked gallery becomes a copy first — same
+    // gallery, same id, new storage truth.
+    void (async () => {
+      try {
+        const parentPath = await pickGalleryFolder()
+        if (!parentPath) return
+        const ids = visibleItemsFor(record).map((item) => item.id)
+        const copy = await eventClusteringClient().copyAssets({
+          ids, parentPath, folderName: galleryFolderNameForTitle(record.title),
+        })
+        const outcome = await graduateReferencedRecord(record, {
+          parentPath, copy, readDir: readDirEntries,
+        })
+        if (outcome.kind !== 'graduated') {
+          setNotice('None of those photographs could be copied — the gallery stays linked.')
+          return
+        }
+        const saved = await persistCatalogue((latest) => ({
+          ...latest,
+          galleries: latest.galleries.map((gallery) => gallery.id === record.id ? outcome.record : gallery),
+        }))
+        if (!saved) throw new Error('The catalogue could not be saved locally')
+        void runSync(saved, session)
+        if (outcome.failed.length) {
+          setNotice(`${outcome.failed.length} photographs could not be copied and will not publish.`)
+        }
+        presentShare(record.id)
+      } catch {
+        setNotice('The gallery could not be prepared for publishing.')
+      }
+    })()
   }
 
   /** The card menu's "Open folder" — reveals the gallery's root in Finder
@@ -3043,12 +3181,19 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       const dims = dimsRef.current.get(item.id)
       return dims ? { ...item, width: dims.w, height: dims.h } : item
     }
+    // A linked gallery serves through the same channel a folder-backed
+    // one does: the dump is a granted root, the member id is the relative
+    // path within it, and the join is all the serving view ever needed.
+    const servingItems = isReferencedRecord(record) ? referencedServingItems(record) : record.items
+    const servingVisible = isReferencedRecord(record)
+      ? servingItems.filter((item) => !(record.hidden ?? []).includes(item.id))
+      : visibleItemsFor(record)
     const manifest: GalleryManifest = {
       slug: record.id,
       title: record.title,
       caption: record.caption ?? '',
       date: '',
-      images: visibleItemsFor(record).map((item) => toGalleryMediaItem(withDims(item), assetUrl)),
+      images: servingVisible.map((item) => toGalleryMediaItem(withDims(item), assetUrl)),
     }
     // The picker's Edit mode for locals: same draft the API editor builds
     // (every item's orderKey, the hidden keys), persisted into the
@@ -3057,7 +3202,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const localEditStore = {
       load: async (): Promise<PickerEditItem[]> => {
         const hidden = new Set(record.hidden ?? [])
-        return record.items.map((raw) => {
+        return servingItems.map((raw) => {
           const item = withDims(raw)
           return {
             id: item.id,
@@ -3181,6 +3326,37 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     )
   }
 
+  // Referenced viewing: same stage, different serving. The record owns no
+  // bytes, so originals arrive through the lease window the scan already
+  // authorizes, and a frame the scan can no longer serve wears its honest
+  // state in place rather than dropping out of the user's arrangement.
+  if (localViewerBundle && isReferencedRecord(localViewerBundle.record)
+    && (!localViewerBundle.record.rootPath || !hasMacosShell())
+    && availability[localViewerBundle.record.id] !== 'unavailable') {
+    const { record } = localViewerBundle
+    return (
+      <>
+        <div class="desktop-titlebar" data-tauri-drag-region />
+        <ReferencedGalleryViewer
+          key={`${record.id}:${viewerState?.index ?? 0}`}
+          record={record}
+          client={eventClusteringClient()}
+          initialIndex={viewerState?.index ?? 0}
+          navigationRef={navigationRef}
+          readMetadata={async (image, assetUrl) => {
+            if (!assetUrl) return undefined
+            const { readEmbeddedMetadata } = await import('../../packages/core/embedded-metadata')
+            const { readEventAssetRange } = await import('../lib/event-clustering')
+            return readEmbeddedMetadata((start, length) => readEventAssetRange(assetUrl, start, length)).catch(() => undefined)
+          }}
+          {...chromeProps}
+          onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}
+          onClose={() => setViewerState(null)}
+        />
+      </>
+    )
+  }
+
   // Full-screen viewing: the shared Viewer, fed by manifest items pointing
   // at convertFileSrc URLs. The viewer heals guessed dims to the real
   // natural size on load — nothing is upscaled or re-encoded.
@@ -3188,7 +3364,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const { record, manifest, settings, localEditStore } = localViewerBundle
     // Embedded IPTC/XMP is read lazily when a still's Info sheet opens —
     // image.id is the catalogue item's relative path key, `path` the file.
-    const itemPathById = new Map(record.items.map((item) => [item.id, item.path]))
+    const itemPathById = new Map(
+      (isReferencedRecord(record) ? referencedServingItems(record) : record.items).map((item) => [item.id, item.path]),
+    )
     return (
       <>
         <div class="desktop-titlebar" data-tauri-drag-region />
@@ -3570,7 +3748,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 onClick={() => openViewer(record.id, index)}
               >
                 <img
-                  src={assetUrl(item.path)}
+                  src={assetUrl(isReferencedRecord(record) ? referencedLocalPath(record, item) : item.path)}
                   alt=""
                   loading="lazy"
                   draggable={false}
@@ -3621,7 +3799,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       >
         {cover ? (
           <CompactCoverImg
-            src={assetUrl(cover.path)}
+            src={assetUrl(isReferencedRecord(record) ? referencedLocalPath(record, cover) : cover.path)}
             storedWidth={cover.width}
             storedHeight={cover.height}
             onNaturalSize={(width, height) => recordDims(cover.id, width, height)}
@@ -3726,33 +3904,28 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
             copyright; the cards scroll beside it. */}
         {/* Anchors in the rail (the Free tier's upgrade mailto) open in the
             system browser — the same interception the Settings surface uses. */}
-        <aside class={quiet ? 'admin-rail lib-quiet-rail' : 'admin-rail'} onClick={interceptSettingsLink}>
+        <aside class={quietActive ? 'admin-rail lib-quiet-rail' : 'admin-rail'} onClick={interceptSettingsLink}>
           <div class="admin-brand">
             <img class="admin-brand-mark" src="/manorama-merged-logo.png" alt="manorama" width="280" height="94" />
             <p class="admin-version">version {buildCommit}</p>
           </div>
           <div class="admin-library-heading">
-            <h1 class="admin-galleries-heading" id="galleries-heading">Library</h1>
-            <div class="admin-heading-actions">
-              <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => setAddChooserOpen(true)} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
-              <CameraRollPill active={cameraRollOpen} onActivate={(trigger) => {
+            <div class="admin-library-titlebar">
+              <h1 class="admin-galleries-heading" id="galleries-heading">Library</h1>
+            </div>
+            {/* The Library is one product with two mutually exclusive modes
+                — the toggle answers the title directly beneath it, a breath
+                of air, then the row carrying the active mode's actions. */}
+            <div class="admin-library-mode-row">
+              <LibraryModeToggle mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
                 cameraRollTriggerRef.current = trigger
-                if (cameraRollOpen) closeCameraRoll()
-                else setCameraRollOpen(true)
+                if (next === 'camera-roll') setCameraRollOpen(true)
+                else closeCameraRoll()
               }} />
-              {/* Quiet view: sinks every word in the gallery list to a
-                  whisper so only the photographs remain. The rail dims to
-                  half — the toggle stays the way back. */}
-              <button
-                type="button"
-                class="admin-button lib-quiet-toggle"
-                aria-pressed={quiet ? 'true' : 'false'}
-                aria-label={quiet ? 'Show the words' : 'Quiet view — hide the words'}
-                title={quiet ? 'Show the words' : 'Quiet view — hide the words'}
-                onClick={() => { syncQuietFade(document.querySelector('.gallery-list')); setQuiet((on) => !on) }}
-              >
-                <QuietIcon />
-              </button>
+            </div>
+            <div class="admin-heading-actions">
+              {/* Settings leads either mode's row — the one action both
+                  modes share — and the mode's own actions follow it. */}
               <button
                 type="button"
                 class="admin-button admin-settings-pill"
@@ -3762,6 +3935,48 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               >
                 <SettingsIcon />
               </button>
+              {cameraRollOpen ? <>
+                {/* The Camera Roll's row: the folder the mode reads, then a
+                    fresh scan on demand — new photographs land in the folder
+                    faster than the change listener is asked to care about. */}
+                <button
+                  type="button"
+                  class="admin-button admin-settings-pill"
+                  aria-label="Change the Camera Roll folder"
+                  title="Change the Camera Roll folder"
+                  disabled={folderBusy}
+                  onClick={() => {
+                    if (!cameraRollActions.current || folderBusy) return
+                    setFolderBusy(true)
+                    void cameraRollActions.current.chooseFolder().finally(() => setFolderBusy(false))
+                  }}
+                >
+                  <FolderIcon />
+                </button>
+                {cameraRollMarks > 0 ? <button type="button" class="admin-button admin-button--solid admin-add-pill lib-create-pill"
+                  onClick={() => cameraRollActions.current?.createFromSelection?.()}
+                >Create gallery ({cameraRollMarks})</button> : <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
+                  onClick={() => {
+                    if (!cameraRollActions.current || rescanBusy) return
+                    setRescanBusy(true)
+                    void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
+                  }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>}
+              </> : <>
+                {/* Quiet view: sinks every word in the gallery list to a
+                    whisper so only the photographs remain. The rail dims to
+                    half — the toggle stays the way back. */}
+                <button
+                  type="button"
+                  class="admin-button lib-quiet-toggle"
+                  aria-pressed={quiet ? 'true' : 'false'}
+                  aria-label={quiet ? 'Show the words' : 'Quiet view — hide the words'}
+                  title={quiet ? 'Show the words' : 'Quiet view — hide the words'}
+                  onClick={() => { syncQuietFade(document.querySelector('.gallery-list')); setQuiet((on) => !on) }}
+                >
+                  <QuietIcon />
+                </button>
+                <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => setAddChooserOpen(true)} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
+              </>}
             </div>
           </div>
           {session ? (
@@ -3824,15 +4039,24 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           />
           <p class="admin-copyright">© 2026 Mahesh Shantaram / <a {...externalAnchor(AUTHOR_URL)}>thecontrarian.in</a><br />Photographs in galleries belong to their respective owners.</p>
         </aside>
-        <section class={quiet ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
+        <section class={quietActive ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
           {cameraRollOpen && !settingsOpen && !settingsClosing ? (
             <CameraRoll
-              onClose={closeCameraRoll}
-              onOpenSettings={openSettings}
+              actionsRef={cameraRollActions}
+                onSelectionCountChange={setCameraRollMarks}
               navigationRef={navigationRef}
               {...chromeProps}
               onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}
               onViewerOpenChange={handleEventViewerOpenChange}
+              onRegisterCreatedGallery={registerCreatedEventGallery}
+              onRegisterReferencedGallery={registerReferencedEventGallery}
+              onPublishCreatedGallery={(rootPath) => {
+                // The record was just registered — find it by its copy root
+                // and open the publish flow against it.
+                const record = (catalogueRef.current ?? catalogue)?.galleries
+                  .find((gallery) => gallery.rootPath === rootPath)
+                if (record) openShareForGallery(record.id)
+              }}
             />
           ) : <>
           {pendingUpdate ? (
@@ -4237,10 +4461,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               onCaption={(caption) => updateCaption(detailsRecord, caption)}
               publishedUrl={publishedUrlFor(detailsRecord)}
               onPublish={() => { if (window.history.state?.manoramaDetails) shareResetSkipRef.current = true; closeDetails(); openShareForGallery(detailsRecord.id) }}
-              onReorder={() => { closeDetails(); openViewer(detailsRecord.id, 0, true) }}
-              onRefresh={() => rescan(detailsRecord)}
+              onReorder={isReferencedRecord(detailsRecord) ? undefined : () => { closeDetails(); openViewer(detailsRecord.id, 0, true) }}
+              onRefresh={isReferencedRecord(detailsRecord) ? undefined : () => rescan(detailsRecord)}
               onRemove={() => remove(detailsRecord)}
-              onRevealFolder={() => { void revealFolder(detailsRecord) }}
+              onRevealFolder={isReferencedRecord(detailsRecord) ? undefined : () => { void revealFolder(detailsRecord) }}
             />
           </div>
         </Sheet>

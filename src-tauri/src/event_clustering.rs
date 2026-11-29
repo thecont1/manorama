@@ -1,6 +1,7 @@
 //! Rust-owned raw-dump policy. No renderer paths, pixel decoding, provider
 //! mutation or network access. The portable core owns metadata and grouping.
 use crate::private_store::{self, StorePaths};
+use crate::same_path;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use manorama_events::{
@@ -10,7 +11,7 @@ use manorama_events::{
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
@@ -263,6 +264,18 @@ fn catalogue_roots(contents: &str) -> Result<Vec<PathBuf>, String> {
         .ok_or("Invalid catalogue galleries")?;
     galleries
         .iter()
+        .filter(|gallery| {
+            // A scan-referenced record owns no folder: its rootPath is a
+            // creation-time hint at most — never read for serving — so the
+            // dump-collision guard has nothing to guard against it. Without
+            // the exemption, linking a selection (whose hint IS the dump)
+            // poisons every catalogue write from then on.
+            gallery
+                .get("reference")
+                .and_then(|r| r.get("kind"))
+                .and_then(|k| k.as_str())
+                != Some("event-scan")
+        })
         .map(|gallery| {
             gallery
                 .get("rootPath")
@@ -521,6 +534,19 @@ pub(crate) struct ScanReply {
     metadata_read_count: usize,
     event_count: usize,
     last_indexed_at: f64,
+    /// Intrinsic displayed-pixel dimensions keyed by scan member id — the
+    /// picker's layout input, projected from the same cache the events were
+    /// clustered from. Ids whose headers never yielded geometry are absent
+    /// rather than guessed.
+    dimensions: BTreeMap<String, ScanDimensions>,
+    /// Original byte lengths keyed by scan member id, for truthful copy
+    /// sizing. Never a decoded or re-encoded measure.
+    byte_sizes: BTreeMap<String, u64>,
+}
+#[derive(Debug, Serialize)]
+pub(crate) struct ScanDimensions {
+    width: u32,
+    height: u32,
 }
 fn wire_clusters(events: &[EventCluster]) -> serde_json::Value {
     // Explicit conversion only at the bridge; portable index dates stay seconds.
@@ -538,6 +564,16 @@ fn wire_clusters(events: &[EventCluster]) -> serde_json::Value {
     value
 }
 fn scan_reply(index: &EventIndex, root: &Path, reads: usize) -> ScanReply {
+    let mut dimensions = BTreeMap::new();
+    let mut byte_sizes = BTreeMap::new();
+    for (id, item) in &index.item_cache {
+        if let (Some(width), Some(height)) = (item.width, item.height) {
+            dimensions.insert(id.clone(), ScanDimensions { width, height });
+        }
+        if let Some(size) = item.byte_size {
+            byte_sizes.insert(id.clone(), size);
+        }
+    }
     ScanReply {
         clusters: wire_clusters(&index.events),
         screenshot_count: index.screenshot_item_ids.len(),
@@ -545,6 +581,8 @@ fn scan_reply(index: &EventIndex, root: &Path, reads: usize) -> ScanReply {
         metadata_read_count: reads,
         event_count: index.events.len(),
         last_indexed_at: index.source.last_indexed_at * 1000.0,
+        dimensions,
+        byte_sizes,
     }
 }
 
@@ -702,6 +740,15 @@ pub(crate) struct AssetItem {
     width: u32,
     height: u32,
     state: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CopyReply {
+    root_path: String,
+    copied: usize,
+    failed: Vec<String>,
+    renamed: HashMap<String, String>,
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -1271,18 +1318,26 @@ pub(crate) async fn get_event_asset_image(
     let _ = purpose;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<EventState>();
-        let (generation, source, root) = {
+        let (generation, source, root, indexed) = {
             let inner = state.0.lock().map_err(|e| e.to_string())?;
             let source = inner.source.clone().ok_or("No raw dump configured")?;
+            let index = inner.index.as_ref().ok_or("Camera Roll has not been indexed")?;
+            let indexed: std::collections::HashSet<String> = ids.iter().filter(|id| index.item_cache.contains_key(*id)).cloned().collect();
             let root = open_source_root(&source)?;
-            (inner.generation, source, root)
+            (inner.generation, source, root, indexed)
         };
         let root_identity = source
             .root_identity
             .ok_or("Raw dump grant must be selected again")?;
         let prepared = ids
             .into_iter()
-            .map(|id| prepare_asset(&root, &source.root_path, id))
+            // An id the scan does not know is a missing photograph, not a
+            // failed batch — and never a disk read: the index is the boundary
+            // of what this shell vouches for.
+            .map(|id| match indexed.contains(&id) {
+                true => prepare_asset(&root, &source.root_path, id),
+                false => (AssetItem { id, url: None, width: 0, height: 0, state: "missing" }, None),
+            })
             .collect::<Vec<_>>();
         let mut items = Vec::with_capacity(prepared.len());
         let mut inner = state.0.lock().map_err(|e| e.to_string())?;
@@ -1306,6 +1361,241 @@ pub(crate) async fn get_event_asset_image(
             items.push(item);
         }
         Ok(AssetReply { items })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn collision_safe_copy_name(name: &str, taken: &std::collections::HashSet<String>) -> String {
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let (stem, extension) = dot.map_or((name, ""), |dot| (&name[..dot], &name[dot..]));
+    if !taken.contains(&name.to_lowercase()) {
+        return name.to_owned();
+    }
+    for suffix in 2.. {
+        let candidate = format!("{stem}-{suffix}{extension}");
+        if !taken.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn path_within(path: &Path, root: &Path) -> bool {
+    path == root || path.starts_with(root)
+}
+
+fn approved_destination_parent(paths: &StorePaths, named: &str) -> Result<PathBuf, String> {
+    if named.is_empty() || named.len() > 4096 || named.chars().any(|c| c.is_control()) {
+        return Err("copy_event_assets needs parentPath".into());
+    }
+    let named_path = PathBuf::from(named);
+    let approved = private_store::roots_at(paths)?
+        .iter()
+        .any(|root| same_path(Path::new(root), &named_path));
+    if !approved {
+        return Err("the destination folder is not a granted library folder".into());
+    }
+    let parent = std::fs::canonicalize(&named_path)
+        .map_err(|_| "the destination folder is unavailable".to_string())?;
+    if !parent.is_dir() {
+        return Err("the destination folder is unavailable".into());
+    }
+    Ok(parent)
+}
+
+fn valid_copy_folder_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 || name.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    // Exactly one normal component: separators, `.`/`..`, and Windows
+    // prefixes — including drive-relative spellings like `C:gallery` —
+    // all fail this by construction rather than by enumeration.
+    let mut components = std::path::Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+}
+
+fn create_gallery_folder(parent: &Path, folder_name: &str) -> Result<(PathBuf, String), String> {
+    let mut taken = std::collections::HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            taken.insert(entry.file_name().to_string_lossy().to_lowercase());
+        }
+    }
+    let first = collision_safe_copy_name(folder_name, &taken);
+    for suffix in 0..10_000u32 {
+        let name = if suffix == 0 {
+            first.clone()
+        } else {
+            collision_safe_copy_name(&format!("{folder_name}-{suffix}"), &taken)
+        };
+        let candidate = parent.join(&name);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok((candidate, name)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                taken.insert(name.to_lowercase());
+                continue;
+            }
+            Err(_) => return Err("the gallery folder could not be created".into()),
+        }
+    }
+    Err("the gallery folder could not be created".into())
+}
+
+/// Copy picked originals byte-exact into a fresh gallery folder. The source
+/// half never leaves the capability path: `open_verified_file` revalidates
+/// the pinned chain and identity before bytes move. The destination half is
+/// an explicitly picker-granted library parent, never a renderer-invented
+/// path. Streaming copies bytes verbatim — no decode, no re-encode, no
+/// metadata rewrite — and the byte count is verified after each copy.
+fn copy_verified_assets(
+    root: &Dir,
+    root_path: &Path,
+    ids: &[String],
+    destination_parent: &Path,
+    folder_name: &str,
+) -> Result<CopyReply, String> {
+    let (gallery_root, _) = create_gallery_folder(destination_parent, folder_name)?;
+    let mut copied = 0usize;
+    let mut failed = Vec::new();
+    let mut renamed = HashMap::new();
+    let mut taken_names = std::collections::HashSet::new();
+
+    for id in ids {
+        let outcome = (|| -> Result<(u64, String), String> {
+            let (parent, name, ancestors) = bound_member(root, root_path, id)?;
+            let metadata = parent
+                .symlink_metadata(&name)
+                .map_err(|_| "Event asset is missing".to_string())?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() || !local(&metadata) {
+                return Err("Event asset is unavailable".into());
+            }
+            let identity = FileIdentity::from_member(&parent, &name, &metadata)?;
+            let member = VerifiedMember {
+                parent: Arc::new(parent),
+                name,
+                identity,
+                mime: image_mime(id),
+                ancestors,
+            };
+            let mut source = open_verified_file(&member)?;
+            let expected = source
+                .metadata()
+                .map_err(|_| "Event asset is unavailable".to_string())?
+                .len();
+            let leaf = Path::new(id)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("Invalid event asset id")?;
+            let landing = collision_safe_copy_name(leaf, &taken_names);
+            taken_names.insert(landing.to_lowercase());
+            let destination = gallery_root.join(&landing);
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+                .map_err(|_| "Event asset could not be copied".to_string())?;
+            let outcome = (|output: &mut std::fs::File| {
+                let written = std::io::copy(&mut source, output)
+                    .map_err(|_| "Event asset could not be copied".to_string())?;
+                output
+                    .sync_all()
+                    .map_err(|_| "Event asset could not be copied".to_string())?;
+                Ok(written)
+            })(&mut output);
+            drop(output);
+            let written = match outcome {
+                Ok(written) => written,
+                Err(error) => {
+                    // A partial write is not a photograph: the exclusively
+                    // created destination leaves with the failure.
+                    let _ = std::fs::remove_file(&destination);
+                    return Err(error);
+                }
+            };
+            if written != expected || !member_chain_is_current(&member) {
+                let _ = std::fs::remove_file(&destination);
+                return Err("Event asset changed during copy".into());
+            }
+            Ok((expected, landing))
+        })();
+        match outcome {
+            Ok((_, landing)) => {
+                copied += 1;
+                // Every landed name is reported, not only the collision-
+                // suffixed ones: the record maps each source id back to the
+                // file that now holds it, and the shared contract (and both
+                // mobile shells) already answer the whole map.
+                renamed.insert(id.clone(), landing);
+            }
+            Err(_) => failed.push(id.clone()),
+        }
+    }
+    if copied == 0 {
+        let _ = std::fs::remove_dir(&gallery_root);
+    }
+    Ok(CopyReply {
+        root_path: gallery_root.to_string_lossy().to_string(),
+        copied,
+        failed,
+        renamed,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn copy_event_assets(
+    app: AppHandle,
+    ids: Vec<String>,
+    parent_path: String,
+    folder_name: String,
+) -> Result<CopyReply, String> {
+    if ids.is_empty() || ids.len() > 5000 {
+        return Err("copy_event_assets needs 1 to 5000 unique valid ids".into());
+    }
+    if ids.iter().any(|id| !valid_id(id)) {
+        return Err("Invalid event asset id".into());
+    }
+    let unique: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if unique.len() != ids.len() {
+        return Err("copy_event_assets needs 1 to 5000 unique valid ids".into());
+    }
+    if !valid_copy_folder_name(&folder_name) {
+        return Err("copy_event_assets needs a plain folderName".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<EventState>();
+        let (generation, source, root) = {
+            let inner = state.0.lock().map_err(|e| e.to_string())?;
+            let source = inner.source.clone().ok_or("No raw dump configured")?;
+            let index = inner.index.as_ref().ok_or("Camera Roll has not been indexed")?;
+            if ids.iter().any(|id| !index.item_cache.contains_key(id)) {
+                return Err("copy_event_assets id is outside the scan index".into());
+            }
+            let root = open_source_root(&source)?;
+            (inner.generation, source, root)
+        };
+        let parent = approved_destination_parent(&state.0.lock().map_err(|e| e.to_string())?.paths, &parent_path)?;
+        let dump_root = std::fs::canonicalize(&source.root_path)
+            .map_err(|_| "Raw dump is unavailable".to_string())?;
+        // Extraction must leave the haystack byte-for-byte untouched. A
+        // destination inside the dump would make the copy itself a source
+        // mutation and contaminate the next scan.
+        if path_within(&parent, &dump_root) {
+            return Err("the destination folder cannot be inside the Camera Roll".into());
+        }
+        let reply = copy_verified_assets(&root, &source.root_path, &ids, &parent, &folder_name)?;
+        let inner = state.0.lock().map_err(|e| e.to_string())?;
+        if inner.generation != generation
+            || source.root_identity.is_none()
+            || root_path_identity(&source.root_path).ok() != source.root_identity
+        {
+            // The copy cannot be trusted against an index that moved: the
+            // folder this call created leaves with the failure, and the
+            // error text is unchanged.
+            let _ = std::fs::remove_dir_all(&reply.root_path);
+            return Err("Raw dump changed during asset copy".into());
+        }
+        Ok(reply)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1344,19 +1634,10 @@ fn read_header_prefix(reader: impl Read) -> std::io::Result<Vec<u8>> {
 }
 
 // Header parsing lives here instead of introducing a bitmap/image framework.
-// EXIF supplies dimensions/orientation where present; containers supply a safe
-// bounded fallback for photographs with no EXIF. No compressed pixels decode.
-fn be16(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u16::from_be_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?) as u32)
-}
-fn be32(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(
-        bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-fn extent(width: u32, height: u32) -> Option<(u32, u32)> {
-    (width > 0 && height > 0 && width <= 65535 && height <= 65535).then_some((width, height))
-}
+// Container extents are the core's parsing — one implementation across scan
+// ingestion and lease serving — while EXIF orientation is read here because
+// the lease path has no other reason to parse metadata. No compressed pixels
+// decode.
 fn header_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let exif = exif::Reader::new()
         .read_from_container(&mut std::io::Cursor::new(bytes))
@@ -1367,209 +1648,15 @@ fn header_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             .value
             .get_uint(0)
     };
-    let dimensions = container_dimensions(bytes).or_else(|| {
-        extent(
-            field(exif::Tag::PixelXDimension)?,
-            field(exif::Tag::PixelYDimension)?,
-        )
+    let container = manorama_events::dims::container_dimensions(bytes);
+    let dimensions = container.or_else(|| {
+        let width = field(exif::Tag::PixelXDimension)?;
+        let height = field(exif::Tag::PixelYDimension)?;
+        (width > 0 && height > 0).then_some((width, height))
     })?;
-    let swap = field(exif::Tag::Orientation).is_some_and(|o| (5..=8).contains(&o));
-    Some(if swap {
-        (dimensions.1, dimensions.0)
-    } else {
-        dimensions
-    })
-}
-fn container_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
-        return extent(be32(bytes, 16)?, be32(bytes, 20)?);
-    }
-    if bytes.starts_with(b"\xff\xd8") {
-        let mut offset = 2;
-        while offset + 4 <= bytes.len() {
-            if bytes[offset] != 0xff {
-                offset += 1;
-                continue;
-            }
-            let marker = bytes[offset + 1];
-            if marker == 0xda || marker == 0xd9 {
-                break;
-            }
-            if marker == 0xff || marker == 0x00 || marker == 0xd8 || (0xd0..=0xd7).contains(&marker)
-            {
-                offset += 2;
-                continue;
-            }
-            let length = be16(bytes, offset + 2)? as usize;
-            if length < 2 || offset.checked_add(length + 2)? > bytes.len() {
-                return None;
-            }
-            if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
-                return extent(be16(bytes, offset + 7)?, be16(bytes, offset + 5)?);
-            }
-            offset += length + 2;
-        }
-    }
-    if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        let mut offset = 12usize;
-        while offset + 8 <= bytes.len() {
-            let size =
-                u32::from_le_bytes(bytes.get(offset + 4..offset + 8)?.try_into().ok()?) as usize;
-            let end = offset.checked_add(8 + size)?;
-            // A compressed VP8 payload may exceed the header window. Its first
-            // ten bytes still contain the honest extent; never require pixels.
-            let data = bytes.get(offset + 8..end.min(bytes.len()))?;
-            match bytes.get(offset..offset + 4)? {
-                b"VP8X" if data.len() >= 10 => {
-                    let le24 = |i| {
-                        u32::from(data[i])
-                            | u32::from(data[i + 1]) << 8
-                            | u32::from(data[i + 2]) << 16
-                    };
-                    return extent(1 + le24(4), 1 + le24(7));
-                }
-                b"VP8 " if data.len() >= 10 && data.get(3..6) == Some(b"\x9d\x01\x2a") => {
-                    return extent(
-                        u16::from_le_bytes(data[6..8].try_into().ok()?) as u32 & 0x3fff,
-                        u16::from_le_bytes(data[8..10].try_into().ok()?) as u32 & 0x3fff,
-                    )
-                }
-                b"VP8L" if data.len() >= 5 && data[0] == 0x2f => {
-                    let bits = u32::from_le_bytes(data[1..5].try_into().ok()?);
-                    return extent((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1);
-                }
-                _ => {}
-            }
-            offset = offset.checked_add(8 + size + size % 2)?;
-        }
-    }
-    if bytes.get(4..8) == Some(b"ftyp") {
-        return iso_dimensions(bytes);
-    }
-    None
-}
-
-// Walk actual box boundaries (not a byte-pattern search into compressed data).
-// Primary-item property associations choose its ispe/irot rather than a preview.
-fn iso_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    fn boxes(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
-        let mut found = Vec::new();
-        let mut at = 0usize;
-        while at + 8 <= bytes.len() {
-            let Some(size) = be32(bytes, at) else { break };
-            let (size, head) = if size == 1 {
-                let Some(data) = bytes.get(at + 8..at + 16) else {
-                    break;
-                };
-                let Ok(size) = usize::try_from(u64::from_be_bytes(data.try_into().unwrap())) else {
-                    break;
-                };
-                (size, 16)
-            } else if size == 0 {
-                (bytes.len() - at, 8)
-            } else {
-                (size as usize, 8)
-            };
-            if size < head {
-                break;
-            }
-            let Some(end) = at.checked_add(size).filter(|end| *end <= bytes.len()) else {
-                break;
-            };
-            found.push((&bytes[at + 4..at + 8], &bytes[at + head..end]));
-            at = end;
-        }
-        found
-    }
-    let meta = boxes(bytes)
-        .into_iter()
-        .find(|(kind, _)| *kind == b"meta")?
-        .1;
-    let children = boxes(meta.get(4..)?);
-    let primary = children
-        .iter()
-        .find(|(kind, _)| *kind == b"pitm")
-        .and_then(|(_, data)| {
-            if *data.first()? == 0 {
-                be16(data, 4)
-            } else {
-                be32(data, 4)
-            }
-        });
-    let iprp = children.iter().find(|(kind, _)| *kind == b"iprp")?.1;
-    let properties = boxes(iprp);
-    let ipco = properties.iter().find(|(kind, _)| *kind == b"ipco")?.1;
-    let props = boxes(ipco);
-    let associations = properties
-        .iter()
-        .find(|(kind, _)| *kind == b"ipma")
-        .and_then(|(_, data)| {
-            let primary = primary?;
-            let version = *data.first()?;
-            let large = *data.get(3)? & 1 != 0;
-            let count = be32(data, 4)? as usize;
-            if count > 100_000 {
-                return None;
-            }
-            let mut at = 8;
-            let mut selected = None;
-            for _ in 0..count {
-                let id = if version < 1 {
-                    let id = be16(data, at)?;
-                    at += 2;
-                    id
-                } else {
-                    let id = be32(data, at)?;
-                    at += 4;
-                    id
-                };
-                let count = *data.get(at)?;
-                at += 1;
-                let mut ids = vec![];
-                for _ in 0..count {
-                    let index = if large {
-                        let n = be16(data, at)? as usize & 0x7fff;
-                        at += 2;
-                        n
-                    } else {
-                        let n = *data.get(at)? as usize & 0x7f;
-                        at += 1;
-                        n
-                    };
-                    if index > 0 {
-                        ids.push(index - 1)
-                    }
-                }
-                if id == primary {
-                    selected = Some(ids)
-                }
-            }
-            selected
-        });
-    // Ambiguous secondary extents are not permission to reserve a larger box
-    // than the primary photograph. A missing association fails closed unless
-    // there is exactly one pixel extent in the container.
-    if associations.is_none() && props.iter().filter(|(kind, _)| *kind == b"ispe").count() != 1 {
-        return None;
-    }
-    let indices = associations.unwrap_or_else(|| (0..props.len()).collect());
-    let mut best = None;
-    let mut rotate = false;
-    for index in indices {
-        let (kind, data) = *props.get(index)?;
-        if kind == b"ispe" {
-            let dim = extent(be32(data, 4)?, be32(data, 8)?)?;
-            if best.map_or(true, |(w, h)| {
-                u64::from(dim.0) * u64::from(dim.1) > u64::from(w) * u64::from(h)
-            }) {
-                best = Some(dim)
-            }
-        } else if kind == b"irot" {
-            rotate = *data.first()? & 1 != 0;
-        }
-    }
-    let (w, h) = best?;
-    Some(if rotate { (h, w) } else { (w, h) })
+    let (width, height) =
+        manorama_events::dims::displayed_dimensions(dimensions, field(exif::Tag::Orientation));
+    (width <= 65535 && height <= 65535).then_some((width, height))
 }
 
 #[cfg(test)]

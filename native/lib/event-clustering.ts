@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import {
   isEventAssetFileUrl, isEventAssetId, isEventAssetRequest, parseEventAssetImages,
   parseEventAssetProgress, parseRawDumpPick, parseRawDumpScanResult, parseRawDumpStatus,
+  parseCopyEventAssetsResult, type CopyEventAssetsResult,
   type EventAssetImage, type EventAssetProgress, type EventAssetRequest,
 } from '../../packages/core/event-clustering'
 
@@ -19,6 +20,7 @@ export type EventClusteringBridge = {
   presentLimitedLibraryPicker(): Promise<unknown>
   openEventPhotosSettings(): Promise<unknown>
   openEventAssetInPhotos(options: { id: string }): Promise<unknown>
+  copyEventAssets(options: { ids: string[]; folderName: string }): Promise<unknown>
   addListener(event: string, listener: (payload: unknown) => void): Promise<PluginListenerHandle>
 }
 
@@ -105,6 +107,24 @@ export const createEventClustering = (
     async photos(id: string) {
       if (!isEventAssetId(id)) throw new Error('Invalid event photograph identifier')
       await bridge.openEventAssetInPhotos({ id })
+    },
+    /** Mobile extraction differs from the desktop command in exactly one
+     *  way: there is no destination to pick. Copies live in the app
+     *  container by product decision, so the request carries only the ids
+     *  and the folder they land in — the shell resolves the container. */
+    async copyAssets(request: { ids: string[]; folderName: string }): Promise<CopyEventAssetsResult> {
+      if (!Array.isArray(request.ids) || request.ids.length === 0 || request.ids.length > 5000
+        || new Set(request.ids).size !== request.ids.length || !request.ids.every(isEventAssetId)
+        || typeof request.folderName !== 'string' || !request.folderName
+        || request.folderName.includes('/') || request.folderName.includes('\\')
+        || request.folderName === '.' || request.folderName === '..') {
+        throw new Error('Invalid event photograph copy request')
+      }
+      const result = parseCopyEventAssetsResult(await bridge.copyEventAssets({
+        ids: request.ids, folderName: request.folderName,
+      }))
+      if (!result) throw new Error('The event photograph copy reply could not be read')
+      return result
     },
   }
 }

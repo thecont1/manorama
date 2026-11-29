@@ -11,10 +11,8 @@ import {
 } from './desktop-admin-fixture'
 import {
   RAW_DUMP_NOT_CONFIGURED,
-  formatDaysLabel,
   formatEventCardLabel,
   formatEventDateSpan,
-  formatEventDayLabel,
   type EventCluster,
   type EventPresentationOptions,
   type RawDumpStatus,
@@ -75,8 +73,6 @@ const AFTERNOON: EventCluster = {
   itemIds: ['synthetic/2026-03-20/frame-01.jpg'],
 }
 const EVENTS = [TRIP, AFTERNOON]
-const TRIP_SPAN = formatEventDateSpan(TRIP, PRESENTATION)
-const SECOND_DAY = TRIP.subDays![1]!
 const READY_TRIP_LABEL = formatEventCardLabel(TRIP, 'ready', PRESENTATION)
 const READY_AFTERNOON_LABEL = formatEventCardLabel(AFTERNOON, 'ready', PRESENTATION)
 const CLOUD_AFTERNOON_LABEL = formatEventCardLabel(AFTERNOON, 'cloudOnly', PRESENTATION)
@@ -271,9 +267,9 @@ test('Library and Settings only probe, declare and clear; activation alone scans
   expect(await assetCalls(page)).toHaveLength(0)
   expect(network.leases()).toEqual([])
 
-  await page.getByRole('button', { name: 'Back to galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
   await expect(page.locator('[data-camera-roll-mode]')).toHaveCount(0)
-  await expect(pill).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Galleries', exact: true })).toBeFocused()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
   await expectQuietEventCommands(page)
   expectNoRealNetwork(network)
@@ -297,14 +293,6 @@ test('activation scans once and exposes named event cards, list items and day gr
   await expect(list.getByRole('listitem')).toHaveCount(EVENTS.length)
   await expect(mode.getByRole('button', { name: READY_TRIP_LABEL, exact: true })).toBeVisible()
   await expect(mode.getByRole('button', { name: READY_AFTERNOON_LABEL, exact: true })).toBeVisible()
-  const dayGroup = mode.getByRole('group', { name: formatDaysLabel(TRIP_SPAN, PRESENTATION), exact: true })
-  await expect(dayGroup).toBeVisible()
-  for (const day of TRIP.subDays!) {
-    await expect(dayGroup.getByRole('button', {
-      name: formatEventDayLabel(day, TRIP, TRIP_SPAN, PRESENTATION),
-      exact: true,
-    })).toHaveAttribute('data-event-day', day.id)
-  }
   await expect(mode).not.toContainText('/synthetic/')
   await expect(mode).not.toContainText('frame-01.jpg')
 
@@ -321,7 +309,7 @@ test('activation scans once and exposes named event cards, list items and day gr
   expect(errors).toEqual([])
 
   await page.screenshot({ path: testInfo.outputPath('camera-roll-events.png'), animations: 'disabled' })
-  await page.getByRole('button', { name: 'Back to galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
 })
 
@@ -334,28 +322,40 @@ test('Camera Roll is axe-clean at desktop and enlarged phone text, including Vie
   expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
 
   const mode = page.locator('[data-camera-roll-mode]')
-  const firstDay = mode.locator('[data-event-day]').first()
-  const fontSize = await firstDay.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize))
+  const firstCard = mode.locator('.event-card-open').first()
+  const fontSize = await firstCard.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize))
   await page.setViewportSize({ width: 390, height: 844 })
   await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
   await page.evaluate(() => document.fonts.ready)
-  expect(await firstDay.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize))).toBeCloseTo(fontSize * 2, 1)
+  expect(await firstCard.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize))).toBeCloseTo(fontSize * 2, 1)
   const width = await mode.evaluate((element) => ({ client: element.clientWidth, scroll: element.scrollWidth }))
   expect(width.scroll).toBeLessThanOrEqual(width.client + 1)
-  for (const day of await mode.locator('[data-event-day]').all()) {
-    expect((await day.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44)
-  }
   expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
   await mode.screenshot({ path: testInfo.outputPath('camera-roll-phone-large-text.png'), animations: 'disabled' })
 
   await mode.getByRole('button', { name: READY_TRIP_LABEL, exact: true }).click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
+  const matrix = viewer.locator('.event-curation-picker')
+  await expect(matrix).toBeVisible()
   await expect.poll(() => viewer.locator('img[src^="http://manorama-event.localhost/"]').first()
     .evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(640)
+  await viewer.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)))
+  expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+
+  // The matrix scans clean; the strip underneath it must as well.
+  await matrix.locator('.event-curation-open').first().click()
+  await expect(matrix).toHaveCount(0)
+  await expect(viewer.locator('[data-chrome-position]')).toHaveText(`1 of ${TRIP.itemIds.length}`)
+  await viewer.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)))
   expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
   await viewer.screenshot({ path: testInfo.outputPath('camera-roll-phone-viewer-large-text.png'), animations: 'disabled' })
-  await viewer.getByRole('button', { name: 'Back to Camera Roll', exact: true }).click()
+
+  // The library pill climbs to the matrix, and Close is the way out.
+  await viewer.locator('[data-chrome-library]').click()
+  await expect(matrix).toBeVisible()
+  await viewer.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(viewer).toHaveCount(0)
   await expect(mode).toBeVisible()
 
   await openSettings(page)
@@ -368,38 +368,51 @@ test('Camera Roll is axe-clean at desktop and enlarged phone text, including Vie
   expect(errors).toEqual([])
 })
 
-test('a day opens its first member; both viewer exits restore Camera Roll and trigger focus', async ({ page }, testInfo) => {
+test('the matrix drills into the strip; every exit restores Camera Roll and trigger focus', async ({ page }, testInfo) => {
   const { network, errors } = await openFixture(page, { clusters: EVENTS, status: configuredStatus() })
   const pill = await activateCameraRoll(page)
   await waitForReadyCovers(page)
   const scansBeforeViewer = await scanCalls(page)
 
-  const secondDay = page.locator('[data-event-day="2026-03-13"]')
-  await secondDay.click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  // The card opens the event's matrix — home — never the strip directly,
+  // and matrix cells lease thumbnails, not viewer originals.
+  const tripCard = page.getByRole('button', { name: READY_TRIP_LABEL, exact: true })
+  await tripCard.click()
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
-  await expect(viewer.locator('[data-chrome-position]'))
-    .toHaveText(`${TRIP.itemIds.indexOf(SECOND_DAY.itemIds[0]) + 1} of ${TRIP.itemIds.length}`)
+  const matrix = viewer.locator('.event-curation-picker')
+  await expect(matrix).toBeVisible()
+  expect((await assetCalls(page)).every((call) => call.args?.purpose !== 'viewer')).toBe(true)
+
+  // A cell drills into the strip at its own frame — here the second
+  // photograph, so the position pill and the lease batch agree.
+  const cells = matrix.locator('.event-curation-open')
+  await expect(cells).toHaveCount(TRIP.itemIds.length)
+  await cells.nth(1).click()
+  await expect(matrix).toHaveCount(0)
+  await expect(viewer.locator('[data-chrome-position]')).toHaveText(`2 of ${TRIP.itemIds.length}`)
   await expect.poll(async () => (await assetCalls(page)).some((call) =>
-    call.args?.purpose === 'viewer' && JSON.stringify(call.args?.ids) === JSON.stringify([SECOND_DAY.itemIds[0]]))).toBe(true)
+    call.args?.purpose === 'viewer' && call.args?.ids?.includes(TRIP.itemIds[1]))).toBe(true)
   const viewerLease = viewer.locator('img[src^="http://manorama-event.localhost/"]').first()
   await expect(viewerLease).toBeVisible()
   await expect.poll(() => viewerLease.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(640)
   expect(await viewerLease.getAttribute('src')).toMatch(/^http:\/\/manorama-event\.localhost\/[0-9a-f]{32}$/)
   await page.screenshot({ path: testInfo.outputPath('camera-roll-viewer-day-two.png'), animations: 'disabled' })
 
+  // Escape climbs one level — back to the matrix, not out of the viewer.
   await page.keyboard.press('Escape')
-  await expect(viewer).toHaveCount(0)
-  await expect(page.locator('[data-camera-roll-mode]')).toBeVisible()
-  await expect(secondDay).toBeFocused()
-
-  const tripCard = page.getByRole('button', { name: READY_TRIP_LABEL, exact: true })
-  await tripCard.click()
+  await expect(matrix).toBeVisible()
   await expect(viewer).toBeVisible()
-  await expect(viewer.locator('[data-chrome-position]')).toHaveText('1 of 3')
-  await expect.poll(async () => (await assetCalls(page)).some((call) =>
-    call.args?.purpose === 'viewer' && JSON.stringify(call.args?.ids) === JSON.stringify([TRIP.itemIds[0]]))).toBe(true)
-  await viewer.getByRole('button', { name: 'Back to Camera Roll', exact: true }).click()
+
+  // The library pill answers the same climb from the strip.
+  await cells.nth(0).click()
+  await expect(viewer.locator('[data-chrome-position]')).toHaveText(`1 of ${TRIP.itemIds.length}`)
+  await viewer.locator('[data-chrome-library]').click()
+  await expect(matrix).toBeVisible()
+
+  // Close is the way out: the mode is visible underneath and focus returns
+  // to the card that opened the viewer.
+  await viewer.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(viewer).toHaveCount(0)
   await expect(page.locator('[data-camera-roll-mode]')).toBeVisible()
   await expect(pill).toHaveAttribute('aria-pressed', 'true')
@@ -415,7 +428,7 @@ test('a day opens its first member; both viewer exits restore Camera Roll and tr
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 
-  await page.getByRole('button', { name: 'Back to galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
 })
 
@@ -431,11 +444,14 @@ test('an unconfigured source shows the declaration path without scanning or load
   expect(await assetCalls(page)).toHaveLength(0)
   expect(network.leases()).toEqual([])
 
+  // The folder is assignable in place — no detour through Settings: the
+  // pick command fires from the empty state itself, and the scan follows
+  // the declaration rather than anticipating it.
+  const beforePick = await eventCommands(page)
   await page.getByRole('button', { name: 'Choose folder', exact: true }).click()
-  await expect(page.locator('.web-settings')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Folder Choose folder', exact: true })).toBeVisible()
-  await expectQuietEventCommands(page)
-  expect(network.leases()).toEqual([])
+  await expect.poll(async () => (await commandsSince(page, beforePick))
+    .some((call) => call.command === 'pick_raw_dump_root')).toBe(true)
+  await expect(page.locator('.web-settings')).toHaveCount(0)
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 })
@@ -498,7 +514,7 @@ test('cloud-only covers and originals never download; reveal is the sole explici
   expect(network.leases()).toEqual([])
 
   await cloudCard.click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
   const placeholder = viewer.locator('[data-event-placeholder]')
   await expect(placeholder).toBeVisible()
@@ -512,7 +528,7 @@ test('cloud-only covers and originals never download; reveal is the sole explici
     .toEqual([{ command: 'reveal_event_asset', args: { id: AFTERNOON.coverItemId } }])
   expect(network.leases()).toEqual([])
   expect(await assetCalls(page)).toHaveLength(2)
-  await viewer.getByRole('button', { name: 'Back to Camera Roll', exact: true }).click()
+  await viewer.locator('[data-chrome-library]').click()
   await expect(cloudCard).toBeFocused()
   await expectLocalAssetsOnly(page)
   expectNoRealNetwork(network)
@@ -533,7 +549,7 @@ test('a source revision cancels a late viewer reply before it reaches the DOM or
   const leasesBeforeViewer = network.leases().length
   const card = page.getByRole('button', { name: READY_AFTERNOON_LABEL, exact: true })
   await card.click()
-  const viewer = page.getByRole('dialog', { name: 'Event photographs', exact: true })
+  const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
   await expect(viewer).toBeVisible()
   await expect.poll(async () => (await assetCalls(page)).some((call) => call.args?.purpose === 'viewer')).toBe(true)
   await expect.poll(() => pendingEventAssets(page)).toBe(1)
@@ -541,13 +557,13 @@ test('a source revision cancels a late viewer reply before it reaches the DOM or
   await emitRawDumpChanged(page)
   await expect(viewer).toHaveCount(0)
   await expect(page.getByText('Folder changed since this was indexed.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Re-scan', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Re-scan the changed folder', exact: true })).toBeVisible()
   await releaseEventAssets(page)
   await expect.poll(() => pendingEventAssets(page)).toBe(0)
   expect(network.leases()).toHaveLength(leasesBeforeViewer)
   await expect.poll(() => rawDumpListenerCount(page)).toBe(1)
 
-  await page.getByRole('button', { name: 'Re-scan', exact: true }).click()
+  await page.getByRole('button', { name: 'Re-scan the changed folder', exact: true }).click()
   await expect(page.getByText('Folder changed since this was indexed.', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: READY_AFTERNOON_LABEL, exact: true })).toBeVisible()
   const scans = await scanCalls(page)
@@ -557,7 +573,7 @@ test('a source revision cancels a late viewer reply before it reaches the DOM or
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 
-  await page.getByRole('button', { name: 'Back to galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
   await page.keyboard.press('Escape')
   await expect(page.locator('[data-camera-roll-mode]')).toHaveCount(0)
@@ -576,11 +592,13 @@ test.describe('intrinsic event covers', () => {
     ]
     const clusters: EventCluster[] = shapes.map((shape, index) => {
       const id = `synthetic/covers/${shape.name}.jpg`
-      const startDate = Date.UTC(2026, 2, index + 1, 9)
+      // Newest first: the grid renders recency-first, so the shape order
+      // the assertions compare against must descend in time with it.
+      const startDate = Date.UTC(2026, 2, 20 - index, 9)
       return {
         id: `evt_${String(index + 1).repeat(20)}`,
         startDate,
-        endDate: Date.UTC(2026, 2, index + 1, 10),
+        endDate: Date.UTC(2026, 2, 20 - index, 10),
         isMultiDay: false,
         coverItemId: id,
         itemIds: [id],
@@ -684,6 +702,6 @@ test('opening Settings retires the controller; a late scan cannot mount events o
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 
-  await page.getByRole('button', { name: 'Back to galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
 })

@@ -602,6 +602,10 @@ final class NativeBridge {
             return try await getEventAssetImage(args)
         case "reveal_event_asset":
             return try await revealEventAsset(args)
+        case "copy_event_assets":
+            return try await copyEventAssets(args)
+        case "rotate_event_asset":
+            return try await rotateEventAsset(args)
 
         case "plugin:opener|open_url":
             guard let raw = args["url"] as? String,
@@ -917,7 +921,13 @@ final class NativeBridge {
         let catalogue = try JSONSerialization.jsonObject(with: Data(contents.utf8)) as? [String: Any]
         let galleries = catalogue?["galleries"] as? [[String: Any]] ?? []
         return galleries.compactMap { gallery in
-            (gallery["rootPath"] as? String).map { URL(fileURLWithPath: $0) }
+            // A scan-referenced record owns no folder: its rootPath is a
+            // creation-time hint — the dump itself, since the photographs
+            // live there — never a filesystem root the guard could collide
+            // with. Counting it would reject every catalogue write carrying
+            // a linked gallery.
+            if (gallery["reference"] as? [String: Any])?["kind"] as? String == "event-scan" { return nil }
+            return (gallery["rootPath"] as? String).map { URL(fileURLWithPath: $0) }
         }
     }
 
@@ -1527,6 +1537,107 @@ final class NativeBridge {
             throw eventAssetBridgeError(error)
         }
         return nil
+    }
+
+    /// Copy picked originals byte-exact into a new gallery folder inside a
+    /// destination parent the user granted through the folder picker. Every
+    /// id is authorized against the scan index — the same boundary the
+    /// lease path uses — and the parent path is only a lookup key: a path
+    /// that matches no bookmark grants nothing.
+    private func rotateEventAsset(_ args: [String: Any]) async throws -> [String: Any] {
+        guard let id = args["id"] as? String,
+              EventAssetSupport.validID(id, imageExtensions: FolderDumpScanner.imageExtensions) else {
+            throw BridgeError.badArguments("rotate_event_asset needs a valid id")
+        }
+        // Rotation writes inside the raw dump — the only write that exists —
+        // so the scan-index boundary holds exactly as it does for copies:
+        // an id the scan does not know is not this shell's photograph to turn.
+        guard rawDumpStore.containsIndexedItems([id]) else {
+            throw BridgeError.failed("rotate_event_asset id is outside the scan index")
+        }
+        let source: EventAssetSource
+        do {
+            source = try eventAssetRoot()
+        } catch let error as EventAssetSupportError {
+            throw eventAssetBridgeError(error)
+        }
+        do {
+            try await offMain {
+                try EventAssetSupport.rotate(root: source.root, id: id, imageExtensions: FolderDumpScanner.imageExtensions)
+            }
+            try confirmEventAssetRoot(source)
+        } catch let error as EventAssetSupportError {
+            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
+            throw eventAssetBridgeError(error)
+        }
+        return ["rotated": true]
+    }
+
+    private func copyEventAssets(_ args: [String: Any]) async throws -> [String: Any] {
+        guard let ids = args["ids"] as? [String], !ids.isEmpty, ids.count <= 5000,
+              Set(ids).count == ids.count,
+              ids.allSatisfy({ EventAssetSupport.validID($0, imageExtensions: FolderDumpScanner.imageExtensions) }) else {
+            throw BridgeError.badArguments("copy_event_assets needs 1 to 5000 unique valid ids")
+        }
+        guard let parentPath = args["parentPath"] as? String, !parentPath.isEmpty else {
+            throw BridgeError.badArguments("copy_event_assets needs parentPath")
+        }
+        guard let folderName = args["folderName"] as? String, !folderName.isEmpty,
+              folderName.utf8.count <= 255, !folderName.contains("/"), !folderName.contains("\\"),
+              folderName != ".", folderName != ".." else {
+            throw BridgeError.badArguments("copy_event_assets needs a plain folderName")
+        }
+        guard rawDumpStore.containsIndexedItems(ids) else {
+            throw BridgeError.failed("copy_event_assets id is outside the scan index")
+        }
+        let source: EventAssetSource
+        do {
+            source = try eventAssetRoot()
+        } catch let error as EventAssetSupportError {
+            throw eventAssetBridgeError(error)
+        }
+        // The destination parent must be a root the user actually granted —
+        // paths are lookup keys, bookmarks are grants.
+        guard let parentURL = folderStore.grantIfKnown(parentPath) else {
+            throw BridgeError.failed("the destination folder is not a granted library folder")
+        }
+        // Extraction leaves the haystack byte-for-byte untouched. A
+        // destination at or inside the dump would make the copy itself a
+        // source mutation and contaminate the next scan.
+        let canonicalParent = parentURL.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalDump = source.root.canonicalPath
+        if canonicalParent == canonicalDump || canonicalParent.hasPrefix(canonicalDump + "/") {
+            throw BridgeError.failed("the destination folder cannot be inside the Camera Roll")
+        }
+        let outcome: EventAssetSupport.CopyOutcome
+        do {
+            outcome = try await offMain {
+                try EventAssetSupport.copy(
+                    root: source.root,
+                    ids: ids,
+                    imageExtensions: FolderDumpScanner.imageExtensions,
+                    destinationParent: parentURL,
+                    folderName: folderName
+                )
+            }
+            do {
+                try confirmEventAssetRoot(source)
+            } catch {
+                // The copy cannot be vouched for against a root that moved:
+                // the gallery this operation owned leaves with the failure.
+                try? FileManager.default.removeItem(atPath: outcome.rootPath)
+                throw error
+            }
+        } catch let error as EventAssetSupportError {
+            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
+            throw eventAssetBridgeError(error)
+        }
+        return [
+            "rootPath": outcome.rootPath,
+            "copied": outcome.copied,
+            "failed": outcome.failed,
+            "renamed": outcome.renamed,
+        ]
     }
 
     private func eventAssetRoot() throws -> EventAssetSource {

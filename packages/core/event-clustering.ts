@@ -122,11 +122,19 @@ export const parseEventAssetProgress = (value: unknown): EventAssetProgress | nu
     ? { id: body.id, fraction: body.fraction } : null
 }
 
+export type EventAssetDimensions = { width: number; height: number }
+
 export type RawDumpScanResult = {
   clusters: EventCluster[]
   screenshotCount: number
   /** Diagnostic source information only; never a media URL or filesystem grant. */
   rootPath: string | null
+  /** Intrinsic displayed-pixel dimensions keyed by scan member id. Empty on
+   *  older shells; the viewer heals those frames when real pixels decode. */
+  dimensions?: Record<string, EventAssetDimensions>
+  /** Original byte sizes keyed by scan member id, when the shell knows them.
+   *  Creation uses the total only as honest pre-copy disk-pressure text. */
+  byteSizes?: Record<string, number>
 }
 
 /**
@@ -169,10 +177,14 @@ export const RAW_DUMP_NOT_CONFIGURED: RawDumpStatus = {
 }
 
 /** Item ids are paths relative to the dump root, or a PHAsset
- *  localIdentifier on iOS. Control characters or an embedded NUL make the id
- *  unusable both as a DOM key and as half of a file path. */
-const isMemberId = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && !/[\u0000-\u001f]/.test(value)
+ *  localIdentifier on iOS. They are opaque to the page but not to the native
+ *  filesystem boundary: no absolute path, empty step, dot step, separator
+ *  ambiguity, or control character may survive the scan contract. */
+const isMemberId = (value: unknown): value is string => {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return false
+  if (/[\u0000-\u001f\\:]/.test(value) || value.startsWith('/')) return false
+  return !value.split('/').some((part) => part.length === 0 || part === '.' || part === '..')
+}
 
 /** Epoch milliseconds, exactly as the wire spells it. A fractional or
  *  negative stamp is not a capture time. */
@@ -336,13 +348,41 @@ export const parseRawDumpStatus = (value: unknown): RawDumpStatus | null => {
   }
 }
 
+const asDimensions = (value: unknown): Record<string, EventAssetDimensions> => {
+  const body = asObject(value)
+  if (!body) return {}
+  const dimensions: Record<string, EventAssetDimensions> = {}
+  for (const [id, entry] of Object.entries(body)) {
+    const item = asObject(entry)
+    if (!isMemberId(id) || !item) continue
+    if (!Number.isInteger(item.width) || !Number.isInteger(item.height)) continue
+    const width = item.width as number
+    const height = item.height as number
+    if (width > 0 && height > 0 && width <= 65535 && height <= 65535) dimensions[id] = { width, height }
+  }
+  return dimensions
+}
+
+const asByteSizes = (value: unknown): Record<string, number> => {
+  const body = asObject(value)
+  if (!body) return {}
+  const sizes: Record<string, number> = {}
+  for (const [id, entry] of Object.entries(body)) {
+    if (!isMemberId(id) || typeof entry !== 'number' || !Number.isFinite(entry) || entry <= 0) continue
+    sizes[id] = Math.floor(entry)
+  }
+  return sizes
+}
+
 export const parseRawDumpScanResult = (value: unknown): RawDumpScanResult => {
   const body = asObject(value)
-  if (!body) return { clusters: [], screenshotCount: 0, rootPath: null }
+  if (!body) return { clusters: [], screenshotCount: 0, rootPath: null, dimensions: {}, byteSizes: {} }
   return {
     clusters: parseEventClusters(body.clusters),
     screenshotCount: asCount(body.screenshotCount),
     rootPath: asPath(body.rootPath),
+    dimensions: asDimensions(body.dimensions),
+    byteSizes: asByteSizes(body.byteSizes),
   }
 }
 
@@ -591,7 +631,6 @@ export const formatEventCardLabel = (
   options: EventPresentationOptions = {},
 ): string => {
   const parts = [formatEventDateSpan(cluster, options), formatEventFrameCount(cluster, options)]
-  if (cluster.isMultiDay) parts.push(messagesFor(options).multiDay)
   if (state && state !== 'ready') parts.push(formatEventPreviewState(state, options))
   return listFormatter(options).format(parts)
 }
@@ -698,4 +737,234 @@ export const rawDumpStage = (
   if (failed) return 'failed'
   if (!scan) return 'indexing'
   return scan.clusters.length > 0 ? 'ready' : 'empty'
+}
+
+
+// MARK: - Session merge algebra
+//
+// Clubbing events is a display convenience, never an index mutation. The
+// whole state is a union-find over stable cluster ids; it dies with the app
+// session exactly as the curation frame specifies.
+
+export type EventMergeMap = Record<string, string>
+
+export const findEventMergeRoot = (merges: Readonly<EventMergeMap>, id: string): string => {
+  const seen = new Set<string>()
+  let current = id
+  while (merges[current] && merges[current] !== current && !seen.has(current)) {
+    seen.add(current)
+    current = merges[current]
+  }
+  return current
+}
+
+/** Union two cluster ids. The lexicographically earlier root is kept so the
+ *  result is deterministic independent of drag direction. Cycles are impossible
+ *  because roots, not arbitrary members, become parents. */
+export const mergeEventClusterIds = (merges: Readonly<EventMergeMap>, first: string, second: string): EventMergeMap => {
+  const a = findEventMergeRoot(merges, first)
+  const b = findEventMergeRoot(merges, second)
+  if (a === b) return { ...merges }
+  const parent = a < b ? a : b
+  const child = a < b ? b : a
+  return { ...merges, [child]: parent }
+}
+
+/** Remove one whole clubbed component. Every edge touching a constituent is
+ *  dropped; edges between outside events are preserved. Because the component
+ *  is closed under the union-find, no outside event can point through it. */
+export const unmergeEventClusterIds = (merges: Readonly<EventMergeMap>, clusterIds: readonly string[]): EventMergeMap => {
+  const members = new Set(clusterIds)
+  return Object.fromEntries(Object.entries(merges).filter(([child, parent]) => !members.has(child) && !members.has(parent)))
+}
+
+export type EventClusterGroup = EventCluster & {
+  /** Constituent scan-cluster ids in chronological order. Length one means
+   *  the event stands alone; longer means a session-only club. */
+  clusterIds: string[]
+}
+
+/** Project scan clusters plus the session union-find into viewing groups.
+ *  Constituent event order is chronological; because scan events do not
+ *  overlap in time, concatenating their chronological member lists preserves
+ *  capture order across the club. */
+/** Distinct local calendar days spanned by the members' own spans. */
+const spansCalendarDays = (members: readonly EventCluster[]): boolean => {
+  const days = new Set<number>()
+  for (const member of members) {
+    for (const instant of [member.startDate, member.endDate]) {
+      const date = new Date(instant)
+      days.add(date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate())
+    }
+  }
+  return days.size > 1
+}
+
+export const eventClusterGroups = (clusters: readonly EventCluster[], merges: Readonly<EventMergeMap> = {}): EventClusterGroup[] => {
+  const byRoot = new Map<string, EventCluster[]>()
+  for (const cluster of clusters) {
+    const root = findEventMergeRoot(merges, cluster.id)
+    const list = byRoot.get(root) ?? []
+    list.push(cluster)
+    byRoot.set(root, list)
+  }
+  return [...byRoot.values()].map((members) => {
+    members.sort((a, b) => a.startDate - b.startDate)
+    const first = members[0]
+    const last = members[members.length - 1]
+    const itemIds = members.flatMap((cluster) => cluster.itemIds)
+    return {
+      id: first.id,
+      startDate: first.startDate,
+      endDate: last.endDate,
+      // A merged group is multi-day when its members fall on different
+      // calendar days — the raw timestamp comparison this replaces was true
+      // of every real merge, since distinct events never share an instant.
+      // The calendar is the runtime's local one: the scan clusters in the
+      // device's own days, and this projection answers for the same owner.
+      isMultiDay: members.some((cluster) => cluster.isMultiDay) || spansCalendarDays(members),
+      coverItemId: first.coverItemId,
+      itemIds,
+      subDays: null,
+      clusterIds: members.map((cluster) => cluster.id),
+    }
+  }).sort((a, b) => a.startDate - b.startDate)
+}
+
+/** The title seed for extraction: the event contributing the most picks,
+ *  ties broken by the earlier event. It is a default only — the owner names
+ *  the gallery in the creation sheet. */
+export const dominantEventForSelection = (clusters: readonly EventCluster[], selected: ReadonlySet<string>): EventCluster | null => {
+  let best: { cluster: EventCluster; count: number } | null = null
+  for (const cluster of clusters) {
+    const count = cluster.itemIds.reduce((total, id) => total + (selected.has(id) ? 1 : 0), 0)
+    if (!count) continue
+    if (!best || count > best.count || (count === best.count && cluster.startDate < best.cluster.startDate)) best = { cluster, count }
+  }
+  return best?.cluster ?? null
+}
+
+/** A user title as a plain folder name. The title itself may contain any
+ *  display punctuation; only the filesystem spelling is constrained. */
+export const galleryFolderNameForTitle = (title: string): string => {
+  const cleaned = title.replace(/[\\/<>"|?*\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^\.+/, '').replace(/[.\s]+$/, '')
+  const capped = cleaned.slice(0, 120)
+  // …and never longer than 255 UTF-8 bytes — the filesystem component
+  // limit — with the cut made at a character boundary, never inside one.
+  let out = ''
+  let bytes = 0
+  for (const char of capped) {
+    const cost = new TextEncoder().encode(char).length
+    if (bytes + cost > 255) break
+    out += char
+    bytes += cost
+  }
+  return out || 'Camera Roll selection'
+}
+
+/** Sum the sizes the scan knows. Missing rows contribute zero rather than
+ *  blocking creation; the sheet says the total is an estimate in that case. */
+export const selectedByteTotal = (selected: ReadonlySet<string>, byteSizes: Readonly<Record<string, number>>): { bytes: number; complete: boolean } => {
+  let bytes = 0
+  let complete = true
+  for (const id of selected) {
+    const size = byteSizes[id]
+    if (typeof size === 'number' && Number.isFinite(size) && size > 0) bytes += size
+    else complete = false
+  }
+  return { bytes, complete }
+}
+
+// MARK: - Copy-to-gallery contract
+//
+// The curation workflow's extraction step: the picker has chosen needles
+// from the haystack and the native side copies the originals byte-exact
+// into a folder that registers as a Local gallery. The command validates
+// every id against the scan index — the same boundary reveal_event_asset
+// uses — so a renderer-constructed id can never reach a file outside the
+// declared dump members.
+
+/** Arguments for `copy_event_assets`. `parentPath` names the user-picked
+ *  destination parent (the pick itself grants the security scope); the
+ *  gallery folder is created inside it under `folderName`. */
+export type CopyEventAssetsRequest = {
+  ids: string[]
+  parentPath: string
+  folderName: string
+}
+
+/** What the copy answers. `renamed` maps every copied asset id to the
+ *  filename it actually landed under — its own leaf name for a clean copy,
+ *  the deterministic collision suffix when the name was taken, so the same
+ *  dump copied twice produces the same layout. `failed` names the ids that
+ *  could not be copied; a partial result is reported, never hidden. */
+export type CopyEventAssetsResult = {
+  rootPath: string
+  copied: number
+  failed: string[]
+  renamed: Record<string, string>
+}
+
+/** A filename a copy landed under: one path component, carrying the same
+ *  character discipline as an asset id (no separators, no `:` — a colon in
+ *  a member id is refused end to end — no control characters, no
+ *  traversal), bounded like the ids it answers to. */
+export const isCopyLandingName = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 1024
+  && !/[\u0000-\u001f\u007f/\\:]/.test(value)
+  && value !== '.' && value !== '..'
+
+export const parseCopyEventAssetsResult = (value: unknown): CopyEventAssetsResult | null => {
+  const body = asObject(value)
+  if (!body || typeof body.rootPath !== 'string' || body.rootPath.length === 0 || body.rootPath.length > 4096
+    || !Number.isInteger(body.copied) || (body.copied as number) < 0
+    || !Array.isArray(body.failed) || !body.failed.every(isEventAssetId)) return null
+  const renamed = asObject(body.renamed)
+  if (!renamed) return null
+  const clean: Record<string, string> = {}
+  for (const [id, name] of Object.entries(renamed)) {
+    if (!isEventAssetId(id) || !isCopyLandingName(name)) return null
+    clean[id] = name
+  }
+  return { rootPath: body.rootPath, copied: body.copied as number, failed: body.failed as string[], renamed: clean }
+}
+
+/** Deterministic collision naming for copies: `photo.jpg` → `photo-2.jpg`,
+ *  `photo-3.jpg`, … — the suffix inserted before the final extension, never
+ *  touching the name's own text. `taken` holds the lowercase names already
+ *  claimed in the destination, including earlier copies in the same run. */
+export const collisionSafeCopyName = (name: string, taken: ReadonlySet<string>): string => {
+  const dot = name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const ext = dot > 0 ? name.slice(dot) : ''
+  if (!taken.has(name.toLowerCase())) return name
+  for (let suffix = 2; ; suffix++) {
+    const candidate = `${stem}-${suffix}${ext}`
+    if (!taken.has(candidate.toLowerCase())) return candidate
+  }
+}
+
+// MARK: - Selection
+//
+// The picker's whole state is one set of asset ids. These three verbs are
+// the entire algebra — the same on every platform, so they live here once.
+
+export const toggleSelection = (selected: ReadonlySet<string>, id: string): Set<string> => {
+  const next = new Set(selected)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  return next
+}
+
+/** The selection in dump order rather than insertion order — creation
+ *  copies land in the scan's own recency-first sequence, not in the order
+ *  the user happened to tap in. `dumpOrder` is the flattened item id
+ *  sequence across all clusters; ids absent from it keep their insertion
+ *  order at the end. */
+export const orderedSelection = (selected: ReadonlySet<string>, dumpOrder: readonly string[]): string[] => {
+  const ordered = new Set(dumpOrder)
+  const inOrder = dumpOrder.filter((id) => selected.has(id))
+  const remainder = [...selected].filter((id) => !ordered.has(id))
+  return [...inOrder, ...remainder]
 }

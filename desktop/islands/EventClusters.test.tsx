@@ -6,8 +6,9 @@ import { render } from 'hono/jsx/dom'
 import { overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
 import type { EventAssetRequest, EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
 import { createEventClustering, type RawDumpBridge } from '../lib/event-clustering'
-import CameraRoll, { CameraRollFolderAction, CameraRollPill } from './EventClusters'
-import { eventViewerImages } from './EventViewer'
+import CameraRoll, { CameraRollFolderAction, LibraryModeToggle } from './EventClusters'
+import { eventCurationImages } from '../../app/components/events/EventCurationViewer'
+import { eventClusterGroups } from '../../packages/core/event-clustering'
 
 const at = (year: number, month: number, day: number, hour = 12) =>
   new Date(year, month - 1, day, hour, 0, 0, 0).getTime()
@@ -160,30 +161,50 @@ afterEach(async () => {
 })
 
 const mountMode = async (deps: ReturnType<typeof fake>, props: Partial<Parameters<typeof CameraRoll>[0]> = {}) => {
-  render(<CameraRoll client={deps.client} native onClose={() => {}} onOpenSettings={() => {}} {...props} />, root)
+  render(<CameraRoll client={deps.client} native {...props} />, root)
   await until(() => !!root.querySelector('[data-camera-roll-mode]'))
 }
 
 describe('Camera Roll controls', () => {
-  test('the pill performs only the cheap capability probe', async () => {
+  test('the row actions re-scan and re-pick the folder through the mode controller', async () => {
+    const deps = fake()
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null } = { current: null }
+    await mountMode(deps, { actionsRef })
+    await until(() => !!root.querySelector('.event-card-open'))
+    expect(actionsRef.current).not.toBeNull()
+    const scansAtOpen = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    expect(scansAtOpen).toBeGreaterThan(0)
+    await actionsRef.current!.rescan()
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length > scansAtOpen)
+    expect(deps.commands().filter((command) => command === 'pick_raw_dump_root')).toHaveLength(0)
+    const scansBeforePick = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    await actionsRef.current!.chooseFolder()
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length > scansBeforePick)
+    expect(deps.commands().filter((command) => command === 'pick_raw_dump_root')).toHaveLength(1)
+  })
+
+  test('the mode toggle performs only the cheap capability probe', async () => {
     const deps = fake()
     let trigger: HTMLElement | null = null
     function Fixture() {
-      const [active, setActive] = useState(false)
-      return <CameraRollPill client={deps.client} native active={active} onActivate={(next) => { trigger = next; setActive((value) => !value) }} />
+      const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
+      return <LibraryModeToggle client={deps.client} native mode={mode} onMode={(next, from) => { trigger = from; setMode(next) }} />
     }
     render(<Fixture />, root)
     await until(() => !!button('Camera Roll'))
     expect(deps.commands()).toEqual(['get_raw_dump_status'])
+    // Both modes are visible peers; the active one wears the pressed state.
+    expect(button('Galleries')?.getAttribute('aria-pressed')).toBe('true')
     expect(button('Camera Roll')?.getAttribute('aria-pressed')).toBe('false')
     click(button('Camera Roll'))
     await until(() => button('Camera Roll')?.getAttribute('aria-pressed') === 'true')
+    expect(button('Galleries')?.getAttribute('aria-pressed')).toBe('false')
     expect(trigger).toBe(button('Camera Roll'))
     expect(deps.commands()).toEqual(['get_raw_dump_status'])
   })
 
   test('unsupported shells and plain web render no Camera Roll control', async () => {
-    render(<CameraRollPill client={fake().client} native={false} active={false} onActivate={() => {}} />, root)
+    render(<LibraryModeToggle client={fake().client} native={false} mode="galleries" onMode={() => {}} />, root)
     render(<CameraRollFolderAction client={fake().client} native={false} />, root)
     await settle()
     expect(root.innerHTML).toBe('')
@@ -211,14 +232,16 @@ describe('Camera Roll controls', () => {
     expect(deps.commands()).not.toContain('get_event_asset_image')
   })
 
-  test('an unconfigured mode asks Settings for a folder and never scans', async () => {
+  test('an unconfigured mode assigns a folder from its own sheet and never leaves it', async () => {
     const deps = fake({ configured: false })
-    let opened = false
-    await mountMode(deps, { onOpenSettings: () => { opened = true } })
+    await mountMode(deps)
     await until(() => !!button('Choose folder'))
     click(button('Choose folder'))
-    expect(opened).toBe(true)
-    expect(deps.commands()).toEqual(['get_raw_dump_status'])
+    await until(() => deps.commands().includes('scan_raw_dump_events'))
+    const commands = deps.commands()
+    expect(commands[0]).toBe('get_raw_dump_status')
+    expect(commands).toContain('pick_raw_dump_root')
+    expect(commands.indexOf('scan_raw_dump_events')).toBeGreaterThan(commands.indexOf('pick_raw_dump_root'))
   })
 })
 
@@ -226,11 +249,11 @@ describe('Camera Roll rail', () => {
   test('activation replaces gallery contents and closing restores them', async () => {
     const deps = fake()
     function Fixture() {
-      const [active, setActive] = useState(false)
+      const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
       return <>
-        <CameraRollPill client={deps.client} native active={active} onActivate={() => setActive((value) => !value)} />
-        <section data-test-rail>{active
-          ? <CameraRoll client={deps.client} native onClose={() => setActive(false)} onOpenSettings={() => {}} />
+        <LibraryModeToggle client={deps.client} native mode={mode} onMode={(next) => setMode(next)} />
+        <section data-test-rail>{mode === 'camera-roll'
+          ? <CameraRoll client={deps.client} native />
           : <div data-gallery-list>Cloud galleries</div>}</section>
       </>
     }
@@ -242,7 +265,9 @@ describe('Camera Roll rail', () => {
     await until(() => root.querySelectorAll('.event-card').length === 2)
     expect(root.querySelector('[data-gallery-list]')).toBeNull()
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(1)
-    click(labelledButton('Back to galleries'))
+    // The mode owns no back chrome of its own — the toggle is the way back.
+    expect(root.querySelector('[aria-label="Back to galleries"]')).toBeNull()
+    click(button('Galleries'))
     await until(() => !!root.querySelector('[data-gallery-list]'))
     expect(root.querySelector('.event-card')).toBeNull()
   })
@@ -259,12 +284,23 @@ describe('Camera Roll rail', () => {
     await until(() => root.querySelectorAll('.event-card img').length === 2)
     expect(root.querySelector('.event-grid')?.getAttribute('role')).toBe('list')
     expect(root.textContent).toContain('2 Fotos')
-    expect(root.textContent).toContain('Mehrtägig')
-    expect(root.querySelector('.event-days')?.getAttribute('aria-label')).toMatch(/^Tage in 12\.\s*–\s*13\. März 2026$/)
-    expect(root.querySelector('[data-event-day="2026-03-12"]')?.getAttribute('aria-label')).toMatch(/^12\. März \(12\.\s*–\s*13\. März 2026\)$/)
-    expect(root.querySelector('.event-card-open')?.getAttribute('aria-label')).toMatch(/^12\.\s*–\s*13\. März 2026, 2 Fotos und Mehrtägig$/)
+    expect(root.textContent).not.toContain('Mehrtägig')
+    expect(root.querySelector('.event-days')).toBeNull()
+    // Most recent first: the April event leads the list, the multi-day
+    // March event follows — position is the product rule under test.
+    const opens = [...root.querySelectorAll<HTMLElement>('.event-card-open')]
+    expect(opens[0]?.closest('[data-event-card]')?.getAttribute('data-event-card')).toBe('evt_abcdef0123456789abcd')
+    expect(opens[1]?.closest('[data-event-card]')?.getAttribute('data-event-card')).toBe('evt_0123456789abcdef0123')
+    expect(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open')?.getAttribute('aria-label')).toMatch(/^12\.\s*–\s*13\. März 2026 und 2 Fotos$/)
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
     expect(css).toContain('overflow-wrap: anywhere')
+  })
+
+  test('the drag handle spells draggable as the string true — the empty attribute parses as auto and no drag ever starts', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    expect(root.querySelector('.event-card-open')?.getAttribute('draggable')).toBe('true')
   })
 
   test('event covers are lazy, intrinsic and use only native-returned URLs', async () => {
@@ -297,8 +333,9 @@ describe('Camera Roll rail', () => {
     })) }) })
     await mountMode(deps)
     await until(() => root.querySelectorAll('.event-card img').length === 2)
-    const portrait = root.querySelector<HTMLImageElement>('.event-card img')!
-    const square = root.querySelectorAll<HTMLImageElement>('.event-card img')[1]
+    // Recency-first: the April square leads, the March portrait follows.
+    const square = root.querySelector<HTMLImageElement>('.event-card img')!
+    const portrait = root.querySelectorAll<HTMLImageElement>('.event-card img')[1]
     const portraitFrame = portrait.closest<HTMLElement>('.event-card-cover')!
     const squareFrame = square.closest<HTMLElement>('.event-card-cover')!
     expect(portraitFrame.style.aspectRatio).toBe('1200 / 1800')
@@ -348,27 +385,42 @@ describe('Camera Roll rail', () => {
     expect(attempts).toBe(6)
   })
 
-  test('a day opens the shared viewer at its first frame and returns focus without rescanning', async () => {
+  test('a card opens the photograph matrix, drilling into the strip and back without rescanning', async () => {
     const deps = fake()
     const host: { open: boolean; close: (() => void) | null; positions: { index: number; total: number }[] } = { open: false, close: null, positions: [] }
     await mountMode(deps, {
       onViewerOpenChange: (open, close) => { host.open = open; host.close = close ?? null },
       onPositionChange: (position) => host.positions.push(position),
     })
-    await until(() => !!root.querySelector('[data-event-day="2026-03-13"]'))
-    const day = root.querySelector<HTMLButtonElement>('[data-event-day="2026-03-13"]')!
-    click(day)
-    await until(() => !!root.querySelector('.event-viewer'))
+    await until(() => !!root.querySelector('[data-event-card] .event-card-open'))
+    const card = root.querySelector<HTMLButtonElement>('[data-event-card="evt_0123456789abcdef0123"] .event-card-open')!
+    click(card)
+    // The matrix is the event's root view: it opens without mounting the
+    // strip, so no viewer-original leases are requested yet.
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
     expect(host.open).toBe(true)
     expect(typeof host.close).toBe('function')
-    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer').map((call) => call.args?.ids)).toEqual([['2026/03/b.jpg']])
-    expect(root.querySelector('.event-viewer [data-curtain]')).toBeNull()
+    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer')).toHaveLength(0)
+    expect(root.querySelectorAll('.event-curation .viewer-filmstrip-track .event-curation-open')).toHaveLength(2)
+    // Drilling into a cell opens the strip viewer at that frame, with the
+    // production chrome pills — and only now do viewer leases flow.
+    click(root.querySelectorAll<HTMLButtonElement>('.event-curation .event-curation-open')[1])
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library]'))
+    expect(root.querySelector('.event-curation .viewer-filmstrip')).toBeNull()
+    expect(deps.calls.filter((call) => call.command === 'get_event_asset_image' && call.args?.purpose === 'viewer').map((call) => call.args?.ids)).toEqual([['2026/03/a.jpg', '2026/03/b.jpg']])
     expect(host.positions.at(-1)).toEqual({ index: 1, total: 2 })
-    click(labelledButton('Back to Camera Roll'))
-    await until(() => !root.querySelector('.event-viewer'))
+    // The library pill returns to the matrix rather than leaving — the
+    // strip is the drill-in and the matrix is home.
+    click(root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-library]')!)
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+    expect(root.querySelector('.event-curation [data-chrome-library]')).toBeNull()
+    expect(host.open).toBe(true)
+    // The matrix's own Close is the way out, and focus returns to the card.
+    click(button('Close'))
+    await until(() => !root.querySelector('.event-curation'))
     expect(host.open).toBe(false)
     expect(host.close).toBeNull()
-    expect(dom.document.activeElement).toBe(day)
+    expect(dom.document.activeElement).toBe(card)
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(1)
   })
 
@@ -382,7 +434,9 @@ describe('Camera Roll rail', () => {
     })) }) })
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
-    click(root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation .viewer-filmstrip'))
+    click(root.querySelector('.event-curation .event-curation-open'))
     await until(() => !!root.querySelector('[data-event-placeholder]'))
     expect(root.textContent).toContain('Not downloaded')
     expect(root.textContent).not.toMatch(/Download this photo|Download photo/i)
@@ -398,9 +452,9 @@ describe('Camera Roll rail', () => {
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
     click(root.querySelector('.event-card-open'))
-    await until(() => !!root.querySelector('.event-viewer'))
+    await until(() => !!root.querySelector('.event-curation'))
     deps.emitChanged()
-    await until(() => !root.querySelector('.event-viewer') && !!button('Re-scan'))
+    await until(() => !root.querySelector('.event-curation') && !!button('Re-scan'))
     expect(root.textContent).toContain('Folder changed since this was indexed')
     expect(overlayDepth()).toBe(0)
     click(button('Re-scan'))
@@ -408,36 +462,157 @@ describe('Camera Roll rail', () => {
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(2)
   })
 
-  test('the event picker is a wrapping matrix with the active photograph marked', async () => {
+  test('the matrix cursor steps by arrow keys with focus and wraparound', async () => {
     const deps = fake()
     await mountMode(deps)
     await until(() => !!root.querySelector('.event-card-open'))
-    click(root.querySelector('.event-card-open'))
-    await until(() => !!root.querySelector<HTMLButtonElement>('.event-viewer [data-chrome-position]'))
-    click(root.querySelector('.event-viewer [data-chrome-position]'))
-    await until(() => !!root.querySelector('.event-picker'))
-    expect(root.querySelectorAll('.event-picker-grid button')).toHaveLength(2)
-    expect(root.querySelector('.event-picker-grid button[aria-current="true"]')?.getAttribute('aria-label')).toBe('Open photograph')
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    const cells = () => [...root.querySelectorAll<HTMLElement>('.event-curation-open')]
+    expect(cells()).toHaveLength(2)
+    const key = (name: string) => cells()[0].dispatchEvent(new dom.KeyboardEvent('keydown', { key: name, bubbles: true }) as unknown as Event)
+    // The matrix opens on the first photograph; Right steps forward and
+    // focus follows the cursor, Left from the first wraps to the last.
+    key('ArrowRight')
+    await until(() => cells()[1].getAttribute('aria-current') === 'true')
+    expect(dom.document.activeElement ?? document.activeElement).toBe(cells()[1])
+    key('ArrowRight')
+    await until(() => cells()[0].getAttribute('aria-current') === 'true')
+    key('ArrowLeft')
+    await until(() => cells()[1].getAttribute('aria-current') === 'true')
+    key('Home')
+    await until(() => cells()[0].getAttribute('aria-current') === 'true')
+    key('End')
+    await until(() => cells()[1].getAttribute('aria-current') === 'true')
+    // The cursor's cell drills into the strip through its own activation.
+    click(cells()[1])
+    // The matrix itself carries the filmstrip class, so the wait must name
+    // the strip's own chrome — only the drilled-in strip renders it.
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library], .event-curation [data-chrome-position]'))
+  })
+
+  test('a one-photograph event drills straight into the strip and its way back is the Library', async () => {
+    const deps = fake()
+    const host: { open: boolean; close: (() => void) | null } = { open: false, close: null }
+    await mountMode(deps, {
+      onViewerOpenChange: (open, close) => { host.open = open; host.close = close ?? null },
+    })
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_abcdef0123456789abcd"] .event-card-open'))
+    // No matrix worth the name: the strip's chrome answers directly, and
+    // the picker never mounts.
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library]'))
+    expect(root.querySelector('.event-curation-picker')).toBeNull()
+    // The library pill leaves the event entirely — stepping back to a
+    // one-cell matrix would be a detour, not a home.
+    click(root.querySelector<HTMLButtonElement>('.event-curation [data-chrome-library]')!)
+    await until(() => !root.querySelector('.event-curation'))
+    expect(host.open).toBe(false)
+    expect(root.querySelector('.event-curation-picker')).toBeNull()
+  })
+
+  test('the matrix mark toggles the selection without opening the photograph', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    const first_mark = root.querySelector<HTMLButtonElement>('.event-curation-picker .event-cell-action[aria-pressed]')!
+    expect(first_mark.getAttribute('aria-pressed')).toBe('false')
+    click(first_mark)
+    await until(() => first_mark.getAttribute('aria-pressed') === 'true')
+    // The matrix stays — marking is not navigation — and the strip's bar
+    // would count one marked photograph the moment anyone drills in.
+    expect(root.querySelector('.event-curation-picker')).toBeTruthy()
+    expect(root.querySelector('.event-curation [data-chrome-library]')).toBeNull()
+    click(first_mark)
+    await until(() => first_mark.getAttribute('aria-pressed') === 'false')
+  })
+
+  test('the strip rotates the photograph in place and re-asks the shell', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    click(root.querySelectorAll<HTMLButtonElement>('.event-curation .event-curation-open')[1])
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library]'))
+    // The strip's act bar carries the quiet rotate beside the mark.
+    const rotate = root.querySelector<HTMLButtonElement>('.event-curation-rotate')!
+    expect(rotate).toBeTruthy()
+    expect(rotate.textContent).toBe('Rotate')
+    const leasesBefore = deps.calls.filter((call) => call.command === 'get_event_asset_image').length
+    click(rotate)
+    await until(() => deps.commands().includes('rotate_event_asset'))
+    expect(deps.calls.find((call) => call.command === 'rotate_event_asset')?.args).toEqual({ id: '2026/03/b.jpg' })
+    // The turned original is stale the moment the write lands: the window
+    // forgets the ready lease and re-asks, or the stage keeps painting the
+    // unrotated pixels.
+    await until(() => deps.calls.filter((call) => call.command === 'get_event_asset_image').length > leasesBefore)
+  })
+
+  test('the mode reports its mark count and opens creation through the actions channel', async () => {
+    const deps = fake()
+    const counts: number[] = []
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null } = { current: null }
+    await mountMode(deps, { actionsRef, onSelectionCountChange: (count) => counts.push(count), onRegisterCreatedGallery: async () => {} })
+    await until(() => !!root.querySelector('.event-card-open'))
+    expect(typeof actionsRef.current?.createFromSelection).toBe('function')
+    // No marks, no entrance — a creation with nothing marked is nonsense.
+    actionsRef.current?.createFromSelection?.()
+    expect(root.querySelector('#event-create-title')).toBeNull()
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    click(root.querySelector<HTMLButtonElement>('.event-cell-action[aria-pressed]')!)
+    await until(() => counts.at(-1) === 1)
+    // Creation through the channel opens the same sheet the strip's button
+    // would — one instrument, two entrances.
+    actionsRef.current?.createFromSelection?.()
+    await until(() => !!root.querySelector('#event-create-title'))
+  })
+
+  test('the event matrix is the production picker surface with the active photograph marked', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    // Flat across the event, production classes only. The cell's one action
+    // is the mark — a hover away rather than a drill-in deep, per the owner's
+    // direction — and it never swallows the photograph's own activation.
+    const track = root.querySelector('.event-curation-picker .viewer-filmstrip-track')
+    expect(track?.classList.contains('event-curation-track')).toBe(false)
+    expect(track?.querySelectorAll('.event-curation-open')).toHaveLength(2)
+    expect(track?.querySelector('.event-curation-toggle')).toBeNull()
+    expect(track?.querySelectorAll('.event-cell-action[aria-pressed]')).toHaveLength(2)
+    expect(track?.querySelector('.event-curation-open[aria-current="true"]')?.getAttribute('aria-label')).toBe('Current photograph')
+    // The remembered size is the matrix's own custom property, not only the
+    // slider's live drag — without it the stylesheet default wins on mount.
+    expect(root.querySelector<HTMLElement>('.event-curation-picker')?.style.getPropertyValue('--picker-item-h')).toBe('12dvh')
+    // Where Reorder would sit in a gallery's picker, the camera roll
+    // communicates that photographs can be marked into a Local gallery.
+    expect(root.querySelector('.event-curation-picker .viewer-picker-actions')?.textContent).toContain('Local gallery')
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
-    expect(css).toMatch(/\.event-picker-grid \{[\s\S]*?gap: 0;/)
-    expect(css).toMatch(/\.event-picker-grid button \{[\s\S]*?block-size: 18dvh;/)
+    expect(css).toMatch(/\.event-curation-cell \{[\s\S]*?display: block;/)
+    expect(css).not.toMatch(/\.event-curation-toggle/)
   })
 })
 
 describe('event viewer contract and host wiring', () => {
   test('unavailable members remain truthful vector blanks until native replies', () => {
-    const images = eventViewerImages(first, {
+    const group = eventClusterGroups([first])[0]
+    const images = eventCurationImages(group, {
       '2026/03/a.jpg': { id: '2026/03/a.jpg', url: null, src: null, width: 0, height: 0, state: 'cloudOnly' },
       '2026/03/b.jpg': { id: '2026/03/b.jpg', url: lease, src: lease, width: 4032, height: 3024, state: 'ready' },
-    })
-    expect(images[0]).toMatchObject({ src: eventViewerImages(first, {})[0].src, width: 1, height: 1, fidelity: 'unknown' })
+    }, {})
+    expect(images[0]).toMatchObject({ width: 1200, height: 800, fidelity: 'unknown' })
     expect(images[0].src).toMatch(/^data:image\/svg\+xml/)
     expect(images[1]).toMatchObject({ src: lease, width: 4032, height: 3024, fidelity: 'original' })
   })
 
   test('Catalogue mounts the controller only in Camera Roll mode and Settings owns one folder action', () => {
     const source = readFileSync(new URL('./Catalogue.tsx', import.meta.url), 'utf8')
-    expect(source).toContain('<CameraRollPill')
+    expect(source).toContain('<LibraryModeToggle')
     expect(source).toContain('cameraRollOpen && !settingsOpen && !settingsClosing')
     expect(source.match(/<CameraRollFolderAction\s*\/>/g)).toHaveLength(1)
     expect(source).toContain('onViewerOpenChange={handleEventViewerOpenChange}')
