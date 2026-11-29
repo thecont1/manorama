@@ -321,11 +321,15 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ client, native, presentation, actionsRef, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery }: SharedProps & {
+export default function CameraRoll({ client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery }: SharedProps & {
   /** The host row's action wiring: the mode registers what its chrome can
    *  do here, because the scan controller lives inside the mode while the
    *  row lives in the host's rail. */
-  actionsRef?: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null }
+  actionsRef?: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null }
+  /** The mark count, reported as it changes — the host row morphs its
+   *  Re-scan into creation while a selection lives, both to shorten the
+   *  path and to keep an absent-minded re-scan from the work. */
+  onSelectionCountChange?: (count: number) => void
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
   onChromeFocus?: (control: ViewerChromeControl) => void
@@ -340,6 +344,9 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    onSelectionCountChange?.(selectedIds.size)
+  }, [selectedIds.size])
   const [merges, setMerges] = useState<EventMergeMap>({})
   const [createOpen, setCreateOpen] = useState(false)
   const [createTitle, setCreateTitle] = useState('')
@@ -380,6 +387,7 @@ export default function CameraRoll({ client, native, presentation, actionsRef, n
   if (actionsRef) actionsRef.current = {
     rescan: async () => { await events.refresh(true) },
     chooseFolder: async () => { await chooseFolder() },
+    createFromSelection: () => { if (selectedIds.size && onRegisterCreatedGallery) openCreate() },
   }
   if (!nativeGate(native)) return null
   const openEvent = (cluster: EventClusterGroup, index: number, trigger?: HTMLElement) => {

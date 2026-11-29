@@ -48,6 +48,11 @@ export type EventAssetWindow = {
    *  neighbour each side for the swipe that is probably next, within a
    *  retained ±4 window. No-op when everything in range is already held. */
   requestWindow(index: number): Promise<void>
+  /** Forget entries whose bytes changed underneath a ready lease — the
+   *  raw dump's one write (rotation) is exactly that act. The next
+   *  requestWindow then re-asks the shell instead of deduping against the
+   *  stale ready state. */
+  invalidate(ids: readonly string[]): void
   /** Mark one batch as failed, truthfully, so the stage can offer the
    *  retry rather than spin forever on a shell that already said no. */
   // Retry re-runs requestWindow; there is no separate reset because the
@@ -123,6 +128,18 @@ export const useEventAssetWindow = (
     }
   }
 
+  const invalidate = (ids: readonly string[]) => {
+    if (!ids.length) return
+    const next = { ...photosRef.current }
+    let changed = false
+    for (const id of ids) {
+      if (id in next) { delete next[id]; changed = true }
+    }
+    if (!changed) return
+    photosRef.current = next
+    setPhotos(next)
+  }
+
   const closeWindow = () => {
     if (closed.current) return
     closed.current = true
@@ -138,6 +155,7 @@ export const useEventAssetWindow = (
 
   return {
     photos,
+    invalidate,
     photoFor: (id) => photosRef.current[id],
     busy,
     requestWindow,

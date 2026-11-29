@@ -528,8 +528,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [accountViewer, setAccountViewer] = useState<AccountViewerState | null>(null)
   const [cameraRollOpen, setCameraRollOpen] = useState(false)
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
-  const cameraRollActions = useRef<{ rescan(): Promise<void>; chooseFolder(): Promise<void> } | null>(null)
+  const cameraRollActions = useRef<{ rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null>(null)
   const [rescanBusy, setRescanBusy] = useState(false)
+  const [cameraRollMarks, setCameraRollMarks] = useState(0)
   const [folderBusy, setFolderBusy] = useState(false)
   const closeCameraRoll = () => {
     setCameraRollOpen(false)
@@ -3932,12 +3933,14 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 >
                   <FolderIcon />
                 </button>
-                <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
+                {cameraRollMarks > 0 ? <button type="button" class="admin-button admin-button--solid admin-add-pill lib-create-pill"
+                  onClick={() => cameraRollActions.current?.createFromSelection?.()}
+                >Create gallery ({cameraRollMarks})</button> : <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
                   onClick={() => {
                     if (!cameraRollActions.current || rescanBusy) return
                     setRescanBusy(true)
                     void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
-                  }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
+                  }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>}
               </> : <>
                 {/* Quiet view: sinks every word in the gallery list to a
                     whisper so only the photographs remain. The rail dims to
@@ -4020,6 +4023,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           {cameraRollOpen && !settingsOpen && !settingsClosing ? (
             <CameraRoll
               actionsRef={cameraRollActions}
+                onSelectionCountChange={setCameraRollMarks}
               navigationRef={navigationRef}
               {...chromeProps}
               onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}

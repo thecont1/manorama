@@ -97,7 +97,7 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
    *  original. Absent where the shell cannot answer it. */
   onAssetsMutated?: () => void
 }) {
-  const { photos, photoFor, busy, requestWindow, closeWindow, isLive } = useEventAssetWindow(client, group.itemIds)
+  const { photos, photoFor, busy, requestWindow, invalidate, closeWindow, isLive } = useEventAssetWindow(client, group.itemIds)
   // A one-photograph event has no matrix worth the name — one cell is not a
   // picker, it is a detour. The card drills straight into the strip, and
   // every step that would return to the matrix leaves the event instead.
@@ -295,6 +295,9 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
         </div>
         <span class="event-curation-divider" aria-hidden="true" />
         <div class="event-curation-act">
+          {currentId && clientRotate ? <button type="button" class="event-curation-rotate" disabled={rotateBusy !== null}
+            title="Rotate photograph clockwise"
+            onClick={() => rotate(currentId)}>{rotateBusy === currentId ? 'Rotating…' : 'Rotate'}</button> : null}
           {currentId ? <button type="button" class="event-curation-mark" aria-pressed={currentSelected ? 'true' : 'false'}
             onClick={() => onToggleSelected(currentId)}>{currentSelected ? 'Unmark this photograph' : 'Mark this photograph'}</button> : null}
           {onCreateGallery ? <button type="button" class="event-curation-create" disabled={!selectedIds.size || createBusy}

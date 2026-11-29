@@ -529,6 +529,48 @@ describe('Camera Roll rail', () => {
     await until(() => first_mark.getAttribute('aria-pressed') === 'false')
   })
 
+  test('the strip rotates the photograph in place and re-asks the shell', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    click(root.querySelectorAll<HTMLButtonElement>('.event-curation .event-curation-open')[1])
+    await until(() => !!root.querySelector('.event-curation [data-chrome-library]'))
+    // The strip's act bar carries the quiet rotate beside the mark.
+    const rotate = root.querySelector<HTMLButtonElement>('.event-curation-rotate')!
+    expect(rotate).toBeTruthy()
+    expect(rotate.textContent).toBe('Rotate')
+    const leasesBefore = deps.calls.filter((call) => call.command === 'get_event_asset_image').length
+    click(rotate)
+    await until(() => deps.commands().includes('rotate_event_asset'))
+    expect(deps.calls.find((call) => call.command === 'rotate_event_asset')?.args).toEqual({ id: '2026/03/b.jpg' })
+    // The turned original is stale the moment the write lands: the window
+    // forgets the ready lease and re-asks, or the stage keeps painting the
+    // unrotated pixels.
+    await until(() => deps.calls.filter((call) => call.command === 'get_event_asset_image').length > leasesBefore)
+  })
+
+  test('the mode reports its mark count and opens creation through the actions channel', async () => {
+    const deps = fake()
+    const counts: number[] = []
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null } = { current: null }
+    await mountMode(deps, { actionsRef, onSelectionCountChange: (count) => counts.push(count), onRegisterCreatedGallery: async () => {} })
+    await until(() => !!root.querySelector('.event-card-open'))
+    expect(actionsRef.current?.createFromSelection).toBeTypeOf('function')
+    // No marks, no entrance — a creation with nothing marked is nonsense.
+    actionsRef.current?.createFromSelection?.()
+    expect(root.querySelector('#event-create-title')).toBeNull()
+    click(root.querySelector('[data-event-card="evt_0123456789abcdef0123"] .event-card-open'))
+    await until(() => !!root.querySelector('.event-curation-picker'))
+    click(root.querySelector<HTMLButtonElement>('.event-cell-action[aria-pressed]')!)
+    await until(() => counts.at(-1) === 1)
+    // Creation through the channel opens the same sheet the strip's button
+    // would — one instrument, two entrances.
+    actionsRef.current?.createFromSelection?.()
+    await until(() => !!root.querySelector('#event-create-title'))
+  })
+
   test('the event matrix is the production picker surface with the active photograph marked', async () => {
     const deps = fake()
     await mountMode(deps)
