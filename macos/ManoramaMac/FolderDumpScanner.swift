@@ -541,7 +541,11 @@ enum EventAssetSupport {
             if marker == 0xD8 || marker == 0x01 || (0xD0...0xD7).contains(marker) { cursor += 2; continue }
             let length = (Int(head[cursor + 2]) << 8) | Int(head[cursor + 3])
             guard length >= 2, cursor + 2 + length <= head.count else { throw RotateError.malformed }
-            if marker == 0xE1,
+            // The Exif signature read below spans ten bytes and the segment
+            // range starts ten bytes in, so a length field that cannot hold
+            // them (a corrupt APP1 declaring 2–7) is not that segment: the
+            // walk steps over it rather than reading past the window.
+            if marker == 0xE1, length >= 8,
                head[cursor + 4] == 0x45, head[cursor + 5] == 0x78, head[cursor + 6] == 0x69,
                head[cursor + 7] == 0x66, head[cursor + 8] == 0, head[cursor + 9] == 0 {
                 exifRange = (cursor + 10)..<(cursor + 2 + length)
@@ -666,7 +670,11 @@ enum EventAssetSupport {
                     continue
                 }
                 copied += 1
-                if landing != leaf { renamed[id] = landing }
+                // Every landed name is reported, not only the collision-
+                // suffixed ones: the record has to map each source id back
+                // to the file that now holds it, and the shared contract
+                // (and both mobile shells) already answer the whole map.
+                renamed[id] = landing
             } catch {
                 failed.append(id)
             }

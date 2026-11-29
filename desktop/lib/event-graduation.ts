@@ -51,12 +51,17 @@ export const graduateReferencedRecord = async (
     // Hidden members stay hidden: they claim neither a copy name nor a
     // failure, exactly as they will not appear in the graduated gallery.
     if (record.hidden?.includes(item.id)) continue
-    const copyName = input.copy.renamed[item.id]
-    if (!copyName) { failed.push(item.id); continue }
-    const scanned = byCopyName.get(copyName)
-    if (scanned && !usedCopyNames.has(copyName)) {
+    // `renamed` answers only collision-forced suffixes on both desktop
+    // shells: an id absent from the map landed under its own leaf name —
+    // the extraction's flattening — not under nothing at all. Treating
+    // the absence as failure was the gap that failed every clean copy.
+    const copyName = input.copy.renamed[item.id] ?? item.id.split('/').pop()
+    const scanned = copyName ? byCopyName.get(copyName) : undefined
+    if (scanned && !usedCopyNames.has(copyName!)) {
       ordered.push(scanned)
-      usedCopyNames.add(copyName)
+      usedCopyNames.add(copyName!)
+    } else {
+      failed.push(item.id)
     }
   }
   for (const item of scan.items) {

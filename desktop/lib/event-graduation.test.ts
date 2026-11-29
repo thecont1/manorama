@@ -82,4 +82,26 @@ describe('graduate-before-publish', () => {
       readDir,
     })).rejects.toThrow('Only a referenced record can graduate')
   })
+
+  test('a desktop shell reply — renamed only on collision — still graduates with nothing failed', async () => {
+    // Both desktop shells fill `renamed` only when a collision forced a
+    // suffix (EventAssetSupport.copy, copy_verified_assets). Every id that
+    // landed under its own leaf name is therefore absent from the map, and
+    // this is what a wholly successful desktop copy actually answers.
+    const frozen = referencedRecord()
+    frozen.items = [
+      { id: '2024/05/IMG_9.jpg', name: 'IMG_9.jpg', path: '2024/05/IMG_9.jpg' },
+      { id: '2024/05/IMG_1.jpg', name: 'IMG_1.jpg', path: '2024/05/IMG_1.jpg' },
+    ]
+    const outcome = await graduateReferencedRecord(frozen, {
+      parentPath: '/picked',
+      copy: { rootPath: '/picked/the-trip', copied: 2, failed: [], renamed: {} },
+      readDir: readDirFor(['IMG_1.jpg', 'IMG_9.jpg']),
+    })
+    if (outcome.kind !== 'graduated') throw new Error('expected graduation')
+    expect(outcome.failed).toEqual([])
+    // The frozen arrangement (9 then 1) survives, rather than collapsing to
+    // the copy folder's scan order.
+    expect(outcome.record.items.map((item) => item.name)).toEqual(['IMG_9.jpg', 'IMG_1.jpg'])
+  })
 })

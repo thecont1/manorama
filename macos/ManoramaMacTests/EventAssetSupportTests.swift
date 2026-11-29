@@ -127,6 +127,29 @@ final class EventAssetSupportTests {
             do { try EventAssetSupport.rotateJPEGInPlace(at: pngURL); return false } catch { return true }
         }()
         check("rotate refuses a PNG", pngRefused)
+        // A JPEG whose APP1 length field understates the segment (a classic
+        // corruption: the 2-byte length says 6, the Exif payload that follows
+        // says otherwise) must be refused, not walked past the header window.
+        let shortAPP1URL = temporary.appendingPathComponent("rotate-short-app1.jpg")
+        do {
+            var bytes: [UInt8] = [0xFF, 0xD8]
+            let tiff: [UInt8] = [
+                0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+                0x00, 0x01,
+                0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01,
+                0x00, 0x06, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00,
+            ]
+            let payload: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00] + tiff
+            bytes += [0xFF, 0xE1, 0x00, 0x06] + payload
+            bytes += [0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x11, 0x00]
+            bytes += [0xFF, 0xD9]
+            try Data(bytes).write(to: shortAPP1URL)
+        }
+        let shortAPP1Refused: Bool = {
+            do { try EventAssetSupport.rotateJPEGInPlace(at: shortAPP1URL); return false } catch { return true }
+        }()
+        check("rotate refuses a JPEG whose APP1 length field cannot hold the Exif header", shortAPP1Refused)
 
         let verifiedRoot = try EventAssetSupport.openRoot(root, expected: rootIdentity)
         let registry = EventAssetRegistry()
