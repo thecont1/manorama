@@ -999,7 +999,11 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
         <div class="admin-library-heading">
           <h1 class="admin-galleries-heading" id="galleries-heading">Library</h1>
           <div class="admin-heading-actions">
-            <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => { setAddError(null); setAddOpen(true) }} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
+            {/* Settings leads the row — the same leading position it holds
+                in the desktop shell — and the mode's own actions follow. */}
+            <button type="button" class="admin-button admin-settings-pill" aria-label="Settings" aria-expanded={settingsOpen ? 'true' : 'false'} onClick={() => { settingsOpen ? closeSettings() : openSettings() }}>
+              <SettingsIcon />
+            </button>
             {/* Quiet view: sinks every word in the gallery list to a whisper
                 so only the photographs remain. The rail dims to half — the
                 toggle stays the way back. */}
@@ -1013,17 +1017,14 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             >
               <QuietIcon />
             </button>
-            <button type="button" class="admin-button admin-settings-pill" aria-label="Settings" aria-expanded={settingsOpen ? 'true' : 'false'} onClick={() => { settingsOpen ? closeSettings() : openSettings() }}>
-              <SettingsIcon />
-            </button>
+            <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => { setAddError(null); setAddOpen(true) }} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
           </div>
         </div>
         <p class="admin-library-sub">{tier === 'pro' ? (
-          <>You are a manorama <strong>Visionary</strong> hosting<br /><strong>{retainedCount}</strong> of {PAID_RETAINED_LIMIT} permanent galleries.</>
+          <>You are a manorama <strong>Visionary</strong> hosting <strong>{retainedCount}</strong> of {PAID_RETAINED_LIMIT} Cloud galleries.</>
         ) : (
-          <>You are a manorama <strong>Free User</strong> hosting<br /><strong>{retainedCount}</strong> of {FREE_RETAINED_LIMIT} permanent galleries{temporaryCount ? <> and <strong>{temporaryCount}</strong> temporary {temporaryCount === 1 ? 'gallery' : 'galleries'}</> : null}. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
+          <>You are a manorama <strong>Free User</strong> hosting <strong>{retainedCount}</strong> of {FREE_RETAINED_LIMIT} Cloud galleries{temporaryCount ? <> and <strong>{temporaryCount}</strong> temporary {temporaryCount === 1 ? 'gallery' : 'galleries'}</> : null}. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
         )}</p>
-        <DeviceLegend devices={devices} />
         {adsShow && accountAd ? (
           /* The sponsored panel sits between the Library heading and the
              cards — the same portrait-shaped house slot as native. */
@@ -1049,6 +1050,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             </div>
           </aside>
         ) : null}
+        <DeviceLegend devices={devices} />
         <p class="admin-copyright">© 2026 Mahesh Shantaram / <a href="https://thecontrarian.in" target="_blank" rel="noopener">thecontrarian.in</a><br />Photographs in galleries belong to their respective owners.</p>
       </aside>
       <section class={quiet ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>

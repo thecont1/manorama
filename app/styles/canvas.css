@@ -60,7 +60,6 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
   .m-segmented-option:not([aria-checked="true"]),
   .lib-card-menu,
   .lib-card-action,
-  .lib-hidden-toggle,
   .lib-device-open,
   .lib-devices-legend-forget,
   .lib-temp-flag,
