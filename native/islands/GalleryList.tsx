@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'hono/jsx'
 import { canGoBack, initialOwnerNav, ownerNavReducer, type OwnerNavAction, type OwnerNavState } from '../../packages/core/owner-navigation'
 import { closeTopOverlay, overlayDepth } from '../../app/lib/overlay-stack'
-import { applyCatalogueSync, syncDeviceGalleries } from '../../desktop/lib/sync'
 import { decideBack } from '../lib/back-decision'
 import { nativeDeviceLabel } from '../lib/device-label'
 import { formatBytes } from './VaultSettings'
@@ -67,7 +66,7 @@ import { checkAppUpdate, dismissAppUpdate, dismissedUpdateVersion, type AppUpdat
 import { loadGlobalViewEnabled, saveGlobalViewEnabled } from '../lib/global-view'
 import { beginProviderSignIn, clearPendingQuickAdd, clearSessionToken, getOwnerSlug, getPendingQuickAdd, getSessionToken, setOwnerSlug as persistOwnerSlug, type AuthProvider, type NativeGallerySelection } from '../lib/session'
 import { requestReorderClose } from '../lib/reorder-close-guard'
-import { addLocalGallery, loadLocalCatalogue, saveLocalCatalogue, localGalleriesRootUri, localGalleryManifest, removeLocalGallery } from '../lib/local-gallery'
+import { addLocalGallery, loadLocalCatalogue, localGalleriesRootUri, localGalleryManifest, removeLocalGallery, syncLocalGalleryMirror } from '../lib/local-gallery'
 import { addExtractedEventGallery } from '../lib/event-extraction'
 import { eventClusteringClient } from '../lib/event-clustering'
 import { isReferencedRecord } from '../../desktop/lib/referenced-gallery'
@@ -875,11 +874,10 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       // on upgrade. The on-device records themselves are never removed.
       void (async () => {
         const local = await loadLocalCatalogue()
-        const result = await syncDeviceGalleries(base, token, local)
-        if (!active) return
-        const reconciled = applyCatalogueSync(await loadLocalCatalogue(), result)
-        await saveLocalCatalogue(reconciled)
-        if (active) setLocalCatalogue(reconciled)
+        await Promise.all(local.galleries.map(async ({ id }) => {
+          const reconciled = await syncLocalGalleryMirror(base, token, id)
+          if (active && reconciled) setLocalCatalogue(reconciled)
+        }))
       })().catch(() => {})
       setAccountGalleries(account.status === 'fulfilled' ? account.value : null)
       setAccountListFailed(account.status === 'rejected')
