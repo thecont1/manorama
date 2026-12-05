@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 
-const base = 'http://localhost:5174'
+const base = process.env.GALLERY_URL ?? 'http://localhost:5174'
 const owner = 'thecontrarian'
 const ownerId = 'dbid:AAATESTowner1'
 const freeOwner = 'retention-qa'
@@ -73,7 +73,7 @@ test.describe('the lean Library', () => {
     await expect(page.getByRole('button', { name: /Pinned galleries/ })).toBeVisible()
 
     // Unpin removes the strip — the home card was never gone, so nothing
-    // moves back; it is still permanent for a paid account.
+    // moves back and no account state changes.
     await page.locator(`.lib-card[data-gallery-card="${firstSlug}"]`).getByRole('button', { name: /actions$/ }).click()
     await page.getByRole('button', { name: 'Unpin gallery' }).click()
     await expect(page.locator('.admin-toast')).toContainText('unpinned', { timeout: 15_000 })
@@ -83,51 +83,48 @@ test.describe('the lean Library', () => {
     await context.close()
   })
 
-  test('a free library strips the pinned set and the stopwatch swaps permanence', async ({ browser }) => {
+  test('a downgraded library keeps read-only covers grey and still allows pinning', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
+    const probed: string[] = []
+    await page.route('**/api/galleries/freeq-*/probe', (route) => {
+      probed.push(route.request().url())
+      return route.fulfill({ json: { status: 'unchanged' } })
+    })
     await expect(async () => {
+      probed.length = 0
       await context.request.post(`${base}/.dev-seed/reset`)
-      // Three retained galleries pinned into strips, two pipeline cards —
-      // and every one of the five keeps a compact card under "Cloud
-      // galleries", pinned or not.
-      await spawn(context.request, [...make(3, 1, 'freeq', true), ...make(2, 1, 'freeq-temp')], freeId)
+      await context.request.post(`${base}/.dev-seed/tier`, { data: { accountId: freeId, tier: 'pro' } })
+      await spawn(context.request, make(11, 1, 'freeq'), freeId)
+      await context.request.post(`${base}/.dev-seed/tier`, { data: { accountId: freeId, tier: 'free' } })
       await context.request.get(`${base}/.dev-seed/login?account=${freeId}`, { maxRedirects: 0 })
       await page.goto(`${base}/${freeOwner}`, { waitUntil: 'domcontentloaded' })
       await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20_000 })
-      // Three strips plus five home cards — every gallery lists twice
-      // once pinned, so the prefix matches eight cards.
-      await expect(page.locator('[data-gallery-card^="freeq-"]')).toHaveCount(8, { timeout: 3_000 })
+      await expect(page.locator('.lib-compact-card[data-read-only="true"]')).toHaveCount(2, { timeout: 3_000 })
     }).toPass({ timeout: 60_000 })
-    await expect(page.locator('.admin-gallery-strip-frame')).toHaveCount(3)
-    await expect(page.locator('.lib-compact-card')).toHaveCount(5)
-    await expect(page.getByRole('button', { name: /Pinned galleries/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: /Cloud galleries/ })).toBeVisible()
-    const pinnedSection = page.locator('section[aria-labelledby="lib-strips-title"]')
-
-    // The stopwatch on a temporary card opens the keep/swap sheet — the
-    // expiry in days, the Visionary path, and one Swap row per permanent
-    // gallery in the quota. Pinned retained cards lead the compact grid,
-    // so pick the pipeline card by its retention marker, not by position.
-    const tempCard = page.locator('.lib-compact-card[data-retention="pipeline"]').first()
-    const tempSlug = (await tempCard.getAttribute('data-gallery-card'))!
-    const victimSlug = (await page.locator('.lib-card').first().getAttribute('data-gallery-card'))!
-    await tempCard.locator('.lib-temp-flag').click()
-    const chooser = page.getByRole('dialog')
-    await expect(chooser).toBeVisible()
-    await expect(chooser).toContainText('temporary gallery')
-    await expect(chooser).toContainText('expires in')
-    await expect(chooser.getByRole('link', { name: 'Upgrade' })).toBeVisible()
-    await expect(chooser.locator('.lib-pin-choice-list li')).toHaveCount(4)
-
-    // One tap swaps permanence, position and expiry — the temp takes
-    // the victim's strip slot, the victim takes the temp's clock.
-    await chooser.locator('.lib-pin-choice-list li', { hasText: victimSlug }).getByRole('button', { name: 'Swap' }).click()
-    await expect(page.locator('.admin-toast')).toContainText('permanent', { timeout: 15_000 })
-    await expect(page.locator(`.lib-card[data-gallery-card="${tempSlug}"]`)).toBeVisible()
-    await expect(pinnedSection.locator(`[data-gallery-card="${tempSlug}"]`)).toBeVisible()
-    await expect(page.locator(`.lib-compact-card[data-gallery-card="${victimSlug}"]`)).toBeVisible()
-    await expect(page.locator(`.lib-compact-card[data-gallery-card="${victimSlug}"]`)).toContainText('Temporary')
+    await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
+    const card = page.locator('.lib-compact-card[data-read-only="true"]').first()
+    const slug = (await card.getAttribute('data-gallery-card'))!
+    await expect.poll(() => probed.length).toBe(9)
+    expect(probed.some((url) => url.endsWith(`/freeq-0/probe`) || url.endsWith(`/freeq-1/probe`))).toBe(false)
+    await expect(card).toContainText('Read-only')
+    await expect(card.locator('img')).toHaveCSS('filter', 'grayscale(1)')
+    await expect(card.locator('.lib-card-title')).toHaveCSS('filter', 'none')
+    await card.hover()
+    await expect(card.locator('img')).toHaveCSS('filter', 'grayscale(1)')
+    await card.getByRole('button', { name: /actions$/ }).click()
+    await expect(page.getByRole('button', { name: 'Pin gallery', exact: true })).toBeEnabled()
+    await page.getByRole('button', { name: 'Pin gallery', exact: true }).click()
+    const strip = page.locator(`.lib-card[data-gallery-card="${slug}"]`)
+    await expect(strip).toHaveAttribute('data-read-only', 'true')
+    await expect(strip.locator('img')).toHaveCSS('filter', 'grayscale(1)')
+    await strip.hover()
+    await expect(strip.locator('img')).toHaveCSS('filter', 'grayscale(1)')
+    await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
+    await strip.getByRole('button', { name: /actions$/ }).click()
+    await page.getByRole('button', { name: 'Unpin gallery', exact: true }).click()
+    await expect(strip).toHaveCount(0)
+    await expect(page.locator(`.lib-compact-card[data-gallery-card="${slug}"]`)).toHaveAttribute('data-read-only', 'true')
     await context.close()
   })
 
@@ -152,6 +149,33 @@ test.describe('the lean Library', () => {
     // The pinned three keep compact covers back in "Cloud galleries" too.
     await expect(page.locator('.lib-compact-card[data-gallery-card^="bulk-"]')).toHaveCount(3)
     await expect(page.locator('.lib-compact-card[data-gallery-card^="rest-"]')).toHaveCount(6)
+    await context.close()
+  })
+
+  test('the rail counts hidden cloud galleries and every Local mirror, never pin strips', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await page.route('**/api/device-galleries', (route) => route.fulfill({ json: { galleries: [
+      { id: 'mirror-a', deviceId: 'device-a', title: 'Local A', itemCount: 1, publicGallerySlug: 'count-0', hidden: false },
+      { id: 'mirror-b', deviceId: 'device-b', title: 'Local B', itemCount: 1, hidden: true, readOnly: true },
+    ] } }))
+    await expect(async () => {
+      await context.request.post(`${base}/.dev-seed/reset`)
+      await spawn(context.request, make(7, 1, 'count', true), freeId)
+      await context.request.get(`${base}/.dev-seed/login?account=${freeId}`, { maxRedirects: 0 })
+      await context.request.patch(`${base}/api/galleries/count-1/hide`, { data: { hidden: true } })
+      await page.goto(`${base}/${freeOwner}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.locator('[data-admin-ready="true"]')).toBeVisible()
+      await expect(page.locator('.admin-library-sub')).toContainText('hosting 9 of 9 galleries')
+    }).toPass({ timeout: 60_000 })
+    await expect(page.locator('.lib-card[data-gallery-card^="count-"]')).toHaveCount(6)
+    await expect(page.locator('.lib-compact-card[data-gallery-card^="count-"]')).toHaveCount(6)
+    await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
+    await expect(page.getByRole('status')).toContainText('Free accounts can have up to 9 galleries')
+    await expect(page.getByRole('link', { name: 'Upgrade to Visionary?' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: 'Add a gallery' })).toHaveCount(0)
+    await page.getByRole('button', { name: /Hidden galleries/ }).click()
+    await expect(page.locator('.lib-device-card[data-read-only="true"]')).toContainText('Read-only')
     await context.close()
   })
 
