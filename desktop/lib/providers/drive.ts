@@ -209,12 +209,13 @@ export const createDriveUploadProvider = (deps?: {
     album: UploadAlbum,
     readFile: ReadFileBytes,
     onProgress?: (progress: UploadProgress) => void,
+    repairShareUrl?: string,
   ): Promise<{ shareUrl: string }> => {
     const token = await (deps?.getToken?.() ?? accessTokenFor('drive', fetcher))
     const manoramaId = await ensureFolder(token, MANORAMA_FOLDER)
     // A fresh folder per new gallery, but a repair reuses the same completed
     // album so its existing gallery sees the added files on refresh.
-    const sharedAlbum = await findSharedAlbum(token, album)
+    const sharedAlbum = repairShareUrl ?? await findSharedAlbum(token, album)
     const albumId = sharedAlbum
       ? sharedAlbum.slice(sharedAlbum.lastIndexOf('/') + 1)
       : await createFolder(token, album.name, manoramaId, album.id ? { manoramaGalleryId: album.id } : undefined)
@@ -237,8 +238,10 @@ export const createDriveUploadProvider = (deps?: {
     return { shareUrl: driveFolderLink(albumId) }
   }
 
-  const existingShareUrl = async (album: UploadAlbum): Promise<string | null> =>
-    findSharedAlbum(await (deps?.getToken?.() ?? accessTokenFor('drive', fetcher)), album)
+  const existingShareUrl = async (album: UploadAlbum): Promise<string | null> => {
+    if (!album.id) return null
+    return findSharedAlbum(await (deps?.getToken?.() ?? accessTokenFor('drive', fetcher)), album)
+  }
 
   return {
     id: 'drive',

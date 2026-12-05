@@ -99,9 +99,11 @@ describe('existingShareUrl', () => {
 
   test('id-less albums return null without an account or provider call', async () => {
     const { calls, fetcher } = captureFetch(() => new Response('{}'))
-    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    let tokenCalls = 0
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => { tokenCalls += 1; throw new Error('must not acquire a token') } })
     await expect(provider.existingShareUrl!({ ...tagged, id: undefined })).resolves.toBeNull()
     expect(calls).toHaveLength(0)
+    expect(tokenCalls).toBe(0)
   })
 
   test('zero or two permissioned folders refuse to guess a gallery', async () => {
@@ -176,7 +178,7 @@ describe('uploadAlbum', () => {
     const calls: { url: string; init?: RequestInit }[] = []
     const fetcher = (async (url: string, init?: RequestInit) => {
       calls.push({ url, init })
-      if (url.includes('manoramaGalleryId')) return new Response(JSON.stringify({ files: [{ id: 'folder-2' }] }), { status: 200 })
+      if (url.includes('manoramaGalleryId')) throw new Error('must not repeat the repair lookup')
       if (url.includes('q=')) return new Response(JSON.stringify({ files: [{ id: 'folder-1' }] }), { status: 200 })
       if (new URL(url).pathname.endsWith('/folder-2')) return new Response(JSON.stringify({ permissions: [{ type: 'anyone', role: 'reader' }] }), { status: 200 })
       if (url.includes('uploadType=resumable')) return new Response('{}', { status: 200, headers: { Location: 'https://upload.example.com/repair-session' } })
@@ -184,7 +186,7 @@ describe('uploadAlbum', () => {
       return new Response('{}', { status: 200 })
     }) as typeof fetch
     const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
-    const result = await provider.uploadAlbum({ ...album, id: 'gallery-1' }, async () => new Uint8Array([1]))
+    const result = await provider.uploadAlbum({ ...album, id: 'gallery-1' }, async () => new Uint8Array([1]), undefined, 'https://drive.google.com/drive/folders/folder-2')
     expect(result.shareUrl).toBe('https://drive.google.com/drive/folders/folder-2')
     expect(calls.filter((call) => call.url.endsWith('drive/v3/files') && call.init?.method === 'POST')).toHaveLength(0)
     const init = calls.find((call) => call.url.includes('uploadType=resumable'))!

@@ -332,7 +332,7 @@ describe('shareLocalGallery', () => {
       if (url.endsWith('/api/galleries')) return new Response(JSON.stringify({ gallery: { slug: 'existing-trip' }, galleryUrl: '/owner/existing-trip' }), { status: 409 })
       return new Response('{}', { status: 200 })
     })
-    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://dropbox.example/repaired' }))
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://dropbox.example/existing' }))
     provider.existingShareUrl = async () => 'https://dropbox.example/existing'
     const outcome = await shareLocalGallery({
       provider, apiBase: 'https://manorama.xyz', token: 't', record: record(), catalogue: catalogue([record()]),
@@ -342,6 +342,23 @@ describe('shareLocalGallery', () => {
     expect(uploads).toHaveLength(1)
     expect(calls.map((call) => call.url)).toContain('https://manorama.xyz/api/galleries/existing-trip/refresh')
     expect(calls.some((call) => call.url.endsWith('/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'))).toBe(false)
+  })
+
+  test('a mismatched repair result cannot refresh or link a different gallery', async () => {
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries')) return new Response(JSON.stringify({ gallery: { slug: 'existing-trip' }, galleryUrl: '/owner/existing-trip' }), { status: 409 })
+      return new Response('{}', { status: 200 })
+    })
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://drive.google.com/drive/folders/folder-new' }))
+    provider.existingShareUrl = async () => 'https://drive.google.com/drive/folders/folder-old'
+    const outcome = await shareLocalGallery({
+      provider, apiBase: 'https://manorama.xyz', token: 't', record: record(), catalogue: catalogue([record()]),
+      readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher,
+    })
+    expect(outcome).toEqual({ status: 'failed', message: 'The repaired gallery link does not match the original gallery.' })
+    expect(uploads).toHaveLength(1)
+    expect(calls.some((call) => call.url.endsWith('/refresh'))).toBe(false)
   })
 
   test('a resolved read-only gallery refuses repair before any upload', async () => {

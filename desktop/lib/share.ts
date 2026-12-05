@@ -192,7 +192,8 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
       shareUrl = existingShareUrl
       published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
       if (published.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
-      await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
+      const repaired = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress, existingShareUrl)
+      if (repaired.shareUrl !== existingShareUrl) throw new Error('The repaired gallery link does not match the original gallery.')
       await refreshAccountGallery(deps.apiBase, deps.token, published.slug, { method: 'POST' }, deps.fetcher ?? fetch)
     } else {
       await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)

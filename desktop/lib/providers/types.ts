@@ -67,6 +67,8 @@ export type UploadProvider = {
     album: UploadAlbum,
     readFile: ReadFileBytes,
     onProgress?: (progress: UploadProgress) => void,
+    /** Pin a retry to the exact resolved album, never a second lookup's guess. */
+    repairShareUrl?: string,
   ): Promise<{ shareUrl: string }>
   /** Forgets the local grant (providers.json). Revocation, if wanted, is
    *  the owner's action on the provider's site — never an API call. */
