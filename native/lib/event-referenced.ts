@@ -2,7 +2,8 @@ import { buildReferencedRecord } from '../../desktop/lib/referenced-gallery'
 import type { RawDumpScanResult } from '../../packages/core/event-clustering'
 import type { LocalGalleryRecord } from '../../desktop/lib/catalogue'
 import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
-import { syncDeviceGalleries } from '../../desktop/lib/sync'
+import { applyCatalogueSync, syncDeviceGalleries } from '../../desktop/lib/sync'
+import { requireCreationAccess } from './api'
 import {
   loadLocalCatalogueStrict,
   saveLocalCatalogue,
@@ -39,6 +40,7 @@ export const addReferencedEventGallery = async (
 ): Promise<{ kind: 'added'; record: LocalGalleryRecord } | { kind: 'empty' }> => {
   const title = input.title.trim().slice(0, MAX_GALLERY_TITLE_LENGTH).trim()
   if (!input.ids.length || !title) throw new Error('Invalid referenced registration')
+  await requireCreationAccess(apiBase, true, deps.fetcher)
   const record = buildReferencedRecord({
     id: crypto.randomUUID().toLowerCase(),
     title,
@@ -53,7 +55,8 @@ export const addReferencedEventGallery = async (
   await saveLocalCatalogue(catalogue, deps.store)
   const token = await getSessionToken()
   if (token) {
-    await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher).catch(() => {})
+    const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
+    await saveLocalCatalogue(applyCatalogueSync(catalogue, result), deps.store)
   }
   return { kind: 'added', record }
 }

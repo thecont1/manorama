@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { deserializeLocalCatalogue } from '../../desktop/lib/catalogue'
 import { addExtractedEventGallery } from './event-extraction'
 import type { EventClusteringClient } from './event-clustering'
@@ -6,6 +6,7 @@ import type { LocalCatalogueStore } from './local-gallery'
 
 const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
 let storage: Map<string, string>
+const originalFetch = globalThis.fetch
 
 const installLocalStorage = () => {
   storage = new Map<string, string>()
@@ -52,9 +53,31 @@ const clientWith = (renamed: Record<string, string>, failed: string[] = []): { c
 
 beforeEach(() => {
   installLocalStorage()
+  storage.set('capacitor-storage_manorama.session-token', 'session-token')
+  globalThis.fetch = (async () => new Response('{"ok":true,"galleries":[]}')) as typeof fetch
+})
+afterEach(() => {
+  globalThis.fetch = originalFetch
+  if (localStorageDescriptor) Object.defineProperty(globalThis, 'localStorage', localStorageDescriptor)
+  else delete (globalThis as Record<string, unknown>).localStorage
 })
 
 describe('mobile extraction registration', () => {
+  test('expired Camera Roll refuses before copying and sends no asset identifiers', async () => {
+    const { client, calls } = clientWith({ secret: 'private.jpg' })
+    const held = memoryStore()
+    let body = ''
+    await expect(addExtractedEventGallery('https://api.test', { ids: ['secret'], title: 'Private' }, {
+      client, store: held.store,
+      fetcher: (async (_url, init) => {
+        body = String(init?.body)
+        return new Response(JSON.stringify({ code: 'CAMERA_ROLL_REQUIRED', error: 'Camera Roll requires Visionary' }), { status: 403 })
+      }) as typeof fetch,
+    })).rejects.toThrow('Camera Roll requires Visionary')
+    expect(JSON.parse(body)).toEqual({ cameraRoll: true })
+    expect(calls).toHaveLength(0)
+    expect(held.written()).toBeNull()
+  })
   test('the record is built in selection order with extraction filenames and scan dims', async () => {
     const { client, calls } = clientWith({ 'asset/L0/001': 'IMG_1.jpg', 'asset/L0/002': 'IMG_2.jpg' })
     const held = memoryStore()

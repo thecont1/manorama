@@ -1,5 +1,19 @@
 import { parseDeviceGalleryInput, type DeviceGalleryInput } from '../../packages/core/device-gallery'
 import { MAX_GALLERY_ITEMS } from '../../packages/core/imagesource'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+
+/** Pinning is display only. All other edits must use the latest sync flag,
+ * not the snapshot an editor captured before a downgrade. */
+export const assertCatalogueMutation = (current: LocalCatalogue, next: LocalCatalogue): void => {
+  for (const record of current.galleries) {
+    if (!record.readOnly) continue
+    const updated = next.galleries.find((candidate) => candidate.id === record.id)
+    const managed = ({ pinnedAt: _pin, ...fields }: LocalGalleryRecord) => fields
+    if (!updated || JSON.stringify(managed(record)) !== JSON.stringify(managed(updated))) {
+      throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    }
+  }
+}
 import type { LocalGalleryItem } from './local-scan'
 
 /**
@@ -17,6 +31,9 @@ export type LocalGalleryRecord = {
   /** UUID — becomes the row id in PUT /api/device-galleries/:id. */
   id: string
   title: string
+  readOnly?: boolean
+  createdAt?: string
+  creationSource?: 'camera-roll'
   /** Absolute path of the picked root. Local-only by contract. */
   rootPath: string
   sourceKind: 'folder' | 'card'
@@ -129,6 +146,9 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
   return {
     id: record.id,
     title: record.title,
+    ...(typeof record.readOnly === 'boolean' ? { readOnly: record.readOnly } : {}),
+    ...(typeof record.createdAt === 'string' ? { createdAt: record.createdAt } : {}),
+    ...(record.creationSource === 'camera-roll' ? { creationSource: 'camera-roll' as const } : {}),
     rootPath: record.rootPath,
     sourceKind: record.sourceKind,
     ...(typeof record.mountPoint === 'string' && record.mountPoint ? { mountPoint: record.mountPoint } : {}),
@@ -243,6 +263,7 @@ export const deviceGalleryInput = (
   // The hidden flag rides the sync — a hidden local disappears from every
   // device that lists this mirror, same contract as a cloud gallery.
   hidden: Boolean(record.hiddenAt),
+  ...(record.creationSource ? { creationSource: record.creationSource } : {}),
 })
 
 /** The request descriptor for one record — kept pure so tests can assert

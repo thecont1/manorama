@@ -15,7 +15,9 @@ import {
   toGalleryMediaItem,
   type LocalGalleryItem,
 } from '../../desktop/lib/local-scan'
-import { removeDeviceGallery, syncDeviceGalleries } from '../../desktop/lib/sync'
+import { applyCatalogueSync, removeDeviceGallery, syncDeviceGalleries } from '../../desktop/lib/sync'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+import { requireCreationAccess } from './api'
 import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
 import { MAX_GALLERY_ITEMS, type GalleryManifest } from '../../packages/core/imagesource'
 import { nativeDeviceId } from './device-identity'
@@ -131,6 +133,7 @@ export const addLocalGallery = async (
 ): Promise<LocalGalleryAdd> => {
   const bridge = deps.bridge ?? productionBridge()
   const store = deps.store ?? filesystemStore
+  await requireCreationAccess(apiBase, false, deps.fetcher)
   const imported = await bridge.importFolder({ extensions: pickExtensions, maxItems: MAX_GALLERY_ITEMS })
   if (imported.cancelled || !imported.galleryId || !imported.rootPath || !imported.title) return { kind: 'cancelled' }
   const items = (imported.items ?? []).map((item): LocalGalleryItem => ({
@@ -160,7 +163,8 @@ export const addLocalGallery = async (
 
   const token = await getSessionToken()
   if (token) {
-    await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher).catch(() => {})
+    const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
+    await saveLocalCatalogue(applyCatalogueSync(catalogue, result), store)
   }
   return { kind: 'added', record }
 }
@@ -182,14 +186,17 @@ export const removeLocalGallery = async (
   const bridge = deps.bridge ?? productionBridge()
   const store = deps.store ?? filesystemStore
   const catalogue = await loadLocalCatalogueStrict(store)
+  const latest = catalogue.galleries.find((gallery) => gallery.id === record.id) ?? record
+  if (latest.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+  const token = await getSessionToken()
+  if (token) await removeDeviceGallery(apiBase, token, latest, deps.fetcher)
   if (!isReferencedRecord(record)) {
     const { exists } = await bridge.exists({ path: record.rootPath })
     if (exists) await bridge.removeGallery({ path: record.rootPath })
   }
   catalogue.galleries = catalogue.galleries.filter((gallery) => gallery.id !== record.id)
   await saveLocalCatalogue(catalogue, store)
-  const token = await getSessionToken()
-  if (token) await removeDeviceGallery(apiBase, token, record, deps.fetcher).catch(() => {})
+
 }
 
 /** The LocalGalleries root's file URI, resolved fresh — the app container

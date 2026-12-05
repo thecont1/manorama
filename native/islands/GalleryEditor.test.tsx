@@ -143,12 +143,13 @@ const stubFetch = (orderStatus = 200, options: { ignoreOrder?: boolean; photos?:
   }) as typeof fetch
 }
 
-const mountEditor = (options: { onClose?: () => void; onSaved?: () => void } = {}) => {
+const mountEditor = (options: { readOnly?: boolean; onClose?: () => void; onSaved?: () => void } = {}) => {
   const closed = { value: false }
   const container = dom.document.createElement('div') as unknown as HTMLElement
   dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
   render(
     <GalleryEditor
+      readOnly={options.readOnly}
       owner="quiet-owner"
       slug="kashmir"
       title="Kashmir"
@@ -160,6 +161,26 @@ const mountEditor = (options: { onClose?: () => void; onSaved?: () => void } = {
   )
   return { container, closed }
 }
+
+test('read-only blocks save, hide and reorder commands without filtering the photographs', async () => {
+  installLocalStorage().set(TOKEN_KEY, 'session-token')
+  stubFetch()
+  const { container } = mountEditor({ readOnly: true })
+  await settle()
+  const cells = cellsOf(container)
+  expect(cells.length).toBeGreaterThan(0)
+  expect(cells.every((cell) => cell.disabled)).toBe(true)
+  expect((container.querySelector('.native-editor-save') as HTMLButtonElement).disabled).toBe(true)
+  const order = orderKeys(container)
+  fireCell(cells[0], 'click')
+  fireCell(cells[1], 'click')
+  pressKey('End')
+  ;(container.querySelector('.native-editor-hide') as HTMLButtonElement).dispatchEvent(new dom.window.Event('click', { bubbles: true }) as unknown as Event)
+  await settle()
+  expect(orderKeys(container)).toEqual(order)
+  expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(0)
+  expect(container.querySelector('.native-editor-note')?.textContent).toContain('read-only')
+})
 
 const cellsOf = (container: HTMLElement) =>
   [...container.querySelectorAll('.native-global-cell')] as HTMLButtonElement[]

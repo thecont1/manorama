@@ -10,6 +10,7 @@ const DEVICE_ID = '1f2e3d4c-5b6a-4978-8a7b-6c5d4e3f2a1b'
 
 const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
 let storage: Map<string, string>
+const originalFetch = globalThis.fetch
 
 const installLocalStorage = () => {
   storage = new Map<string, string>()
@@ -79,9 +80,12 @@ const bridgeStub = (
 
 beforeEach(() => {
   installLocalStorage()
+  storage.set(TOKEN_KEY, 'session-token')
+  globalThis.fetch = (async () => new Response('{"ok":true,"galleries":[]}')) as typeof fetch
 })
 
 afterEach(() => {
+  globalThis.fetch = originalFetch
   if (localStorageDescriptor) {
     Object.defineProperty(globalThis, 'localStorage', localStorageDescriptor)
   } else {
@@ -137,7 +141,7 @@ describe('the on-device local catalogue', () => {
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const parsed = deserializeLocalCatalogue(held.written())
     expect(parsed).not.toBeNull()
@@ -156,7 +160,7 @@ describe('the on-device local catalogue', () => {
     const requests: { url: string; init?: RequestInit }[] = []
     const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(url), init })
-      return new Response('{"galleries":[]}', { headers: { 'content-type': 'application/json' } })
+      return new Response('{"ok":true,"galleries":[]}', { headers: { 'content-type': 'application/json' } })
     }) as typeof fetch
     await addLocalGallery('https://api.test', {
       store: memoryStore().store,
@@ -179,15 +183,37 @@ describe('the on-device local catalogue', () => {
     expect(JSON.stringify(body)).not.toContain('IMG_001')
   })
 
-  test('a signed-out add still keeps the gallery on the device', async () => {
+  test('a signed-out add refuses before copying or writing', async () => {
+    storage.delete(TOKEN_KEY)
     const held = memoryStore()
-    const result = await addLocalGallery('https://api.test', {
+    const calls: { options?: { extensions: string[]; maxItems: number } } = {}
+    await expect(addLocalGallery('https://api.test', {
       store: held.store,
-      bridge: bridgeStub(imported()),
+      bridge: bridgeStub(imported(), calls),
       fetcher: async () => { throw new Error('must not be called') },
-    })
-    expect(result.kind).toBe('added')
-    expect(deserializeLocalCatalogue(held.written())!.galleries).toHaveLength(1)
+    })).rejects.toThrow('Sign in')
+    expect(calls.options).toBeUndefined()
+    expect(held.written()).toBeNull()
+  })
+
+  test('the shared cap refuses before the folder picker has side effects', async () => {
+    const calls: { options?: { extensions: string[]; maxItems: number } } = {}
+    const held = memoryStore()
+    await expect(addLocalGallery('https://api.test', {
+      store: held.store, bridge: bridgeStub(imported(), calls),
+      fetcher: async () => new Response(JSON.stringify({ code: 'GALLERY_LIMIT', error: 'All 9 slots are in use' }), { status: 403 }),
+    })).rejects.toThrow('All 9 slots')
+    expect(calls.options).toBeUndefined()
+    expect(held.written()).toBeNull()
+  })
+
+  test('read-only from the latest catalogue blocks a stale removal command', async () => {
+    const stale = manifestRecord()
+    const held = memoryStore(serializeLocalCatalogue({ ...newCatalogue(DEVICE_ID, 'Phone'), galleries: [{ ...stale, readOnly: true }] }))
+    const calls: { removed?: string } = {}
+    await expect(removeLocalGallery('https://api.test', stale, { store: held.store, bridge: bridgeStub({}, calls) })).rejects.toThrow('read-only')
+    expect(calls.removed).toBeUndefined()
+    expect(deserializeLocalCatalogue(held.written())?.galleries).toHaveLength(1)
   })
 
   test('removing deletes the copied folder, the record, and the mirror row', async () => {
@@ -197,7 +223,7 @@ describe('the on-device local catalogue', () => {
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const record = deserializeLocalCatalogue(held.written())!.galleries[0]
     const calls: { removed?: string } = {}
@@ -221,7 +247,7 @@ describe('the on-device local catalogue', () => {
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const record = deserializeLocalCatalogue(held.written())!.galleries[0]
     const calls: { removed?: string } = {}
@@ -239,7 +265,7 @@ describe('the on-device local catalogue', () => {
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const record = deserializeLocalCatalogue(held.written())!.galleries[0]
     await expect(
@@ -307,7 +333,7 @@ describe('the on-device local catalogue', () => {
 
   test('removing one record preserves every other record in the catalogue', async () => {
     const held = memoryStore()
-    const fetcher = async () => new Response('{"galleries":[]}')
+    const fetcher = async () => new Response('{"ok":true,"galleries":[]}')
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),

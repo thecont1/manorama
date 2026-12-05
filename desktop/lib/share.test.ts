@@ -170,6 +170,15 @@ describe('shareLocalGallery', () => {
     return { provider, calls }
   }
 
+  test('a newly read-only mirror blocks publishing before upload despite a stale local flag', async () => {
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
+    const { fetcher } = captureFetch(() => new Response(JSON.stringify({ galleries: [{ id: record().id, readOnly: true }] })))
+    const outcome = await shareLocalGallery({ provider, apiBase: 'https://manorama.xyz', token: 't', record: record(), catalogue: catalogue([record()]), readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher })
+    expect(outcome.status).toBe('failed')
+    expect((outcome as { message: string }).message).toContain('read-only')
+    expect(uploads).toHaveLength(0)
+  })
+
   test('the confirm gate: a cancelled confirmation means ZERO network calls', async () => {
     const { calls, fetcher } = captureFetch(() => new Response('{}', { status: 200 }))
     const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
@@ -192,6 +201,8 @@ describe('shareLocalGallery', () => {
     const order: string[] = []
     const { calls, fetcher } = captureFetch((url) => {
       order.push(url)
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
       if (url.includes('/api/galleries')) {
         return new Response(JSON.stringify({ gallery: { slug: 'trip' }, galleryUrl: '/owner/trip' }), { status: 201 })
       }
@@ -221,21 +232,23 @@ describe('shareLocalGallery', () => {
       slug: 'trip',
       galleryUrl: '/owner/trip',
     })
-    // Upload first, then POST /api/galleries, then the device-gallery PUT.
+    // Account flags and creation access are checked before any upload.
     expect(order).toEqual([
+      'https://manorama.xyz/api/device-galleries',
+      'https://manorama.xyz/api/galleries/creation-access',
       'upload',
       'https://manorama.xyz/api/galleries',
       'https://manorama.xyz/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
     ])
-    const galleriesBody = JSON.parse(calls[0]!.init?.body as string)
+    const galleriesBody = JSON.parse(calls[2]!.init?.body as string)
     expect(Object.keys(galleriesBody)).toEqual(['url'])
-    const putBody = JSON.parse(calls[1]!.init?.body as string)
+    const putBody = JSON.parse(calls[3]!.init?.body as string)
     expect(putBody.publicGallerySlug).toBe('trip')
     expect(uploads).toHaveLength(1)
   })
 
-  test('a provider failure surfaces as failed outcome — no Worker calls follow', async () => {
-    const { calls, fetcher } = captureFetch(() => new Response('{}', { status: 200 }))
+  test('a provider failure surfaces after the account gates — no publish follows', async () => {
+    const { calls, fetcher } = captureFetch(() => new Response('{"ok":true,"galleries":[]}', { status: 200 }))
     const { provider } = providerWith(async () => {
       throw new Error('provider offline')
     })
@@ -251,6 +264,6 @@ describe('shareLocalGallery', () => {
     })
     expect(outcome.status).toBe('failed')
     expect((outcome as { message: string }).message).toBe('provider offline')
-    expect(calls).toHaveLength(0)
+    expect(calls).toHaveLength(2)
   })
 })

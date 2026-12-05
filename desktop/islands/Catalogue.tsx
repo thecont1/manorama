@@ -8,7 +8,7 @@ import { houseAdFrameFor, type AdFrame } from '../../app/lib/adframe'
 import type { GalleryManifest } from '../../app/lib/imagesource'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/lib/imagesource'
 import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, parseLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
-import { FREE_RETAINED_LIMIT, PAID_RETAINED_LIMIT, PIPELINE_LOCK_MESSAGE, expiryCountdownText } from '../../app/lib/gallery-policy'
+import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
 import {
   classifyRoot,
@@ -20,6 +20,7 @@ import {
   baseName,
 } from '../lib/local-scan'
 import {
+  assertCatalogueMutation,
   deserializeLocalCatalogue,
   newCatalogue,
   probeAllAvailability,
@@ -52,9 +53,9 @@ import { eventClusteringClient, getRawDumpStatus } from '../lib/event-clustering
 import { assetUrl, commitDroppedRoots, discardDroppedRoots, isDesktopRuntime, onFolderDrop, pathExists, pickGalleryFolder, readDirEntries, readFileBytes, readFileRange, registerSavedGalleryRoots, revealGalleryRoot, sharePost } from '../lib/tauri'
 import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
 import { invoke } from '@tauri-apps/api/core'
-import { removeDeviceGallery, syncDeviceGalleries } from '../lib/sync'
+import { applyCatalogueSync, removeDeviceGallery, syncDeviceGalleries } from '../lib/sync'
 import { copyText } from '../../app/lib/gallery-share'
-import { AccountApiError, createAccountGallery, deleteAccount, deleteDeviceGalleryRecord, fetchAccountGalleries, fetchAccountGallery, fetchAccountIdentities, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, forgetDevice, mintLinkHandoff, patchAccountOwnerSlug, probeAccountGallery, refreshAccountGallery, registerDevice, scanGalleryLink, setAccountGalleryHidden, setAccountGalleryPin, setAccountGalleryPositions, setDeviceGalleryHidden, standaloneDeviceGalleries, unlinkAccountIdentity } from '../lib/account'
+import { requireCreationAccess, type AccountProfile, AccountApiError, createAccountGallery, deleteAccount, deleteDeviceGalleryRecord, fetchAccountGalleries, fetchAccountGallery, fetchAccountIdentities, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, forgetDevice, mintLinkHandoff, patchAccountOwnerSlug, probeAccountGallery, refreshAccountGallery, registerDevice, scanGalleryLink, setAccountGalleryHidden, setAccountGalleryPin, setAccountGalleryPositions, setDeviceGalleryHidden, standaloneDeviceGalleries, unlinkAccountIdentity } from '../lib/account'
 import { previewSrcFor, sourceLabelFor, LibraryMediaLoader, mimeTypeForItem, coverSourceIdentity } from '../../native/lib/library-media'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { AccountCellImg } from './LibraryCoverCell'
@@ -255,7 +256,7 @@ const insertionSlot = (list: HTMLUListElement, excludeIdent: string, x: number, 
 /* The strip/card helpers the web Library uses — same badges, same temp
  *  wording, so an owner sees one product across the two shells. */
 type SummaryImage = GallerySummary['images'][number]
-const isLocked = (gallery: GallerySummary) => gallery.retention === 'pipeline'
+const isLocked = (gallery: { readOnly?: boolean }) => gallery.readOnly === true
 const isVideoPreview = (image: SummaryImage) => (image as { type?: string }).type === 'video'
 const itemKind = (image: SummaryImage) => isVideoPreview(image) ? 'video' : 'image'
 const videoBadge = (image: SummaryImage) => {
@@ -264,15 +265,8 @@ const videoBadge = (image: SummaryImage) => {
   const total = Math.round(seconds)
   return `▶ ${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
-/** The stopwatch flag is a status icon here — the pin-swap flow it opens
- *  on the web dashboard has no desktop surface yet. */
-const tempFlag = (gallery: GallerySummary) => (
-  <span class="lib-temp-flag" role="img" title={`Temporary gallery${gallery.expiresAt ? ` — expires in ${expiryCountdownText(gallery.expiresAt, Date.now())}` : ''}`} aria-label={`Temporary gallery${gallery.expiresAt ? ` — expires in ${expiryCountdownText(gallery.expiresAt, Date.now())}` : ''}`}>
-    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>
-  </span>
-)
-const tempWording = (gallery: GallerySummary) =>
-  isLocked(gallery) ? ` · Temporary gallery${gallery.expiresAt ? ` · expires in ${expiryCountdownText(gallery.expiresAt, Date.now())}` : ''}` : ''
+const readOnlyFlag = () => <span class="m-note">Read-only</span>
+const readOnlyWording = (gallery: GallerySummary) => isLocked(gallery) ? ' · Read-only' : ''
 /** Strips overflow horizontally; a vertical wheel gesture pans them so a
  *  mouse/trackpad never strands the rail — same mapping the web uses. */
 const stripWheel = (event: WheelEvent) => {
@@ -716,7 +710,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // The drop subscription is mount-stable, so everything that can go stale
   // — an open viewer, the account tier, the catalogue still loading — is
   // read through refs at event time, never captured.
-  const dropContextRef = useRef({ blocked: false, tier: 'free' })
+  const dropContextRef = useRef({ blocked: false })
   const dropHandlerRef = useRef<(paths: string[], seq?: number) => void>(() => {})
   // A second drop replaces the sheet's contents — and must also retire the
   // first drop's in-flight scan, or its late rows would land on the new
@@ -838,7 +832,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     catalogueWrites.current = run.then(() => undefined, () => undefined)
     return run
   }
-  const commitCatalogue = async (next: LocalCatalogue): Promise<boolean> => {
+  const commitCatalogue = async (next: LocalCatalogue, reconcile = false): Promise<boolean> => {
+    if (!reconcile && catalogueRef.current) assertCatalogueMutation(catalogueRef.current, next)
     try {
       await writeCatalogueFile(serializeLocalCatalogue(next))
     } catch {
@@ -890,26 +885,42 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Opening a gallery seeds its own creative up front — otherwise the
   // freshly mounted Viewer keeps wearing the previous gallery's plate for
   // the round-trip until the visibility fetch above answers.
-  // Local galleries are a Visionary feature: the session's last-known tier
-  // gates the section, the add flow, and every mount path below. The account
-  // read refreshes it on each sync tick, so a downgrade takes effect live.
+  // Account state gates Camera Roll, not Local viewing. Sync carries the
+  // reversible read-only flag onto each local catalogue record.
+  const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
+  const [accountRevision, setAccountRevision] = useState(0)
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState !== 'hidden') setAccountRevision((revision) => revision + 1) }
+    document.addEventListener('visibilitychange', refresh)
+    return () => document.removeEventListener('visibilitychange', refresh)
+  }, [])
   const accountTier = session?.tier ?? 'free'
+  const cameraRollAllowed = accountProfile !== null && canUseCameraRoll(accountProfile.tier ?? 'free', accountProfile.trialEndsAt)
+  useEffect(() => {
+    if (!cameraRollAllowed) setCameraRollOpen(false)
+  }, [cameraRollAllowed])
+  const checkCreation = async (cameraRoll = false, count = 1) => {
+    const active = sessionRef.current
+    if (!active) throw new Error('Sign in to add a gallery')
+    await requireCreationAccess(base, active.token, cameraRoll, fetch, count)
+  }
+  const accountReadOnly = (gallery: GallerySummary) => (accountGalleries?.find((item) => item.slug === gallery.slug) ?? gallery).readOnly === true
+  const localReadOnly = (id: string) => (catalogueRef.current ?? catalogue)?.galleries.find((record) => record.id === id)?.readOnly === true
+  const requireLocalEdit = (id: string) => {
+    if (localReadOnly(id)) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+  }
 
   // What a drop is allowed to do right now: nothing while a viewer or the
-  // loading shell owns the surface, Visionary-gated otherwise. Assigned
+  // loading shell owns the surface; creation checks the shared cap. Assigned
   // during render so the mount-stable subscription always reads the live
   // answer.
   dropContextRef.current = {
     blocked: Boolean(viewerState || accountViewer || eventViewerOpen) || catalogue === null,
-    tier: accountTier,
   }
 
-  // A test run asks for a folder to be added. The add waits for the
-  // session, because local galleries are a Visionary feature and the tier
-  // is what says so — an add that ran before the session loaded would be
-  // refused as a free account.
+  // A seeded add waits for sign-in so the server can check the shared cap.
   useEffect(() => {
-    if (!catalogue || accountTier !== 'pro') return
+    if (!catalogue || !session) return
     const asked = (window as unknown as { __manoramaSeedRequested?: boolean }).__manoramaSeedRequested
     if (!asked) return
     ;(window as unknown as { __manoramaSeedRequested?: boolean }).__manoramaSeedRequested = false
@@ -995,6 +1006,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     void refreshSavedGalleries()
   }, [settingsOpen])
   const openViewer = (galleryId: string, index: number, edit = false) => {
+    if (edit && localReadOnly(galleryId)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     setPlate(houseAdFrameFor(galleryId))
     setViewerState({ galleryId, index, edit })
   }
@@ -1172,6 +1184,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // piece is the optional password — it gates opening the section here,
   // not whether other devices honor the hide.
   const setGalleryHidden = async (menu: CardMenu, hidden: boolean) => {
+    if (menu.kind === 'local' ? localReadOnly(menu.record.id) : menu.kind === 'account' ? accountReadOnly(menu.gallery) : (deviceRows.find((row) => row.id === menu.gallery.id) ?? menu.gallery).readOnly) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     const hiding = hidden ? new Date().toISOString() : null
     setCardMenu(null)
     setMenuRemove(false)
@@ -1193,7 +1206,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           galleries: catalogue.galleries.map((gallery) =>
             gallery.id === menu.record.id ? { ...gallery, hiddenAt: hiding } : gallery),
         }
+        assertCatalogueMutation(catalogueRef.current ?? catalogue, next)
         await writeCatalogueFile(serializeLocalCatalogue(next))
+        catalogueRef.current = next
         setCatalogue(next)
         if (session) {
           // PATCH the mirror row directly so the account flag does not wait
@@ -1286,9 +1301,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 
   const runSync = useCallback(
     async (cat: LocalCatalogue, active: DesktopSession | null): Promise<boolean> => {
-      // Free accounts hold their catalogue locally and nothing else — the
-      // server refuses the rows anyway, so the sync is skipped outright.
-      if (!active || active.tier !== 'pro') return false
+      if (!active) return false
       // An emptied catalogue has nothing to publish — reset rather than
       // leave a prior outcome ("Up to date") showing for zero galleries.
       if (!cat.galleries.length) { setSyncState('idle'); return true }
@@ -1299,22 +1312,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         // into another account must not inherit its outcome.
         if (sessionRef.current?.token !== active.token) return false
         setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
-        // A sibling device's explicit hide PATCHes the mirror directly;
-        // when the source record has made no decision of its own, the
-        // account flag wins and the local record adopts it.
-        if (result.adoptedHidden.length) {
-          const adopted = new Set(result.adoptedHidden)
-          const stamp = new Date().toISOString()
-          await enqueueCatalogueWrite(async () => {
-            const current = catalogueRef.current ?? cat
-            const reconciled: LocalCatalogue = {
-              ...current,
-              galleries: current.galleries.map((gallery) =>
-                adopted.has(gallery.id) && !gallery.hiddenAt ? { ...gallery, hiddenAt: stamp } : gallery),
-            }
-            await commitCatalogue(reconciled)
-          })
-        }
+        await enqueueCatalogueWrite(async () => {
+          await commitCatalogue(applyCatalogueSync(catalogueRef.current ?? cat, result), true)
+        })
         return result.failed === 0
       } catch {
         if (sessionRef.current?.token !== active.token) return false
@@ -1336,7 +1336,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     let current = cat
     for (;;) {
       const record = current.galleries.find((gallery) =>
-        !gallery.dimsScannedAt
+        !gallery.readOnly && !gallery.dimsScannedAt
         && avail[gallery.id] === 'available'
         && gallery.items.some((item) => !(item.width && item.height)))
       if (!record) return
@@ -1355,7 +1355,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         const merged: LocalCatalogue = {
           ...latest,
           galleries: latest.galleries.map((gallery) =>
-            gallery.id !== record.id ? gallery : {
+            gallery.id !== record.id || gallery.readOnly ? gallery : {
               ...gallery,
               dimsScannedAt: stamp,
               items: gallery.items.map((item) => {
@@ -1509,6 +1509,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // moment a rename happens elsewhere, so a failed refresh is worth a note.
   useEffect(() => {
     if (!session) {
+      setAccountProfile(null)
       setAccountGalleries(null)
       setDeviceRows([])
       setDevices([])
@@ -1525,7 +1526,21 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       () => { if (alive()) setGalleriesFailed(true) },
     )
     void fetchDeviceGalleries(base, session.token, fetch, controller.signal).then(
-      (rows) => { if (alive()) { setDeviceRows(rows); setDevicesFailed(false) } },
+      (rows) => {
+        if (!alive()) return
+        setDeviceRows(rows)
+        setDevicesFailed(false)
+        // A refresh can learn a new flag even when the tier itself did not
+        // change. Reconcile it before the next local editor command runs.
+        void enqueueCatalogueWrite(async () => {
+          if (!alive() || !catalogueRef.current) return
+          await commitCatalogue(applyCatalogueSync(catalogueRef.current, {
+            synced: 0, failed: 0,
+            adoptedHidden: rows.filter((row) => row.hidden).map((row) => row.id),
+            states: Object.fromEntries(rows.map((row) => [row.id, { readOnly: row.readOnly === true, ...(row.createdAt ? { createdAt: row.createdAt } : {}) }])),
+          }), true)
+        }).catch(() => {})
+      },
       () => { if (alive()) setDevicesFailed(true) },
     )
     void fetchDevices(base, session.token, fetch, controller.signal).then(
@@ -1535,6 +1550,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     void fetchAccountProfile(base, session.token, fetch, controller.signal).then(
       (account) => {
         if (!alive()) return
+        setAccountProfile(account)
         setOwnerSlug(account.ownerSlug)
         setSlugFailed(false)
         // A downgrade observed here demotes the session immediately — the
@@ -1546,13 +1562,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           const refreshed = { ...session, tier: account.tier }
           setSession(refreshed)
           void storeSession(refreshed).catch(() => {})
-          if (account.tier === 'pro' && catalogueRef.current) void runSync(catalogueRef.current, refreshed)
+          if (catalogueRef.current) void runSync(catalogueRef.current, refreshed)
         }
       },
       () => { if (alive()) setSlugFailed(true) },
     )
     return () => controller.abort()
-  }, [base, session, syncState, runSync])
+  }, [base, session, syncState, runSync, accountRevision])
 
   // Registering is what earns this Mac its pill ("Mac 1") and colour, and
   // the account's device list is read back so the legend already carries this
@@ -1615,12 +1631,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 
   const addFolder = async () => {
     setNotice(null)
-    if (accountTier !== 'pro') {
-      setNotice('Local galleries are included with Visionary')
-      return
-    }
     setBusy(true)
     try {
+      await checkCreation()
       const root = await pickGalleryFolder()
       if (!root || !catalogue) return
       const scan = await scanLocalDirectory(root, readDirEntries)
@@ -1646,8 +1659,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       setNotice(`${record.title} added.`)
       scrollToGalleryCard(record.id)
       void runSync(saved, session)
-    } catch {
-      setNotice('That folder could not be opened')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'That folder could not be opened')
     } finally {
       setBusy(false)
     }
@@ -1694,6 +1707,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const built = buildLocalRecord(rootPath, scan, now)
     const record: LocalGalleryRecord = {
       ...built,
+      creationSource: 'camera-roll',
       title: title.trim().slice(0, 120) || built.title,
     }
     const replaced = (catalogueRef.current ?? catalogue)?.galleries.find((g) => normalizeRootPath(g.rootPath) === record.rootPath)
@@ -1758,8 +1772,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       setNotice(`“${record.title}” is linked to this Mac again.`)
       scrollToGalleryCard(record.id)
       void runSync(saved, session)
-    } catch {
-      setNotice('That folder could not be opened')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'That folder could not be opened')
     } finally {
       setBusy(false)
     }
@@ -1797,6 +1811,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         void discardDroppedRoots([path])
         return
       }
+      await checkCreation()
       const scan = await scanLocalDirectory(path, readDirEntries)
       if (!scan.items.length) {
         if (ownsReview()) {
@@ -1829,9 +1844,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         scrollToGalleryCard(record.id)
       }
       void runSync(saved, session)
-    } catch {
+    } catch (error) {
       if (ownsReview()) {
-        setNotice('That folder could not be opened')
+        setNotice(error instanceof Error ? error.message : 'That folder could not be opened')
         void discardDroppedRoots([path])
       }
     } finally {
@@ -1841,7 +1856,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 
   const handleFolderDrop = (rawPaths: string[], seq?: number) => {
     const paths = dedupeDroppedPaths(rawPaths)
-    const { blocked, tier } = dropContextRef.current
+    const { blocked } = dropContextRef.current
     // Drops belong to the Library surface alone — over an open viewer they
     // are ignored and the pending scopes go back. While the catalogue is
     // still loading the drop waits instead: the grants stay pending and
@@ -1854,11 +1869,6 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         // by the time this invoke lands.
         void discardDroppedRoots(paths)
       }
-      return
-    }
-    if (tier !== 'pro') {
-      setNotice('Local galleries are included with Visionary')
-      void discardDroppedRoots(paths)
       return
     }
     // A drop with nothing usable still owes the pending set its discard —
@@ -1943,6 +1953,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!selected.length) return
     setDropCommitting(true)
     try {
+      await checkCreation(false, selected.length)
       const committed = await commitDroppedRoots(selected.map((c) => c.path), seq)
       const committedPaths = new Set(committed.map(normalizeRootPath))
       // Whatever the shell still holds of THIS drop — deselected rows,
@@ -1988,12 +1999,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         scrollToGalleryCard(records[0].id)
       }
       void runSync(saved, session)
-    } catch {
+    } catch (error) {
       if (ownsReview()) {
         setDropSheet(null)
         setDropCandidates([])
         setDropSelected(new Set())
-        setNotice('Those folders could not be remembered')
+        void discardDroppedRoots(dropSheet.paths)
+        setNotice(error instanceof Error ? error.message : 'Those folders could not be remembered')
       }
     } finally {
       if (ownsReview()) setDropCommitting(false)
@@ -2094,10 +2106,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 
   const refreshAccountGalleries = async (token: string) => {
     const galleries = await fetchAccountGalleries(base, token).catch(() => null)
+    if (sessionRef.current?.token !== token) return
     if (galleries) setAccountGalleries(galleries)
+    // Mutations change the shared cloud + mirror count, not merely this list.
+    setAccountRevision((revision) => revision + 1)
   }
 
-  // Library-load source freshness (#208): probe each retained source
+  // Library-load source freshness (#208): probe each editable source
   // gallery whose check is older than a day and refresh the ones that
   // moved — the same contract the web Library runs. 'device' answers run
   // the compare here when this shell holds the source key and report the
@@ -2107,7 +2122,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   useEffect(() => {
     if (!session || !accountGalleries?.length) return
     const due = accountGalleries.filter((gallery) =>
-      gallery.sourceUrl && gallery.retention === 'retained' && sourceCheckDue(gallery.lastSourceCheckAt))
+      gallery.sourceUrl && !gallery.readOnly && sourceCheckDue(gallery.lastSourceCheckAt))
     if (!due.length) return
     let live = true
     const probeEncrypted = async (gallery: GallerySummary): Promise<boolean> => {
@@ -2224,15 +2239,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     setCardMenu(null)
     setMenuRemove(false)
     setBusy(true)
-    const next: LocalCatalogue = {
-      ...catalogue,
-      galleries: catalogue.galleries.map((gallery) =>
-        gallery.id === record.id ? { ...gallery, pinnedAt: pinning ? new Date().toISOString() : null } : gallery
-      ),
-    }
     try {
-      await writeCatalogueFile(serializeLocalCatalogue(next))
-      setCatalogue(next)
+      const saved = await persistCatalogue((latest) => ({
+        ...latest,
+        galleries: latest.galleries.map((gallery) => gallery.id === record.id
+          ? { ...gallery, pinnedAt: pinning ? new Date().toISOString() : null } : gallery),
+      }))
+      if (!saved) return
       setNotice(pinning ? `“${record.title}” pinned` : `“${record.title}” unpinned`)
     } catch {
       setNotice('That gallery could not be pinned')
@@ -2260,6 +2273,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const removeDeviceGalleryConfirmed = async (gallery: DeviceGallery) => {
+    if (deviceRows.find((row) => row.id === gallery.id)?.readOnly) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     if (!session) return
     setBusy(true)
     try {
@@ -2349,6 +2363,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const rescan = async (record: LocalGalleryRecord) => {
+    requireLocalEdit(record.id)
     if (!catalogue) return
     // A linked gallery has no folder of its own: rescanning its root path
     // would replace the scan's photographs with whatever directory contents
@@ -2388,14 +2403,16 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
     // Persist first, exactly like rename/remove: a failed private-store write
     // keeps the prior record on screen instead of pretending the rescan stuck.
+    assertCatalogueMutation(catalogueRef.current ?? catalogue!, next)
     await writeCatalogueFile(serializeLocalCatalogue(next))
+    catalogueRef.current = next
     setCatalogue(next)
     setNotice(updated.items.length ? `“${record.title}” refreshed` : 'That source has no photos Manorama can display')
     void runSync(next, session)
   }
 
   const refreshFromMenu = async (menu: Extract<CardMenu, { kind: 'account' | 'local' }>) => {
-    if (busy || (menu.kind === 'account' && (!session || isLocked(menu.gallery)))) return
+    if (busy || (menu.kind === 'account' && (!session || accountReadOnly(menu.gallery)))) return
     setCardMenu(null)
     setBusy(true)
     try {
@@ -2432,16 +2449,20 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const remove = async (record: LocalGalleryRecord) => {
+    requireLocalEdit(record.id)
     if (!catalogue) return
+    if (session) await removeDeviceGallery(base, session.token, record)
     const next = { ...catalogue, galleries: catalogue.galleries.filter((g) => g.id !== record.id) }
     // Persist first: the Library entry only goes once the private store has
     // acknowledged the write — a failed save keeps the record and surfaces the
     // reason inside the confirmation sheet.
+    assertCatalogueMutation(catalogueRef.current ?? catalogue!, next)
     await writeCatalogueFile(serializeLocalCatalogue(next))
+    catalogueRef.current = next
     setCatalogue(next)
     if (viewerState?.galleryId === record.id) setViewerState(null)
     // The catalogue entry goes; nothing on disk is touched, ever.
-    if (session) void removeDeviceGallery(base, session.token, record)
+
     // The acknowledgement is what returns to the Library.
     closeDetails()
   }
@@ -2487,10 +2508,12 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const openShareForGallery = (id: string) => {
+    if (localReadOnly(id)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     const record = catalogueRef.current?.galleries.find((gallery) => gallery.id === id)
       ?? catalogue?.galleries.find((gallery) => gallery.id === id)
-    if (!record || !isReferencedRecord(record)) {
-      presentShare(id)
+    if (!record) return
+    if (!isReferencedRecord(record)) {
+      void checkCreation(record.creationSource === 'camera-roll').then(() => presentShare(id)).catch((error) => setNotice(error.message))
       return
     }
     // Graduation is the product's own rule: publishing needs bytes the
@@ -2498,6 +2521,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     // gallery, same id, new storage truth.
     void (async () => {
       try {
+        await checkCreation(true)
+        requireLocalEdit(id)
         const parentPath = await pickGalleryFolder()
         if (!parentPath) return
         const ids = visibleItemsFor(record).map((item) => item.id)
@@ -2521,8 +2546,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           setNotice(`${outcome.failed.length} photographs could not be copied and will not publish.`)
         }
         presentShare(record.id)
-      } catch {
-        setNotice('The gallery could not be prepared for publishing.')
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : 'The gallery could not be prepared for publishing.')
       }
     })()
   }
@@ -2553,6 +2578,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
    *  decryption session from this device's custody — a Mac without the
    *  key hears why instead of watching every photograph fail. */
   const openPostToXAccount = async (gallery: GallerySummary) => {
+    if (accountReadOnly(gallery)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     if (!session) return
     setCardMenu(null)
     setMenuRemove(false)
@@ -2590,6 +2616,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   /** The card menu's "Post to X" for a local gallery — the files are
    *  already on this Mac, so the post needs no publish first. */
   const openPostToXLocal = (record: LocalGalleryRecord) => {
+    if (localReadOnly(record.id)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     setCardMenu(null)
     setMenuRemove(false)
     postLaunchRef.current++
@@ -2635,7 +2662,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
     // Persist first: a failed private-store write keeps the old title on screen
     // and inside the open edit sheet, rather than pretending the rename stuck.
+    assertCatalogueMutation(catalogueRef.current ?? catalogue!, next)
     await writeCatalogueFile(serializeLocalCatalogue(next))
+    catalogueRef.current = next
     setCatalogue(next)
     void runSync(next, session)
   }
@@ -2856,6 +2885,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
    *  call this, and a binding declared below it never initializes on a
    *  viewer render. */
   const openAccountGallery = async (gallery: GallerySummary, index: number, edit = false, photoId?: string) => {
+    if (edit && accountGalleries?.find((item) => item.slug === gallery.slug)?.readOnly) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     const url = accountGalleryUrl(gallery)
     if (!session) {
       openExternal(url)
@@ -3173,9 +3203,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // render. Rebuild only when the catalogue or the open target moves.
   const localViewerBundle = useMemo(() => {
     if (!viewerState || !catalogue) return null
-    const record = accountTier === 'pro'
-      ? catalogue.galleries.find((gallery) => gallery.id === viewerState.galleryId) ?? null
-      : null
+    const record = catalogue.galleries.find((gallery) => gallery.id === viewerState.galleryId) ?? null
     if (!record) return null
     const withDims = (item: LocalGalleryItem): LocalGalleryItem => {
       const dims = dimsRef.current.get(item.id)
@@ -3218,6 +3246,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         })
       },
       save: async (order: string[], hidden: string[]) => {
+        requireLocalEdit(record.id)
         const byId = new Map(record.items.map((item) => [item.id, item]))
         const ordered = order.map((id) => byId.get(id)).filter((item): item is LocalGalleryItem => Boolean(item))
         const inOrder = new Set(order)
@@ -3230,7 +3259,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         }
         // Persist first, like rename/rescan — a failed private-store write
         // surfaces in the editor instead of pretending the order stuck.
+        assertCatalogueMutation(catalogueRef.current ?? catalogue, next)
         await writeCatalogueFile(serializeLocalCatalogue(next))
+        catalogueRef.current = next
         setCatalogue(next)
       },
     }
@@ -3238,7 +3269,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }, [catalogue, viewerState?.galleryId, accountTier])
 
   if (accountViewer) {
-    const summary = accountViewer.gallery
+    const summary = accountGalleries?.find((gallery) => gallery.slug === accountViewer.gallery?.slug) ?? accountViewer.gallery
     const viewerProps = {
       slug: accountViewer.manifest.slug,
       galleryTitle: accountViewer.manifest.title,
@@ -3268,8 +3299,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         caption: summary.caption,
         sourceLabel: sourceLabelFor(summary.sourceUrl),
         sourceUrl: summary.sourceUrl,
-        temporary: isLocked(summary),
-        expiresAt: summary.expiresAt,
+        readOnly: isLocked(summary),
         mediaCount: summaryMediaCount(summary),
       } : undefined,
       shareHref: summary ? `${accountGalleryUrl(summary)}${summary.id ? galleryHashes[summary.id] ?? '' : ''}` : undefined,
@@ -3379,8 +3409,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
             settings={settings}
             plate={plate}
             initialIndex={viewerState?.index ?? 0}
-            initialEdit={viewerState?.edit ?? false}
-            editStore={localEditStore ?? undefined}
+            initialEdit={!record.readOnly && (viewerState?.edit ?? false)}
+            editStore={record.readOnly ? undefined : localEditStore ?? undefined}
             allowFullscreen={false}
             navigationRef={navigationRef}
             readMetadata={async (image) => {
@@ -3507,7 +3537,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     )
   }
 
-  const detailsRecord = detailsId && catalogue && accountTier === 'pro' ? catalogue.galleries.find((g) => g.id === detailsId) ?? null : null
+  const detailsRecord = detailsId && catalogue ? catalogue.galleries.find((g) => g.id === detailsId) ?? null : null
   const shareRecord = shareGalleryId && catalogue ? catalogue.galleries.find((g) => g.id === shareGalleryId) ?? null : null
   // A published link exists only when this Mac's own synced row carries the
   // public slug; the local record id is the device-gallery row id.
@@ -3552,7 +3582,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       // Free sees no locals anywhere — an ungated pinned local would still
       // surface in "Pinned galleries" after a downgrade even though the
       // Local section is hidden (invariant 12).
-      ...(accountTier === 'pro' ? galleries : []).filter((record) => !record.hiddenAt).map((record) => ({ slug: `local:${record.id}`, pinnedAt: record.pinnedAt, position: record.position ?? null })),
+      ...galleries.filter((record) => !record.hiddenAt).map((record) => ({ slug: `local:${record.id}`, pinnedAt: record.pinnedAt, position: record.position ?? null })),
     ],
     accountTier,
   )
@@ -3620,6 +3650,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       : false
 
   const applySectionOrder = async (section: LibraryCardDrag['section'], keys: string[]) => {
+    if (keys.some((key) => key.startsWith('local:') ? localReadOnly(key.slice(6)) : accountGalleries?.find((gallery) => gallery.slug === key.slice(8))?.readOnly)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     const accountPositions: Record<string, number> = {}
     const localPositions = new Map<string, number>()
     let rank = 0
@@ -3683,7 +3714,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const ident = item ? cardIdentOf(item) : null
     if (!item || !ident) return
     const key = keyForIdent(section, ident)
-    if (!key) return
+    if (!key || item.matches('[data-read-only="true"]') || item.querySelector('[data-read-only="true"]')) return
     // A pinned card keeps its arrival slot at home — there is no manual
     // order to write there, so it does not drag outside the Pinned section.
     if (section !== 'pinned' && isPinnedLayoutKey(key)) return
@@ -3729,14 +3760,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   })
   const accountNote = galleriesFailed || devicesFailed ? 'Cloud galleries could not be loaded — this Mac’s catalogue is unaffected.' : null
   const slugNote = slugFailed ? 'Gallery links may open at an older account address — the saved URL name could not be refreshed.' : null
-  const retainedCount = (accountGalleries ?? []).filter((g) => g.retention !== 'pipeline').length
-  const temporaryCount = (accountGalleries ?? []).filter((g) => g.retention === 'pipeline').length
-  const retainedLimit = accountTier === 'pro' ? PAID_RETAINED_LIMIT : FREE_RETAINED_LIMIT
+  const galleryCount = accountProfile?.galleryCount ?? ((accountGalleries?.length ?? 0) + deviceRows.length)
+  const accountGalleryLimit = accountProfile?.galleryLimit ?? galleryLimit(accountTier)
 
   const localStripCard = (record: LocalGalleryRecord) => {
     const state = availability[record.id] ?? 'available'
     const unavailable = state === 'unavailable'
-    return <li key={`local-${record.id}`}><article class="lib-card" data-gallery-card={record.id} data-availability={state}>
+    return <li key={`local-${record.id}`}><article class="lib-card" data-gallery-card={record.id} data-read-only={record.readOnly ? 'true' : undefined} data-availability={state}>
       <div class="admin-gallery-strip-frame" onWheel={stripWheel}>
         <ul class="admin-gallery-strip" aria-label={`${record.title} photographs`}>
           {visibleItemsFor(record).map((item, index) => (
@@ -3774,7 +3804,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       </div>
       <p class="lib-card-sub">
         {record.itemCount} {record.itemCount === 1 ? 'photograph' : 'photographs'}
-        {record.sourceKind === 'card' ? ' · Memory card' : ''} · <DeviceIndicator id={catalogue?.deviceId} devices={devices} selfId={catalogue?.deviceId} selfKind={deviceKind} />
+        {record.readOnly ? ' · Read-only' : ''}{record.sourceKind === 'card' ? ' · Memory card' : ''} · <DeviceIndicator id={catalogue?.deviceId} devices={devices} selfId={catalogue?.deviceId} selfKind={deviceKind} />
       </p>
       {unavailable ? <p class="desktop-badge-unavailable">Unavailable — reconnect the source, then rescan.</p> : null}
     </article></li>
@@ -3788,7 +3818,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const state = availability[record.id] ?? 'available'
     const unavailable = state === 'unavailable'
     const cover = coverItemFor(record)
-    return <li key={record.id} class="lib-compact-card" data-gallery-card={record.id} data-availability={state}>
+    return <li key={record.id} class="lib-compact-card" data-gallery-card={record.id} data-read-only={record.readOnly ? 'true' : undefined} data-availability={state}>
       <a
         class="lib-compact-cover"
         href={`#local-${record.id}`}
@@ -3815,7 +3845,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           >{record.title}</button>
           <p class="lib-card-sub">
             {record.itemCount} {record.itemCount === 1 ? 'photograph' : 'photographs'}
-            {record.sourceKind === 'card' ? ' · Memory card' : ''} · <DeviceIndicator id={catalogue?.deviceId} devices={devices} selfId={catalogue?.deviceId} selfKind={deviceKind} />
+            {record.readOnly ? ' · Read-only' : ''}{record.sourceKind === 'card' ? ' · Memory card' : ''} · <DeviceIndicator id={catalogue?.deviceId} devices={devices} selfId={catalogue?.deviceId} selfKind={deviceKind} />
           </p>
           {unavailable ? <p class="desktop-badge-unavailable">Unavailable — reconnect the source, then rescan.</p> : null}
         </div>
@@ -3862,7 +3892,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     // The cover is the first VISIBLE item — falling back to images[0]
     // would leak a concealed photograph.
     const cover = gallery.images.find((image) => !image.hidden)
-    return <li key={`account-${gallery.slug}`} class="lib-compact-card" data-gallery-card={gallery.slug} data-retention={gallery.retention}>
+    return <li key={`account-${gallery.slug}`} class="lib-compact-card" data-gallery-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
       <a class="lib-compact-cover" href={galleryUrl} onClick={openCard} draggable={false} aria-label={`${title} cover`}>
         {cover ? <AccountCellImg loader={libraryLoader} vaultGalleryId={galleryIds[gallery.slug]} image={cover} remote={carriesEncryptedRefs(cover) ? '' : previewSrcFor(cover)} render={(vaulted, isVaulted) => {
           const useVault = isVaulted && RENDERABLE_VAULT_NAME.test(cover.filename ?? '')
@@ -3875,14 +3905,14 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       <div class="lib-compact-body">
         <div class="lib-compact-main">
           <a class="lib-card-title" href={galleryUrl} onClick={openCard} draggable={false}>{title}</a>
-          {isLocked(gallery) ? tempFlag(gallery) : null}
+          {isLocked(gallery) ? readOnlyFlag() : null}
           {savedGalleryFor(gallery) ? <p class="desktop-badge-saved">Saved on this Mac</p> : null}
           {gallery.id && keyChecked.has(gallery.id) && !galleryHashes[gallery.id] && gallery.manifestVersion === 2
             ? <p class="desktop-badge-keyless">Locked — the key is not on this Mac</p>
             : null}
           <p class="lib-card-sub">
             {cardCountSource(formatMediaCount(summaryMediaCount(gallery)), sourceLabelFor(gallery.sourceUrl))}
-            {tempWording(gallery)}
+            {readOnlyWording(gallery)}
           </p>
         </div>
         <button type="button" class="lib-card-menu lib-compact-menu" aria-label={`${title} actions`} aria-haspopup="dialog" onClick={(event) => { cardMenuTrigger.current = event.currentTarget as HTMLButtonElement; setCardMenu({ kind: 'account', gallery }) }}>···</button>
@@ -3917,9 +3947,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 — the toggle answers the title directly beneath it, a breath
                 of air, then the row carrying the active mode's actions. */}
             <div class="admin-library-mode-row">
-              <LibraryModeToggle mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
+              <LibraryModeToggle cameraRollAllowed={cameraRollAllowed} mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
                 cameraRollTriggerRef.current = trigger
-                if (next === 'camera-roll') setCameraRollOpen(true)
+                if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
                 else closeCameraRoll()
               }} />
             </div>
@@ -3982,8 +4012,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           {session ? (
             <p class="admin-library-sub">
               You are a manorama <strong>{accountTier === 'pro' ? 'Visionary' : 'Free User'}</strong> hosting{' '}
-              <strong>{retainedCount}</strong> of {retainedLimit} Cloud galleries
-              {temporaryCount ? <> and <strong>{temporaryCount}</strong> temporary {temporaryCount === 1 ? 'gallery' : 'galleries'}</> : null}
+              <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries
               {galleries.length ? <> plus <strong>{galleries.length}</strong> Local {galleries.length === 1 ? 'gallery' : 'galleries'} on this device</> : null}.
               {accountTier === 'free' ? <> <a class="admin-upgrade-link" href="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade">Upgrade to Visionary?</a></> : null}
             </p>
@@ -4040,8 +4069,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           <p class="admin-copyright">© 2026 Mahesh Shantaram / <a {...externalAnchor(AUTHOR_URL)}>thecontrarian.in</a><br />Photographs in galleries belong to their respective owners.</p>
         </aside>
         <section class={quietActive ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
-          {cameraRollOpen && !settingsOpen && !settingsClosing ? (
+          {cameraRollOpen && cameraRollAllowed && !settingsOpen && !settingsClosing ? (
             <CameraRoll
+              beforeCreate={() => checkCreation(true)}
               actionsRef={cameraRollActions}
                 onSelectionCountChange={setCameraRollMarks}
               navigationRef={navigationRef}
@@ -4092,7 +4122,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                     if (event.metaKey || event.ctrlKey) { openExternal(galleryUrl); return }
                     void openAccountGallery(gallery, index)
                   }
-                  return <li key={`account-${gallery.slug}`} data-gallery-card={gallery.slug}><article class="lib-card" data-retention={gallery.retention}>
+                  return <li key={`account-${gallery.slug}`} data-gallery-card={gallery.slug}><article class="lib-card" data-read-only={gallery.readOnly ? 'true' : undefined}>
                     {gallery.images.length ? (
                       <div class="admin-gallery-strip-frame" aria-label={`${title} images`} onWheel={stripWheel}>
                         <ul class="admin-gallery-strip" aria-label={`${title} photographs`}>
@@ -4139,7 +4169,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                     ) : null}
                     <div class="lib-card-head">
                       <a class="lib-card-title" href={galleryUrl} onClick={openCard(0)} draggable={false}>{title}</a>
-                      {isLocked(gallery) ? tempFlag(gallery) : null}
+                      {isLocked(gallery) ? readOnlyFlag() : null}
                       {savedGalleryFor(gallery) ? <span class="desktop-badge-saved">Saved on this Mac</span> : null}
                       <button type="button" class="lib-card-menu" aria-label={`${title} actions`} aria-haspopup="dialog" onClick={(event) => { cardMenuTrigger.current = event.currentTarget as HTMLButtonElement; setCardMenu({ kind: 'account', gallery }) }}>···</button>
                     </div>
@@ -4148,7 +4178,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                       : null}
                     <p class="lib-card-sub">
                       {cardCountSource(formatMediaCount(summaryMediaCount(gallery)), sourceLabelFor(gallery.sourceUrl))}
-                      {tempWording(gallery)}
+                      {readOnlyWording(gallery)}
                     </p>
                     {gallery.caption?.trim() ? <p class="lib-card-caption">{gallery.caption}</p> : null}
                   </article></li>
@@ -4157,7 +4187,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               ) : null}
             </section>
           ) : null}
-          {accountTier === 'pro' && (visibleDeviceGalleries.length || compactLocalGalleries.length) ? (
+          {(visibleDeviceGalleries.length || compactLocalGalleries.length) ? (
             <section aria-labelledby="local-galleries-title">
               <button
                 type="button"
@@ -4300,9 +4330,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               identityNote={identityNote}
               onUnlinkIdentity={(provider) => void unlinkIdentity(provider)}
               tier={accountTier}
-              retainedCount={retainedCount}
-              retainedLimit={retainedLimit}
-              temporaryCount={temporaryCount}
+              galleryCount={galleryCount}
+              galleryLimit={accountGalleryLimit}
               localCount={galleries.length + remoteDeviceGalleries.length}
               hiddenCount={hiddenCount}
               upgradeHref="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade"
@@ -4323,9 +4352,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 <>
                   <ActionGroup label="This Mac">
                     <ActionRow label="Device" value={catalogue?.deviceLabel} chevron={false} />
-                    {/* Sync publishes local-gallery rows — a Visionary-only
-                        feature, so the row simply isn't offered on Free. */}
-                    {accountTier === 'pro' ? (
+                    {/* Local mirrors share the account allowance on both tiers. */}
+                    {session ? (
                       <>
                         <ActionRow
                           label="Catalogue sync"
@@ -4371,7 +4399,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                       </>
                     ) : null}
                   </ActionGroup>
-                  <CameraRollFolderAction />
+                  {cameraRollAllowed ? <CameraRollFolderAction /> : <p class="m-note">Camera Roll is included with Visionary, with a one-month trial from sign-up.</p>}
                   {/* The same vault card the iOS Settings hosts: usage, cap,
                       load policy, per-gallery purge, Forget everything. The
                       controller resolves the live tier on every call. */}
@@ -4396,9 +4424,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           <ActionRow
             icon={<SourceIcon />}
             label="A folder on this Mac"
-            value={accountTier === 'pro' ? undefined : 'Visionary'}
+            value={undefined}
             onClick={() => { setAddChooserOpen(false); void addFolder() }}
-            disabled={busy || accountTier !== 'pro'}
+            disabled={busy}
           />
           <ActionRow
             icon={<LinkIcon />}
@@ -4489,8 +4517,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                   card stays in its own section. A display choice, never
                   permanence. */}
               <button type="button" disabled={busy} onClick={() => { void togglePin(cardMenu.gallery) }}>{cardMenu.gallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
-              {accountTier === 'pro' ? (
-                <button type="button" disabled={busy} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.gallery.hiddenAt) }}>
+              {session ? (
+                <button type="button" disabled={busy || cardMenu.gallery.readOnly} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.gallery.hiddenAt) }}>
                   {cardMenu.gallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}
                 </button>
               ) : null}
@@ -4505,19 +4533,19 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               >Copy link</button>
               <button type="button" disabled={busy || isLocked(cardMenu.gallery)} onClick={() => { const gallery = cardMenu.gallery; setCardMenu(null); void openAccountGallery(gallery, 0, true) }}>Reorder photos</button>
               <button type="button" disabled={busy || isLocked(cardMenu.gallery)} onClick={() => { void refreshFromMenu(cardMenu) }}>Refresh gallery</button>
-              <button type="button" disabled={busy} onClick={() => { void openPostToXAccount(cardMenu.gallery) }}>Post to X</button>
+              <button type="button" disabled={busy || accountReadOnly(cardMenu.gallery)} onClick={() => { void openPostToXAccount(cardMenu.gallery) }}>Post to X</button>
               <button type="button" disabled={busy} onClick={() => { setGalSettingsSlug(cardMenu.gallery.slug); setCardMenu(null) }}>More settings…</button>
             </>) : cardMenu.kind === 'device' ? (<>
-              {accountTier === 'pro' ? (
-                <button type="button" disabled={busy} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.gallery.hidden) }}>
+              {session ? (
+                <button type="button" disabled={busy || cardMenu.gallery.readOnly} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.gallery.hidden) }}>
                   {cardMenu.gallery.hidden ? 'Unhide gallery' : 'Hide this gallery'}
                 </button>
               ) : null}
-              <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => setMenuRemove(true)}>Remove gallery</button>
+              <button type="button" class="lib-menu-danger" disabled={busy || cardMenu.gallery.readOnly} onClick={() => setMenuRemove(true)}>Remove gallery</button>
             </>) : (<>
               <button type="button" disabled={busy} onClick={() => { void toggleLocalPin(cardMenu.record) }}>{cardMenu.record.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
-              {accountTier === 'pro' ? (
-                <button type="button" disabled={busy} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.record.hiddenAt) }}>
+              {session ? (
+                <button type="button" disabled={busy || localReadOnly(cardMenu.record.id)} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.record.hiddenAt) }}>
                   {cardMenu.record.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}
                 </button>
               ) : null}
@@ -4529,13 +4557,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               ) : (
                 <button
                   type="button"
-                  disabled={busy || availability[cardMenu.record.id] === 'unavailable'}
+                  disabled={busy || localReadOnly(cardMenu.record.id) || availability[cardMenu.record.id] === 'unavailable'}
                   onClick={() => { const record = cardMenu.record; setCardMenu(null); openShareForGallery(record.id) }}
                 >Publish this gallery</button>
               )}
-              <button type="button" disabled={busy || availability[cardMenu.record.id] === 'unavailable'} onClick={() => { const record = cardMenu.record; setCardMenu(null); openViewer(record.id, 0, true) }}>Reorder photos</button>
-              <button type="button" disabled={busy} onClick={() => { void refreshFromMenu(cardMenu) }}>Refresh gallery</button>
-              <button type="button" disabled={busy || availability[cardMenu.record.id] === 'unavailable'} onClick={() => openPostToXLocal(cardMenu.record)}>Post to X</button>
+              <button type="button" disabled={busy || localReadOnly(cardMenu.record.id) || availability[cardMenu.record.id] === 'unavailable'} onClick={() => { const record = cardMenu.record; setCardMenu(null); openViewer(record.id, 0, true) }}>Reorder photos</button>
+              <button type="button" disabled={busy || localReadOnly(cardMenu.record.id)} onClick={() => { void refreshFromMenu(cardMenu) }}>Refresh gallery</button>
+              <button type="button" disabled={busy || localReadOnly(cardMenu.record.id) || availability[cardMenu.record.id] === 'unavailable'} onClick={() => openPostToXLocal(cardMenu.record)}>Post to X</button>
               <button type="button" disabled={busy} onClick={() => { const record = cardMenu.record; setCardMenu(null); openDetails(record) }}>More settings…</button>
             </>)}
           </div>
@@ -4625,8 +4653,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               sourceLabel={sourceLabelFor(galSettingsGallery.sourceUrl)}
               galleryId={galSettingsGallery.id}
               sourceUrl={galSettingsGallery.sourceUrl}
-              temporary={isLocked(galSettingsGallery)}
-              expiresAt={galSettingsGallery.expiresAt}
+              readOnly={isLocked(galSettingsGallery)}
               mediaCount={summaryMediaCount(galSettingsGallery)}
               upgradeHref="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade"
               onOpen={() => { const g = galSettingsGallery; setGalSettingsSlug(null); void openAccountGallery(g, 0) }}
@@ -4684,7 +4711,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       {/* Folder drag-and-drop: the veil is the hover affordance, the sheet
           the multi-folder review. Both live on the Library surface only —
           drops over an open viewer never reach this far. */}
-      {dropVeil !== null ? <DropVeil folders={dropVeil} pro={accountTier === 'pro'} /> : null}
+      {dropVeil !== null ? <DropVeil folders={dropVeil} /> : null}
       <DropFoldersSheet
         open={dropSheet !== null}
         paths={dropSheet?.paths ?? []}

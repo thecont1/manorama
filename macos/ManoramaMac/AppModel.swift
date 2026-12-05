@@ -167,10 +167,9 @@ final class AppModel {
             self?.status = "Library ready"
             // A test run asks for a folder to be added as the Library comes
             // up; the app's own add flow does the rest.
-            // A test run asks for a folder to be added. The page runs the
-            // add, not the shell: local galleries are a Visionary feature,
-            // so the add cannot happen before the session says who the
-            // owner is. The shell only raises the flag.
+            // A test run asks for a folder to be added. The page owns the
+            // signed-in account and shared-cap check; the shell only raises
+            // the flag.
             if self?.bridge.hasSeededFolder == true {
                 Trace.log("seeding the folder")
                 self?.webViewRef?.evaluateJavaScript("window.__manoramaSeedRequested = true;")

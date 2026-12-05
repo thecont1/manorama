@@ -843,8 +843,13 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   transition: width .25s ease;
 }
 
-/* The plan line: quiet usage normally, a warning sentence when the next
-   gallery would be temporary. */
+/* Read-only is a Library image treatment, never a viewer or title filter. */
+.lib-card[data-read-only="true"] img,
+.lib-card[data-read-only="true"]:hover img,
+.lib-compact-card[data-read-only="true"] img,
+.lib-compact-card[data-read-only="true"]:hover img { filter: grayscale(1); }
+
+/* The account-wide gallery count. */
 .native-lib-foot {
   display: flex;
   justify-content: space-between;

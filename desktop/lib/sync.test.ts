@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseDeviceGalleryInput } from '../../packages/core/device-gallery'
 import { newCatalogue, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
-import { removeDeviceGallery, syncDeviceGalleries } from './sync'
+import { applyCatalogueSync, removeDeviceGallery, syncDeviceGalleries } from './sync'
 
 const record = (id: string, title: string): LocalGalleryRecord => ({
   id,
@@ -42,7 +42,7 @@ describe('syncDeviceGalleries', () => {
         ? new Response(JSON.stringify({ galleries: [] }), { status: 200 })
         : new Response('{}', { status: 200 }))
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token-value', catalogue(galleries), fetcher)
-    expect(result).toEqual({ synced: 2, failed: 0, adoptedHidden: [] })
+    expect(result).toEqual({ synced: 2, failed: 0, adoptedHidden: [], states: {} })
     // The mirror read lands first — the hidden reconcile needs it before
     // any PUT writes a stale flag.
     expect(calls[0]!.url).toBe('https://manorama.xyz/api/device-galleries')
@@ -80,7 +80,7 @@ describe('syncDeviceGalleries', () => {
       return new Response('{}', { status: 200 })
     })
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token', catalogue(galleries), fetcher)
-    expect(result).toEqual({ synced: 1, failed: 2, adoptedHidden: [] })
+    expect(result).toEqual({ synced: 1, failed: 2, adoptedHidden: [], states: {} })
   })
 
   test('a remote-hidden mirror wins over a source record that never chose', async () => {
@@ -110,7 +110,7 @@ describe('syncDeviceGalleries', () => {
         ? new Response('{}', { status: 500 })
         : new Response('{}', { status: 200 }))
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token', catalogue(galleries), fetcher)
-    expect(result).toEqual({ synced: 0, failed: 2, adoptedHidden: [] })
+    expect(result).toEqual({ synced: 0, failed: 2, adoptedHidden: [], states: {} })
     // The read was the only request — no PUT went out blind.
     expect(calls.length).toBe(1)
   })
@@ -123,7 +123,7 @@ describe('syncDeviceGalleries', () => {
       'https://manorama.xyz', 'token',
       catalogue([record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')]), throwing,
     )
-    expect(result).toEqual({ synced: 0, failed: 1, adoptedHidden: [] })
+    expect(result).toEqual({ synced: 0, failed: 1, adoptedHidden: [], states: {} })
   })
 
   test('a source record with its own hiddenAt stays authoritative', async () => {
@@ -139,8 +139,23 @@ describe('syncDeviceGalleries', () => {
   })
 })
 
+test('sync carries both read-only and revival without removing local records', async () => {
+  const local = record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')
+  let current = catalogue([local])
+  for (const readOnly of [true, false]) {
+    const { fetcher } = captureFetch((url) => new Response(JSON.stringify(url.endsWith('/api/device-galleries')
+      ? { galleries: [{ id: local.id, readOnly: !readOnly }] }
+      : { gallery: { id: local.id, readOnly, createdAt: '2026-10-01T00:00:00Z' } })))
+    current = applyCatalogueSync(current, await syncDeviceGalleries('https://manorama.xyz', 'token', current, fetcher))
+    expect(current.galleries).toHaveLength(1)
+    expect(current.galleries[0].readOnly).toBe(readOnly)
+    expect(current.galleries[0].items).toEqual(local.items)
+    expect(current.galleries[0].createdAt).toBe('2026-10-01T00:00:00Z')
+  }
+})
+
 describe('removeDeviceGallery', () => {
-  test('DELETEs the remote row and swallows failures', async () => {
+  test('DELETEs the remote row, accepts already absent, and surfaces failures', async () => {
     const { calls, fetcher } = captureFetch(() => new Response('{}', { status: 404 }))
     await expect(
       removeDeviceGallery('https://manorama.xyz', 'token-value', record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A'), fetcher),
@@ -152,6 +167,6 @@ describe('removeDeviceGallery', () => {
     }) as typeof fetch
     await expect(
       removeDeviceGallery('https://manorama.xyz', 'token', record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A'), throwing),
-    ).resolves.toBeUndefined()
+    ).rejects.toThrow('offline')
   })
 })
