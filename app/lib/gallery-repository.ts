@@ -176,7 +176,7 @@ export const listGalleries = async (ownerId: string, env?: GalleryEnv): Promise<
     const result = await env.DB
       .prepare(`SELECT ${GALLERY_COLUMNS} FROM galleries WHERE owner_id = ?`)
       .bind(ownerId).all<GalleryRow>()
-    return sortRecent((result.results ?? []).map(rowToRecord).filter((item): item is GalleryRecord => (item?.images.length ?? 0) > 0))
+    return sortRecent((result.results ?? []).map(rowToRecord).filter((item): item is GalleryRecord => item !== null))
   }
   return sortRecent([...ownerStore(ownerId).values()].map(normalizeRecord))
 }
@@ -455,9 +455,21 @@ export const setGalleryPinned = async (ownerId: string, slug: string, pinned: bo
 export const setGalleryPositions = async (ownerId: string, positions: Record<string, number>, env?: GalleryEnv): Promise<void> => {
   const entries = Object.entries(positions).filter(([, position]) => Number.isFinite(position))
   if (!entries.length) return
-  for (const [slug] of entries) {
-    const current = await getStoredGallery(ownerId, slug, env)
-    if (current) assertGalleryEditable(current)
+  if (d1Configured(env)) {
+    // Permission preflight needs only the read-only flags — one narrow read
+    // rather than a serial full-row load (images_json included) per slug.
+    const json = JSON.stringify(Object.fromEntries(entries))
+    const flags = await env.DB.prepare(`SELECT slug, read_only FROM galleries
+      WHERE owner_id = ? AND slug IN (SELECT key FROM json_each(?))`)
+      .bind(ownerId, json).all<{ slug: string; read_only: number }>()
+    for (const row of flags.results ?? []) {
+      if (row.read_only) assertGalleryEditable({ readOnly: true })
+    }
+  } else {
+    for (const [slug] of entries) {
+      const current = await getStoredGallery(ownerId, slug, env)
+      if (current) assertGalleryEditable(current)
+    }
   }
   if (d1Configured(env)) {
     const json = JSON.stringify(Object.fromEntries(entries))
