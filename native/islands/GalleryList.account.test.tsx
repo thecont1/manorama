@@ -1313,14 +1313,17 @@ describe('signed-in account area', () => {
     expect(JSON.parse(String(pin?.init?.body))).toEqual({ pinned: false })
   })
 
-  test('a fresh server Free nudges stale store Pro, while an unanswered tier accepts store Pro', async () => {
+  test('union: store Pro holds Pro even against a fresh server Free, while an unanswered tier accepts store Pro', async () => {
     installLocalStorage()
     signInStorage()
+    // The union rule: a store-confirmed purchase unlocks Pro the moment billing
+    // knows — the webhook re-pull converges the account answer within a
+    // roundtrip, and a genuine cancellation lapses billing itself, so neither
+    // direction of skew leaves Pro wrongly open or wrongly closed for long.
     stubFetch({ account: json({ ownerSlug: 'quiet-owner', tier: 'free', trialEndsAt: null, galleryCount: 0, galleryLimit: 9 }) })
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
-    expect(container.textContent).toContain('Free User')
-    expect(container.textContent).not.toContain('Visionary')
+    expect(container.textContent).toContain('Visionary')
 
     stubFetch({})
     const fallback = mountAccount({ billing: entitlement('pro') })

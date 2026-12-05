@@ -117,14 +117,16 @@ describe('existingShareUrl', () => {
     }
   })
 
-  test('permission-check failures skip candidates rather than aborting the lookup', async () => {
+  test('permission-check failures abort the lookup rather than guessing', async () => {
     const { fetcher } = captureFetch((url) => {
       if (url.includes('q=')) return new Response(JSON.stringify({ files: [{ id: 'a' }, { id: 'b' }] }), { status: 200 })
       if (new URL(url).pathname.endsWith('/a')) return new Response('{}', { status: 500 })
       return new Response(JSON.stringify({ permissions: [{ type: 'anyone', role: 'reader' }] }), { status: 200 })
     })
     const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
-    await expect(provider.existingShareUrl!(tagged)).resolves.toBe('https://drive.google.com/drive/folders/b')
+    // Skipping the unreadable folder would misreport a live share as absent
+    // and spawn a duplicate — a loud, retryable failure is the honest answer.
+    await expect(provider.existingShareUrl!(tagged)).rejects.toThrow('could not be inspected')
   })
 })
 
@@ -222,5 +224,49 @@ describe('uploadAlbum', () => {
     const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
     await expect(provider.uploadAlbum(album, async () => new Uint8Array([1]))).rejects.toThrow()
     expect(calls.some((call) => call.url.startsWith('https://upload.example.com/'))).toBe(false)
+  })
+
+  test('a permission-read failure during the shared-album lookup creates no album folder', async () => {
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.includes('q=')) {
+        const q = new URL(url).searchParams.get('q') ?? ''
+        if (q.includes('properties has')) return new Response(JSON.stringify({ files: [{ id: 'a' }] }), { status: 200 })
+        return new Response(JSON.stringify({ files: [{ id: 'root' }] }), { status: 200 })
+      }
+      if (new URL(url).pathname.endsWith('/a')) return new Response('{}', { status: 500 })
+      return new Response('{}', { status: 200 })
+    })
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    await expect(provider.uploadAlbum({ ...album, id: 'gallery-1' }, async () => new Uint8Array([1]))).rejects.toThrow('could not be inspected')
+    // The root answered from the lookup, so nothing at all may be created —
+    // least of all a competing album folder beside a share that may be live.
+    expect(calls.filter((call) => call.url.endsWith('drive/v3/files') && call.init?.method === 'POST')).toHaveLength(0)
+  })
+
+  test('a repair rerun uploads only the files the reused folder does not already hold', async () => {
+    const twoFileAlbum: UploadAlbum = {
+      name: 'Trip',
+      id: 'gallery-1',
+      files: [
+        { name: 'one.jpg', path: '/local/root/one.jpg' },
+        { name: 'two.jpg', path: '/local/root/two.jpg' },
+      ],
+    }
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.includes('q=')) {
+        const q = new URL(url).searchParams.get('q') ?? ''
+        if (q.includes('in parents')) return new Response(JSON.stringify({ files: [{ id: 'f1', name: 'one.jpg' }] }), { status: 200 })
+        // The shared root already exists, so the repair never creates anything.
+        return new Response(JSON.stringify({ files: [{ id: 'root' }] }), { status: 200 })
+      }
+      if (url.includes('uploadType=resumable')) return new Response('{}', { status: 200, headers: { Location: 'https://upload.example.com/rerun' } })
+      return new Response('{}', { status: 200 })
+    })
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    const result = await provider.uploadAlbum(twoFileAlbum, async () => new Uint8Array([1]), undefined, 'https://drive.google.com/drive/folders/folder-2')
+    expect(result.shareUrl).toBe('https://drive.google.com/drive/folders/folder-2')
+    const inits = calls.filter((call) => call.url.includes('uploadType=resumable'))
+    expect(inits).toHaveLength(1)
+    expect(JSON.parse(String(inits[0]!.init?.body)).name).toBe('two.jpg')
   })
 })

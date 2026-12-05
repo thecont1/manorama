@@ -464,10 +464,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [removeCachedGallery, setRemoveCachedGallery] = useState<OfflineGridGallery | null>(null)
   const [galleryIds, setGalleryIds] = useState<Record<string, string>>({})
 
-  // Union with a server nudge: either source can unlock Pro while the account
-  // answer is unknown, but the latest account answer wins once it arrives,
-  // including explicit Free. Stale billing cannot override that demotion.
-  const isPro = accountTier ? accountTier === 'pro' : billingState?.isPro === true
+  // Union with a server nudge: either source unlocks Pro on its own — a
+  // store-confirmed purchase the moment billing knows, ahead of the webhook
+  // landing on the account answer — and cancellation closes it from both
+  // directions, because the lapse reaches billing and the demotion webhook
+  // reaches the account. The billing-change effect below re-fetches the
+  // account immediately so the two sources converge within a roundtrip.
+  const isPro = accountTier === 'pro' || billingState?.isPro === true
   const cameraRollAllowed = accountProfile !== null && canUseCameraRoll(accountProfile.tier ?? 'free', accountProfile.trialEndsAt)
   useEffect(() => {
     if (!cameraRollAllowed) setCameraRollOpen(false)
