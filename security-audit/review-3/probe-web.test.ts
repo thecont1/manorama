@@ -10,9 +10,9 @@
  */
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { createManoramaApi } from '../../app/api'
-import { createGallery, getStoredGallery, resetGalleryStore, setGalleryRetained } from '../../app/lib/gallery-repository'
+import { createGallery, getStoredGallery, resetGalleryStore } from '../../app/lib/gallery-repository'
 import type { GalleryImage } from '../../app/lib/imagesource'
-import { resetUserStore } from '../../app/lib/user-repository'
+import { resetUserStore, setUserTier } from '../../app/lib/user-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from '../../app/lib/test-fixtures'
 
 const env = { HOST_API_JWT_SECRET: TEST_SESSION_SECRET }
@@ -58,7 +58,6 @@ beforeAll(async () => {
     createdAt: '2026-11-01T00:00:00.000Z',
     images: [image('one'), image('two', { hidden: true }), image('three')],
   })
-  // A pipeline gallery the owner keeps as-is, and one already past its clock.
   await createGallery(TEST_OWNER.accountId, {
     slug: 'alpha-temp',
     title: 'Temporary',
@@ -130,65 +129,48 @@ describe('public manifest shape', () => {
   })
 })
 
-describe('pipeline semantics', () => {
-  test('a temporary gallery refuses edits but is publicly readable', async () => {
-    // Three permanent galleries first, so the next create becomes temporary.
-    for (const slug of ['p1', 'p2', 'p3']) {
-      await createGallery(TEST_OWNER.accountId, {
-        slug, title: slug, caption: '', date: '',
-        sourceUrl: `https://www.dropbox.com/scl/fo/${slug}?rlkey=${slug}&dl=0`,
-        createdAt: '2026-11-01T00:00:00.000Z',
-        images: [image(`${slug}-one`)],
+describe('read-only boundaries', () => {
+  test('downgrade locks newer galleries without denying public viewing', async () => {
+    const account = { accountId: 'dbid:AAAauditreadonly', displayName: 'Read Only Owner' }
+    await seedTestUser(account)
+    await setUserTier(account.accountId, 'pro')
+    for (let index = 0; index < 10; index++) {
+      await createGallery(account.accountId, {
+        slug: `gallery-${index}`, title: `Gallery ${index}`, caption: '', date: '',
+        createdAt: new Date(Date.UTC(2025, 0, index + 1)).toISOString(),
+        images: [image(`${index}-one`)],
       })
     }
-    const temp = await createGallery(TEST_OWNER.accountId, {
-      slug: 'alpha-temp2', title: 'Temporary two', caption: '', date: '',
-      sourceUrl: 'https://www.dropbox.com/scl/fo/temp2?rlkey=t2&dl=0',
-      createdAt: new Date().toISOString(),
-      images: [image('temp-two')],
-    })
-    expect(temp.retention).toBe('pipeline')
-
-    const patch = await api.request('/api/galleries/alpha-temp2', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
-      body: JSON.stringify({ title: 'x' }),
-    }, env)
-    expect(patch.status).toBe(403)
-    expect((await patch.json() as { code?: string }).code).toBe('GALLERY_READ_ONLY')
-    expect((await api.request('/api/gallery/test-owner/alpha-temp2', {}, env)).status).toBe(200)
+    await setUserTier(account.accountId, 'free')
+    const cookie = await sessionCookieFor(account.accountId)
+    expect((await getStoredGallery(account.accountId, 'gallery-9'))?.readOnly).toBe(true)
+    for (const method of ['PATCH', 'DELETE']) {
+      const response = await api.request('/api/galleries/gallery-9', {
+        method,
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        ...(method === 'PATCH' ? { body: JSON.stringify({ title: 'Changed' }) } : {}),
+      }, env)
+      expect(response.status).toBe(403)
+      expect((await response.json() as { code?: string }).code).toBe('GALLERY_READ_ONLY')
+    }
+    expect((await api.request('/api/gallery/read-only-owner/gallery-9', {}, env)).status).toBe(200)
+    const list = await api.request('/api/galleries', { headers: { Cookie: cookie } }, env)
+    expect((await list.json() as { galleries: unknown[] }).galleries).toHaveLength(10)
+    await setUserTier(account.accountId, 'pro', undefined, '2027-12-05T00:00:00.000Z')
+    expect((await getStoredGallery(account.accountId, 'gallery-9'))?.readOnly).toBe(false)
   })
 
-  test('a temporary gallery past its clock is gone from every read', async () => {
-    // A fourth user whose single permanent slot is exhausted and whose
-    // temporary gallery was created 60 days ago — expired on arrival.
-    const EXPIRED = { accountId: 'dbid:AAAauditexpired', displayName: 'Expired Owner' }
-    await seedTestUser(EXPIRED)
-    for (const slug of ['e1', 'e2', 'e3']) {
-      await createGallery(EXPIRED.accountId, {
-        slug, title: slug, caption: '', date: '',
-        sourceUrl: `https://www.dropbox.com/scl/fo/${slug}?rlkey=${slug}&dl=0`,
-        createdAt: '2026-11-01T00:00:00.000Z',
-        images: [image(`${slug}-one`)],
-      })
-    }
-    const old = await createGallery(EXPIRED.accountId, {
-      slug: 'e-old', title: 'Old temporary', caption: '', date: '',
-      sourceUrl: 'https://www.dropbox.com/scl/fo/old?rlkey=old&dl=0',
-      createdAt: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString(),
-      images: [image('old-one')],
+  test('old galleries never expire and ordinary owner deletion still works', async () => {
+    const account = { accountId: 'dbid:AAAauditold', displayName: 'Old Owner' }
+    await seedTestUser(account)
+    await createGallery(account.accountId, {
+      slug: 'old', title: 'Old gallery', caption: '', date: '',
+      createdAt: '2020-01-01T00:00:00.000Z', images: [image('old-one')],
     })
-    expect(old.retention).toBe('pipeline')
-    expect(old.expiresAt).toBeTruthy()
-
-    expect((await api.request('/api/gallery/expired-owner/e-old', {}, env)).status).toBe(404)
-    const cookie = await sessionCookieFor(EXPIRED.accountId)
+    expect((await api.request('/api/gallery/old-owner/old', {}, env)).status).toBe(200)
+    const cookie = await sessionCookieFor(account.accountId)
     const list = await api.request('/api/galleries', { headers: { Cookie: cookie } }, env)
-    const body = await list.json() as { galleries: { slug: string }[] }
-    expect(body.galleries.map((entry) => entry.slug)).not.toContain('e-old')
-    // The row is still there (the daily sweep owns the delete) and the owner
-    // can still delete it.
-    expect((await getStoredGallery(EXPIRED.accountId, 'e-old'))?.slug).toBe('e-old')
-    expect((await api.request('/api/galleries/e-old', { method: 'DELETE', headers: { Cookie: cookie } }, env)).status).toBe(200)
+    expect((await list.json() as { galleries: { slug: string }[] }).galleries.map((entry) => entry.slug)).toContain('old')
+    expect((await api.request('/api/galleries/old', { method: 'DELETE', headers: { Cookie: cookie } }, env)).status).toBe(200)
   })
 })

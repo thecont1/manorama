@@ -5,6 +5,13 @@ import type { AccountTier } from '../../packages/core/account'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { Device, DeviceKind } from '../../packages/core/devices'
 import { getSessionToken } from './session'
+import { requireCreationAccess as checkCreationAccess } from '../../desktop/lib/account'
+
+export const requireCreationAccess = async (apiBase: string, cameraRoll = false, fetcher: typeof fetch = fetch): Promise<void> => {
+  const token = await getSessionToken()
+  if (!token) throw new Error('Sign in to add a gallery')
+  await checkCreationAccess(apiBase, token, cameraRoll, fetcher)
+}
 
 export type NativeGalleryResponse = {
   manifest: GalleryManifest
@@ -185,6 +192,7 @@ export const adoptGallery = async (
   slug: string,
   fetcher: typeof fetch = fetch,
 ): Promise<{ owner: string; slug: string }> => {
+  await requireCreationAccess(apiBase, false, fetcher)
   const response = await fetcher(`${normalizeApiBase(apiBase)}/api/galleries/adopt`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await bearerHeaders()) },
@@ -455,8 +463,7 @@ export const deleteGallery = async (apiBase: string, slug: string): Promise<void
   if (!response.ok) throw new NativeGalleryHttpError(response.status, payload.error || 'The gallery could not be removed')
 }
 
-/** Conceals a gallery into the collapsed Hidden galleries section — a display
- *  flag only, retention and expiry are untouched (the Catalogue's contract). */
+/** Conceals a gallery in the collapsed Hidden galleries section. */
 export const setGalleryHidden = async (apiBase: string, slug: string, hidden: boolean): Promise<void> => {
   const response = await fetch(`${normalizeApiBase(apiBase)}/api/galleries/${encodeURIComponent(slug)}/hide`, {
     method: 'PATCH',
@@ -495,12 +502,18 @@ export const fetchAccountOwnerSlug = async (apiBase: string): Promise<string | u
  *  for them. The server omits the field when its account lookup fails, and
  *  undefined means the same here: unanswered, not free — the caller keeps
  *  its other tier source rather than demoting the session. */
-export const fetchAccountTier = async (apiBase: string, signal?: AbortSignal): Promise<AccountTier | undefined> => {
+export type NativeAccount = { tier?: AccountTier; trialEndsAt: string | null; galleryCount: number; galleryLimit: number }
+export const fetchAccountProfile = async (apiBase: string, signal?: AbortSignal): Promise<NativeAccount> => {
   const response = await fetch(`${normalizeApiBase(apiBase)}/api/account`, {
     headers: await bearerHeaders(),
     signal,
   })
-  const payload = await response.json().catch(() => ({})) as { tier?: unknown; error?: string }
+  const payload = await response.json().catch(() => ({})) as Partial<NativeAccount> & { error?: string }
   if (!response.ok) throw new NativeGalleryHttpError(response.status, payload.error || `Account request failed (${response.status})`)
-  return payload.tier === 'pro' || payload.tier === 'free' ? payload.tier : undefined
+  return {
+    tier: payload.tier === 'pro' || payload.tier === 'free' ? payload.tier : undefined,
+    trialEndsAt: typeof payload.trialEndsAt === 'string' ? payload.trialEndsAt : null,
+    galleryCount: typeof payload.galleryCount === 'number' ? payload.galleryCount : 0,
+    galleryLimit: typeof payload.galleryLimit === 'number' ? payload.galleryLimit : payload.tier === 'pro' ? 99 : 9,
+  }
 }

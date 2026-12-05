@@ -37,22 +37,6 @@ const withinDays = (value: string | undefined, days: number, now: number): boole
   return !Number.isNaN(t) && now - t <= days * DAY_MS
 }
 
-const expiryLabel = (iso?: string): string | null => {
-  const t = toMs(iso)
-  if (Number.isNaN(t)) return null
-  // Calendar days in the viewer's timezone — the same clock dateCell renders —
-  // so an expiry later today reads "today", not "tomorrow" on a sub-24h diff.
-  const now = new Date()
-  const expiry = new Date(t)
-  const days = Math.round(
-    (new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate()).getTime()
-      - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / DAY_MS,
-  )
-  if (days <= 0) return 'today'
-  if (days === 1) return 'tomorrow'
-  return `in ${days}d`
-}
-
 /** Consumer-facing provider names, matching the sign-in doors. */
 const PROVIDER_LABEL: Record<string, string> = { apple: 'Apple', dropbox: 'Dropbox', google: 'Google Drive' }
 
@@ -250,11 +234,6 @@ export default function AdminOps({ ownerName, accountId }: Props) {
   const onApp = members.filter((u) => u.devices.length > 0).length
   const totalGalleries = members.reduce((n, u) => n + u.galleryCount, 0)
   const totalMedia = members.reduce((n, u) => n + u.mediaCount, 0)
-  const totalTemporary = members.reduce((n, u) => n + u.temporaryGalleryCount, 0)
-  const expiringSoon = members.filter((u) => {
-    const t = toMs(u.nextGalleryExpiryAt)
-    return !Number.isNaN(t) && t > now && t <= now + 7 * DAY_MS
-  }).length
   const sourceTotals = new Map<string, number>()
   for (const u of members) {
     for (const s of u.sources) sourceTotals.set(s.provider, (sourceTotals.get(s.provider) ?? 0) + s.count)
@@ -354,7 +333,7 @@ export default function AdminOps({ ownerName, accountId }: Props) {
             </div>
             <div class="ops-stat">
               <dt>galleries</dt>
-              <dd>{totalGalleries}<span class="ops-stat-sub">{totalMedia} media · {totalTemporary} temporary{expiringSoon ? ` · ${expiringSoon} account${expiringSoon === 1 ? '' : 's'} expiring ≤7d` : ''}</span></dd>
+              <dd>{totalGalleries}<span class="ops-stat-sub">{totalMedia} media</span></dd>
             </div>
             <div class="ops-stat">
               <dt>sources</dt>
@@ -418,9 +397,6 @@ export default function AdminOps({ ownerName, accountId }: Props) {
             <tbody>
               {visibleUsers.map((user) => {
                 const gallerySubs: string[] = []
-                if (user.temporaryGalleryCount > 0) {
-                  gallerySubs.push(`${user.temporaryGalleryCount} temp${user.nextGalleryExpiryAt ? ` · next ${expiryLabel(user.nextGalleryExpiryAt)}` : ''}`)
-                }
                 if (user.hiddenGalleryCount > 0) gallerySubs.push(`${user.hiddenGalleryCount} hidden`)
                 if (user.localGalleryCount > 0) gallerySubs.push(`${user.localGalleryCount} local`)
                 return <tr key={user.accountId} class={user.disabledAt ? 'ops-user-disabled' : undefined}>

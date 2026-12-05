@@ -2,8 +2,10 @@ import { buildReferencedRecord } from '../../desktop/lib/referenced-gallery'
 import type { RawDumpScanResult } from '../../packages/core/event-clustering'
 import type { LocalGalleryRecord } from '../../desktop/lib/catalogue'
 import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
-import { syncDeviceGalleries } from '../../desktop/lib/sync'
+import { applyCatalogueSync, syncDeviceGalleries } from '../../desktop/lib/sync'
+import { requireCreationAccess } from './api'
 import {
+  commitCatalogueOperation,
   loadLocalCatalogueStrict,
   saveLocalCatalogue,
   type LocalCatalogueStore,
@@ -39,6 +41,7 @@ export const addReferencedEventGallery = async (
 ): Promise<{ kind: 'added'; record: LocalGalleryRecord } | { kind: 'empty' }> => {
   const title = input.title.trim().slice(0, MAX_GALLERY_TITLE_LENGTH).trim()
   if (!input.ids.length || !title) throw new Error('Invalid referenced registration')
+  await requireCreationAccess(apiBase, true, deps.fetcher)
   const record = buildReferencedRecord({
     id: crypto.randomUUID().toLowerCase(),
     title,
@@ -48,12 +51,24 @@ export const addReferencedEventGallery = async (
     now: new Date().toISOString(),
   })
   if (!record) return { kind: 'empty' }
-  const catalogue = await loadLocalCatalogueStrict(deps.store)
-  catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
-  await saveLocalCatalogue(catalogue, deps.store)
+  const catalogue = await commitCatalogueOperation(async () => {
+    const latest = await loadLocalCatalogueStrict(deps.store)
+    latest.galleries = [...latest.galleries.filter((gallery) => gallery.id !== record.id), record]
+    await saveLocalCatalogue(latest, deps.store)
+    return latest
+  })
   const token = await getSessionToken()
   if (token) {
-    await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher).catch(() => {})
+    const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
+    await commitCatalogueOperation(async () => {
+      const latest = await loadLocalCatalogueStrict(deps.store)
+      const ownResult = {
+        ...result,
+        adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
+        states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
+      }
+      await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), deps.store)
+    })
   }
   return { kind: 'added', record }
 }

@@ -10,6 +10,12 @@
    the galleries run the page's full width and the account waits behind
    the left-edge tab — only the local-source controls and the macOS window
    chrome are added here. */
+/* Covers and pinned strips stay grey on hover; titles and the stage do not. */
+.lib-card[data-read-only="true"] img,
+.lib-card[data-read-only="true"]:hover img,
+.lib-compact-card[data-read-only="true"] img,
+.lib-compact-card[data-read-only="true"]:hover img { filter: grayscale(1); }
+
 body.manorama-desktop {
   --desktop-safe-top: 28px;
   /* One height for the whole bottom control row — the row, the brand button and

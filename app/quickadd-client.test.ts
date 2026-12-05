@@ -90,10 +90,10 @@ describe('createGallery loop guard', () => {
 describe('createGallery limit handling', () => {
   const root = () => ({ dataset: {} }) as HTMLElement
 
-  test('a pipeline gallery 201 redirects silently — no quota text, no retention notice', async () => {
+  test('a gallery 201 redirects silently — no quota or lifecycle notice', async () => {
     const stub = stubBrowser(async () => new Response(JSON.stringify({
       galleryUrl: '/test-owner/fresh-album',
-      gallery: { slug: 'fresh-album', retention: 'pipeline' },
+      gallery: { slug: 'fresh-album', readOnly: false },
     }), { status: 201, headers: { 'Content-Type': 'application/json' } }))
     try {
       await createGallery('https://dropbox.com/sh/example/folder', root())
@@ -107,7 +107,7 @@ describe('createGallery limit handling', () => {
   test('a GALLERY_LIMIT response sends the visitor to their dashboard', async () => {
     const stub = stubBrowser(async () => new Response(JSON.stringify({
       code: 'GALLERY_LIMIT',
-      error: 'Paid accounts can retain up to 99 galleries. Delete a gallery before adding another.',
+      error: 'Visionary accounts can have up to 99 galleries. Remove a gallery before adding another.',
       dashboardUrl: '/test-owner',
     }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
     try {
@@ -122,7 +122,7 @@ describe('createGallery limit handling', () => {
   test('a GALLERY_LIMIT response without a usable target falls back to a generic note', async () => {
     const stub = stubBrowser(async () => new Response(JSON.stringify({
       code: 'GALLERY_LIMIT',
-      error: 'Paid accounts can retain up to 99 galleries. Delete a gallery before adding another.',
+      error: 'Visionary accounts can have up to 99 galleries. Remove a gallery before adding another.',
       dashboardUrl: 'https://evil.example.com/steal',
     }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
     try {

@@ -42,12 +42,12 @@ const DEV_SEED_SOURCES: { env: string; slug: string }[] = [
 ]
 
 /**
- * Provides dev-only gallery fixtures and retention actions for `bun run dev`.
+ * Provides dev-only gallery fixtures and account-tier actions for `bun run dev`.
  *
  * With no D1 binding the user/gallery repositories fall back to in-memory
  * Maps that boot empty, and Dropbox OAuth is the only in-band way to mint
  * a user. This plugin seeds the same module instances used by the dev server's
- * SSR graph and exposes reset, tier, spawn, and expiry endpoints for QA.
+ * SSR graph and exposes reset, tier, and spawn endpoints for QA.
  *
  * `apply: 'serve'` keeps the plugin and its data out of production builds.
  * It seeds the pro `thecontrarian` owner, an isolated free `retention-qa`
@@ -376,10 +376,6 @@ const manoramaDevSeed = (): Plugin => {
             .catch((error) => sendJson(res, 500, { error: String(error) }))
         }
 
-      // Retention spec seams: flip a seeded account's tier through the real
-      // setUserTier upgrade path, create manifest-only galleries through the
-      // shared createGalleryWithinLimit policy (no provider scan), and run
-      // the real expiry service — all against the in-memory repositories.
       server.middlewares.use('/.dev-seed/tier', devAction(async (body) => {
         if (!users) throw new Error('dev-seed modules not loaded')
         const accountId = typeof body.accountId === 'string' ? body.accountId : 'dbid:AAATESTowner1'
@@ -422,20 +418,10 @@ const manoramaDevSeed = (): Plugin => {
           } as GalleryRecord, devEnv())
           if (result.ok && entry.pinned === true) await galleries.setGalleryPinned(accountId, entry.slug, true, devEnv())
           results.push(result.ok
-            ? { ok: true, slug: entry.slug, retention: result.gallery.retention ?? 'retained', expiresAt: result.gallery.expiresAt ?? null }
+            ? { ok: true, slug: entry.slug, readOnly: result.gallery.readOnly ?? false }
             : { ok: false, slug: entry.slug, reason: result.reason })
         }
         return { results }
-      }))
-      server.middlewares.use('/.dev-seed/expire', devAction(async (body) => {
-        const repo = galleries
-        if (!repo) throw new Error('dev-seed modules not loaded')
-        const expiry = await server.ssrLoadModule('/app/lib/gallery-expiry.ts') as unknown as typeof import('./app/lib/gallery-expiry')
-        const now = typeof body.now === 'string' ? body.now : new Date().toISOString()
-        return expiry.expirePipelineGalleries({
-          list: (at, after, limit) => repo.listExpiredPipelineGalleries(at, devEnv(), after, limit),
-          remove: (key, at) => repo.deleteExpiredPipelineGallery(key, at, devEnv()),
-        }, now)
       }))
       server.httpServer?.once('listening', () => {
         // The seed writes through devDb when the flag is on, so it waits

@@ -89,9 +89,9 @@ The Mac build is a sandboxed native app: folders are reached through a security-
 
 ## Plans
 
-Free accounts keep up to **3 permanent galleries** plus **96 temporary galleries**. Creates beyond the permanent three still work — they become temporary galleries: public and shareable, but read-only, expiring after 30 days (the card shows the deadline and an upgrade link).
+Free accounts can have **9 galleries**, and **Visionary** accounts **99**, shared across Cloud and Local. Each local device mirror counts once; hidden galleries count too. Galleries never expire. Pins are display views, not extra galleries.
 
-**Visionary** costs $12 for your first year, then $20 a year. It raises the permanent cap to 99 and promotes every still-live temporary gallery back to permanent, and it includes local galleries in the desktop apps. Subscribe in the app or on the web.
+**Visionary** costs $12 for your first year, then $20 a year, and includes Camera Roll. Free accounts can try Camera Roll for one month from sign-up. Downgrading ends Camera Roll access and leaves the oldest nine galleries editable; the rest become read-only but remain publicly viewable. Upgrading restores control without losing anything. Subscribe in the app or on the web.
 
 ## Downloads
 

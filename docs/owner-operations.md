@@ -12,12 +12,12 @@ If the binding is absent, `/opman`, the account-monitoring API, and site-wide ad
 
 ## Monitor accounts
 
-Open `/opman` while signed in as the master account. A summary strip above the table totals the real owners — operator accounts are excluded from the figures but still listed — with signups and active accounts over the last 7 and 30 days, gallery activation, gallery/media/temporary totals, the source-provider mix, and one chip per country that filters the table when clicked.
+Open `/opman` while signed in as the master account. A summary strip above the table totals the real owners — operator accounts are excluded from the figures but still listed — with signups and active accounts over the last 7 and 30 days, gallery activation, gallery/media/read-only totals, the source-provider mix, and one chip per country that filters the table when clicked.
 
 Each row shows:
 
 - display name, owner slug, primary sign-in provider, tier, immutable account ID, creation date, and last-active time;
-- gallery count with temporary/hidden/Local-mirror detail, total media items, the gallery source mix (Dropbox, Google Drive, iCloud, and so on — never the links themselves), and the latest gallery date;
+- gallery count with read-only/hidden/Local-mirror detail, total media items, the gallery source mix (Dropbox, Google Drive, iCloud, and so on — never the links themselves), and the latest gallery date;
 - the account's live app devices by type (Mac, Windows, Linux, iPhone, iPad, Android — a device unseen for 180 days drops off the list), or "web only" for accounts that have only signed in on the web;
 - a "linked sign-ins" note only when an account has more than one sign-in method;
 - the last recorded country — Cloudflare's geo-IP report at the most recent accepted write; a VPN shows its exit country, a visit Cloudflare cannot place keeps the previous country rather than blanking it, and a genuine country change can take up to 15 minutes to appear; accounts with no recorded activity show "Not yet seen";

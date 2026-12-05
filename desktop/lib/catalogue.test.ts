@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { parseDeviceGalleryInput } from '../../packages/core/device-gallery'
 import { MAX_GALLERY_ITEMS } from '../../packages/core/imagesource'
 import {
+  assertCatalogueMutation,
   deserializeLocalCatalogue,
   deviceGalleryInput,
   deviceGalleryRequest,
@@ -37,11 +38,48 @@ const catalogue = (galleries: LocalGalleryRecord[] = [record()]): LocalCatalogue
   galleries,
 })
 
+test('read-only guards every local managed field but permits pins', () => {
+  const locked = record({ readOnly: true })
+  const current = catalogue([locked])
+  for (const patch of [{ title: 'Changed' }, { caption: 'Changed' }, { hidden: ['DCIM/IMG_1.jpg'] }, { items: [...locked.items].reverse() }, { position: 2 }, { hiddenAt: 'today' }, { readOnly: false }]) {
+    expect(() => assertCatalogueMutation(current, catalogue([{ ...locked, ...patch }]))).toThrow('read-only')
+  }
+  expect(() => assertCatalogueMutation(current, catalogue([]))).toThrow('read-only')
+  expect(() => assertCatalogueMutation(current, catalogue([{ ...locked, pinnedAt: 'today' }]))).not.toThrow()
+  const revived = catalogue([{ ...locked, readOnly: false }])
+  expect(() => assertCatalogueMutation(revived, catalogue([{ ...locked, readOnly: false, title: 'Changed' }]))).not.toThrow()
+})
+
+test('Camera Roll origin survives the codec and only its tag joins the metadata projection', () => {
+  const local = record({ creationSource: 'camera-roll', readOnly: true, createdAt: '2026-10-01T00:00:00Z' })
+  const parsed = deserializeLocalCatalogue(serializeLocalCatalogue(catalogue([local])))!
+  expect(parsed.galleries[0]).toEqual(local)
+  const wire = deviceGalleryInput(local, parsed)
+  expect(wire.creationSource).toBe('camera-roll')
+  expect(JSON.stringify(wire)).not.toContain('/Volumes')
+  expect(JSON.stringify(wire)).not.toContain('.jpg')
+  expect(JSON.stringify(wire)).not.toContain('readOnly')
+})
+
 describe('catalogue serialization', () => {
   test('round-trips a catalogue intact', () => {
     const cat = catalogue()
     const parsed = deserializeLocalCatalogue(serializeLocalCatalogue(cat))
     expect(parsed).toEqual(cat)
+  })
+
+  test('defaults an absent sync generation to zero and always serializes it', () => {
+    const legacy = catalogue()
+    delete legacy.syncGeneration
+    expect(deserializeLocalCatalogue(JSON.stringify(legacy))?.syncGeneration).toBe(0)
+    expect(JSON.parse(serializeLocalCatalogue(legacy)).syncGeneration).toBe(0)
+    expect(JSON.parse(serializeLocalCatalogue({ ...legacy, syncGeneration: 7 })).syncGeneration).toBe(7)
+  })
+
+  test('rejects an invalid sync generation instead of loading an unordered catalogue', () => {
+    for (const syncGeneration of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1', null]) {
+      expect(deserializeLocalCatalogue(JSON.stringify({ ...catalogue(), syncGeneration }))).toBeNull()
+    }
   })
 
   test('rejects corrupt or foreign payloads instead of throwing', () => {

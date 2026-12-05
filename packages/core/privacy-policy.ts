@@ -46,7 +46,7 @@ const link = (label: string, href: string): PrivacyInline => ({ kind: 'link', la
 
 export const PRIVACY_POLICY: PrivacyDocument = {
   title: 'Privacy Policy',
-  updated: '23 November 2026',
+  updated: '5 December 2026',
   lede:
     'Manorama is a place to share and look at photographs. This policy covers manorama.xyz, the Manorama mobile app, and the Manorama desktop app for macOS, Windows, and Linux. Start with the part that sounds like you; if you both view and publish galleries, both parts apply.',
   sections: [
@@ -99,7 +99,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'For a cloud-source gallery, your photographs and videos stay with the public source you chose: Dropbox, Google Drive, iCloud Shared Albums, or MEGA. For each gallery, we keep its title, caption, public source link, media names and descriptive details, order, and any expiry date. When someone opens a gallery, Manorama fetches media from that source and passes it through to the viewer; we do not keep copies of ordinary image or video bytes on our server. Today only iCloud Shared Albums can include video — the other sources supply photographs. Source services may process requests under their own privacy policies. A shared album or folder must remain publicly reachable for a cloud-source gallery to work.',
+              'For a cloud-source gallery, your photographs and videos stay with the public source you chose: Dropbox, Google Drive, iCloud Shared Albums, or MEGA. For each gallery, we keep its title, caption, public source link, media names and descriptive details, order, and read-only state. When someone opens a gallery, Manorama fetches media from that source and passes it through to the viewer; we do not keep copies of ordinary image or video bytes on our server. Today only iCloud Shared Albums can include video — the other sources supply photographs. Source services may process requests under their own privacy policies. A shared album or folder must remain publicly reachable for a cloud-source gallery to work.',
             ),
           ],
         },
@@ -117,7 +117,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'The apps keep a short device list on your account so you can see which devices your Local galleries live on. Signing in on the Mac app, iPhone, iPad or Android app registers a random identifier for that device and its general type — Mac, Windows, Linux, iPhone, iPad or Android. Your device’s name, model, serial number and hardware identifiers are never sent. Signing in on the website records no device, because the website keeps no lasting device identifier. A device you remove, or one unused for 180 days, drops off the list along with its Local gallery entries, and deleting your account removes the list.',
+              'The apps keep a short device list on your account so you can see which devices your Local galleries live on. Signing in on the Mac app, iPhone, iPad or Android app registers a random identifier for that device and its general type — Mac, Windows, Linux, iPhone, iPad or Android. Your device’s name, model, serial number and hardware identifiers are never sent. Signing in on the website records no device, because the website keeps no lasting device identifier. A device you remove drops off the list along with its Local gallery entries. One unused for 180 days leaves only the device list; its gallery mirrors do not expire. Deleting your account removes the list and all gallery mirrors.',
             ),
           ],
         },
@@ -220,7 +220,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'An owner’s account and retained gallery details remain until deleted. A Free owner’s extra temporary galleries expire after 30 days unless upgraded in time. You can delete a gallery from your dashboard; that removes its Manorama record, not the source files.',
+              'An owner’s account and gallery details remain until deleted; galleries never expire. Free includes 9 galleries and Visionary includes 99, counting Cloud galleries and each Local device mirror together. On downgrade, galleries beyond the oldest 9 become read-only, remain publicly viewable, and return to full control on upgrade. You can delete an editable gallery from your dashboard; that removes its Manorama record, not the source files.',
             ),
           ],
         },

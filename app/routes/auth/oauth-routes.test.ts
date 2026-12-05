@@ -130,10 +130,13 @@ beforeAll(async () => {
   await applyMigration(db, '0009_user_disabled.sql')
   await applyMigration(db, '0010_session_revocation.sql')
   await applyMigration(db, '0011_last_seen_location.sql')
+  await applyMigration(db, '0013_gallery_identity_and_manifest_version.sql')
   await applyMigration(db, '0016_gallery_hidden.sql')
+  await applyMigration(db, '0017_device_gallery_hidden.sql')
   await applyMigration(db, '0018_auth_flow_state_cookie.sql')
   await applyMigration(db, '0019_owner_slug_reservations.sql')
   await applyMigration(db, '0021_devices.sql')
+  await applyMigration(db, '0027_account_tiers.sql')
 }, 15_000)
 
 afterAll(async () => {
@@ -872,15 +875,14 @@ describe('the first-time-account interstitial', () => {
 
   test('the admin overview reports gallery, source and device activity — never source URLs', async () => {
     const dbi = db()
-    const expiry = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString()
     await dbi.prepare(`INSERT INTO users (account_id, owner_slug, display_name, tier) VALUES ('acct_ops_stats', 'ops-stats', 'Ops Stats', 'free')`).run()
-    await dbi.prepare(`INSERT INTO galleries (slug, owner_id, title, source_url, images_json, created_at, retention, expires_at, hidden_at)
+    await dbi.prepare(`INSERT INTO galleries (slug, owner_id, title, source_url, images_json, created_at, read_only, hidden_at)
       VALUES ('g1', 'acct_ops_stats', 'Trip', 'https://www.dropbox.com/scl/fo/abc123/xyz789?rlkey=secret1',
-        '[{"name":"a.jpg"},{"name":"b.jpg"},{"name":"c.jpg"}]', '2026-11-01 10:00:00', 'retained', NULL, NULL)`).run()
-    await dbi.prepare(`INSERT INTO galleries (slug, owner_id, title, images_json, created_at, retention, expires_at)
-      VALUES ('g2', 'acct_ops_stats', 'Temp', '[]', '2026-11-20 09:00:00', 'pipeline', ?)`).bind(expiry).run()
-    await dbi.prepare(`INSERT INTO galleries (slug, owner_id, title, images_json, created_at, retention, hidden_at)
-      VALUES ('g3', 'acct_ops_stats', 'Hidden', '[]', '2026-11-10 09:00:00', 'retained', '2026-11-11 00:00:00')`).run()
+        '[{"name":"a.jpg"},{"name":"b.jpg"},{"name":"c.jpg"}]', '2026-11-01 10:00:00', 0, NULL)`).run()
+    await dbi.prepare(`INSERT INTO galleries (slug, owner_id, title, images_json, created_at, read_only)
+      VALUES ('g2', 'acct_ops_stats', 'Read-only', '[]', '2026-11-20 09:00:00', 1)`).run()
+    await dbi.prepare(`INSERT INTO galleries (slug, owner_id, title, images_json, created_at, read_only, hidden_at)
+      VALUES ('g3', 'acct_ops_stats', 'Hidden', '[]', '2026-11-10 09:00:00', 0, '2026-11-11 00:00:00')`).run()
     const seenAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
     await dbi.prepare(`INSERT INTO devices (owner_id, id, kind, ordinal, colour, first_seen_at, last_seen_at) VALUES
       ('acct_ops_stats', 'dev-1', 'iphone', 1, 0, ?, ?),
@@ -895,10 +897,9 @@ describe('the first-time-account interstitial', () => {
     const user = users.find((u) => u.accountId === 'acct_ops_stats')
     expect(user?.galleryCount).toBe(3)
     expect(user?.localGalleryCount).toBe(0)
-    expect(user?.temporaryGalleryCount).toBe(1)
+    expect(user?.readOnlyGalleryCount).toBe(1)
     expect(user?.hiddenGalleryCount).toBe(1)
     expect(user?.mediaCount).toBe(3)
-    expect(user?.nextGalleryExpiryAt).toBe(expiry)
     expect(user?.latestGalleryAt).toBe('2026-11-20 09:00:00')
     expect(user?.sources).toEqual([{ provider: 'dropbox', count: 1 }])
     expect(user?.devices).toEqual([{ kind: 'mac', count: 1 }, { kind: 'iphone', count: 1 }])

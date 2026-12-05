@@ -1,5 +1,7 @@
 import { deviceGalleryInput, visibleItemsFor, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import { baseName } from './local-scan'
+import { fetchDeviceGalleries, refreshAccountGallery, requireCreationAccess } from './account'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { normalizeApiBase } from './session'
 import type { ReadFileBytes, UploadFile, UploadProgress, UploadProvider } from './providers/types'
 
@@ -74,17 +76,18 @@ export const uploadFilesFor = (record: LocalGalleryRecord): UploadFile[] => {
 // --- The Worker wiring -------------------------------------------------------
 
 type CreateGalleryResponse = {
-  gallery?: { slug?: string }
+  gallery?: { slug?: string; readOnly?: boolean }
   galleryUrl?: string
   error?: string
 }
 
-const slugFromPayload = (payload: CreateGalleryResponse): { slug: string; galleryUrl: string } | null => {
+const slugFromPayload = (payload: CreateGalleryResponse): { slug: string; galleryUrl: string; readOnly: boolean } | null => {
   const slug = payload.gallery?.slug
   if (typeof slug !== 'string' || !slug) return null
   return {
     slug,
     galleryUrl: typeof payload.galleryUrl === 'string' && payload.galleryUrl ? payload.galleryUrl : `/${slug}`,
+    readOnly: payload.gallery?.readOnly === true,
   }
 }
 
@@ -102,7 +105,7 @@ export const createGalleryFromShareLink = async (
   token: string,
   shareUrl: string,
   fetcher: typeof fetch = fetch,
-): Promise<{ slug: string; galleryUrl: string }> => {
+): Promise<{ slug: string; galleryUrl: string; readOnly: boolean }> => {
   const response = await fetcher(`${normalizeApiBase(apiBase)}/api/galleries`, {
     method: 'POST',
     headers: {
@@ -175,9 +178,29 @@ export type ShareDeps = {
 export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> => {
   if (!(await deps.confirm())) return { status: 'cancelled' }
   try {
+    const latest = deps.catalogue.galleries.find((gallery) => gallery.id === deps.record.id) ?? deps.record
+    if (latest.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    const mirrors = await fetchDeviceGalleries(deps.apiBase, deps.token, deps.fetcher ?? fetch)
+    if (mirrors.find((gallery) => gallery.id === latest.id)?.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
     const album = { name: sanitizeUploadName(deps.record.title), id: deps.record.id, files: uploadFilesFor(deps.record) }
-    const { shareUrl } = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
-    const published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
+    const existingShareUrl = await deps.provider.existingShareUrl?.(album)
+    let shareUrl: string
+    let published: { slug: string; galleryUrl: string; readOnly: boolean }
+    if (existingShareUrl) {
+      // Resolve a retry or re-share before repairing partial uploads. The
+      // Worker accepts the existing gallery even when the account is at cap.
+      shareUrl = existingShareUrl
+      published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
+      if (published.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+      const repaired = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress, existingShareUrl)
+      if (repaired.shareUrl !== existingShareUrl) throw new Error('The repaired gallery link does not match the original gallery.')
+      await refreshAccountGallery(deps.apiBase, deps.token, published.slug, { method: 'POST' }, deps.fetcher ?? fetch)
+    } else {
+      await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)
+      const uploaded = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
+      shareUrl = uploaded.shareUrl
+      published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
+    }
     await linkDeviceGallery(deps.apiBase, deps.token, deps.record, deps.catalogue, published.slug, deps.fetcher ?? fetch)
     return { status: 'published', shareUrl, slug: published.slug, galleryUrl: published.galleryUrl }
   } catch (error) {

@@ -309,8 +309,7 @@ describeNative('Duo responsive Spread', () => {
       width: photo.lg.width, height: photo.lg.height, alt: photo.alt, c2pa: false, placeholder: '',
     }))
     const galleries = ['A quiet afternoon', 'Along the coast', 'Portraits', 'Small hours', 'A very long gallery title that must wrap without pushing its menu off screen'].map((title, index) => ({
-      slug: `library-${index}`, title, caption: '', date: '', imageCount: 3, retention: 'retained',
-      expiresAt: null, sourceUrl: null, createdAt: null, pinnedAt: index === 0 ? '2026-11-16T00:00:00Z' : null,
+      slug: `library-${index}`, title, caption: '', date: '', imageCount: 3, readOnly: false, sourceUrl: null, createdAt: null, pinnedAt: index === 0 ? '2026-11-16T00:00:00Z' : null,
       images: photos.slice(index, index + 3),
     }))
     await page.addInitScript((layout) => {

@@ -22,7 +22,7 @@ const cloudGallery = {
   slug: 'cloud-album', title: 'Cloud Album', caption: 'A quiet set', date: '',
   sourceUrl: 'https://www.dropbox.com/sh/fixture/gallery',
   imageCount: 2, mediaCount: { stills: 2, videos: 0, hidden: 0 },
-  retention: 'retained', manifestVersion: 1, pinnedAt: null,
+  readOnly: false, manifestVersion: 1, pinnedAt: null,
   lastSourceCheckAt: new Date().toISOString(),
   images: [1, 2].map((id) => ({ id: `cloud-${id}`, orderKey: `cloud-${id}`, src: PIXEL, width: 1, height: 1 })),
 }
@@ -218,9 +218,9 @@ for (const engine of ['chromium', 'webkit'] as const) {
       expect(requests).toEqual(['POST', 'POST'])
     })
 
-    test('temporary and keyless cloud galleries retain their safeguards', async ({ page }) => {
+    test('read-only and keyless cloud galleries retain their safeguards', async ({ page }) => {
       await page.route('https://manorama.xyz/api/galleries', (route) => route.fulfill({ json: { galleries: [
-        { ...cloudGallery, retention: 'pipeline' },
+        { ...cloudGallery, readOnly: true },
         { ...cloudGallery, id: 'ffffffff-aaaa-4bbb-8ccc-dddddddddddd', title: 'Locked Album', slug: 'locked-album', manifestVersion: 2, sourceUrl: 'https://mega.nz/folder/fixture1' },
       ] } }))
       const refreshes: string[] = []

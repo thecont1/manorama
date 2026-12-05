@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
-import { fetchAccountGalleries, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, forgetDevice, registerDevice, standaloneDeviceGalleries } from './account'
+import { requireCreationAccess, fetchAccountGalleries, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, forgetDevice, registerDevice, standaloneDeviceGalleries } from './account'
 
 const captureFetch = (handler: (url: string) => Response) => {
   const calls: { url: string; init?: RequestInit }[] = []
@@ -13,7 +13,7 @@ const captureFetch = (handler: (url: string) => Response) => {
 }
 
 const summary = (slug: string, images: GallerySummary['images'] = []): GallerySummary =>
-  ({ id: `id-${slug}`, manifestVersion: 1, keyRetiredAt: null, lastSourceCheckAt: null, slug, title: slug, caption: '', date: '', imageCount: images.length, mediaCount: { stills: images.length, videos: 0, hidden: 0 }, sourceUrl: 'https://www.dropbox.com/scl/fo/x', createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, pinnedAt: null, hiddenAt: null, position: null, images })
+  ({ id: `id-${slug}`, manifestVersion: 1, keyRetiredAt: null, lastSourceCheckAt: null, slug, title: slug, caption: '', date: '', imageCount: images.length, mediaCount: { stills: images.length, videos: 0, hidden: 0 }, sourceUrl: 'https://www.dropbox.com/scl/fo/x', createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, pinnedAt: null, hiddenAt: null, position: null, images })
 
 const device = (id: string, deviceId: string, extras: Partial<DeviceGallery> = {}): DeviceGallery => ({
   id,
@@ -59,17 +59,39 @@ describe('fetchDeviceGalleries', () => {
   })
 })
 
+test('creation preflight carries intent only and preserves typed cap/trial errors', async () => {
+  for (const code of ['GALLERY_LIMIT', 'CAMERA_ROLL_REQUIRED']) {
+    const { calls, fetcher } = captureFetch(() => new Response(JSON.stringify({ code, error: 'Upgrade to continue' }), { status: 403 }))
+    await expect(requireCreationAccess('https://manorama.xyz/', 'token', true, fetcher)).rejects.toMatchObject({ status: 403, code })
+    expect(calls[0].url).toBe('https://manorama.xyz/api/galleries/creation-access')
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ cameraRoll: true })
+  }
+})
+
+test('batch creation preflight sends the requested count, never local paths', async () => {
+  const { calls, fetcher } = captureFetch(() => new Response(JSON.stringify({ ok: true })))
+  await requireCreationAccess('https://manorama.xyz', 'token', false, fetcher, 2)
+  expect(JSON.parse(String(calls[0].init?.body))).toEqual({ cameraRoll: false, count: 2 })
+})
+
 describe('fetchAccountProfile', () => {
+  test('keeps the shared count and trial answer verbatim, including revocation', async () => {
+    for (const trialEndsAt of ['2026-12-31T00:00:00Z', null]) {
+      const profile = { ownerSlug: 'owner', tier: 'free', trialEndsAt, galleryCount: 9, galleryLimit: 9 }
+      const { fetcher } = captureFetch(() => new Response(JSON.stringify(profile)))
+      expect(await fetchAccountProfile('https://manorama.xyz', 'token', fetcher)).toEqual(profile)
+    }
+  })
   test('GETs /api/account with the bearer token and returns the fresh slug and tier', async () => {
     const { calls, fetcher } = captureFetch(() => new Response(JSON.stringify({ ownerSlug: 'fresh-name', tier: 'pro' }), { status: 200 }))
-    await expect(fetchAccountProfile('https://manorama.xyz', 'token-value', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name', tier: 'pro' })
+    await expect(fetchAccountProfile('https://manorama.xyz', 'token-value', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name', tier: 'pro', trialEndsAt: null, galleryCount: 0, galleryLimit: 99 })
     expect(calls[0]!.url).toBe('https://manorama.xyz/api/account')
     expect((calls[0]!.init?.headers as Record<string, string>).Authorization).toBe('Bearer token-value')
   })
 
   test('a legacy payload with no tier leaves it unset rather than guessing', async () => {
     const { fetcher } = captureFetch(() => new Response(JSON.stringify({ ownerSlug: 'fresh-name' }), { status: 200 }))
-    await expect(fetchAccountProfile('https://manorama.xyz', 'token', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name' })
+    await expect(fetchAccountProfile('https://manorama.xyz', 'token', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name', trialEndsAt: null, galleryCount: 0, galleryLimit: 9 })
   })
 
   test('rejects an incomplete account response', async () => {

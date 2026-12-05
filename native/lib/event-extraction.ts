@@ -2,9 +2,11 @@ import type { EventAssetDimensions } from '../../packages/core/event-clustering'
 import type { LocalGalleryRecord } from '../../desktop/lib/catalogue'
 import type { LocalGalleryItem } from '../../desktop/lib/local-scan'
 import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
-import { syncDeviceGalleries } from '../../desktop/lib/sync'
+import { applyCatalogueSync, syncDeviceGalleries } from '../../desktop/lib/sync'
+import { requireCreationAccess } from './api'
 import { eventClusteringClient, type EventClusteringClient } from './event-clustering'
 import {
+  commitCatalogueOperation,
   loadLocalCatalogueStrict,
   saveLocalCatalogue,
   type LocalCatalogueStore,
@@ -52,6 +54,7 @@ export const addExtractedEventGallery = async (
   // folderName is the id, not the title: the container layout belongs to
   // the app, and the import flow's removal guard validates against this
   // root exactly as written.
+  await requireCreationAccess(apiBase, true, deps.fetcher)
   const copy = await client.copyAssets({ ids: input.ids, folderName: galleryId })
   // Selection order is the arrangement; members that failed to copy drop
   // out of the record but are reported, never hidden.
@@ -74,17 +77,30 @@ export const addExtractedEventGallery = async (
     title,
     rootPath: galleryId,
     sourceKind: 'folder',
+    creationSource: 'camera-roll',
     itemCount: items.length,
     items,
     addedAt: now,
     lastSeenAt: now,
   }
-  const catalogue = await loadLocalCatalogueStrict(deps.store)
-  catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
-  await saveLocalCatalogue(catalogue, deps.store)
+  const catalogue = await commitCatalogueOperation(async () => {
+    const latest = await loadLocalCatalogueStrict(deps.store)
+    latest.galleries = [...latest.galleries.filter((gallery) => gallery.id !== record.id), record]
+    await saveLocalCatalogue(latest, deps.store)
+    return latest
+  })
   const token = await getSessionToken()
   if (token) {
-    await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher).catch(() => {})
+    const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
+    await commitCatalogueOperation(async () => {
+      const latest = await loadLocalCatalogueStrict(deps.store)
+      const ownResult = {
+        ...result,
+        adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
+        states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
+      }
+      await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), deps.store)
+    })
   }
   return { kind: 'added', record, failed }
 }

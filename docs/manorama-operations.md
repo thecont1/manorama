@@ -14,7 +14,11 @@ A gallery moves through these states:
 
 4. **Deleted** — deletion removes the gallery record and its metadata. Original source files are never touched. Deletion is irreversible from the operator side; recovery requires recreating the gallery from the source link.
 
-Free-tier owners keep at most 3 `retained` galleries; creates beyond that insert as temporary `pipeline` rows — read-only, hidden from lists once their 30-day `expires_at` passes, and swept by the daily cron. Paid accounts cap at 99 retained galleries; a create beyond that is a typed `GALLERY_LIMIT` 403. A second gallery from the same source link is rejected with a 409.
+Free accounts can create up to 9 galleries and Visionary accounts up to 99, counting Cloud galleries and Local device mirrors together. Hidden galleries count; pin strips do not. Creation at the cap returns `GALLERY_LIMIT` 403. A second gallery from the same source link is rejected with a 409.
+
+Galleries never expire. `setUserTier` preserves every row: on downgrade, the oldest nine galleries across both tables remain editable and later ones become `read_only`; on upgrade every gallery becomes editable again. Read-only galleries remain publicly viewable, but owner editing, hiding, reordering, refreshing, publishing and deletion are refused with `GALLERY_READ_ONLY` 403. Pin/unpin remains a display-only operation on any gallery.
+
+Camera Roll is available to Visionary accounts and during a one-calendar-month trial from `users.created_at`. Downgrade revokes any remaining trial. Apps refresh access on launch/sync; server-mediated creation enforces both the trial and the shared cap. No cluster data is deleted when access ends.
 
 ## Source link expectations
 
@@ -77,7 +81,7 @@ sets.
 
 - A failed refresh leaves the stored gallery untouched; the manifest is rewritten only after a successful rescan.
 
-- Duplicate source link → 409 "A gallery from that link already exists". Free-tier overflow → temporary `pipeline` row; paid 99-gallery limit → 403 `GALLERY_LIMIT`.
+- Duplicate source link → 409 "A gallery from that link already exists". Either tier at its shared gallery cap → 403 `GALLERY_LIMIT`; no gallery is created.
 
 - Slug conflicts on create retry automatically with the next numeric suffix. A rename colliding with an existing slug returns "That gallery URL is already in use".
 
@@ -94,10 +98,10 @@ sets.
 - There is no trash, undo, or retention window. The only recovery path is recreating the gallery from the same source link; title, caption, slug suffix, and custom ordering must be redone by hand.
 
 - Camera Roll creation produces two kinds of local records, and removal must never conflate them. A copy gallery owns extracted bytes inside the device container (mobile) or a user-picked folder (desktop); removal deletes those copies. A linked (referenced) gallery owns nothing — removal is the catalogue row and the mirror only, and no filesystem operation may run for it. Publishing a linked gallery graduates it first: extraction runs, and the record becomes the copy under the same id before any upload begins.
-- Local galleries are a Visionary feature. A downgrade to Free hides the Local section on every device, `setUserTier` deletes the account's synced `device_galleries` rows in the same batch that writes the tier, and `/api/device-galleries` refuses Free writes with 403 (GET answers an empty feed). The on-device catalogue file is untouched — Manorama takes no responsibility for it, and it re-syncs on upgrade. Rows synced by accounts downgraded before the enforcement landed are cleared by the staged cleanup: `bunx wrangler d1 execute manorama --remote --file out/free-device-galleries-cleanup.sql` (review the leading SELECT, then the trailing SELECT must report `non_pro_rows_remaining = 0`).
+- Local galleries are included in both tiers' shared allowance. A downgrade preserves synced `device_galleries` rows and their on-device catalogues. Sync returns read-only state for over-cap mirrors without accepting edits to them; upgrading clears it. The old Free-device-gallery cleanup is retired and must not be run.
 
 - **Migration order for destructive column changes.** A migration that drops or renames a column the *deployed* Worker still selects must be applied **after** the Worker that stops selecting it is deployed. Applying 0022 (`DROP COLUMN device_label`) first made the live `/api/device-galleries` answer 503 for every signed-in client until the column was restored by hand. Production was restored to the intended shape by hand and `0023_device_label_drop_after_deploy.sql` now records the ordering rule as an inert migration — 0022 owns the drop, so a fresh database that applies every migration in order must not drop the column twice.
-- The account's device list (`devices`, migrations 0021/0022) is anonymous: a random device id, its kind, its number and its pill colour, with first and last seen. No machine name is stored — migration 0022 drops the old `device_galleries.device_label` column that held the owner's ComputerName. Every native sign-in registers or refreshes a device; the web never does, because registration is bearer-only and the browser holds no lasting device id. A device unseen for 180 days is hidden from the list at read time and swept — with its `device_galleries` rows — by the next register call. `Forget` (`DELETE /api/devices/:id`) removes the device and its mirrors together. Downgrading to Free leaves the device list alone; only the mirrors go.
+- The account's device list (`devices`, migrations 0021/0022) is anonymous: a random device id, its kind, its number and its pill colour, with first and last seen. No machine name is stored — migration 0022 drops the old `device_galleries.device_label` column that held the owner's ComputerName. Every native sign-in registers or refreshes a device; the web never does, because registration is bearer-only and the browser holds no lasting device id. A device unseen for 180 days is hidden from the list and its device row is swept by the next register call, without deleting gallery mirrors. `Forget` (`DELETE /api/devices/:id`) is the owner's explicit removal of the device and its mirrors, followed by account reconciliation in the same batch. Downgrading to Free preserves both the device list and its gallery mirrors.
 
 - Account deletion is self-serve (`DELETE /api/account`, surfaced in the web dashboard and the app's account area) and removes only Manorama's D1 rows — galleries, sign-in methods, auth flows, the device catalogue, and the user record. Nothing at any provider is touched, and no billing state is altered; subscribers are told to cancel first.
 
@@ -145,7 +149,7 @@ The family is not frozen upstream — MEGA has renumbered CDN hosts before and c
 
 - Revisiting a link that already produced a gallery reopens that gallery (HTTP 409 with the address) instead of creating a duplicate — and does so without re-scanning the source.
 
-- The free-tier limit still applies: a quick-add beyond 3 galleries reports the limit message rather than creating.
+- The shared account cap applies: a quick-add beyond 9 galleries for Free or 99 for Visionary reports the limit message. Revisiting an existing gallery still opens it at the cap.
 
 ## Social preview cards
 

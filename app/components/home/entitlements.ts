@@ -27,27 +27,18 @@ export type EntitlementRow = {
 
 export const ENTITLEMENTS: EntitlementRow[] = [
   {
-    label: 'Permanent cloud galleries',
-    free: String(LIMITS.freePermanent),
-    visionary: String(LIMITS.visionaryPermanent),
-    /** The headline number gets display-size type. */
+    label: 'Cloud and Local galleries',
+    free: String(LIMITS.free),
+    visionary: String(LIMITS.visionary),
+    note: 'One shared account-wide count. Each device mirror counts once; hidden galleries count too.',
     bigCells: true,
-    codeRef: 'app/lib/gallery-policy.ts:4-5 (FREE_RETAINED_LIMIT, PAID_RETAINED_LIMIT)',
+    codeRef: 'packages/core/account.ts (FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT)',
   },
   {
-    label: 'Temporary cloud galleries',
-    free: `Up to ${LIMITS.freeTemporary}, each lasting ${LIMITS.temporaryDays} days`,
-    visionary: 'Not needed',
-    codeRef: 'app/lib/gallery-policy.ts:8-10,26; app/lib/user-repository.ts:456-463 (setUserTier)',
-  },
-  {
-    label: 'Local galleries',
-    free: 'Not included',
-    visionary: 'Unlimited on Mac and Windows',
-    // Verified during implementation: app/lib/device-gallery-repository.ts
-    // holds no count check for any tier, so "unlimited" is true. The tier
-    // gate is app/device-gallery-api.ts:66.
-    codeRef: 'desktop/islands/Catalogue.tsx:431-441,935; app/device-gallery-api.ts:66; AGENTS invariant 12',
+    label: 'Camera Roll in the apps',
+    free: 'One-month trial from sign-up',
+    visionary: 'Included',
+    codeRef: 'packages/core/account.ts (Camera Roll tier and trial policy)',
   },
   {
     label: 'Offline copies on iPhone and iPad',
@@ -72,8 +63,9 @@ export const SHARED_FEATURES: { label: string; href?: string; codeRef: string }[
   // app/components/viewer/* for tier branches returns nothing.
   { label: 'The same viewing', codeRef: 'app/islands/Viewer.tsx (no tier branch)' },
   { label: 'All supported cloud sources', href: '#unify', codeRef: 'app/lib/sources.ts:22,53; app/lib/proton-client.ts:263-265; app/lib/encrypted-client.ts:26-27' },
-  { label: 'Your Library noticing new photographs by itself', codeRef: 'app/lib/source-freshness.ts; app/islands/Admin.tsx:209-264 (Library-load probe)' },
+  { label: 'Your Library noticing new photographs in editable galleries by itself', codeRef: 'app/lib/source-freshness.ts; app/islands/Admin.tsx:209-264 (Library-load probe)' },
   { label: 'Saving shared galleries', codeRef: 'app/api.ts:726+ (POST /api/galleries/adopt, createGalleryWithinLimit)' },
-  { label: 'Public sharing', codeRef: 'README §Plans; app/lib/gallery-policy.ts (pipeline lifetime)' },
-  { label: 'Editing your permanent galleries', codeRef: 'app/lib/gallery-policy.ts:26 (assertGalleryEditable)' },
+  { label: 'Public sharing, even for read-only galleries', codeRef: 'app/routes/[owner]/[slug].tsx' },
+  { label: 'Editing galleries within your allowance', codeRef: 'app/lib/gallery-policy.ts (assertGalleryEditable)' },
+  { label: 'Galleries never expire', codeRef: 'packages/core/account.ts' },
 ]

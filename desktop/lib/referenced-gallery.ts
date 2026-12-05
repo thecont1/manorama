@@ -109,6 +109,7 @@ export const buildReferencedRecord = (options: {
     itemCount: items.length,
     items,
     reference: { kind: EVENT_SCAN_REFERENCE_KIND },
+    creationSource: 'camera-roll',
     addedAt: options.now,
     lastSeenAt: options.now,
   }

@@ -63,6 +63,7 @@ beforeAll(async () => {
   // pinned_at and position join the gallery row shape — the snapshot below
   // compares whole rows, so the columns must exist on both sides of the rehearsal.
   await applyMigration(db, '0012_gallery_pinned.sql')
+  await applyMigration(db, '0013_gallery_identity_and_manifest_version.sql')
   await applyMigration(db, '0016_gallery_hidden.sql')
   await applyMigration(db, '0024_gallery_position.sql')
   await db.prepare(
@@ -96,6 +97,7 @@ beforeAll(async () => {
   await applyMigration(db, '0017_device_gallery_hidden.sql')
   await applyMigration(db, '0021_devices.sql')
   await applyMigration(db, '0022_device_label_drop.sql')
+  await applyMigration(db, '0027_account_tiers.sql')
 }, 15_000)
 
 afterAll(async () => {
@@ -106,19 +108,24 @@ afterAll(async () => {
 const db = () => sharedD1!.proxy.env.DB
 
 describe('migration 0005 renames the account primary key and backfills identities', () => {
-  test('user rows are identical except for the renamed column', async () => {
+  test('user rows preserve their fields and begin with no revoked Camera Roll trial', async () => {
     expect(usersBefore).toHaveLength(2)
     const users = await db().prepare('SELECT * FROM users ORDER BY account_id').all<Record<string, unknown>>()
     expect(users.results).toEqual(usersBefore.map(({ dropbox_account_id, ...rest }) => ({
       account_id: dropbox_account_id,
       ...rest,
+      camera_roll_trial_revoked_at: null,
     })))
   })
 
-  test('gallery rows survive untouched', async () => {
+  test('gallery contents survive while 0027 disarms every legacy expiry', async () => {
     expect(galleriesBefore).toHaveLength(4)
     const galleries = await db().prepare('SELECT * FROM galleries ORDER BY owner_id, slug').all<Record<string, unknown>>()
-    expect(galleries.results).toEqual(galleriesBefore)
+    expect(galleries.results).toEqual(galleriesBefore.map((row) => ({
+      ...row, retention: 'retained', expires_at: null, read_only: 0,
+    })))
+    // Even the already-expired legacy row survives; the migration is not a sweep.
+    expect(galleries.results?.some((row) => row.slug === 'expired-pipe')).toBe(true)
   })
 
   test('auth_identities carries one dropbox row per account with email and name', async () => {

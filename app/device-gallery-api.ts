@@ -3,8 +3,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { DEVICE_GALLERY_ID_PATTERN, parseDeviceGalleryInput } from '../packages/core/device-gallery'
 import { deleteDeviceGallery, listDeviceGalleries, putDeviceGallery, setDeviceGalleryHidden, type DeviceGalleryEnv } from './lib/device-gallery-repository'
 import { getStoredGallery } from './lib/gallery-repository'
-import { isGalleryExpired } from './lib/gallery-policy'
-import { getUserByAccountId } from './lib/user-repository'
+import { assertGalleryEditable, GalleryPolicyError } from './lib/gallery-policy'
 import { privateNoStore, requireBearerSession, requireSession, type HonoSessionEnv } from './lib/session'
 
 const dbEnv = (c: { env: unknown }) => c.env as DeviceGalleryEnv
@@ -22,13 +21,10 @@ export const createDeviceGalleryApi = () => {
   // bare collection path too, which would bearer-gate the read.)
   api.get('/api/device-galleries', requireSession(), async (c) => {
     const session = c.get('manoramaSession')
+    if (!dbEnv(c).DB) return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)
     try {
-      // The listing runs first so a broken database still answers 503; the
-      // tier only filters the payload — a Free account's feed is simply
-      // empty, the same answer a demotion leaves behind.
       const galleries = await listDeviceGalleries(session.accountId, dbEnv(c))
-      const user = await getUserByAccountId(session.accountId, dbEnv(c))
-      return c.json({ galleries: user?.tier === 'pro' ? galleries : [] })
+      return c.json({ galleries })
     } catch {
       return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)
     }
@@ -36,18 +32,7 @@ export const createDeviceGalleryApi = () => {
 
   api.put('/api/device-galleries/:id', requireBearerSession(), bodyLimit({ maxSize: 8192 }), async (c) => {
     const session = c.get('manoramaSession')
-    // Syncing is a Visionary feature. The gate only applies when the account
-    // record could be read — a missing binding falls through to the store,
-    // which reports its own 503.
-    if (dbEnv(c).DB) {
-      let user = null as Awaited<ReturnType<typeof getUserByAccountId>>
-      try {
-        user = await getUserByAccountId(session.accountId, dbEnv(c))
-      } catch {
-        return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)
-      }
-      if (user?.tier !== 'pro') return c.json({ error: 'Local galleries are included with Visionary' }, 403)
-    }
+    if (!dbEnv(c).DB) return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)
     const id = c.req.param('id')
     if (!DEVICE_GALLERY_ID_PATTERN.test(id)) return c.json({ error: 'That device gallery is invalid' }, 400)
     const contentType = c.req.header('Content-Type') ?? ''
@@ -60,25 +45,26 @@ export const createDeviceGalleryApi = () => {
       let linked = null as Awaited<ReturnType<typeof getStoredGallery>>
       try {
         linked = await getStoredGallery(session.accountId, input.publicGallerySlug, dbEnv(c))
-      } catch {
+        if (linked) assertGalleryEditable(linked)
+      } catch (error) {
+        if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
         return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)
       }
-      if (!linked || isGalleryExpired(linked)) return c.json({ error: 'That device gallery is invalid' }, 400)
+      if (!linked) return c.json({ error: 'That device gallery is invalid' }, 400)
     }
     try {
       const gallery = await putDeviceGallery(session.accountId, id, input, dbEnv(c))
       return c.json({ gallery })
-    } catch {
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ error: 'That device gallery could not be saved' }, 503)
     }
   })
 
-  /** The hide toggle any device on the account can send — the flag lives on
-   *  the row, so hiding a mirror propagates to every device that lists it.
-   *  Open to Free accounts for the same reason DELETE is: cleanup must never
-   *  be gated by a plan that already left. */
+
   api.patch('/api/device-galleries/:id', requireBearerSession(), bodyLimit({ maxSize: 2048 }), async (c) => {
     const session = c.get('manoramaSession')
+    if (!dbEnv(c).DB) return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)
     const id = c.req.param('id')
     if (!DEVICE_GALLERY_ID_PATTERN.test(id)) return c.json({ error: 'That device gallery was not found' }, 404)
     const payload = await c.req.json<{ hidden?: boolean }>().catch((): { hidden?: boolean } => ({}))
@@ -87,20 +73,23 @@ export const createDeviceGalleryApi = () => {
       const updated = await setDeviceGalleryHidden(session.accountId, id, payload.hidden, dbEnv(c))
       if (!updated) return c.json({ error: 'That device gallery was not found' }, 404)
       return c.json({ ok: true })
-    } catch {
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ error: 'That device gallery could not be updated' }, 503)
     }
   })
 
   api.delete('/api/device-galleries/:id', requireBearerSession(), async (c) => {
     const session = c.get('manoramaSession')
+    if (!dbEnv(c).DB) return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)
     const id = c.req.param('id')
     if (!DEVICE_GALLERY_ID_PATTERN.test(id)) return c.json({ error: 'That device gallery was not found' }, 404)
     try {
       const deleted = await deleteDeviceGallery(session.accountId, id, dbEnv(c))
       if (!deleted) return c.json({ error: 'That device gallery was not found' }, 404)
       return c.json({ ok: true })
-    } catch {
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ error: 'That device gallery could not be deleted' }, 503)
     }
   })

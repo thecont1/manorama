@@ -63,6 +63,7 @@ export const driveCreateFolderRequest = (
   token: string,
   name: string,
   parentId?: string,
+  properties?: Record<string, string>,
 ): { url: string; init: RequestInit } => ({
   url: `${API_BASE}/files`,
   init: {
@@ -72,9 +73,55 @@ export const driveCreateFolderRequest = (
       name,
       mimeType: FOLDER_MIME,
       ...(parentId ? { parents: [parentId] } : {}),
+      ...(properties ? { properties } : {}),
     }),
   },
 })
+
+/** `files.list` query for album folders tagged with the local gallery's id.
+ *  Names cannot carry the lookup — two galleries may share a title, and every
+ *  upload creates a fresh folder — so the id rides in custom properties,
+ *  which `properties has` can search inside the drive.file scope. */
+export const driveFindAlbumByGalleryIdRequest = (
+  token: string,
+  galleryId: string,
+): { url: string; init: RequestInit } => {
+  const query = [
+    `properties has { key = 'manoramaGalleryId' and value = '${galleryId.replace(/'/g, "\'")}' }`,
+    `mimeType = '${FOLDER_MIME}'`,
+    'trashed = false',
+  ].join(' and ')
+  const url = new URL(`${API_BASE}/files`)
+  url.searchParams.set('q', query)
+  url.searchParams.set('fields', 'files(id,name)')
+  return { url: url.toString(), init: { headers: { Authorization: `Bearer ${token}` } } }
+}
+
+/** `files.list` for the direct children of a folder — repair uploads into a
+ *  reused folder diff against these names so a rerun uploads only what the
+ *  first attempt never finished. */
+export const driveListFolderFilesRequest = (
+  token: string,
+  folderId: string,
+): { url: string; init: RequestInit } => {
+  const url = new URL(`${API_BASE}/files`)
+  url.searchParams.set('q', `'${folderId}' in parents and trashed = false`)
+  url.searchParams.set('fields', 'files(id,name)')
+  url.searchParams.set('pageSize', '1000')
+  return { url: url.toString(), init: { headers: { Authorization: `Bearer ${token}` } } }
+}
+
+/** `files.get` reading a folder's permissions — the anyone-with-link grant
+ *  is what marks a completed share, since the permission lands last in the
+ *  upload flow. */
+export const driveFolderPermissionsRequest = (
+  token: string,
+  folderId: string,
+): { url: string; init: RequestInit } => {
+  const url = new URL(`${API_BASE}/files/${encodeURIComponent(folderId)}`)
+  url.searchParams.set('fields', 'id,permissions(type,role)')
+  return { url: url.toString(), init: { headers: { Authorization: `Bearer ${token}` } } }
+}
 
 export const driveResumableInitRequest = (
   token: string,
@@ -135,8 +182,8 @@ export const createDriveUploadProvider = (deps?: {
 }): UploadProvider => {
   const fetcher = deps?.fetcher ?? fetch
 
-  const createFolder = async (token: string, name: string, parentId?: string): Promise<string> => {
-    const create = driveCreateFolderRequest(token, name, parentId)
+  const createFolder = async (token: string, name: string, parentId?: string, properties?: Record<string, string>): Promise<string> => {
+    const create = driveCreateFolderRequest(token, name, parentId, properties)
     const created = await fetcher(create.url, create.init)
     const payload = (await created.json().catch(() => ({}))) as DriveFileResponse
     if (!created.ok || !payload.id) throw await driveError(created, `The ${name} folder could not be created.`)
@@ -154,18 +201,58 @@ export const createDriveUploadProvider = (deps?: {
     return createFolder(token, name, parentId)
   }
 
+  const findSharedAlbum = async (token: string, album: UploadAlbum): Promise<string | null> => {
+    if (!album.id) return null
+    const find = driveFindAlbumByGalleryIdRequest(token, album.id)
+    const found = await fetcher(find.url, find.init)
+    if (!found.ok) throw await driveError(found, 'The existing Drive share folders could not be listed.')
+    const payload = (await found.json().catch(() => ({}))) as DriveListResponse
+    const candidates = (payload.files ?? []).flatMap((file) => file.id ? [file.id] : [])
+    const permissioned: string[] = []
+    for (const folderId of candidates) {
+      const permissions = driveFolderPermissionsRequest(token, folderId)
+      const answer = await fetcher(permissions.url, permissions.init)
+      // A folder this app created must answer its own permission read; when it
+      // cannot, the safe answer is a retryable failure — skipping the candidate
+      // would misreport a live share as absent and spawn a duplicate folder.
+      if (!answer.ok) throw await driveError(answer, 'A Drive share folder could not be inspected.')
+      const body = (await answer.json().catch(() => ({}))) as { permissions?: { type?: string; role?: string }[] }
+      if ((body.permissions ?? []).some((grant) => grant.type === 'anyone' && grant.role === 'reader')) permissioned.push(folderId)
+    }
+    return permissioned.length === 1 ? driveFolderLink(permissioned[0]!) : null
+  }
+
   const uploadAlbum = async (
     album: UploadAlbum,
     readFile: ReadFileBytes,
     onProgress?: (progress: UploadProgress) => void,
+    repairShareUrl?: string,
   ): Promise<{ shareUrl: string }> => {
     const token = await (deps?.getToken?.() ?? accessTokenFor('drive', fetcher))
     const manoramaId = await ensureFolder(token, MANORAMA_FOLDER)
-    // A fresh folder per upload — reusing a name-matched folder would let
-    // two galleries that share a title commingle their files.
-    const albumId = await createFolder(token, album.name, manoramaId)
+    // A fresh folder per new gallery, but a repair reuses the same completed
+    // album so its existing gallery sees the added files on refresh.
+    const sharedAlbum = repairShareUrl ?? await findSharedAlbum(token, album)
+    const albumId = sharedAlbum
+      ? sharedAlbum.slice(sharedAlbum.lastIndexOf('/') + 1)
+      : await createFolder(token, album.name, manoramaId, album.id ? { manoramaGalleryId: album.id } : undefined)
+    // A reused folder may already hold files from the attempt being repaired;
+    // names are the match rule because every upload lands under its sanitized
+    // basename, so whatever is already there is byte-identical intent.
+    const present = new Set<string>()
+    if (sharedAlbum) {
+      const list = driveListFolderFilesRequest(token, albumId)
+      const listed = await fetcher(list.url, list.init)
+      if (!listed.ok) throw await driveError(listed, 'The existing files in the Drive folder could not be listed.')
+      const listing = (await listed.json().catch(() => ({}))) as { files?: { name?: string }[] }
+      for (const entry of listing.files ?? []) if (entry.name) present.add(entry.name)
+    }
     for (let index = 0; index < album.files.length; index += 1) {
       const file = album.files[index]!
+      if (present.has(file.name)) {
+        onProgress?.({ index: index + 1, total: album.files.length, fileName: file.name, bytesSent: 1, bytesTotal: 1 })
+        continue
+      }
       const bytes = await readFile(file.path)
       onProgress?.({ index: index + 1, total: album.files.length, fileName: file.name, bytesSent: 0, bytesTotal: bytes.byteLength })
       const init = driveResumableInitRequest(token, { name: file.name, parents: [albumId] })
@@ -183,6 +270,11 @@ export const createDriveUploadProvider = (deps?: {
     return { shareUrl: driveFolderLink(albumId) }
   }
 
+  const existingShareUrl = async (album: UploadAlbum): Promise<string | null> => {
+    if (!album.id) return null
+    return findSharedAlbum(await (deps?.getToken?.() ?? accessTokenFor('drive', fetcher)), album)
+  }
+
   return {
     id: 'drive',
     label: 'Google Drive',
@@ -191,6 +283,7 @@ export const createDriveUploadProvider = (deps?: {
     connect: () => connectProvider('drive'),
     completeConnect: (url) => completeProviderConnect(url),
     uploadAlbum,
+    existingShareUrl,
     disconnect: () => clearProviderTokens('drive'),
   }
 }

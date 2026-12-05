@@ -21,13 +21,8 @@ export default function Pricing() {
             </p>
             <p class="home-plan-line">Keep a few favourites. Share something new.</p>
             <ul class="home-plan-list">
-              <li>
-                {LIMITS.freePermanent} permanent cloud galleries
-              </li>
-              <li>
-                Up to {LIMITS.freeTemporary} temporary cloud galleries, each lasting{' '}
-                {LIMITS.temporaryDays} days
-              </li>
+              <li>{LIMITS.free} Cloud and Local galleries combined</li>
+              <li>Camera Roll: one-month trial from sign-up</li>
               <li>The same beautiful viewing</li>
             </ul>
             <p class="home-plan-cta">
@@ -49,9 +44,9 @@ export default function Pricing() {
               Bring more of your photographic life together.
             </p>
             <ul class="home-plan-list">
-              <li>{LIMITS.visionaryPermanent} permanent cloud galleries</li>
-              <li>Unlimited local galleries on Mac and Windows</li>
-              <li>Your temporary galleries become permanent when you upgrade</li>
+              <li>{LIMITS.visionary} Cloud and Local galleries combined</li>
+              <li>Camera Roll included</li>
+              <li>Restore control of every read-only gallery on upgrade</li>
             </ul>
             <p class="home-plan-cta">
               <button type="button" class="home-btn" popovertarget="home-account-panel" popovertargetaction="show">
@@ -66,7 +61,8 @@ export default function Pricing() {
         <div class="home-good-to-know">
           <h3 class="home-shared-title">Good to know</h3>
           <ul class="home-table-notes">
-            <li>Permanent galleries stay as long as their source link works.</li>
+            <li>Galleries never expire. Viewing photographs still depends on their source link working.</li>
+            <li>Hidden galleries and each Local device mirror count toward your allowance. Pinning adds no extra count.</li>
             <li>Manorama is not a backup service.</li>
             <li>Deleting a gallery from Manorama never deletes the photographs at the source.</li>
             <li>Visionary renews yearly. Subscribe on the web or in the iPhone and iPad app.</li>

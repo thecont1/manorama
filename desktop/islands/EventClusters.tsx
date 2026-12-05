@@ -51,7 +51,8 @@ export type LibraryMode = 'galleries' | 'camera-roll'
  *  toggle reads as the mode switch it is, where a lone pill in the action
  *  row read as one more action. Unsupported shells render no toggle at all:
  *  with one mode there is nothing to switch. */
-export function LibraryModeToggle({ client, native, mode, onMode }: SharedProps & {
+export function LibraryModeToggle({ client, native, mode, onMode, cameraRollAllowed = false }: SharedProps & {
+  cameraRollAllowed?: boolean
   mode: LibraryMode
   onMode: (mode: LibraryMode, trigger: HTMLElement) => void
 }) {
@@ -67,7 +68,7 @@ export function LibraryModeToggle({ client, native, mode, onMode }: SharedProps 
   return <div class="library-mode-toggle" role="group" aria-label="Library mode">
     <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
       onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
-    <button type="button" aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
+    <button type="button" disabled={!cameraRollAllowed} title={!cameraRollAllowed ? 'Camera Roll: Visionary, with a one-month trial from sign-up' : undefined} aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
       onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
   </div>
 }
@@ -321,7 +322,8 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery }: SharedProps & {
+export default function CameraRoll({ client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+  beforeCreate: () => Promise<void>
   /** The host row's action wiring: the mode registers what its chrome can
    *  do here, because the scan controller lives inside the mode while the
    *  row lives in the host's rail. */
@@ -420,6 +422,7 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
     setCreateBusy(true)
     setCreateError(null)
     try {
+      await beforeCreate()
       if (createOutcome === 'linked') {
         if (!onRegisterReferencedGallery || !events.scan) return
         await onRegisterReferencedGallery(ids, title, events.scan)

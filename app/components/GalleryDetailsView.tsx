@@ -1,5 +1,5 @@
 import type { Child } from 'hono/jsx'
-import { PIPELINE_LOCK_MESSAGE, expiryCountdownText } from '../lib/gallery-policy'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { formatMediaCount, type MediaCount } from '../lib/imagesource'
 import { ActionGroup, ActionRow } from './ui/ActionRow'
 import { Button } from './ui/Button'
@@ -16,9 +16,8 @@ type Props = {
    *  photographs. `imageCount` stays for the Reorder row's item total. */
   mediaCount: MediaCount
   sourceLabel: string
-  temporary?: boolean
-  expiresAt?: string | null
-  /** Web-only: the Stripe upgrade href shown under the temporary notice.
+  readOnly?: boolean
+  /** Web-only: the Stripe upgrade href shown under the read-only notice.
    *  Native surfaces the visionary sheet instead, so they never pass it. */
   upgradeHref?: string
   editable: boolean
@@ -114,8 +113,7 @@ export function GalleryDetailsView({
   imageCount,
   mediaCount,
   sourceLabel,
-  temporary = false,
-  expiresAt,
+  readOnly = false,
   upgradeHref,
   editable,
   busy = false,
@@ -142,7 +140,7 @@ export function GalleryDetailsView({
   onStreamOnlyChange,
   onRemove,
 }: Props) {
-  const locked = busy || !editable
+  const locked = busy || !editable || readOnly
   const keepValue = streamOnly
     ? 'Streams'
     : vaultProgress && vaultProgress.completed < vaultProgress.total
@@ -166,7 +164,7 @@ export function GalleryDetailsView({
           <div class="d-name">{title}</div>
           <div class="d-sub">
             {formatMediaCount(mediaCount)} · {sourceLabel}
-            {temporary ? ` · Temporary gallery${expiresAt ? ` · expires in ${expiryCountdownText(expiresAt, Date.now())}` : ''}` : ''}
+            {readOnly ? ' · Read-only' : ''}
             {deviceStatus}
           </div>
           {caption ? <div class="d-cap">{caption}</div> : null}
@@ -174,8 +172,8 @@ export function GalleryDetailsView({
         </header>
 
         <div class="d-groups">
-          {temporary && upgradeHref ? (
-            <p class="m-note d-upgrade-note">{PIPELINE_LOCK_MESSAGE} <a href={upgradeHref}>Upgrade</a></p>
+          {readOnly ? (
+            <p class="m-note d-upgrade-note">{GALLERY_READ_ONLY_MESSAGE}{upgradeHref ? <> <a href={upgradeHref}>Upgrade</a></> : null}</p>
           ) : null}
           {platform === 'native' ? (
             <>
@@ -186,7 +184,7 @@ export function GalleryDetailsView({
               <ActionGroup>
                 <ActionRow label={GALLERY_ROWS.open.label} icon={GALLERY_ROWS.open.icon()} onClick={onOpen} disabled={busy} />
                 {onOpenSource ? (
-                  <ActionRow label={GALLERY_ROWS.openSource.label} icon={GALLERY_ROWS.openSource.icon()} onClick={onOpenSource} disabled={locked} />
+                  <ActionRow label={GALLERY_ROWS.openSource.label} icon={GALLERY_ROWS.openSource.icon()} onClick={onOpenSource} disabled={busy} />
                 ) : null}
               </ActionGroup>
               <ActionGroup>
@@ -234,7 +232,7 @@ export function GalleryDetailsView({
                   {onReorder ? <ActionRow label={GALLERY_ROWS.reorder.label} icon={GALLERY_ROWS.reorder.icon()} value={imageCount} onClick={onReorder} disabled={locked} /> : null}
                   {onRefresh ? <ActionRow label={GALLERY_ROWS.refresh.label} icon={GALLERY_ROWS.refresh.icon()} onClick={onRefresh} disabled={locked} /> : null}
                   {onOpenSource ? (
-                    <ActionRow label={GALLERY_ROWS.openSource.label} icon={GALLERY_ROWS.openSource.icon()} onClick={onOpenSource} disabled={locked} />
+                    <ActionRow label={GALLERY_ROWS.openSource.label} icon={GALLERY_ROWS.openSource.icon()} onClick={onOpenSource} disabled={busy} />
                   ) : null}
                 </ActionGroup>
               ) : null}
@@ -290,7 +288,7 @@ export function GalleryDetailsView({
               icon={GALLERY_ROWS.remove.icon()}
               tone="destructive"
               onClick={onRemove}
-              disabled={busy}
+              disabled={locked}
             />
             {/* The consequence reads on its own line — inline it truncates
                 on a phone. */}

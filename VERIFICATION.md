@@ -105,7 +105,7 @@ scan inside a subdirectory changes which specs share a process. Measured on one 
 | `bun test ./app/server.test.ts` from the repository root | **30 pass / 0 fail** |
 | `cd app && bun test ./server.test.ts` | **25 pass / 5 fail** |
 | `cd app && bun test` | 569 pass / 62 fail, 45 files |
-| `bun run test:unit` | **1050 pass / 0 fail**, 82 files |
+| `bun run test:unit` | **2815 pass / 0 fail**, 221 files |
 
 Only the repository-root invocation is authoritative, which is exactly the one that needs
 the mirror.
@@ -143,9 +143,9 @@ eyeballing where hardware is unavailable:
 
 | Surface | Evidence | Status |
 | --- | --- | --- |
-| iPhone | `demo-captures/ios/` six-state matrix | Refreshed 2026-11-17 |
-| iPad 2752×2064 landscape | `demo-captures/ipad/` six-state matrix | Refreshed 2026-11-17 |
-| macOS | `demo-captures/macos/` six-state matrix | 2026-11-16 — predates the G3 frost pass; refresh pending |
+| iPhone | `demo-captures/ios/` six-state matrix | Refreshed 2026-12-05 |
+| iPad 2752×2064 landscape | `demo-captures/ipad/` six-state matrix | Refreshed 2026-12-05 on iOS 26.5 |
+| macOS | `demo-captures/macos/` six-state matrix | Six-state refresh pending; only the opening screen was recaptured 2026-12-05 |
 | iPhone Duo | `demo-captures/duo/` | **Gap — real-device only.** iOS 27.x simulators on this host render blank; Playwright two-segment runs are geometry coverage, not native evidence |
 | Android | `demo-captures/android/` | **Gap — one stale capture.** No paired device/emulator; the Tier-A bend itself is pending (no producer sets `data-android-glass` yet) — bend trip, fold fallback and mid-range pass all outstanding |
 | Web (unchanged) | `demo-captures/web/` | Machine-proven by the freeze spec; a fresh matrix is cosmetic, not load-bearing |
@@ -177,6 +177,10 @@ eyeballing where hardware is unavailable:
 - Text-at-4.5:1 after blur on real backdrops is verified per surface during
   the device capture pass — folded into the same gap rows above rather than
   claimed.
+
+## 9/99 tier verification (2026-12-05)
+
+Typecheck, web/native/desktop production builds, and 2,815 unit tests across 221 files passed; the privacy canaries and 87 native event-core tests passed. Fourteen focused acceptance tests passed serially for cap enforcement, read-only management, public viewing, pins, revival, and Library layout. The broader browser attempt was **not green**: 250 passed, 209 failed, 11 skipped, with missing local fixtures, development-server restarts, and live-provider 403s. No remote migration or deployment was run.
 
 ## Privacy canaries (encrypted sources)
 

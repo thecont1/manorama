@@ -2,7 +2,7 @@ import type { AccountTier } from './account'
 
 type LibraryLayoutEntry = {
   slug: string
-  retention?: 'retained' | 'pipeline'
+  readOnly?: boolean
   pinnedAt?: string | null
   /** The owner's manual rank inside whichever section the entry sits in.
    *  For an unpinned entry that is its home section; for a pinned one it
@@ -23,10 +23,8 @@ type LibraryLayoutEntry = {
  *
  *  The pin is a display choice only — "Pinned galleries" is the strip
  *  section, and every gallery also keeps its compact card back in its
- *  own section (Cloud, Local, or the single list). Permanence is a
- *  separate axis: it changes through the temporary↔permanent swap or a
- *  tier change, never through the pin, so a temporary gallery can sit
- *  pinned and still carry its stopwatch. Pinned rows lead by pinnedAt so
+ *  own section (Cloud, Local, or the single list). Read-only state never
+ *  affects pinning or section membership. Pinned rows lead by pinnedAt so
  *  the top of the Library is stable until the owner re-pins — unless a
  *  manual position says otherwise: a dragged strip card writes its rank
  *  into `position`, which outranks the default in the strip section

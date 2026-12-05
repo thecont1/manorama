@@ -23,7 +23,7 @@ const QUESTIONS = [
   {
     q: 'What happens when I add photographs to an album?',
     a: [
-      'When you open your Library, it quietly checks each permanent gallery at its provider, compares the album with what it already has, and brings in whatever is new. You do not have to press a button to find out that you have added photographs.',
+      'When you open your Library, it quietly checks each editable gallery at its provider, compares the album with what it already has, and brings in whatever is new. You do not have to press a button to find out that you have added photographs.',
       'The check runs at most once a day for each gallery, and it stays quiet — nothing moves on screen unless something actually changed.',
     ],
   },
@@ -36,20 +36,20 @@ const QUESTIONS = [
   {
     q: 'Can I use local folders, and do they sync?',
     a: [
-      'Visionary includes unlimited local galleries in the Mac and Windows apps. Folders open in place, where they already sit on the disk.',
+      'Local folders open in place in the Mac and Windows apps. Cloud and Local galleries share the same allowance: 9 for Free, 99 for Visionary. The same folder on two devices counts twice.',
       'Only titles and counts sync to your account, never the photographs, and a local gallery opens only on the computer that has the folder.',
       'The names show up in your Library on the web and on your phone too, so you can see what your Mac is holding without opening it.',
     ],
   },
   {
-    q: 'What does “permanent gallery” mean?',
-    a: ['It has no 30-day expiry and stays in your Library as long as its source link works. Manorama is not a backup service.'],
+    q: 'Do galleries expire?',
+    a: ['No. Galleries stay until you delete them. Photographs still depend on their source link working; Manorama is not a backup service.'],
   },
   {
-    q: 'What happens when a temporary gallery expires?',
+    q: 'What happens when I return to Free?',
     a: [
-      'After 30 days it is removed from Manorama. The source is untouched, and nothing at the provider is deleted.',
-      'Upgrading before then makes the whole set permanent.',
+      'Your first 9 galleries, oldest first, stay editable. The rest become read-only: their public links and photographs stay available, but you cannot edit or remove them.',
+      'Returning to Visionary restores control of every gallery. Camera Roll access ends when you downgrade.',
     ],
   },
   {

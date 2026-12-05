@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url'
 import type { D1Database } from '@cloudflare/workers-types'
 import { createManoramaApi } from './api'
 import { createNativeHandoffToken, createSessionToken, SESSION_COOKIE } from './lib/session'
-import { upsertUser } from './lib/user-repository'
+import { setUserTier, upsertUser } from './lib/user-repository'
+import { GALLERY_READ_ONLY_MESSAGE, trialEndsAtFor } from '../packages/core/account'
 import { deleteGallery, updateGallerySlug } from './lib/gallery-repository'
 import { TEST_SESSION_SECRET } from './lib/test-fixtures'
 
@@ -51,6 +52,7 @@ beforeAll(async () => {
   await applyMigration(db, '0021_devices.sql')
   await applyMigration(db, '0022_device_label_drop.sql')
   await applyMigration(db, '0024_gallery_position.sql')
+  await applyMigration(db, '0027_account_tiers.sql')
 }, 15_000)
 
 afterAll(async () => {
@@ -59,8 +61,8 @@ afterAll(async () => {
 })
 
 let ownerSeq = 0
-// Device galleries are a Visionary feature — seeds are pro by default so
-// the suite exercises the ungated path; Free behavior gets its own tests.
+// Pro seeds leave ample room for validation and ownership tests; the shared
+// Free allowance and downgrade behavior are exercised separately below.
 const seedOwner = async (displayName = 'Device Owner', tier: 'free' | 'pro' = 'pro') => {
   ownerSeq += 1
   const id = `dbid:AAATESTdevgal${ownerSeq}`
@@ -73,10 +75,10 @@ const seedOwner = async (displayName = 'Device Owner', tier: 'free' | 'pro' = 'p
   return { id, slug, bearer: `Bearer ${token}`, cookie: `${SESSION_COOKIE}=${token}` }
 }
 
-const seedGallery = async (ownerId: string, slug: string, options: { expired?: boolean } = {}) => {
+const seedGallery = async (ownerId: string, slug: string, options: { readOnly?: boolean; createdAt?: string; hidden?: boolean } = {}) => {
   await db
-    .prepare('INSERT INTO galleries (slug, owner_id, title, retention, expires_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(slug, ownerId, 'Seeded Gallery', options.expired ? 'pipeline' : 'retained', options.expired ? '2000-01-01T00:00:00.000Z' : null)
+    .prepare('INSERT INTO galleries (slug, owner_id, title, read_only, created_at, hidden_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(slug, ownerId, 'Seeded Gallery', Number(Boolean(options.readOnly)), options.createdAt ?? '2020-01-01T00:00:00.000Z', options.hidden ? '2020-01-02T00:00:00.000Z' : null)
     .run()
 }
 
@@ -225,12 +227,12 @@ describe('device catalogue ownership', () => {
     const created = await putAs(owner.bearer, id, deviceInput())
     expect(created.status).toBe(200)
     const { gallery } = await created.json() as { gallery: Record<string, unknown> }
-    expect(Object.keys(gallery).sort()).toEqual(['deviceId', 'id', 'itemCount', 'sourceKind', 'title', 'updatedAt'])
+    expect(Object.keys(gallery).sort()).toEqual(['createdAt', 'deviceId', 'id', 'itemCount', 'readOnly', 'sourceKind', 'title', 'updatedAt'])
     expect(gallery.id).toBe(id)
     expect(typeof gallery.updatedAt).toBe('string')
     const galleries = await galleriesOf(await listAs(owner.bearer))
     expect(galleries).toHaveLength(1)
-    expect(Object.keys(galleries[0]).sort()).toEqual(['deviceId', 'id', 'itemCount', 'sourceKind', 'title', 'updatedAt'])
+    expect(Object.keys(galleries[0]).sort()).toEqual(['createdAt', 'deviceId', 'id', 'itemCount', 'readOnly', 'sourceKind', 'title', 'updatedAt'])
     expect(galleries[0]).not.toHaveProperty('owner_id')
     expect(galleries[0]).not.toHaveProperty('ownerId')
   })
@@ -253,8 +255,9 @@ describe('device catalogue ownership', () => {
   test('a put upserts idempotently and a delete removes only that row', async () => {
     const owner = await seedOwner()
     const id = crypto.randomUUID()
-    expect((await putAs(owner.bearer, id, deviceInput({ title: 'First' }))).status).toBe(200)
-    const second = await putAs(owner.bearer, id, deviceInput({ title: 'Second', sourceKind: 'card', itemCount: 3 }))
+    const deviceId = crypto.randomUUID()
+    expect((await putAs(owner.bearer, id, deviceInput({ deviceId, title: 'First' }))).status).toBe(200)
+    const second = await putAs(owner.bearer, id, deviceInput({ deviceId, title: 'Second', sourceKind: 'card', itemCount: 3 }))
     expect(second.status).toBe(200)
     const { gallery } = await second.json() as { gallery: { title: string; sourceKind: string; itemCount: number } }
     expect(gallery.title).toBe('Second')
@@ -274,23 +277,24 @@ describe('device catalogue ownership', () => {
     const id = crypto.randomUUID()
     await seedGallery(owner.id, 'linked-gallery')
     await seedGallery(owner.id, 'relinked-gallery')
-    expect((await putAs(owner.bearer, id, deviceInput({ publicGallerySlug: 'linked-gallery' }))).status).toBe(200)
+    const deviceId = crypto.randomUUID()
+    expect((await putAs(owner.bearer, id, deviceInput({ deviceId, publicGallerySlug: 'linked-gallery' }))).status).toBe(200)
     // The desktop sync projection omits publicGallerySlug — the link must
     // survive every routine upsert instead of being nulled back out, and
     // the PUT answers the stored row so the preserved slug is echoed too.
-    const synced = await putAs(owner.bearer, id, deviceInput({ title: 'Rescanned' }))
+    const synced = await putAs(owner.bearer, id, deviceInput({ deviceId, title: 'Rescanned' }))
     expect(synced.status).toBe(200)
     const { gallery: stored } = await synced.json() as { gallery: { publicGallerySlug?: string } }
     expect(stored.publicGallerySlug).toBe('linked-gallery')
     let row = (await galleriesOf(await listAs(owner.bearer)))[0]
     expect(row?.publicGallerySlug).toBe('linked-gallery')
     expect(row?.title).toBe('Rescanned')
-    expect((await putAs(owner.bearer, id, deviceInput({ publicGallerySlug: 'relinked-gallery' }))).status).toBe(200)
+    expect((await putAs(owner.bearer, id, deviceInput({ deviceId, publicGallerySlug: 'relinked-gallery' }))).status).toBe(200)
     row = (await galleriesOf(await listAs(owner.bearer)))[0]
     expect(row?.publicGallerySlug).toBe('relinked-gallery')
   })
 
-  test('a link to a deleted or expired gallery no longer surfaces on the list', async () => {
+  test('a deleted gallery loses its link but read-only and legacy expiry rows keep theirs', async () => {
     const owner = await seedOwner()
     const gone = crypto.randomUUID()
     const dying = crypto.randomUUID()
@@ -299,10 +303,10 @@ describe('device catalogue ownership', () => {
     expect((await putAs(owner.bearer, gone, deviceInput({ publicGallerySlug: 'gone-gallery' }))).status).toBe(200)
     expect((await putAs(owner.bearer, dying, deviceInput({ publicGallerySlug: 'dying-gallery' }))).status).toBe(200)
     await db.prepare('DELETE FROM galleries WHERE owner_id = ? AND slug = ?').bind(owner.id, 'gone-gallery').run()
-    await db.prepare(`UPDATE galleries SET retention = 'pipeline', expires_at = '2000-01-01T00:00:00.000Z' WHERE owner_id = ? AND slug = ?`).bind(owner.id, 'dying-gallery').run()
+    await db.prepare(`UPDATE galleries SET read_only = 1, retention = 'pipeline', expires_at = '2000-01-01T00:00:00.000Z' WHERE owner_id = ? AND slug = ?`).bind(owner.id, 'dying-gallery').run()
     const rows = await galleriesOf(await listAs(owner.bearer))
     expect(rows.find((row) => row.id === gone)?.publicGallerySlug).toBeUndefined()
-    expect(rows.find((row) => row.id === dying)?.publicGallerySlug).toBeUndefined()
+    expect(rows.find((row) => row.id === dying)?.publicGallerySlug).toBe('dying-gallery')
   })
 
   test('a link dies with its gallery — a replacement never inherits the slug', async () => {
@@ -384,6 +388,9 @@ describe('device catalogue validation', () => {
       { sourceUrl: 'https://example.com' },
       { ownerId: 'dbid:AAATESTspoof' },
       { updatedAt: '2026-01-01T00:00:00.000Z' },
+      { createdAt: '2020-01-01T00:00:00.000Z' },
+      { readOnly: false },
+      { creationSource: 'folder' },
     ]
     for (const overrides of invalid) {
       expect((await putAs(owner.bearer, id(), deviceInput(overrides))).status).toBe(400)
@@ -423,12 +430,11 @@ describe('device catalogue public gallery link', () => {
     expect(gallery.publicGallerySlug).toBe('linked-gallery')
   })
 
-  test('rejects foreign, missing, and expired gallery references', async () => {
+  test('rejects foreign and missing gallery references', async () => {
     const owner = await seedOwner()
     const other = await seedOwner('Other Owner')
     await seedGallery(other.id, 'foreign-gallery')
-    await seedGallery(owner.id, 'expired-gallery', { expired: true })
-    for (const slug of ['foreign-gallery', 'missing-gallery', 'expired-gallery']) {
+    for (const slug of ['foreign-gallery', 'missing-gallery']) {
       expect((await putAs(owner.bearer, crypto.randomUUID(), deviceInput({ publicGallerySlug: slug }))).status).toBe(400)
     }
   })
@@ -490,7 +496,7 @@ describe('device catalogue storage failures', () => {
       .run()
     const bearer = `Bearer ${await createSessionToken(id, TEST_SESSION_SECRET)}`
     const staleEnv = { DB: db, HOST_API_JWT_SECRET: TEST_SESSION_SECRET }
-    await db.prepare('DROP TABLE device_galleries').run()
+    await db.prepare('ALTER TABLE device_galleries RENAME TO unavailable_device_galleries').run()
     try {
       const list = await api.request('/api/device-galleries', { headers: { Authorization: bearer } }, staleEnv)
       expect(list.status).toBe(503)
@@ -500,13 +506,17 @@ describe('device catalogue storage failures', () => {
         body: JSON.stringify(deviceInput()),
       }, staleEnv)
       expect(put.status).toBe(503)
+      // Account allowance must not silently undercount when local storage is unavailable.
+      const account = await api.request('/api/account', { headers: { Authorization: bearer } }, staleEnv)
+      expect(account.status).toBe(503)
+      const access = await api.request('/api/galleries/creation-access', {
+        method: 'POST', headers: { Authorization: bearer, 'Content-Type': 'application/json' }, body: '{}',
+      }, staleEnv)
+      expect(access.status).toBe(503)
       const leftover = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'device_galleries'").first()
       expect(leftover).toBeNull()
     } finally {
-      await applyMigration(db, '0007_device_galleries.sql')
-      await applyMigration(db, '0017_device_gallery_hidden.sql')
-      await applyMigration(db, '0021_devices.sql')
-      await applyMigration(db, '0022_device_label_drop.sql')
+      await db.prepare('ALTER TABLE unavailable_device_galleries RENAME TO device_galleries').run()
     }
   })
 })
@@ -559,36 +569,158 @@ describe('device catalogue CORS', () => {
   })
 })
 
-describe('device galleries are a Visionary feature', () => {
-  test('a Free account reads an empty feed even with rows stored', async () => {
-    const owner = await seedOwner('Downgraded Owner', 'pro')
-    const id = crypto.randomUUID()
-    expect((await putAs(owner.bearer, id, deviceInput())).status).toBe(200)
-    // Demote the account — the feed is empty even with the row still stored.
-    await db.prepare(`UPDATE users SET tier = 'free' WHERE account_id = ?`).bind(owner.id).run()
-    const response = await listAs(owner.bearer)
-    expect(response.status).toBe(200)
-    expect(await galleriesOf(response)).toEqual([])
-  })
+const accessAs = (bearer: string, body: unknown = {}) => api.request('/api/galleries/creation-access', {
+  method: 'POST', headers: { Authorization: bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}, env())
+const accountAs = (bearer: string) => api.request('/api/account', { headers: { Authorization: bearer } }, env())
+const hideAs = (bearer: string, id: string, hidden: boolean) => api.request(`/api/device-galleries/${id}`, {
+  method: 'PATCH', headers: { Authorization: bearer, 'Content-Type': 'application/json' }, body: JSON.stringify({ hidden }),
+}, env())
 
-  test('a Free account cannot write device galleries; cleanup stays open', async () => {
+describe('Cloud and Local galleries share the account allowance', () => {
+  test('Free can create, list, update, hide and delete local galleries', async () => {
     const owner = await seedOwner('Free Owner', 'free')
     const id = crypto.randomUUID()
-    const denied = await putAs(owner.bearer, id, deviceInput())
-    expect(denied.status).toBe(403)
-    expect(await denied.json()).toEqual({ error: 'Local galleries are included with Visionary' })
-    // A stale row can still be deleted — the refusal is on creation, not cleanup.
-    expect((await deleteAs(owner.bearer, id)).status).toBe(404)
+    const deviceId = crypto.randomUUID()
+    expect((await putAs(owner.bearer, id, deviceInput({ deviceId }))).status).toBe(200)
+    expect((await putAs(owner.bearer, id, deviceInput({ deviceId, title: 'Updated' }))).status).toBe(200)
+    expect((await hideAs(owner.bearer, id, true)).status).toBe(200)
+    expect(await galleriesOf(await listAs(owner.bearer))).toMatchObject([{ id, title: 'Updated', hidden: true, readOnly: false }])
+    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ tier: 'free', galleryCount: 1, galleryLimit: 9 })
+    expect((await deleteAs(owner.bearer, id)).status).toBe(200)
+    expect(await galleriesOf(await listAs(owner.bearer))).toEqual([])
   })
 
-  test('a demotion through setUserTier purges the account’s synced rows', async () => {
-    const { setUserTier } = await import('./lib/user-repository')
-    const owner = await seedOwner('Demoted Owner', 'pro')
-    const id = crypto.randomUUID()
-    expect((await putAs(owner.bearer, id, deviceInput())).status).toBe(200)
+  for (const [tier, limit] of [['free', 9], ['pro', 99]] as const) {
+    test(`${tier} counts hidden cloud rows and one mirror per device at the shared cap`, async () => {
+      const owner = await seedOwner(`Mixed ${tier}`, tier)
+      for (let index = 0; index < limit - 2; index++) await seedGallery(owner.id, `cloud-${index}`, { hidden: true })
+      const ids = [crypto.randomUUID(), crypto.randomUUID()]
+      const input = deviceInput({ title: 'Same folder', hidden: true })
+      expect((await putAs(owner.bearer, ids[0], input)).status).toBe(200)
+      expect(await (await accessAs(owner.bearer)).json()).toEqual({ ok: true })
+      expect((await putAs(owner.bearer, ids[1], deviceInput({ title: 'Same folder' }))).status).toBe(200)
+      expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ tier, galleryCount: limit, galleryLimit: limit })
+      for (const response of [await accessAs(owner.bearer), await putAs(owner.bearer, crypto.randomUUID(), deviceInput())]) {
+        expect(response.status).toBe(403)
+        expect(await response.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
+      }
+      // Routine sync is not a new slot, even while the account is full.
+      expect((await putAs(owner.bearer, ids[0], { ...input, title: 'Rescanned' })).status).toBe(200)
+      expect(await galleriesOf(await listAs(owner.bearer))).toHaveLength(2)
+      const cloudCreate = await api.request('/api/galleries', {
+        method: 'POST', headers: { Authorization: owner.bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://www.dropbox.com/scl/fo/over-cap' }),
+      }, env())
+      expect(cloudCreate.status).toBe(403)
+      expect(await cloudCreate.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
+    })
+  }
+
+  test('demotion preserves mirrors, locks only the newest rows, and routine PUT echoes unchanged state', async () => {
+    const owner = await seedOwner('Demoted Owner')
+    for (let index = 0; index < 8; index++) await seedGallery(owner.id, `old-${index}`, { hidden: index === 0 })
+    const oldestId = crypto.randomUUID()
+    expect((await putAs(owner.bearer, oldestId, deviceInput())).status).toBe(200)
+    await db.prepare('UPDATE device_galleries SET created_at = ? WHERE owner_id = ? AND id = ?')
+      .bind('2020-02-01T00:00:00.000Z', owner.id, oldestId).run()
+    const lockedId = crypto.randomUUID()
+    const input = deviceInput({ title: 'Keep my catalogue', hidden: true, publicGallerySlug: 'old-0' })
+    expect((await putAs(owner.bearer, lockedId, input)).status).toBe(200)
+    const before = (await galleriesOf(await listAs(owner.bearer))).find((row) => row.id === lockedId)!
     await setUserTier(owner.id, 'free', env())
-    expect((await galleriesOf(await listAs(owner.bearer))).length).toBe(0)
-    const row = await db.prepare('SELECT COUNT(*) AS n FROM device_galleries WHERE owner_id = ?').bind(owner.id).first<{ n: number }>()
-    expect(row?.n).toBe(0)
+    const rows = await galleriesOf(await listAs(owner.bearer))
+    expect(rows).toHaveLength(2)
+    expect(rows.find((row) => row.id === oldestId)?.readOnly).toBe(false)
+    expect(rows.find((row) => row.id === lockedId)).toEqual({ ...before, readOnly: true })
+    const synced = await putAs(owner.bearer, lockedId, { ...input, title: 'Overwrite', itemCount: 999, hidden: false })
+    expect(synced.status).toBe(200)
+    expect(await synced.json()).toEqual({ gallery: { ...before, readOnly: true } })
+    const changedLink = await putAs(owner.bearer, lockedId, { ...input, publicGallerySlug: 'old-1' })
+    expect(changedLink.status).toBe(403)
+    expect(await changedLink.json()).toEqual({ code: 'GALLERY_READ_ONLY', error: GALLERY_READ_ONLY_MESSAGE })
+    for (const response of [await hideAs(owner.bearer, lockedId, true), await hideAs(owner.bearer, lockedId, false), await deleteAs(owner.bearer, lockedId)]) {
+      expect(response.status).toBe(403)
+      expect(await response.json()).toEqual({ code: 'GALLERY_READ_ONLY', error: GALLERY_READ_ONLY_MESSAGE })
+    }
+    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ galleryCount: 10, galleryLimit: 9 })
+    await setUserTier(owner.id, 'pro', env())
+    expect((await galleriesOf(await listAs(owner.bearer))).find((row) => row.id === lockedId)).toEqual({ ...before, readOnly: false })
+    expect((await putAs(owner.bearer, lockedId, { ...input, title: 'Editable again' })).status).toBe(200)
+    expect((await deleteAs(owner.bearer, lockedId)).status).toBe(200)
+  })
+
+  test('a writable mirror cannot be republished to a read-only public gallery', async () => {
+    const owner = await seedOwner()
+    await seedGallery(owner.id, 'locked-public', { readOnly: true })
+    const response = await putAs(owner.bearer, crypto.randomUUID(), deviceInput({ publicGallerySlug: 'locked-public' }))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ code: 'GALLERY_READ_ONLY', error: GALLERY_READ_ONLY_MESSAGE })
+    expect(await galleriesOf(await listAs(owner.bearer))).toEqual([])
+  })
+
+  test('another device cannot overwrite a mirror to evade per-device counting', async () => {
+    const owner = await seedOwner()
+    const id = crypto.randomUUID()
+    expect((await putAs(owner.bearer, id, deviceInput({ title: 'Original device' }))).status).toBe(200)
+    const before = await galleriesOf(await listAs(owner.bearer))
+    const response = await putAs(owner.bearer, id, deviceInput({ title: 'Other device' }))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'DEVICE_GALLERY_CONFLICT' })
+    expect(await galleriesOf(await listAs(owner.bearer))).toEqual(before)
+  })
+})
+
+describe('Camera Roll creation trial', () => {
+  test('a fresh Free account gets a calendar-month trial and can graduate a local gallery', async () => {
+    const owner = await seedOwner('Trial Owner', 'free')
+    const createdAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    await db.prepare('UPDATE users SET created_at = ? WHERE account_id = ?').bind(createdAt, owner.id).run()
+    expect(await (await accountAs(owner.bearer)).json()).toEqual({ ownerSlug: owner.slug, tier: 'free', trialEndsAt: trialEndsAtFor(createdAt), galleryCount: 0, galleryLimit: 9 })
+    expect(await (await accessAs(owner.bearer, { cameraRoll: true })).json()).toEqual({ ok: true })
+    const response = await putAs(owner.bearer, crypto.randomUUID(), deviceInput({ creationSource: 'camera-roll' }))
+    expect(response.status).toBe(200)
+    const { gallery } = await response.json() as { gallery: Record<string, unknown> }
+    expect(gallery).not.toHaveProperty('creationSource')
+    expect(gallery).not.toHaveProperty('path')
+    expect(gallery).not.toHaveProperty('images')
+  })
+
+  test('expired trial refuses graduation but not ordinary folder creation', async () => {
+    const owner = await seedOwner('Expired Trial', 'free')
+    await db.prepare('UPDATE users SET created_at = ? WHERE account_id = ?').bind('2020-01-31T00:00:00.000Z', owner.id).run()
+    for (const response of [
+      await accessAs(owner.bearer, { cameraRoll: true }),
+      await putAs(owner.bearer, crypto.randomUUID(), deviceInput({ creationSource: 'camera-roll' })),
+    ]) {
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ code: 'CAMERA_ROLL_REQUIRED' })
+    }
+    expect(await galleriesOf(await listAs(owner.bearer))).toEqual([])
+    expect((await putAs(owner.bearer, crypto.randomUUID(), deviceInput())).status).toBe(200)
+    expect(await (await accessAs(owner.bearer, { cameraRoll: false })).json()).toEqual({ ok: true })
+  })
+
+  test('downgrading revokes the remaining initial trial; re-upgrading grants tier access, not a reset trial', async () => {
+    const owner = await seedOwner('Trial Downgrade', 'free')
+    const createdAt = new Date().toISOString()
+    await db.prepare('UPDATE users SET created_at = ? WHERE account_id = ?').bind(createdAt, owner.id).run()
+    // Repeating Free is not a downgrade and must not consume the trial.
+    await setUserTier(owner.id, 'free', env())
+    expect((await accessAs(owner.bearer, { cameraRoll: true })).status).toBe(200)
+    await setUserTier(owner.id, 'pro', env())
+    await setUserTier(owner.id, 'free', env())
+    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ trialEndsAt: null, tier: 'free' })
+    const denied = await accessAs(owner.bearer, { cameraRoll: true })
+    expect(denied.status).toBe(403)
+    expect(await denied.json()).toMatchObject({ code: 'CAMERA_ROLL_REQUIRED' })
+    const revoked = await db.prepare('SELECT created_at, camera_roll_trial_revoked_at FROM users WHERE account_id = ?')
+      .bind(owner.id).first<{ created_at: string; camera_roll_trial_revoked_at: string | null }>()
+    expect(revoked?.created_at).toBe(createdAt)
+    expect(revoked?.camera_roll_trial_revoked_at).toBeTruthy()
+    await setUserTier(owner.id, 'pro', env())
+    expect((await accessAs(owner.bearer, { cameraRoll: true })).status).toBe(200)
+    expect((await putAs(owner.bearer, crypto.randomUUID(), deviceInput({ creationSource: 'camera-roll' }))).status).toBe(200)
+    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ trialEndsAt: null, tier: 'pro' })
   })
 })

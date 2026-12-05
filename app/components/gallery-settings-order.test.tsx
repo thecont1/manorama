@@ -81,8 +81,7 @@ const ownerProps: OwnerGalleryPanelProps = {
   title: 'Mixed album',
   caption: 'A quiet set',
   sourceLabel: 'Dropbox',
-  temporary: false,
-  expiresAt: null,
+  readOnly: false,
   mediaCount: { stills: 24, videos: 1, hidden: 0 },
   libraryHref: '/thecontrarian',
   onReorder: noop,
@@ -124,6 +123,21 @@ const detailsProps = {
 }
 
 describe('the gallery-settings row contract', () => {
+  test('read-only Details leaves viewing available but disables every management action', () => {
+    let changed = false
+    const root = mount(<GalleryDetailsView {...detailsProps} readOnly editable onEditName={() => { changed = true }} onRemove={() => { changed = true }} />)
+    expect(root.textContent).toContain('Read-only')
+    for (const label of ['Name', 'Caption', 'Address', 'Reorder photographs', 'Refresh gallery contents', 'Remove from Library']) {
+      const button = [...root.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.querySelector('.m-actionrow-label')?.textContent === label)!
+      expect(button.disabled).toBe(true)
+      flushSync(() => button.click())
+    }
+    expect(changed).toBe(false)
+    const open = [...root.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.textContent?.includes('Open gallery'))!
+    expect(open.disabled).toBe(false)
+    expect(root.textContent).not.toContain('expires')
+  })
+
   test('the web owner panel orders groups 1–5 and hosts the device group', () => {
     const deviceGroup = (
       <ActionGroup label="On this Mac">

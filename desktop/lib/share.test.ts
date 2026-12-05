@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseDeviceGalleryInput } from '../../packages/core/device-gallery'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { newCatalogue, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import type { UploadProvider } from './providers/types'
 import {
@@ -91,7 +92,7 @@ describe('createGalleryFromShareLink', () => {
       new Response(JSON.stringify({ gallery: { slug: 'trip-photos' }, galleryUrl: '/owner/trip-photos' }), { status: 201 }),
     )
     const result = await createGalleryFromShareLink('https://manorama.xyz/', 'token-value', 'https://www.dropbox.com/sh/abc/Trip', fetcher)
-    expect(result).toEqual({ slug: 'trip-photos', galleryUrl: '/owner/trip-photos' })
+    expect(result).toEqual({ slug: 'trip-photos', galleryUrl: '/owner/trip-photos', readOnly: false })
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe('https://manorama.xyz/api/galleries')
     expect(calls[0]!.init?.method).toBe('POST')
@@ -170,9 +171,29 @@ describe('shareLocalGallery', () => {
     return { provider, calls }
   }
 
+  test('a newly read-only mirror blocks publishing before upload despite a stale local flag', async () => {
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
+    let peeks = 0
+    provider.existingShareUrl = async () => {
+      peeks += 1
+      return null
+    }
+    const { fetcher } = captureFetch(() => new Response(JSON.stringify({ galleries: [{ id: record().id, readOnly: true }] })))
+    const outcome = await shareLocalGallery({ provider, apiBase: 'https://manorama.xyz', token: 't', record: record(), catalogue: catalogue([record()]), readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher })
+    expect(outcome.status).toBe('failed')
+    expect((outcome as { message: string }).message).toContain('read-only')
+    expect(uploads).toHaveLength(0)
+    expect(peeks).toBe(0)
+  })
+
   test('the confirm gate: a cancelled confirmation means ZERO network calls', async () => {
     const { calls, fetcher } = captureFetch(() => new Response('{}', { status: 200 }))
     const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
+    let peeks = 0
+    provider.existingShareUrl = async () => {
+      peeks += 1
+      return null
+    }
     const outcome = await shareLocalGallery({
       provider,
       apiBase: 'https://manorama.xyz',
@@ -186,12 +207,15 @@ describe('shareLocalGallery', () => {
     expect(outcome.status).toBe('cancelled')
     expect(calls).toHaveLength(0)
     expect(uploads).toHaveLength(0)
+    expect(peeks).toBe(0)
   })
 
   test('confirmed: uploads under the sanitized title, publishes the link, links the device record', async () => {
     const order: string[] = []
     const { calls, fetcher } = captureFetch((url) => {
       order.push(url)
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
       if (url.includes('/api/galleries')) {
         return new Response(JSON.stringify({ gallery: { slug: 'trip' }, galleryUrl: '/owner/trip' }), { status: 201 })
       }
@@ -203,6 +227,10 @@ describe('shareLocalGallery', () => {
       expect(album.files.map((f) => f.name)).toEqual(['one.jpg', 'one (2).jpg'])
       return { shareUrl: 'https://www.dropbox.com/sh/abc/Trip' }
     })
+    provider.existingShareUrl = async () => {
+      order.push('peek')
+      return null
+    }
     const progress: number[] = []
     const outcome = await shareLocalGallery({
       provider,
@@ -221,21 +249,150 @@ describe('shareLocalGallery', () => {
       slug: 'trip',
       galleryUrl: '/owner/trip',
     })
-    // Upload first, then POST /api/galleries, then the device-gallery PUT.
+    // With no existing link, account flags and creation access are checked
+    // before any upload.
     expect(order).toEqual([
+      'https://manorama.xyz/api/device-galleries',
+      'peek',
+      'https://manorama.xyz/api/galleries/creation-access',
       'upload',
       'https://manorama.xyz/api/galleries',
       'https://manorama.xyz/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
     ])
-    const galleriesBody = JSON.parse(calls[0]!.init?.body as string)
+    const galleriesBody = JSON.parse(calls[2]!.init?.body as string)
     expect(Object.keys(galleriesBody)).toEqual(['url'])
-    const putBody = JSON.parse(calls[1]!.init?.body as string)
+    const putBody = JSON.parse(calls[3]!.init?.body as string)
     expect(putBody.publicGallerySlug).toBe('trip')
     expect(uploads).toHaveLength(1)
   })
 
-  test('a provider failure surfaces as failed outcome — no Worker calls follow', async () => {
-    const { calls, fetcher } = captureFetch(() => new Response('{}', { status: 200 }))
+  test('an existing link resolves before repair upload at cap and skips the creation preflight', async () => {
+    const order: string[] = []
+    const { fetcher } = captureFetch((url) => {
+      order.push(url)
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries/creation-access')) {
+        return new Response('{"error":"Gallery limit reached"}', { status: 403 })
+      }
+      if (url.endsWith('/api/galleries')) {
+        // The Worker resolves this duplicate before applying the account cap.
+        return new Response(
+          JSON.stringify({
+            error: 'A gallery from that link already exists',
+            gallery: { slug: 'existing-trip' },
+            galleryUrl: '/owner/existing-trip',
+          }),
+          { status: 409 },
+        )
+      }
+      return new Response('{}', { status: 200 })
+    })
+    const shareUrl = 'https://www.dropbox.com/sh/existing/Trip'
+    const { provider, calls: uploads } = providerWith(async () => {
+      order.push('upload')
+      return { shareUrl }
+    })
+    provider.existingShareUrl = async (album) => {
+      order.push('peek')
+      expect(album.id).toBe(record().id)
+      return shareUrl
+    }
+    const outcome = await shareLocalGallery({
+      provider,
+      apiBase: 'https://manorama.xyz',
+      token: 't',
+      record: record(),
+      catalogue: catalogue([record()]),
+      readFile: async () => new Uint8Array([1]),
+      confirm: async () => true,
+      fetcher,
+    })
+    expect(outcome).toEqual({
+      status: 'published',
+      shareUrl,
+      slug: 'existing-trip',
+      galleryUrl: '/owner/existing-trip',
+    })
+    expect(order).toEqual([
+      'https://manorama.xyz/api/device-galleries',
+      'peek',
+      'https://manorama.xyz/api/galleries',
+      'upload',
+      'https://manorama.xyz/api/galleries/existing-trip/refresh',
+      'https://manorama.xyz/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    ])
+    expect(order).not.toContain('https://manorama.xyz/api/galleries/creation-access')
+    expect(uploads).toHaveLength(1)
+  })
+
+  test('a failed post-repair refresh does not link an incomplete manifest', async () => {
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/refresh')) return new Response('{"error":"Gallery became read-only"}', { status: 403 })
+      if (url.endsWith('/api/galleries')) return new Response(JSON.stringify({ gallery: { slug: 'existing-trip' }, galleryUrl: '/owner/existing-trip' }), { status: 409 })
+      return new Response('{}', { status: 200 })
+    })
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://dropbox.example/existing' }))
+    provider.existingShareUrl = async () => 'https://dropbox.example/existing'
+    const outcome = await shareLocalGallery({
+      provider, apiBase: 'https://manorama.xyz', token: 't', record: record(), catalogue: catalogue([record()]),
+      readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher,
+    })
+    expect(outcome).toEqual({ status: 'failed', message: 'Gallery became read-only' })
+    expect(uploads).toHaveLength(1)
+    expect(calls.map((call) => call.url)).toContain('https://manorama.xyz/api/galleries/existing-trip/refresh')
+    expect(calls.some((call) => call.url.endsWith('/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'))).toBe(false)
+  })
+
+  test('a mismatched repair result cannot refresh or link a different gallery', async () => {
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries')) return new Response(JSON.stringify({ gallery: { slug: 'existing-trip' }, galleryUrl: '/owner/existing-trip' }), { status: 409 })
+      return new Response('{}', { status: 200 })
+    })
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://drive.google.com/drive/folders/folder-new' }))
+    provider.existingShareUrl = async () => 'https://drive.google.com/drive/folders/folder-old'
+    const outcome = await shareLocalGallery({
+      provider, apiBase: 'https://manorama.xyz', token: 't', record: record(), catalogue: catalogue([record()]),
+      readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher,
+    })
+    expect(outcome).toEqual({ status: 'failed', message: 'The repaired gallery link does not match the original gallery.' })
+    expect(uploads).toHaveLength(1)
+    expect(calls.some((call) => call.url.endsWith('/refresh'))).toBe(false)
+  })
+
+  test('a resolved read-only gallery refuses repair before any upload', async () => {
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries')) return new Response(JSON.stringify({
+        error: 'A gallery from that link already exists',
+        gallery: { slug: 'locked-gallery', readOnly: true },
+        galleryUrl: '/owner/locked-gallery',
+      }), { status: 409 })
+      return new Response('{}', { status: 200 })
+    })
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://dropbox.example/repaired' }))
+    provider.existingShareUrl = async () => 'https://dropbox.example/existing'
+    const outcome = await shareLocalGallery({
+      provider,
+      apiBase: 'https://manorama.xyz',
+      token: 't',
+      record: record(),
+      catalogue: catalogue([record()]),
+      readFile: async () => new Uint8Array([1]),
+      confirm: async () => true,
+      fetcher,
+    })
+    expect(outcome).toEqual({ status: 'failed', message: GALLERY_READ_ONLY_MESSAGE })
+    expect(uploads).toHaveLength(0)
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://manorama.xyz/api/device-galleries',
+      'https://manorama.xyz/api/galleries',
+    ])
+  })
+
+  test('a provider failure surfaces after the account gates — no publish follows', async () => {
+    const { calls, fetcher } = captureFetch(() => new Response('{"ok":true,"galleries":[]}', { status: 200 }))
     const { provider } = providerWith(async () => {
       throw new Error('provider offline')
     })
@@ -251,6 +408,6 @@ describe('shareLocalGallery', () => {
     })
     expect(outcome.status).toBe('failed')
     expect((outcome as { message: string }).message).toBe('provider offline')
-    expect(calls).toHaveLength(0)
+    expect(calls).toHaveLength(2)
   })
 })

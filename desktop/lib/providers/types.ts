@@ -52,6 +52,12 @@ export type UploadProvider = {
    *  loopback listener cannot deliver — dev builds and plain browsers. */
   completeConnect(redirectUrl: string): Promise<void>
   /**
+   * Returns the folder's existing public link without creating content or
+   * uploading bytes. Providers without a cheap read-only lookup omit this,
+   * so the share flow keeps its creation-access preflight before upload.
+   */
+  existingShareUrl?(album: UploadAlbum): Promise<string | null>
+  /**
    * Uploads every file byte-for-byte into the provider folder for `album`
    * and returns a public link to it. A failure aborts without deleting
    * partial provider content; retrying re-adds files (Dropbox autorenames
@@ -61,6 +67,8 @@ export type UploadProvider = {
     album: UploadAlbum,
     readFile: ReadFileBytes,
     onProgress?: (progress: UploadProgress) => void,
+    /** Pin a retry to the exact resolved album, never a second lookup's guess. */
+    repairShareUrl?: string,
   ): Promise<{ shareUrl: string }>
   /** Forgets the local grant (providers.json). Revocation, if wanted, is
    *  the owner's action on the provider's site — never an API call. */

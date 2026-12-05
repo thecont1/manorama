@@ -79,9 +79,10 @@ export default function LocalGalleryDetails({
   const [note, setNote] = useState<string | null>(null)
   const [editNote, setEditNote] = useState<string | null>(null)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
-  const locked = busy !== null
+  const locked = busy !== null || record.readOnly === true
 
   const startEdit = (field: EditField) => {
+    if (locked) return
     setDraft(field === 'name' ? record.title : (record.caption ?? ''))
     setEditNote(null)
     setEditing(field)
@@ -147,6 +148,7 @@ export default function LocalGalleryDetails({
           {record.itemCount} {record.itemCount === 1 ? 'photograph' : 'photographs'} · {sourceLabel(record)}
         </p>
         {record.caption ? <p class="m-owner-panel-cap">{record.caption}</p> : null}
+        {record.readOnly ? <p class="m-note" role="status">This gallery is read-only. <a href="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade">Upgrade to Visionary</a> to manage it.</p> : null}
         {unavailable ? (
           <p class="m-note" role="status" data-availability={availability}>
             Unavailable — reconnect the source, then rescan.
@@ -162,7 +164,7 @@ export default function LocalGalleryDetails({
           label={GALLERY_ROWS.open.label}
           icon={GALLERY_ROWS.open.icon()}
           onClick={onOpen}
-          disabled={unavailable || locked}
+          disabled={unavailable || busy !== null}
         />
         {onRevealFolder ? (
           <ActionRow

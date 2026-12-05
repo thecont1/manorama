@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Child } from 'hono/jsx'
-import { PIPELINE_LOCK_MESSAGE, expiryCountdownText } from '../../lib/gallery-policy'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../../packages/core/account'
 import { formatMediaCount, type MediaCount } from '../../lib/imagesource'
 import { refreshRequestInit } from '../../lib/encrypted-refresh'
 import type { WebGalleryKeyStore } from '../../lib/key-store'
@@ -28,17 +28,16 @@ export type OwnerGalleryPanelProps = {
    *  sources need neither. */
   galleryId?: string | null
   sourceUrl?: string | null
-  temporary: boolean
-  expiresAt?: string | null
+  readOnly?: boolean
   mediaCount: MediaCount
   /** Drop the in-place head — the caller hoists it elsewhere (the
    *  Settings popover shows it as the intro above View). */
   headless?: boolean
-  /** The owner's library — the post-delete landing and the pipeline
-   *  lock's Upgrade link when no `upgradeHref` is passed. */
+  /** The owner's library — the post-delete landing and the read-only
+   *  notice's Upgrade link when no `upgradeHref` is passed. */
   libraryHref?: string
   /** The billing/mail upgrade destination — preferred over libraryHref
-   *  for the pipeline lock's Upgrade link when the host has one. */
+   *  for the read-only notice's Upgrade link when the host has one. */
   upgradeHref?: string
   /** An "Open gallery" row — hosts that are not already inside the
    *  gallery (the Library's settings sheet) pass it; the viewer does not. */
@@ -114,12 +113,12 @@ const REFRESH_IDLE_FALLBACK_MS = 5_000
  *  photographs · Dropbox"), and the caption in full. The Settings
  *  popover hoists it to the top as the intro; the panel renders it in
  *  place everywhere else. */
-export const OwnerGalleryHead = ({ title, caption, sourceLabel, temporary, expiresAt, mediaCount }: Pick<OwnerGalleryPanelProps, 'title' | 'caption' | 'sourceLabel' | 'temporary' | 'expiresAt' | 'mediaCount'>) => (
+export const OwnerGalleryHead = ({ title, caption, sourceLabel, readOnly, mediaCount }: Pick<OwnerGalleryPanelProps, 'title' | 'caption' | 'sourceLabel' | 'readOnly' | 'mediaCount'>) => (
   <header class="m-owner-panel-head">
     <div class="m-owner-panel-title">{title}</div>
     <p class="m-owner-panel-meta">
       {formatMediaCount(mediaCount)} · {sourceLabel}
-      {temporary ? ` · Temporary gallery${expiresAt ? ` · expires in ${expiryCountdownText(expiresAt, Date.now())}` : ''}` : ''}
+      {readOnly ? ' · Read-only' : ''}
     </p>
     {caption ? <p class="m-owner-panel-cap">{caption}</p> : null}
   </header>
@@ -133,9 +132,8 @@ export default function OwnerGalleryPanel({
   sourceLabel,
   galleryId,
   sourceUrl,
-  temporary,
+  readOnly = false,
   headless = false,
-  expiresAt,
   mediaCount,
   libraryHref,
   upgradeHref,
@@ -173,7 +171,7 @@ export default function OwnerGalleryPanel({
   const [editBusy, setEditBusy] = useState(false)
   const panelRef = useRef<HTMLDivElement | null>(null)
 
-  const locked = temporary
+  const locked = readOnly
 
   // Focus lands in the field when a row opens — once per edit, never on a
   // re-render mid-keystroke.
@@ -200,7 +198,7 @@ export default function OwnerGalleryPanel({
   // The same validation and request shapes as Admin.saveEditFromDetails —
   // the PATCH route trims and re-validates regardless.
   const saveEdit = () => {
-    if (!editing || editBusy) return
+    if (!editing || editBusy || locked) return
     const field = editing
     const value = draft
     if (field === 'name' && !value.trim()) {
@@ -305,7 +303,7 @@ export default function OwnerGalleryPanel({
     return () => clearInterval(timer)
   }, [readState])
   const readFolderAgain = () => {
-    if (readState === 'busy') return
+    if (locked || readState === 'busy') return
     setReadState('busy')
     setReadNote(null)
     void (async () => {
@@ -344,7 +342,7 @@ export default function OwnerGalleryPanel({
   const [removeBusy, setRemoveBusy] = useState(false)
   const [removeNote, setRemoveNote] = useState<string | null>(null)
   const removeGallery = () => {
-    if (removeBusy) return
+    if (locked || removeBusy) return
     setRemoveBusy(true)
     setRemoveNote(null)
     void (async () => {
@@ -368,7 +366,7 @@ export default function OwnerGalleryPanel({
       {editNote ? <p class="m-error" role="alert">{editNote}</p> : null}
       <div class="m-owner-edit-actions">
         <Button variant="secondary" disabled={editBusy} onClick={cancelEdit}>Cancel</Button>
-        <Button variant="primary" disabled={editBusy} onClick={saveEdit}>{editBusy ? 'Saving…' : 'Save'}</Button>
+        <Button variant="primary" disabled={locked || editBusy} onClick={saveEdit}>{editBusy ? 'Saving…' : 'Save'}</Button>
       </div>
     </div>
   )
@@ -384,14 +382,13 @@ export default function OwnerGalleryPanel({
           title={liveTitle}
           caption={liveCaption}
           sourceLabel={sourceLabel}
-          temporary={temporary}
-          expiresAt={expiresAt}
+          readOnly={readOnly}
           mediaCount={mediaCount}
         />
       )}
-      {temporary ? (
+      {readOnly ? (
         <p class="m-note m-owner-panel-lock">
-          {PIPELINE_LOCK_MESSAGE}{' '}
+          {GALLERY_READ_ONLY_MESSAGE}{' '}
           {upgradeHref ?? libraryHref ? <a href={upgradeHref ?? libraryHref}>Upgrade</a> : null}
         </p>
       ) : null}
@@ -409,7 +406,6 @@ export default function OwnerGalleryPanel({
               label={GALLERY_ROWS.openSource.label}
               icon={GALLERY_ROWS.openSource.icon()}
               onClick={onOpenSource}
-              disabled={locked}
             />
           ) : null}
           {layer !== 'rest' ? (
@@ -475,7 +471,7 @@ export default function OwnerGalleryPanel({
             <p class="m-owner-confirm-text">Remove “{liveTitle}”?</p>
             <div class="m-owner-edit-actions">
               <Button variant="secondary" disabled={removeBusy} onClick={() => { setConfirmingRemove(false); setRemoveNote(null) }}>Cancel</Button>
-              <Button variant="destructive" disabled={removeBusy} onClick={removeGallery}>{removeBusy ? 'Removing…' : 'Remove'}</Button>
+              <Button variant="destructive" disabled={locked || removeBusy} onClick={removeGallery}>{removeBusy ? 'Removing…' : 'Remove'}</Button>
             </div>
             {removeNote ? <p class="m-error" role="alert">{removeNote}</p> : null}
           </div>
@@ -485,7 +481,8 @@ export default function OwnerGalleryPanel({
             icon={GALLERY_ROWS.remove.icon()}
             tone="destructive"
             value={`Photographs stay in ${sourceLabel}`}
-            onClick={() => { setConfirmingRemove(true); setRemoveNote(null) }}
+            disabled={locked}
+            onClick={() => { if (!locked) { setConfirmingRemove(true); setRemoveNote(null) } }}
           />
         )}
       </ActionGroup>

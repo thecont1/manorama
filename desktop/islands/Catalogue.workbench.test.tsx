@@ -404,6 +404,11 @@ beforeAll(() => {
       status: 200,
       headers: { 'content-type': 'application/json' },
     })
+    if (path.endsWith('/api/galleries/creation-access')) return json({ ok: true })
+    if (path.endsWith('/api/account')) {
+      const saved = JSON.parse(files['session.json'] ?? '{}')
+      return json({ ownerSlug: 'thecontrarian', tier: saved.tier ?? 'pro', trialEndsAt: null, galleryCount: 2, galleryLimit: saved.tier === 'free' ? 9 : 99 })
+    }
     // The account's device list: this Mac registered, alone, in slot 0.
     if (path.endsWith('/api/devices')) return json({ devices: [selfDevice] })
     if (init?.method === 'PUT' && /\/api\/devices\/[^/]+$/.test(path)) return json({ device: selfDevice })
@@ -601,8 +606,7 @@ describe('desktop catalogue workbench', () => {
             imageCount: 1,
             sourceUrl: 'https://www.dropbox.com/scl/fo/x',
             createdAt: '2026-10-01T00:00:00.000Z',
-            retention: 'retained',
-            expiresAt: null,
+            readOnly: false,
             images: [
               { id: 'a', ref: undefined, filename: 'a.jpg', src: '/img/a.jpg', width: 4000, height: 3000, alt: '', placeholder: '', variants: [{ src: '/img/a-sm.jpg', width: 400, format: 'image/jpeg' }] },
             ],
@@ -681,8 +685,7 @@ describe('desktop catalogue workbench', () => {
             imageCount: 1,
             sourceUrl: 'https://mega.nz/folder/x',
             createdAt: '2026-10-01T00:00:00.000Z',
-            retention: 'retained',
-            expiresAt: null,
+            readOnly: false,
             images: [
               // A MEGA-style manifest item: rendition URLs are dead by
               // design; the media refs are the only route to bytes.
@@ -735,8 +738,8 @@ describe('desktop catalogue workbench', () => {
       if (path.endsWith('/api/galleries')) {
         return new Response(JSON.stringify({
           galleries: [
-            { slug: 'kashmir', title: 'kashmir, in winter', caption: '', date: '', imageCount: 1, sourceUrl: 'https://www.dropbox.com/scl/fo/x', createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, hiddenAt: null, images: [{ id: 'a', ref: undefined, filename: 'a.jpg', src: '/img/a.jpg', width: 4000, height: 3000, alt: '', placeholder: '', variants: [{ src: '/img/a-sm.jpg', width: 400, format: 'image/jpeg' }] }] },
-            { slug: 'meadow', title: 'meadow, kept quiet', caption: '', date: '', imageCount: 1, sourceUrl: 'https://www.dropbox.com/scl/fo/y', createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, hiddenAt: '2026-11-05T00:00:00.000Z', images: [{ id: 'b', ref: undefined, filename: 'b.jpg', src: '/img/b.jpg', width: 4000, height: 3000, alt: '', placeholder: '', variants: [{ src: '/img/b-sm.jpg', width: 400, format: 'image/jpeg' }] }] },
+            { slug: 'kashmir', title: 'kashmir, in winter', caption: '', date: '', imageCount: 1, sourceUrl: 'https://www.dropbox.com/scl/fo/x', createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, hiddenAt: null, images: [{ id: 'a', ref: undefined, filename: 'a.jpg', src: '/img/a.jpg', width: 4000, height: 3000, alt: '', placeholder: '', variants: [{ src: '/img/a-sm.jpg', width: 400, format: 'image/jpeg' }] }] },
+            { slug: 'meadow', title: 'meadow, kept quiet', caption: '', date: '', imageCount: 1, sourceUrl: 'https://www.dropbox.com/scl/fo/y', createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, hiddenAt: '2026-11-05T00:00:00.000Z', images: [{ id: 'b', ref: undefined, filename: 'b.jpg', src: '/img/b.jpg', width: 4000, height: 3000, alt: '', placeholder: '', variants: [{ src: '/img/b-sm.jpg', width: 400, format: 'image/jpeg' }] }] },
           ],
         }), { status: 200 })
       }
@@ -772,7 +775,7 @@ describe('desktop catalogue workbench', () => {
           galleries: [{
             slug: 'kashmir', title: 'kashmir, in winter', caption: '', date: '',
             imageCount: 1, sourceUrl: 'https://www.dropbox.com/scl/fo/x',
-            createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, images: [],
+            createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, images: [],
           }],
         }), { status: 200 })
       }
@@ -801,7 +804,7 @@ describe('desktop catalogue workbench', () => {
           galleries: [{
             slug: 'kashmir', title: 'kashmir, in winter', caption: '', date: '',
             imageCount: 1, sourceUrl: 'https://www.dropbox.com/scl/fo/x',
-            createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, images: [],
+            createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, images: [],
           }],
         }), { status: 200 })
       }
@@ -827,7 +830,7 @@ describe('desktop catalogue workbench', () => {
           galleries: [{
             slug: 'kashmir', title: 'kashmir, in winter', caption: '', date: '',
             imageCount: 1, sourceUrl: 'https://www.dropbox.com/scl/fo/x',
-            createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, images: [],
+            createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, images: [],
           }],
         }), { status: 200 })
       }
@@ -874,7 +877,7 @@ describe('desktop catalogue workbench', () => {
             id: '2b5dee85-7a75-4c48-93ec-ea1869361480', manifestVersion: 2,
             slug: 'guinea', title: 'guinea', caption: '', date: '',
             imageCount: 40, sourceUrl: 'https://drive.proton.me/urls/15C18NM2P0',
-            createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, images: [],
+            createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, images: [],
           }],
         }), { status: 200 })
       }
@@ -908,7 +911,7 @@ describe('desktop catalogue workbench', () => {
             id: 'mega-gallery-id', manifestVersion: 2,
             slug: 'kashmir', title: 'kashmir, in winter', caption: '', date: '',
             imageCount: 1, sourceUrl: 'https://mega.nz/folder/AbCdEfGh',
-            createdAt: '2026-10-01T00:00:00.000Z', retention: 'retained', expiresAt: null, images: [],
+            createdAt: '2026-10-01T00:00:00.000Z', readOnly: false, images: [],
           }],
         }), { status: 200 })
       }
@@ -1533,8 +1536,7 @@ describe('desktop catalogue workbench', () => {
       imageCount: 4,
       itemCount: 4,
       images: [],
-      retention: 'permanent',
-      expiresAt: null,
+      readOnly: false,
       pinnedAt: '2026-11-08T00:00:00.000Z',
       deviceLabel: null,
       layout: 'compact',
@@ -1613,8 +1615,7 @@ describe('desktop catalogue workbench', () => {
       imageCount: 4,
       itemCount: 4,
       images: [],
-      retention: 'permanent',
-      expiresAt: null,
+      readOnly: false,
       pinnedAt: null,
       deviceLabel: null,
       layout: 'compact',
@@ -1746,9 +1747,8 @@ describe('desktop catalogue workbench', () => {
     // The plan group names the tier and the three gallery counts; Temporary
     // galleries are a Free-tier concept and stay off a Visionary sheet.
     expect(screen.textContent).toContain('Visionary')
-    expect(screen.textContent).toContain('Cloud galleries')
+    expect(screen.textContent).toContain('Galleries2 of 99')
     expect(screen.textContent).toContain('Hidden galleries')
-    expect(screen.textContent).toContain('Local galleries')
     expect(screen.textContent).not.toContain('Temporary galleries')
     // The byline is gone — the About group carries a plain copyright notice.
     expect(screen.textContent).toContain('© 2026 Mahesh Shantaram / thecontrarian.in')
@@ -1807,8 +1807,7 @@ describe('desktop catalogue workbench', () => {
       imageCount: 0,
       itemCount: 0,
       images: [],
-      retention: 'permanent',
-      expiresAt: null,
+      readOnly: false,
       pinnedAt: null,
       deviceLabel: null,
       layout: 'compact',
@@ -1852,8 +1851,7 @@ describe('desktop catalogue workbench', () => {
     imageCount: 0,
     itemCount: 0,
     images: [],
-    retention: 'retained' as const,
-    expiresAt: null,
+    readOnly: false,
     pinnedAt: null,
     id: 'gallery-0000-0000-0000-000000000009',
   }
@@ -2242,7 +2240,7 @@ describe('desktop catalogue workbench', () => {
           id: 'g1', manifestVersion: 1, slug: 'kashmir', title: 'kashmir, in winter', caption: '', date: '',
           imageCount: 1, mediaCount: { stills: 1, videos: 0, hidden: 0 },
           sourceUrl: 'https://www.dropbox.com/scl/fo/x', createdAt: '2026-10-01T00:00:00.000Z',
-          retention: 'retained', expiresAt: null, pinnedAt: null, hiddenAt: kashmirHidden ? '2026-11-09T00:00:00.000Z' : null,
+          readOnly: false, pinnedAt: null, hiddenAt: kashmirHidden ? '2026-11-09T00:00:00.000Z' : null,
           images: [{ id: 'a', ref: undefined, filename: 'a.jpg', src: '/img/a.jpg', width: 4000, height: 3000, alt: '', placeholder: '', variants: [{ src: '/img/a-sm.jpg', width: 400, format: 'image/jpeg' }] }],
         }] }), { status: 200 })
       }
@@ -2314,7 +2312,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a Free account sees no Local galleries — the folder choice locks to Visionary', async () => {
+  test('a Free account sees and syncs Local galleries with the folder choice enabled', async () => {
     const writes: string[] = []
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string, init?: { method?: string }) => {
@@ -2329,24 +2327,24 @@ describe('desktop catalogue workbench', () => {
       const container = await mount(true, undefined, 'free')
       await settle()
       // The catalogue still holds the gallery — the rule hides it, it is not deleted.
-      expect(container.querySelector('#local-galleries-title')).toBeNull()
-      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+      expect(container.querySelector('#local-galleries-title')).not.toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
       expect(container.querySelector('.admin-rail')?.textContent).toContain('Free User')
       // And nothing is synced upstream either — the rows are the device's own.
-      expect(writes).toEqual([])
+      expect(writes.length).toBeGreaterThan(0)
 
       byText(container, '+ Add Gallery')!.click()
       await settle()
       const folder = row(container, 'A folder on this Mac') as HTMLButtonElement
-      expect(folder.disabled).toBe(true)
-      expect(folder.textContent).toContain('Visionary')
+      expect(folder.disabled).toBe(false)
+      expect(folder.textContent).not.toContain('Visionary')
       expect((row(container, 'A shared cloud link') as HTMLButtonElement).disabled).toBe(false)
     } finally {
       globals.fetch = defaultFetch
     }
   })
 
-  test('a downgrade clears the Local galleries the moment the account read lands', async () => {
+  test('a downgrade retains Local galleries while updating the stored account tier', async () => {
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string) => {
       const path = String(url)
@@ -2359,8 +2357,8 @@ describe('desktop catalogue workbench', () => {
       // The stored session still says Visionary — the account row says Free.
       const container = await mount(true, undefined, 'pro')
       await settle()
-      expect(container.querySelector('#local-galleries-title')).toBeNull()
-      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+      expect(container.querySelector('#local-galleries-title')).not.toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
       // The demotion is persisted, so the next launch stays honest.
       expect(JSON.parse(files['session.json']!).tier).toBe('free')
     } finally {
@@ -2368,10 +2366,118 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a deep-linked local gallery does not open for a Free account', async () => {
+  test('a stale sync preserves a newer lock without reviving editing', async () => {
+    const defaultFetch = globals.fetch as typeof fetch
+    const staleRead = deferred()
+    let holdSyncRead = false
+    let mirrorReadOnly = false
+    const mirror = (readOnly: boolean) => ({
+      id: GALLERY_ID, title: TITLE, sourceKind: 'folder', itemCount: 2,
+      deviceId: DEVICE_ID, updatedAt: record.lastSeenAt, hidden: false, readOnly,
+    })
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/device-galleries')) {
+        // The sync read has no AbortSignal; the account effect's mirror read
+        // does. Hold only the former so the newer refresh can land first.
+        if (holdSyncRead && !init?.signal) await staleRead.promise
+        return json({ galleries: [mirror(mirrorReadOnly)] })
+      }
+      if (init?.method === 'PUT' && path.includes('/api/device-galleries/')) {
+        // This response belongs to the sync that began before the demotion.
+        return json({ gallery: mirror(true) })
+      }
+      return defaultFetch(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'free')
+      container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+      await settle()
+      const before = JSON.parse(files['catalogue.json']!) as { syncGeneration: number }
+      holdSyncRead = true
+      ;[...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Sync now')!.click()
+      await settle()
+      expect(container.querySelector('.desktop-sync-progress')).not.toBeNull()
+
+      mirrorReadOnly = false
+      dom.document.dispatchEvent(new dom.Event('visibilitychange'))
+      await settle()
+      const refreshed = JSON.parse(files['catalogue.json']!) as {
+        syncGeneration: number
+        galleries: { readOnly?: boolean }[]
+      }
+      expect(refreshed.galleries[0]!.readOnly).toBe(false)
+      expect(refreshed.syncGeneration).toBeGreaterThan(before.syncGeneration)
+
+      mirrorReadOnly = true
+      staleRead.resolve()
+      holdSyncRead = false
+      await settle()
+      const afterStale = JSON.parse(files['catalogue.json']!) as {
+        syncGeneration: number
+        galleries: { readOnly?: boolean }[]
+      }
+      expect(afterStale.galleries[0]!.readOnly).toBe(true)
+      // The terminal state may request the usual post-sync read; generations
+      // only advance from there and never let the older result overwrite it.
+      expect(afterStale.syncGeneration).toBeGreaterThanOrEqual(refreshed.syncGeneration)
+      // The newer reconciliation owns a completed status, not an endless
+      // spinner from the discarded older run.
+      expect(container.querySelector('.desktop-sync-progress')).toBeNull()
+      expect(container.textContent).toContain('Up to date')
+    } finally {
+      staleRead.resolve()
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('a fresh revival result still applies and reports Up to date', async () => {
+    const defaultFetch = globals.fetch as typeof fetch
+    let mirrorReadOnly = true
+    const mirror = () => ({
+      id: GALLERY_ID, title: TITLE, sourceKind: 'folder', itemCount: 2,
+      deviceId: DEVICE_ID, updatedAt: record.lastSeenAt, hidden: false, readOnly: mirrorReadOnly,
+    })
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/device-galleries')) return json({ galleries: [mirror()] })
+      if (init?.method === 'PUT' && path.includes('/api/device-galleries/')) return json({ gallery: mirror() })
+      return defaultFetch(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(JSON.parse(files['catalogue.json']!).galleries[0].readOnly).toBe(true)
+      container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+      await settle()
+      const before = JSON.parse(files['catalogue.json']!).syncGeneration as number
+
+      mirrorReadOnly = false
+      ;[...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Sync now')!.click()
+      await settle()
+
+      const saved = JSON.parse(files['catalogue.json']!) as {
+        syncGeneration: number
+        galleries: { readOnly?: boolean }[]
+      }
+      expect(saved.galleries[0]!.readOnly).toBe(false)
+      expect(saved.syncGeneration).toBeGreaterThan(before)
+      expect(container.querySelector('.desktop-sync-progress')).toBeNull()
+      expect(container.textContent).toContain('Up to date')
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('a deep-linked local gallery opens for a Free account', async () => {
     dom.window.history.replaceState(null, '', `http://localhost/?details=${GALLERY_ID}`)
     const container = await mount(true, undefined, 'free')
-    expect(container.querySelector('[data-screen="local-details"]')).toBeNull()
+    expect(container.querySelector('[data-screen="local-details"]')).not.toBeNull()
     expect(container.querySelector('.admin-page')).not.toBeNull()
   })
 
@@ -2422,7 +2528,7 @@ describe('desktop catalogue workbench', () => {
       slug, title: 'Saved Album', sourceUrl: null, caption: '',
       imageCount: 2, itemCount: 2,
       images: [{ id: 'img-1', src: 'https://media.example/img-1.jpg', width: 4000, height: 3000, hidden: false }],
-      retention: 'permanent', expiresAt: null, pinnedAt: null, deviceLabel: null, layout: 'compact',
+      readOnly: false, pinnedAt: null, deviceLabel: null, layout: 'compact',
     }
     const calls: string[] = []
     const defaultFetch = globals.fetch
@@ -2470,7 +2576,7 @@ describe('desktop catalogue workbench', () => {
         { id: 'a2', filename: 'a2.jpg', src: '/api/dropbox/t/2', width: 3000, height: 4000, hidden: false },
         { id: 'a3', filename: 'a3.jpg', src: '/api/dropbox/t/3', width: 4000, height: 3000, hidden: false },
       ],
-      retention: 'retained', expiresAt: null, pinnedAt: '2026-11-09T10:38:58.024Z', deviceLabel: null, layout: 'compact',
+      readOnly: false, pinnedAt: '2026-11-09T10:38:58.024Z', deviceLabel: null, layout: 'compact',
     }
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string) => {
@@ -2884,18 +2990,54 @@ describe('folder drop add', () => {
     expect(galleryCount()).toBe(1)
   })
 
-  test('a free-tier drop is gated before anything scans or commits', async () => {
+  test('a Free folder drop checks the shared cap before scanning or committing', async () => {
     const container = await mount(true, undefined, 'free')
-    dropDirs({ '/drop/a': [jpg('a1.jpg')] })
-    emitFoldersDropped(['/drop/a'])
-    await settle()
-    expect(toast(container)).toContain('Local galleries are included with Visionary')
-    expect(calls('commit_dropped_roots')).toHaveLength(0)
-    expect(calls('discard_dropped_roots')).toHaveLength(1)
-    expect(galleryCount()).toBe(1)
-    // Nothing was scanned: no read_dir ever saw the dropped path.
-    expect(invokeCalls.filter((call) => call.command === 'plugin:fs|read_dir'
-      && (call.args as { path?: string } | undefined)?.path === '/drop/a')).toHaveLength(0)
+    const original = globals.fetch
+    globals.fetch = (async (url: string, init?: RequestInit) => String(url).endsWith('/api/galleries/creation-access')
+      ? new Response(JSON.stringify({ code: 'GALLERY_LIMIT', error: 'All 9 gallery slots are in use' }), { status: 403 })
+      : (original as typeof fetch)(url, init)) as typeof fetch
+    try {
+      dropDirs({ '/drop/a': [jpg('a1.jpg')] })
+      emitFoldersDropped(['/drop/a'])
+      await settle()
+      expect(toast(container)).toContain('All 9 gallery slots')
+      expect(calls('commit_dropped_roots')).toHaveLength(0)
+      expect(calls('discard_dropped_roots')).toHaveLength(1)
+      expect(galleryCount()).toBe(1)
+      expect(invokeCalls.filter((call) => call.command === 'plugin:fs|read_dir'
+        && (call.args as { path?: string } | undefined)?.path === '/drop/a')).toHaveLength(0)
+    } finally { globals.fetch = original }
+  })
+
+  test('a two-folder batch at 8 of 9 is refused before copying or persisting', async () => {
+    const container = await mount(true, undefined, 'free')
+    const original = globals.fetch
+    const requests: unknown[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/account')) {
+        return new Response(JSON.stringify({ ownerSlug: 'thecontrarian', tier: 'free', trialEndsAt: null, galleryCount: 8, galleryLimit: 9 }))
+      }
+      if (String(url).endsWith('/api/galleries/creation-access')) {
+        requests.push(JSON.parse(String(init?.body)))
+        return new Response(JSON.stringify({ code: 'GALLERY_LIMIT', error: 'Free accounts can have up to 9 galleries.' }), { status: 403 })
+      }
+      return (original as typeof fetch)(url, init)
+    }) as typeof fetch
+    try {
+      dropDirs({ '/drop/a': [jpg('a1.jpg')], '/drop/b': [jpg('b1.jpg')] })
+      emitFoldersDropped(['/drop/a', '/drop/b'])
+      await settle()
+      const sheet = dropSheet(container)
+      expect(sheet).not.toBeNull()
+      ;[...sheet!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent?.trim() === 'Add 2 galleries')!
+        .click()
+      await settle()
+      expect(requests).toEqual([{ cameraRoll: false, count: 2 }])
+      expect(calls('commit_dropped_roots')).toHaveLength(0)
+      expect(galleryCount()).toBe(1)
+      expect(toast(container)).toContain('up to 9 galleries')
+    } finally { globals.fetch = original }
   })
 
   test('a drop over the open viewer is ignored and releases the pending set', async () => {

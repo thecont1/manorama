@@ -1,22 +1,11 @@
-import type { D1Database } from '@cloudflare/workers-types'
+import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { isVideoItem, mediaCountOf, type GalleryMediaItem, type GalleryManifest } from './imagesource'
 import { getUserByAccountId } from './user-repository'
-import { clearDeviceGalleryLink } from './device-gallery-repository'
+import { clearDeviceGalleryLink, memoryDeviceGalleries, renameMemoryDeviceGalleryLink } from './device-gallery-repository'
 import { deleteGalleryKey } from './key-vault-repository'
-import {
-  assertGalleryEditable,
-  FREE_PIPELINE_LIMIT,
-  FREE_RETAINED_LIMIT,
-  GalleryPolicyError,
-  isGalleryExpired,
-  PAID_RETAINED_LIMIT,
-  paidGalleryLimitError,
-  pipelineGalleryLimitError,
-  PIPELINE_LIFETIME_MS,
-  type GalleryRetention,
-} from './gallery-policy'
-import type { AccountTier } from '../../packages/core/account'
+import { assertGalleryEditable, cameraRollRequiredError, GalleryPolicyError, galleryLimitError } from './gallery-policy'
+import { canCreateGallery, canUseCameraRoll, galleryLimit, trialEndsAtFor, type AccountTier } from '../../packages/core/account'
 
 /**
  * Gallery storage. Every gallery belongs to exactly one owner (a Dropbox
@@ -35,12 +24,11 @@ export type GalleryRecord = GalleryManifest & {
   manifestVersion?: number
   sourceUrl?: string
   createdAt?: string
-  retention?: GalleryRetention
-  expiresAt?: string | null
+  readOnly?: boolean
   pinnedAt?: string | null
   /** The Library-concealment timestamp — a display choice like the pin,
    *  but account-wide: every device and the web Library hide the gallery
-   *  until it is cleared. Never touches retention or expiry. */
+   *  until it is cleared. Never changes its account-wide slot. */
   hiddenAt?: string | null
   keyRetiredAt?: string | null
   migrationDevices?: string[]
@@ -65,8 +53,7 @@ type GalleryRow = {
   source_url: string | null
   images_json: string | null
   created_at: string | null
-  retention: string | null
-  expires_at: string | null
+  read_only: number
   pinned_at: string | null
   hidden_at: string | null
   key_retired_at: string | null
@@ -91,13 +78,9 @@ const ownerStore = (ownerId: string) => {
   return store
 }
 
-export const retentionOf = (gallery: { retention?: GalleryRetention }): GalleryRetention =>
-  gallery.retention === 'pipeline' ? 'pipeline' : 'retained'
-
 const normalizeRecord = (gallery: GalleryRecord): GalleryRecord => ({
   ...gallery,
-  retention: retentionOf(gallery),
-  expiresAt: gallery.expiresAt ?? null,
+  readOnly: gallery.readOnly ?? false,
   pinnedAt: gallery.pinnedAt ?? null,
   hiddenAt: gallery.hiddenAt ?? null,
   keyRetiredAt: gallery.keyRetiredAt ?? null,
@@ -117,8 +100,7 @@ const rowToRecord = (row: GalleryRow | null): GalleryRecord | null => {
     date: row.date ?? '',
     sourceUrl: row.source_url ?? undefined,
     createdAt: row.created_at ?? undefined,
-    retention: row.retention === 'pipeline' ? 'pipeline' : 'retained',
-    expiresAt: row.expires_at ?? null,
+    readOnly: Boolean(row.read_only),
     pinnedAt: row.pinned_at ?? null,
     hiddenAt: row.hidden_at ?? null,
     keyRetiredAt: row.key_retired_at ?? null,
@@ -138,7 +120,7 @@ const rowToRecord = (row: GalleryRow | null): GalleryRecord | null => {
   return gallery
 }
 
-const GALLERY_COLUMNS = 'id, manifest_version, slug, title, caption, date, source_url, images_json, created_at, retention, expires_at, pinned_at, hidden_at, key_retired_at, migration_devices, last_source_check_at, position'
+const GALLERY_COLUMNS = 'id, manifest_version, slug, title, caption, date, source_url, images_json, created_at, read_only, pinned_at, hidden_at, key_retired_at, migration_devices, last_source_check_at, position'
 
 type GalleryInsertRow = {
   id: string
@@ -188,44 +170,24 @@ const sortRecent = (galleries: GalleryRecord[]) => galleries.sort((a, b) => {
   return bTime - aTime || a.title.localeCompare(b.title)
 })
 
-/** Lists an owner's retained and unexpired pipeline galleries, newest first. */
+/** Lists all of an owner's galleries, including hidden and read-only rows. */
 export const listGalleries = async (ownerId: string, env?: GalleryEnv): Promise<GalleryRecord[]> => {
-  const now = new Date().toISOString()
   if (d1Configured(env)) {
     const result = await env.DB
-      .prepare(`SELECT ${GALLERY_COLUMNS} FROM galleries WHERE owner_id = ? AND (retention = 'retained' OR expires_at > ?)`)
-      .bind(ownerId, now)
-      .all<GalleryRow>()
-    const external = (result.results ?? [])
-      .map((row) => rowToRecord(row))
-      .filter((item): item is GalleryRecord => (item?.images?.length ?? 0) > 0)
-    return sortRecent(external)
+      .prepare(`SELECT ${GALLERY_COLUMNS} FROM galleries WHERE owner_id = ?`)
+      .bind(ownerId).all<GalleryRow>()
+    return sortRecent((result.results ?? []).map(rowToRecord).filter((item): item is GalleryRecord => item !== null))
   }
-  return sortRecent(
-    [...ownerStore(ownerId).values()]
-      .map(normalizeRecord)
-      .filter((gallery) => !isGalleryExpired(gallery, now)),
-  )
+  return sortRecent([...ownerStore(ownerId).values()].map(normalizeRecord))
 }
 
-/** Finds a visible gallery, treating an expired pipeline gallery as missing. */
+/** Account state never hides a gallery from its audience. */
 export const getGallery = async (ownerId: string, slug: string, env?: GalleryEnv): Promise<GalleryRecord | null> => {
-  const now = new Date().toISOString()
-  if (d1Configured(env)) {
-    const row = await env.DB
-      .prepare(`SELECT ${GALLERY_COLUMNS} FROM galleries WHERE owner_id = ? AND slug = ? AND (retention = 'retained' OR expires_at > ?)`)
-      .bind(ownerId, slug, now)
-      .first<GalleryRow>()
-    const external = rowToRecord(row)
-    return external && external.images.length > 0 ? external : null
-  }
-  const stored = ownerStore(ownerId).get(slug)
-  if (!stored) return null
-  const gallery = normalizeRecord(stored)
-  return isGalleryExpired(gallery, now) ? null : gallery
+  const gallery = await getStoredGallery(ownerId, slug, env)
+  return d1Configured(env) && !gallery?.images.length ? null : gallery
 }
 
-/** Reads a stored gallery without applying the pipeline-expiration filter. */
+/** Reads the stored gallery, regardless of its editing permission. */
 export const getStoredGallery = async (ownerId: string, slug: string, env?: GalleryEnv): Promise<GalleryRecord | null> => {
   if (d1Configured(env)) {
     const row = await env.DB
@@ -238,86 +200,76 @@ export const getStoredGallery = async (ownerId: string, slug: string, env?: Gall
   return stored ? normalizeRecord(stored) : null
 }
 
+// SQL may refuse a row demoted after the preflight. Report the same typed
+// refusal rather than turning an account-state race into a missing gallery.
+const galleryMutationMiss = async (ownerId: string, slug: string, env?: GalleryEnv): Promise<null> => {
+  const latest = await getStoredGallery(ownerId, slug, env)
+  if (latest) assertGalleryEditable(latest)
+  return null
+}
+
 export type CreateWithinLimitResult =
   | { readonly ok: true; readonly gallery: GalleryRecord }
-  | { readonly ok: false; readonly reason: 'limit' | 'pipeline-limit' | 'conflict' | 'duplicate-source' }
+  | { readonly ok: false; readonly reason: 'limit' | 'conflict' | 'duplicate-source' }
 
-/** Applies the account's retention policy and inserts the gallery atomically.
- *  Free accounts retain their first three galleries and receive 30-day
- *  pipeline galleries thereafter — up to the 96-temporary cap; paid accounts
- *  retain galleries up to the 99-gallery cap. Returns `conflict` for an
- *  occupied owner/slug pair, `duplicate-source` for a reused owner/source
- *  URL, `limit` at the paid cap, `pipeline-limit` at the free cap. */
+/** The same preflight serves every cloud and local creation path. Updates
+ *  never consume another slot. Camera Roll is checked only on graduation. */
+export const assertAccountGalleryCreation = async (
+  ownerId: string,
+  env?: GalleryEnv,
+  options?: { cameraRoll?: boolean; count?: number },
+): Promise<void> => {
+  const user = await getUserByAccountId(ownerId, env)
+  const tier = user?.tier ?? 'free'
+  const trialEndsAt = user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.createdAt)
+  if (options?.cameraRoll && !canUseCameraRoll(tier, trialEndsAt)) throw cameraRollRequiredError()
+  if (!canCreateGallery(tier, await countGalleries(ownerId, env), options?.count ?? 1)) throw galleryLimitError(tier)
+}
+
+/** Check-then-act is deliberate: a racing insertion survives, with overflow
+ *  reconciled to read-only rather than rejecting a completed sync write. */
 export const createGalleryWithinLimit = async (
   ownerId: string,
   gallery: GalleryRecord,
   env?: GalleryEnv,
 ): Promise<CreateWithinLimitResult> => {
   const row = recordToRow(gallery)
-  const pipelineExpiresAt = new Date(Date.parse(row.created_at) + PIPELINE_LIFETIME_MS).toISOString()
+  try {
+    await assertAccountGalleryCreation(ownerId, env)
+  } catch (error) {
+    if (error instanceof GalleryPolicyError && error.code === 'GALLERY_LIMIT') return { ok: false, reason: 'limit' }
+    throw error
+  }
   if (d1Configured(env)) {
     try {
-      const stored = await env.DB.prepare(
-        `INSERT INTO galleries (id, manifest_version, slug, owner_id, title, caption, date, source_url, images_json, created_at, retention, expires_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          CASE WHEN tier = 'pro' OR retained_count < 3 THEN 'retained' ELSE 'pipeline' END,
-          CASE WHEN tier = 'pro' OR retained_count < 3 THEN NULL ELSE ? END
-         FROM (
-          SELECT COALESCE((SELECT tier FROM users WHERE account_id = ?), 'free') AS tier,
-          (SELECT COUNT(*) FROM galleries WHERE owner_id = ? AND retention = 'retained') AS retained_count,
-          (SELECT COUNT(*) FROM galleries WHERE owner_id = ? AND retention = 'pipeline') AS pipeline_count
-         )
-         WHERE (tier = 'pro' AND retained_count < 99)
-            OR (tier != 'pro' AND (retained_count < 3 OR pipeline_count < 96))
-         RETURNING ${GALLERY_COLUMNS}`,
-      ).bind(row.id, row.manifest_version, row.slug, ownerId, row.title, row.caption, row.date, row.source_url, row.images_json, row.created_at, pipelineExpiresAt, ownerId, ownerId, ownerId).first<GalleryRow>()
-      if (!stored) {
-        // A failed free insert can only be the temporary cap — a Free
-        // retained slot never refuses creation while under its own limit.
-        const user = await getUserByAccountId(ownerId, env)
-        return { ok: false, reason: user?.tier === 'pro' ? 'limit' : 'pipeline-limit' }
-      }
-      return { ok: true, gallery: rowToRecord(stored)! }
+      const insert = env.DB.prepare(
+        `INSERT INTO galleries (id, manifest_version, slug, owner_id, title, caption, date, source_url, images_json, created_at, read_only)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      ).bind(row.id, row.manifest_version, row.slug, ownerId, row.title, row.caption, row.date, row.source_url, row.images_json, row.created_at)
+      await env.DB.batch([insert, ...accountGalleryReconciliationStatements(ownerId, env.DB)])
     } catch (error) {
       const message = String(error)
       if (message.includes('galleries.owner_id, galleries.source_url')) return { ok: false, reason: 'duplicate-source' }
       if (message.includes('UNIQUE')) return { ok: false, reason: 'conflict' }
       throw error
     }
+  } else {
+    const store = ownerStore(ownerId)
+    if (store.has(row.slug)) return { ok: false, reason: 'conflict' }
+    if (row.source_url && [...store.values()].some((item) => item.sourceUrl === row.source_url)) return { ok: false, reason: 'duplicate-source' }
+    store.set(row.slug, normalizeRecord({
+      ...gallery, id: row.id, manifestVersion: row.manifest_version,
+      sourceUrl: row.source_url ?? undefined, createdAt: row.created_at, readOnly: false,
+    }))
+    await reconcileAccountGalleries(ownerId, env)
   }
-  const user = await getUserByAccountId(ownerId, env)
-  const store = ownerStore(ownerId)
-  if (store.has(row.slug)) return { ok: false, reason: 'conflict' }
-  const records = [...store.values()]
-  if (row.source_url && records.some((item) => item.sourceUrl === row.source_url)) {
-    return { ok: false, reason: 'duplicate-source' }
-  }
-  const retainedCount = records.filter((item) => retentionOf(item) === 'retained').length
-  const tier = user?.tier ?? 'free'
-  if (tier === 'pro' && retainedCount >= PAID_RETAINED_LIMIT) return { ok: false, reason: 'limit' }
-  if (tier !== 'pro' && retainedCount >= FREE_RETAINED_LIMIT && records.filter((item) => retentionOf(item) === 'pipeline').length >= FREE_PIPELINE_LIMIT) return { ok: false, reason: 'pipeline-limit' }
-  const retention: GalleryRetention = tier === 'pro' || retainedCount < FREE_RETAINED_LIMIT ? 'retained' : 'pipeline'
-  const stored: GalleryRecord = {
-    ...gallery,
-    id: row.id,
-    manifestVersion: row.manifest_version,
-    slug: row.slug,
-    sourceUrl: row.source_url ?? undefined,
-    createdAt: row.created_at,
-    retention,
-    expiresAt: retention === 'pipeline' ? pipelineExpiresAt : null,
-  }
-  store.set(row.slug, stored)
-  return { ok: true, gallery: stored }
+  return { ok: true, gallery: (await getStoredGallery(ownerId, row.slug, env))! }
 }
 
-/** Creates a gallery under the retention policy. Throws a typed limit error at
- *  the paid cap and an Error when the owner already uses its slug or source. */
 export const createGallery = async (ownerId: string, gallery: GalleryRecord, env?: GalleryEnv): Promise<GalleryRecord> => {
   const result = await createGalleryWithinLimit(ownerId, gallery, env)
   if (result.ok) return result.gallery
-  if (result.reason === 'pipeline-limit') throw pipelineGalleryLimitError()
-  if (result.reason === 'limit') throw paidGalleryLimitError()
+  if (result.reason === 'limit') throw galleryLimitError((await getUserByAccountId(ownerId, env))?.tier ?? 'free')
   if (result.reason === 'duplicate-source') throw new Error('A gallery from that link already exists')
   throw new Error('That gallery URL is already in use')
 }
@@ -329,7 +281,7 @@ export const createGallery = async (ownerId: string, gallery: GalleryRecord, env
  *  devices migrating concurrently cannot silently drop each other. A
  *  conditional miss returns null like a missing row; callers that need the
  *  distinction re-read before retrying. Returns null when no row matches
- *  and throws a typed read-only error for pipeline galleries. */
+ *  and throws a typed read-only error for read-only galleries. */
 export const updateGalleryRecord = async (ownerId: string, gallery: GalleryRecord, env?: GalleryEnv, expected?: { migrationDevices?: string[] }): Promise<GalleryRecord | null> => {
   if (d1Configured(env)) {
     const current = await getStoredGallery(ownerId, gallery.slug, env)
@@ -343,9 +295,9 @@ export const updateGalleryRecord = async (ownerId: string, gallery: GalleryRecor
     })
     const result = await env.DB.prepare(
       `UPDATE galleries SET manifest_version = ?, title = ?, caption = ?, date = ?, source_url = ?, images_json = ?, key_retired_at = ?, migration_devices = ?
-       WHERE owner_id = ? AND slug = ? AND retention = 'retained'${expected ? ' AND migration_devices = ?' : ''}`,
+       WHERE owner_id = ? AND slug = ? AND read_only = 0${expected ? ' AND migration_devices = ?' : ''}`,
     ).bind(row.manifest_version, row.title, row.caption, row.date, row.source_url, row.images_json, row.key_retired_at, row.migration_devices, ownerId, gallery.slug, ...(expected ? [JSON.stringify(expected.migrationDevices ?? [])] : [])).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, gallery.slug, env)
     return getStoredGallery(ownerId, gallery.slug, env)
   }
   const store = ownerStore(ownerId)
@@ -360,8 +312,11 @@ export const updateGalleryRecord = async (ownerId: string, gallery: GalleryRecor
     keyRetiredAt: gallery.keyRetiredAt ?? current.keyRetiredAt ?? null,
     migrationDevices: gallery.migrationDevices ?? current.migrationDevices ?? [],
     createdAt: current.createdAt,
-    retention: retentionOf(current),
-    expiresAt: current.expiresAt ?? null,
+    readOnly: current.readOnly ?? false,
+    pinnedAt: current.pinnedAt ?? null,
+    hiddenAt: current.hiddenAt ?? null,
+    position: current.position ?? null,
+    lastSourceCheckAt: current.lastSourceCheckAt ?? null,
   }
   store.set(gallery.slug, updated)
   return updated
@@ -372,7 +327,7 @@ export const updateGalleryRecord = async (ownerId: string, gallery: GalleryRecor
  *  a concurrent metadata change is not overwritten with stale read data.
  *  manifestVersion is written only when a caller supplies it — a refresh
  *  that persisted a client-scanned manifest promotes the gallery to it.
- *  Throws a typed read-only error for pipeline galleries. */
+ *  Throws a typed read-only error for read-only galleries. */
 export const updateGalleryImages = async (ownerId: string, slug: string, images: readonly GalleryMediaItem[], env?: GalleryEnv, manifestVersion?: number): Promise<GalleryRecord | null> => {
   const imagesJson = manifestImagesJson(images)
   if (d1Configured(env)) {
@@ -382,9 +337,9 @@ export const updateGalleryImages = async (ownerId: string, slug: string, images:
     const sets = manifestVersion === undefined ? 'images_json = ?' : 'images_json = ?, manifest_version = ?'
     const binds = manifestVersion === undefined ? [imagesJson] : [imagesJson, manifestVersion]
     const result = await env.DB.prepare(
-      `UPDATE galleries SET ${sets} WHERE owner_id = ? AND slug = ? AND retention = 'retained'`,
+      `UPDATE galleries SET ${sets} WHERE owner_id = ? AND slug = ? AND read_only = 0`,
     ).bind(...binds, ownerId, slug).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
     return getGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
@@ -396,7 +351,7 @@ export const updateGalleryImages = async (ownerId: string, slug: string, images:
   return updated
 }
 
-/** Applies supplied title or caption fields to a retained gallery. Returns null
+/** Applies supplied title or caption fields to an editable gallery. Returns null
  *  when the gallery is missing and throws a typed error when it is read-only. */
 export const updateGalleryMetadata = async (ownerId: string, slug: string, patch: { title?: string; caption?: string }, env?: GalleryEnv): Promise<GalleryRecord | null> => {
   if (d1Configured(env)) {
@@ -410,9 +365,9 @@ export const updateGalleryMetadata = async (ownerId: string, slug: string, patch
     if (sets.length === 0) return current
     params.push(ownerId, slug)
     const result = await env.DB.prepare(
-      `UPDATE galleries SET ${sets.join(', ')} WHERE owner_id = ? AND slug = ? AND retention = 'retained'`,
+      `UPDATE galleries SET ${sets.join(', ')} WHERE owner_id = ? AND slug = ? AND read_only = 0`,
     ).bind(...params).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
     return getGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
@@ -429,7 +384,7 @@ export const updateGalleryMetadata = async (ownerId: string, slug: string, patch
   return updated
 }
 
-/** Renames a retained gallery. Returns null when it is missing and throws when
+/** Renames an editable gallery. Returns null when it is missing and throws when
  *  the gallery is read-only or the owner already uses the target slug. */
 export const updateGallerySlug = async (ownerId: string, slug: string, nextSlug: string, env?: GalleryEnv): Promise<GalleryRecord | null> => {
   if (d1Configured(env)) {
@@ -439,9 +394,9 @@ export const updateGallerySlug = async (ownerId: string, slug: string, nextSlug:
     if (slug === nextSlug) return current
     try {
       const result = await env.DB.prepare(
-        `UPDATE galleries SET slug = ? WHERE owner_id = ? AND slug = ? AND retention = 'retained'`,
+        `UPDATE galleries SET slug = ? WHERE owner_id = ? AND slug = ? AND read_only = 0`,
       ).bind(nextSlug, ownerId, slug).run()
-      if ((result.meta.changes ?? 0) === 0) return null
+      if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
       // The rename frees the old name: device links follow the gallery to
       // its new slug rather than staying behind for a stranger to inherit.
       await env.DB.prepare(
@@ -464,15 +419,11 @@ export const updateGallerySlug = async (ownerId: string, slug: string, nextSlug:
   const nextGallery = { ...normalizeRecord(current), slug: nextSlug }
   store.delete(slug)
   store.set(nextSlug, nextGallery)
+  renameMemoryDeviceGalleryLink(ownerId, slug, nextSlug)
   return nextGallery
 }
 
-/** Sets or clears the pinned timestamp — a display choice only. A pin
- *  adds a strip view in "Pinned galleries" while the card keeps its
- *  home-section slot; permanence lives on `retention` and changes through
- *  `swapGalleryRetention`,
- *  `setGalleryRetained`, or a tier change — never through the pin, so an
- *  unpin cannot launder a fresh expiry window. */
+/** Pinning is pure display and remains available for read-only galleries. */
 export const setGalleryPinned = async (ownerId: string, slug: string, pinned: boolean, env?: GalleryEnv): Promise<GalleryRecord | null> => {
   const pinnedAt = pinned ? new Date().toISOString() : null
   if (d1Configured(env)) {
@@ -486,7 +437,7 @@ export const setGalleryPinned = async (ownerId: string, slug: string, pinned: bo
     const result = await env.DB
       .prepare(`UPDATE galleries SET pinned_at = ?, position = CASE WHEN ? IS NULL AND pinned_at IS NOT NULL THEN NULL ELSE position END WHERE owner_id = ? AND slug = ?`)
       .bind(pinnedAt, pinnedAt, ownerId, slug).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
     return getGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
@@ -506,11 +457,40 @@ export const setGalleryPositions = async (ownerId: string, positions: Record<str
   const entries = Object.entries(positions).filter(([, position]) => Number.isFinite(position))
   if (!entries.length) return
   if (d1Configured(env)) {
-    await env.DB.batch(entries.map(([slug, position]) =>
-      env.DB.prepare(`UPDATE galleries SET position = ? WHERE owner_id = ? AND slug = ?`).bind(position, ownerId, slug)))
+    // Permission preflight needs only the read-only flags — one narrow read
+    // rather than a serial full-row load (images_json included) per slug.
+    const json = JSON.stringify(Object.fromEntries(entries))
+    const flags = await env.DB.prepare(`SELECT slug, read_only FROM galleries
+      WHERE owner_id = ? AND slug IN (SELECT key FROM json_each(?))`)
+      .bind(ownerId, json).all<{ slug: string; read_only: number }>()
+    for (const row of flags.results ?? []) {
+      if (row.read_only) assertGalleryEditable({ readOnly: true })
+    }
+  } else {
+    for (const [slug] of entries) {
+      const current = await getStoredGallery(ownerId, slug, env)
+      if (current) assertGalleryEditable(current)
+    }
+  }
+  if (d1Configured(env)) {
+    const json = JSON.stringify(Object.fromEntries(entries))
+    const result = await env.DB.prepare(`UPDATE galleries
+      SET position = (SELECT value FROM json_each(?) WHERE key = galleries.slug)
+      WHERE owner_id = ? AND slug IN (SELECT key FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND read_only = 1
+          AND slug IN (SELECT key FROM json_each(?)))`)
+      .bind(json, ownerId, json, ownerId, json).run()
+    if (!result.meta.changes) {
+      for (const [slug] of entries) await galleryMutationMiss(ownerId, slug, env)
+    }
     return
   }
   const store = ownerStore(ownerId)
+  // Recheck after the preflight awaits, before changing any in-memory row.
+  for (const [slug] of entries) {
+    const current = store.get(slug)
+    if (current) assertGalleryEditable(current)
+  }
   for (const [slug, position] of entries) {
     const current = store.get(slug)
     if (current) store.set(slug, { ...normalizeRecord(current), position })
@@ -519,19 +499,23 @@ export const setGalleryPositions = async (ownerId: string, positions: Record<str
 
 /** Sets or clears the hidden timestamp — the Library's declutter/privacy
  *  flag. Account-wide like the pin (every device and the web Library honor
- *  it), and like the pin it never touches retention, expiry, or images. */
+ *  it). Read-only rows cannot change their hidden state. */
 export const setGalleryHidden = async (ownerId: string, slug: string, hidden: boolean, env?: GalleryEnv): Promise<GalleryRecord | null> => {
   const hiddenAt = hidden ? new Date().toISOString() : null
   if (d1Configured(env)) {
+    const current = await getStoredGallery(ownerId, slug, env)
+    if (!current) return null
+    assertGalleryEditable(current)
     const result = await env.DB
-      .prepare(`UPDATE galleries SET hidden_at = ? WHERE owner_id = ? AND slug = ?`)
+      .prepare(`UPDATE galleries SET hidden_at = ? WHERE owner_id = ? AND slug = ? AND read_only = 0`)
       .bind(hiddenAt, ownerId, slug).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
     return getGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
   const current = store.get(slug)
   if (!current) return null
+  assertGalleryEditable(current)
   const updated = { ...normalizeRecord(current), hiddenAt }
   store.set(slug, updated)
   return updated
@@ -545,92 +529,22 @@ export const setGalleryHidden = async (ownerId: string, slug: string, hidden: bo
  *  single-flag writers when no row matches. */
 export const markGallerySourceChecked = async (ownerId: string, slug: string, env?: GalleryEnv, at = new Date().toISOString()): Promise<GalleryRecord | null> => {
   if (d1Configured(env)) {
+    const current = await getStoredGallery(ownerId, slug, env)
+    if (!current) return null
+    assertGalleryEditable(current)
     const result = await env.DB
-      .prepare(`UPDATE galleries SET last_source_check_at = ? WHERE owner_id = ? AND slug = ?`)
+      .prepare(`UPDATE galleries SET last_source_check_at = ? WHERE owner_id = ? AND slug = ? AND read_only = 0`)
       .bind(at, ownerId, slug).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
     return getGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
   const current = store.get(slug)
   if (!current) return null
+  assertGalleryEditable(current)
   const updated = { ...normalizeRecord(current), lastSourceCheckAt: at }
   store.set(slug, updated)
   return updated
-}
-
-/** Promotes a pipeline gallery into a permanent slot on its own — used
- *  when the owner's permanent set has room and no swap is needed. The
- *  slot check rides inside the same UPDATE (a count-and-write pre-check
- *  would race a concurrent promote and overfill the quota); `limit`
- *  of null means unlimited. Returns 'limit' when the quota was the
- *  reason nothing changed, null for a missing or non-pipeline row. */
-export const setGalleryRetained = async (ownerId: string, slug: string, limit: number | null, env?: GalleryEnv): Promise<GalleryRecord | 'limit' | null> => {
-  if (d1Configured(env)) {
-    const result = await env.DB
-      .prepare(`UPDATE galleries SET retention = 'retained', expires_at = NULL
-                WHERE owner_id = ? AND slug = ? AND retention = 'pipeline'
-                  AND (? IS NULL OR (SELECT COUNT(*) FROM galleries WHERE owner_id = ? AND retention = 'retained') < ?)`)
-      .bind(ownerId, slug, limit, ownerId, limit).run()
-    if ((result.meta.changes ?? 0) > 0) return getGallery(ownerId, slug, env)
-    const current = await getStoredGallery(ownerId, slug, env)
-    return current && current.retention === 'pipeline' ? 'limit' : null
-  }
-  const store = ownerStore(ownerId)
-  const current = store.get(slug)
-  if (!current || retentionOf(current) !== 'pipeline') return null
-  const retainedCount = [...store.values()].filter((item) => retentionOf(item) === 'retained').length
-  if (limit !== null && retainedCount >= limit) return 'limit'
-  const updated = { ...normalizeRecord(current), retention: 'retained' as const, expiresAt: null }
-  store.set(slug, updated)
-  return updated
-}
-
-/** The one-tap permanence swap: the pipeline gallery takes the retained
- *  one's slot — permanent, no expiry, and its pinned position — while
- *  the retained one takes the pipeline row's place and *its* expiry
- *  (the temp's own clock, not a fresh window). Position and permanence
- *  cross together so the owner sees exactly the exchange they chose. */
-export const swapGalleryRetention = async (ownerId: string, pipelineSlug: string, retainedSlug: string, env?: GalleryEnv): Promise<{ incoming: GalleryRecord; outgoing: GalleryRecord } | null> => {
-  if (d1Configured(env)) {
-    // One guarded statement: the CASE columns cross each row's values onto
-    // the other, and the WHERE clause proves the expected retention of
-    // both rows at update time — a read-then-write would let either row
-    // drift in between. Exactly two changed rows is the acceptance test.
-    const result = await env.DB
-      .prepare(`UPDATE galleries SET
-                  retention = CASE WHEN slug = ? THEN 'retained' ELSE 'pipeline' END,
-                  expires_at = CASE WHEN slug = ? THEN NULL
-                    ELSE (SELECT expires_at FROM galleries WHERE owner_id = ? AND slug = ?) END,
-                  pinned_at = CASE WHEN slug = ?
-                    THEN (SELECT pinned_at FROM galleries WHERE owner_id = ? AND slug = ?)
-                    ELSE (SELECT pinned_at FROM galleries WHERE owner_id = ? AND slug = ?) END
-                WHERE owner_id = ? AND slug IN (?, ?)
-                  AND (SELECT retention FROM galleries WHERE owner_id = ? AND slug = ?) = 'pipeline'
-                  AND (SELECT retention FROM galleries WHERE owner_id = ? AND slug = ?) = 'retained'`)
-      .bind(
-        pipelineSlug,
-        pipelineSlug, ownerId, pipelineSlug,
-        pipelineSlug, ownerId, retainedSlug, ownerId, pipelineSlug,
-        ownerId, pipelineSlug, retainedSlug,
-        ownerId, pipelineSlug,
-        ownerId, retainedSlug,
-      ).run()
-    if ((result.meta.changes ?? 0) !== 2) return null
-    const [nextIn, nextOut] = await Promise.all([getGallery(ownerId, pipelineSlug, env), getGallery(ownerId, retainedSlug, env)])
-    return nextIn && nextOut ? { incoming: nextIn, outgoing: nextOut } : null
-  }
-  const store = ownerStore(ownerId)
-  const incoming = store.get(pipelineSlug)
-  const outgoing = store.get(retainedSlug)
-  if (!incoming || !outgoing || retentionOf(incoming) === 'retained' || retentionOf(outgoing) === 'pipeline') return null
-  const a = normalizeRecord(incoming)
-  const b = normalizeRecord(outgoing)
-  const nextIn = { ...a, retention: 'retained' as const, expiresAt: null, pinnedAt: b.pinnedAt ?? null }
-  const nextOut = { ...b, retention: 'pipeline' as const, expiresAt: a.expiresAt ?? null, pinnedAt: a.pinnedAt ?? null }
-  store.set(pipelineSlug, nextIn)
-  store.set(retainedSlug, nextOut)
-  return { incoming: nextIn, outgoing: nextOut }
 }
 
 /** Order/dedupe key: `ref` when the provider gives a stable item ID
@@ -640,7 +554,7 @@ export const swapGalleryRetention = async (ownerId: string, pipelineSlug: string
 const imageKey = (image: GalleryMediaItem) => image.ref ?? image.filename
 
 /** Reorders known items by provider key, appending omitted items in their
- *  existing order. Throws a typed read-only error for pipeline galleries. */
+ *  existing order. Throws a typed read-only error for read-only galleries. */
 export const updateGalleryOrder = async (ownerId: string, slug: string, order: string[], env?: GalleryEnv): Promise<GalleryRecord | null> => {
   const reorder = (current: GalleryRecord) => {
     const byKey = new Map(current.images.map((image) => [imageKey(image), image]))
@@ -655,9 +569,9 @@ export const updateGalleryOrder = async (ownerId: string, slug: string, order: s
     assertGalleryEditable(current)
     const reordered = reorder(current)
     const result = await env.DB.prepare(
-      `UPDATE galleries SET images_json = ? WHERE owner_id = ? AND slug = ? AND retention = 'retained'`,
+      `UPDATE galleries SET images_json = ? WHERE owner_id = ? AND slug = ? AND read_only = 0`,
     ).bind(JSON.stringify(reordered), ownerId, slug).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
     return { ...current, images: reordered }
   }
   const store = ownerStore(ownerId)
@@ -673,7 +587,7 @@ export const updateGalleryOrder = async (ownerId: string, slug: string, order: s
 /** Sets the owner-visible `hidden` flag on the given provider keys and
  *  clears it everywhere else. The flag — not removal — is what a source
  *  refresh merges against, so a hidden item stays hidden instead of being
- *  rediscovered and appended. Throws a typed read-only error for pipeline
+ *  rediscovered and appended. Throws a typed error for read-only
  *  galleries. */
 export const updateGalleryHidden = async (ownerId: string, slug: string, hiddenKeys: readonly string[], env?: GalleryEnv): Promise<GalleryRecord | null> => {
   const mark = (current: GalleryRecord) => {
@@ -693,9 +607,9 @@ export const updateGalleryHidden = async (ownerId: string, slug: string, hiddenK
     assertGalleryEditable(current)
     const marked = mark(current)
     const result = await env.DB.prepare(
-      `UPDATE galleries SET images_json = ? WHERE owner_id = ? AND slug = ? AND retention = 'retained'`,
+      `UPDATE galleries SET images_json = ? WHERE owner_id = ? AND slug = ? AND read_only = 0`,
     ).bind(JSON.stringify(marked), ownerId, slug).run()
-    if ((result.meta.changes ?? 0) === 0) return null
+    if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
     return { ...current, images: marked }
   }
   const store = ownerStore(ownerId)
@@ -729,126 +643,108 @@ const previewImages = (images: readonly GalleryMediaItem[]) => images.map((image
     : flagged
 })
 
-export const deleteGallery = async (ownerId: string, slug: string, env?: GalleryEnv, options?: { force?: boolean }): Promise<boolean> => {
-  const galleryId = (await getStoredGallery(ownerId, slug, env))?.id
+export const deleteGallery = async (ownerId: string, slug: string, env?: GalleryEnv): Promise<boolean> => {
+  const current = await getStoredGallery(ownerId, slug, env)
+  if (!current) return false
+  assertGalleryEditable(current)
+  const galleryId = current.id
   if (d1Configured(env)) {
-    const result = await env.DB
-      .prepare('DELETE FROM galleries WHERE owner_id = ? AND slug = ?')
+    const deletion = env.DB
+      .prepare('DELETE FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 0')
       .bind(ownerId, slug)
-      .run()
     // The device link bound to this gallery — a different gallery that
-    // later takes the slug must not inherit it.
-    if ((result.meta.changes ?? 0) > 0) await clearDeviceGalleryLink(env.DB, ownerId, slug)
+    // later takes the slug must not inherit it. The unconditional UPDATE
+    // is a no-op when no mirror points at this slug.
+    const [result] = await env.DB.batch([
+      deletion,
+      clearDeviceGalleryLink(env.DB, ownerId, slug),
+      ...accountGalleryReconciliationStatements(ownerId, env.DB),
+    ])
+    const removed = (result.meta.changes ?? 0) > 0
     // Its escrowed key is ciphertext nobody can open for a row that no
     // longer exists — best-effort: a failed sweep must not fail the delete.
-    if ((result.meta.changes ?? 0) > 0 && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
-    return (result.meta.changes ?? 0) > 0
+    if (removed && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
+    if (!removed) await galleryMutationMiss(ownerId, slug, env)
+    return removed
   }
+  const latest = ownerStore(ownerId).get(slug)
+  if (latest) assertGalleryEditable(latest)
   const removed = ownerStore(ownerId).delete(slug)
+  if (removed) renameMemoryDeviceGalleryLink(ownerId, slug, undefined)
   if (removed && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
+  if (removed) await reconcileAccountGalleries(ownerId, env)
   return removed
 }
 
-/** Counts retained galleries only; pipeline galleries do not consume the cap. */
+/** Every cloud row and every device mirror counts, hidden or read-only. */
 export const countGalleries = async (ownerId: string, env?: GalleryEnv): Promise<number> => {
   if (d1Configured(env)) {
-    const row = await env.DB
-      .prepare("SELECT COUNT(*) AS count FROM galleries WHERE owner_id = ? AND retention = 'retained'")
-      .bind(ownerId)
-      .first<{ count: number }>()
+    const row = await env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM galleries WHERE owner_id = ?) +
+              (SELECT COUNT(*) FROM device_galleries WHERE owner_id = ?) AS count`,
+    ).bind(ownerId, ownerId).first<{ count: number }>()
     return row?.count ?? 0
   }
-  return [...ownerStore(ownerId).values()].filter((gallery) => retentionOf(gallery) === 'retained').length
+  return ownerStore(ownerId).size + memoryDeviceGalleries(ownerId).size
 }
 
-/** Promotes every unexpired pipeline gallery for an owner and clears its
- *  deadline. Returns the number promoted; repeated calls are idempotent. */
-export const promotePipelineGalleries = async (ownerId: string, now: string, env?: GalleryEnv): Promise<number> => {
-  if (d1Configured(env)) {
-    const result = await env.DB.prepare(
-      `UPDATE galleries SET retention = 'retained', expires_at = NULL WHERE owner_id = ? AND retention = 'pipeline' AND expires_at > ?`,
-    ).bind(ownerId, now).run()
-    return result.meta.changes ?? 0
-  }
-  let promoted = 0
-  const store = runtimeGalleries.get(ownerId)
-  if (!store) return 0
-  for (const gallery of store.values()) {
-    if (retentionOf(gallery) === 'pipeline' && gallery.expiresAt && gallery.expiresAt > now) {
-      gallery.retention = 'retained'
-      gallery.expiresAt = null
-      promoted += 1
-    }
-  }
-  return promoted
+/** Internal batch builder shared with setUserTier. When a target tier is
+ *  supplied, run these BEFORE the tier UPDATE in the same D1 batch. That
+ *  keeps the billing freshness predicate intact for every statement, so
+ *  even a replay racing a newer event cannot mutate gallery permissions. */
+export const accountGalleryReconciliationStatements = (
+  ownerId: string,
+  db: D1Database,
+  transition?: { tier: AccountTier; billingEvent?: { timestampMs: number; eventId: string } },
+): D1PreparedStatement[] => {
+  const event = transition?.billingEvent
+  const guard = event ? ` AND EXISTS (SELECT 1 FROM users WHERE account_id = ? AND (
+    billing_event_timestamp_ms IS NULL OR billing_event_timestamp_ms < ? OR
+    (billing_event_timestamp_ms = ? AND COALESCE(billing_event_id, '') < ?)))` : ''
+  const guardBinds = event ? [ownerId, event.timestampMs, event.timestampMs, event.eventId] : []
+  const limit = transition ? String(galleryLimit(transition.tier))
+    : `CASE WHEN (SELECT tier FROM users WHERE account_id = ?) = 'pro' THEN ${galleryLimit('pro')} ELSE ${galleryLimit('free')} END`
+  // Applying the paid tier clears ALL flags, including a rare over-99 race
+  // straggler. Repeating the tier application must not undo that revival.
+  const revive = transition?.tier === 'pro' ? '1' : '0'
+  return (['cloud', 'device'] as const).map((type) => {
+    const table = type === 'cloud' ? 'galleries' : 'device_galleries'
+    const key = type === 'cloud' ? 'slug' : 'id'
+    return db.prepare(`WITH ranked AS (
+      SELECT kind, row_key, ROW_NUMBER() OVER (ORDER BY COALESCE(julianday(created_at), 0), kind, stable_id, row_key) AS rank
+      FROM (
+        SELECT 'cloud' AS kind, slug AS row_key, COALESCE(id, slug) AS stable_id, created_at FROM galleries WHERE owner_id = ?
+        UNION ALL
+        SELECT 'device', id, id, COALESCE(NULLIF(created_at, ''), updated_at) FROM device_galleries WHERE owner_id = ?
+      )
+    ) UPDATE ${table} SET read_only = CASE WHEN ${revive} THEN 0 ELSE
+      (SELECT rank FROM ranked WHERE kind = '${type}' AND row_key = ${table}.${key}) > ${limit} END
+      WHERE owner_id = ?${guard}`)
+      .bind(ownerId, ownerId, ...(transition ? [] : [ownerId]), ownerId, ...guardBinds)
+  })
 }
 
-export type ExpiredGalleryKey = { ownerId: string; slug: string; expiresAt: string }
-
-const compareExpiryKeys = (a: ExpiredGalleryKey, b: ExpiredGalleryKey) =>
-  a.expiresAt < b.expiresAt ? -1
-    : a.expiresAt > b.expiresAt ? 1
-      : a.ownerId < b.ownerId ? -1
-        : a.ownerId > b.ownerId ? 1
-          : a.slug < b.slug ? -1
-            : a.slug > b.slug ? 1
-              : 0
-
-/** Lists expired pipeline keys in expiration/owner/slug order for keyset
- *  pagination. The optional cursor is exclusive. */
-export const listExpiredPipelineGalleries = async (
-  now: string,
-  env?: GalleryEnv,
-  after?: ExpiredGalleryKey,
-  limit = 100,
-): Promise<ExpiredGalleryKey[]> => {
-  if (d1Configured(env)) {
-    const result = await env.DB.prepare(
-      `SELECT owner_id, slug, expires_at FROM galleries
-       WHERE retention = 'pipeline' AND expires_at <= ?
-       AND (expires_at, owner_id, slug) > (?, ?, ?)
-       ORDER BY expires_at, owner_id, slug LIMIT ?`,
-    ).bind(now, after?.expiresAt ?? '', after?.ownerId ?? '', after?.slug ?? '', limit)
-      .all<{ owner_id: string; slug: string; expires_at: string }>()
-    return (result.results ?? []).map((row) => ({ ownerId: row.owner_id, slug: row.slug, expiresAt: row.expires_at }))
-  }
-  const expired: ExpiredGalleryKey[] = []
-  for (const [owner, store] of runtimeGalleries) {
-    for (const gallery of store.values()) {
-      if (retentionOf(gallery) === 'pipeline' && gallery.expiresAt && gallery.expiresAt <= now) {
-        expired.push({ ownerId: owner, slug: gallery.slug, expiresAt: gallery.expiresAt })
-      }
-    }
-  }
-  expired.sort(compareExpiryKeys)
-  const rest = after ? expired.filter((key) => compareExpiryKeys(key, after) > 0) : expired
-  return rest.slice(0, limit)
+/** Synchronous counterpart for the dev store: tier and flags move without
+ *  an await boundary, matching the D1 batch's all-or-nothing visibility. */
+export const reconcileMemoryAccountGalleries = (ownerId: string, tier: AccountTier, revive = false): void => {
+  const records = [
+    ...[...ownerStore(ownerId).values()].map((row) => ({ row, kind: 'cloud', id: row.id ?? row.slug, key: row.slug })),
+    ...[...memoryDeviceGalleries(ownerId).values()].map((row) => ({ row, kind: 'device', id: row.id, key: row.id })),
+  ]
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+  const timestamp = (value?: string) => value ? Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`) || 0 : 0
+  records.sort((a, b) => timestamp(a.row.createdAt) - timestamp(b.row.createdAt)
+    || compare(a.kind, b.kind) || compare(a.id, b.id) || compare(a.key, b.key))
+  records.forEach(({ row }, index) => { row.readOnly = !revive && index >= galleryLimit(tier) })
 }
 
-/** Deletes a scanned expiry candidate only if it is still a pipeline gallery
- *  with the same deadline and is expired at `now`. Returns whether it deleted. */
-export const deleteExpiredPipelineGallery = async (key: ExpiredGalleryKey, now: string, env?: GalleryEnv): Promise<boolean> => {
+export const reconcileAccountGalleries = async (ownerId: string, env?: GalleryEnv): Promise<void> => {
   if (d1Configured(env)) {
-    // The id is resolved under the same guard terms the DELETE uses, so a
-    // slug recreated mid-sweep cannot have its escrowed key swept instead.
-    const row = await env.DB.prepare(
-      `SELECT id FROM galleries WHERE owner_id = ? AND slug = ? AND retention = 'pipeline' AND expires_at = ?`,
-    ).bind(key.ownerId, key.slug, key.expiresAt).first<{ id: string | null }>()
-    const result = await env.DB.prepare(
-      `DELETE FROM galleries WHERE owner_id = ? AND slug = ? AND retention = 'pipeline' AND expires_at <= ? AND expires_at = ?`,
-    ).bind(key.ownerId, key.slug, now, key.expiresAt).run()
-    if ((result.meta.changes ?? 0) > 0) {
-      await clearDeviceGalleryLink(env.DB, key.ownerId, key.slug)
-      if (row?.id) await deleteGalleryKey(key.ownerId, row.id, env).catch(() => undefined)
-    }
-    return (result.meta.changes ?? 0) > 0
+    await env.DB.batch(accountGalleryReconciliationStatements(ownerId, env.DB))
+    return
   }
-  const current = ownerStore(key.ownerId).get(key.slug)
-  if (!current || retentionOf(current) !== 'pipeline') return false
-  if (!current.expiresAt || current.expiresAt !== key.expiresAt || current.expiresAt > now) return false
-  const removed = ownerStore(key.ownerId).delete(key.slug)
-  if (removed && current.id) await deleteGalleryKey(key.ownerId, current.id, env).catch(() => undefined)
-  return removed
+  const user = await getUserByAccountId(ownerId, env)
+  reconcileMemoryAccountGalleries(ownerId, user?.tier ?? 'free')
 }
 
 export const toSummary = (gallery: GalleryRecord) => {
@@ -858,7 +754,7 @@ export const toSummary = (gallery: GalleryRecord) => {
   // vault's "Saving n of imageCount" progress reads it.
   const visible = gallery.images.filter((image) => !image.hidden)
   const { stills, videos } = mediaCountOf(visible)
-  return { id: gallery.id, manifestVersion: gallery.manifestVersion ?? 1, slug: gallery.slug, title: gallery.title, caption: gallery.caption, date: gallery.date, imageCount: gallery.images.length, mediaCount: { stills, videos, hidden: gallery.images.length - visible.length }, sourceUrl: gallery.sourceUrl, createdAt: gallery.createdAt, retention: retentionOf(gallery), expiresAt: gallery.expiresAt ?? null, pinnedAt: gallery.pinnedAt ?? null, hiddenAt: gallery.hiddenAt ?? null, keyRetiredAt: gallery.keyRetiredAt ?? null, lastSourceCheckAt: gallery.lastSourceCheckAt ?? null, position: gallery.position ?? null, images: previewImages(gallery.images) }
+  return { id: gallery.id, manifestVersion: gallery.manifestVersion ?? 1, slug: gallery.slug, title: gallery.title, caption: gallery.caption, date: gallery.date, imageCount: gallery.images.length, mediaCount: { stills, videos, hidden: gallery.images.length - visible.length }, sourceUrl: gallery.sourceUrl, createdAt: gallery.createdAt, readOnly: gallery.readOnly ?? false, pinnedAt: gallery.pinnedAt ?? null, hiddenAt: gallery.hiddenAt ?? null, keyRetiredAt: gallery.keyRetiredAt ?? null, lastSourceCheckAt: gallery.lastSourceCheckAt ?? null, position: gallery.position ?? null, images: previewImages(gallery.images) }
 }
 export type GallerySummary = ReturnType<typeof toSummary>
 

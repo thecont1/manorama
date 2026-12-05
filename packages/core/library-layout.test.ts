@@ -1,28 +1,26 @@
 import { describe, expect, test } from 'bun:test'
 import { libraryLayout } from './library-layout'
 
-const entry = (slug: string, extra: Partial<{ retention: 'retained' | 'pipeline'; pinnedAt: string | null; position: number | null }> = {}) =>
-  ({ slug, retention: 'retained' as const, pinnedAt: null, ...extra })
+const entry = (slug: string, extra: Partial<{ readOnly: boolean; pinnedAt: string | null; position: number | null }> = {}) =>
+  ({ slug, readOnly: false, pinnedAt: null, ...extra })
 
 const slugs = (count: number, prefix = 'g') => Array.from({ length: count }, (_, index) => entry(`${prefix}-${index}`))
 
 describe('libraryLayout', () => {
   test('pinned galleries strip on every tier and keep their home card — the pin is display only', () => {
-    // Retention never decides the section: a retained-unpinned gallery
-    // compacts next to a pipeline one, and a pinned pipeline gallery
-    // strips right alongside the permanent set while staying compact.
+    // Read-only state never changes section membership or pin eligibility.
     const entries = [
       entry('kept', { pinnedAt: '2026-10-01T00:00:00.000Z' }),
       entry('a'), entry('b'),
-      entry('pipe', { retention: 'pipeline' }),
-      entry('temp-pinned', { retention: 'pipeline', pinnedAt: '2026-10-02T00:00:00.000Z' }),
+      entry('read-only', { readOnly: true }),
+      entry('read-only-pinned', { readOnly: true, pinnedAt: '2026-10-02T00:00:00.000Z' }),
     ]
     for (const tier of ['free', 'pro'] as const) {
       expect(libraryLayout(entries, tier)).toEqual({
-        strips: ['kept', 'temp-pinned'],
+        strips: ['kept', 'read-only-pinned'],
         // Every gallery keeps its home card — pinned ones included, in
         // arrival order like any unpositioned card.
-        compact: ['kept', 'a', 'b', 'pipe', 'temp-pinned'],
+        compact: ['kept', 'a', 'b', 'read-only', 'read-only-pinned'],
       })
     }
   })
@@ -41,7 +39,7 @@ describe('libraryLayout', () => {
       entries[index].pinnedAt = `2026-10-0${index - 3}T00:00:00.000Z`
     }
     const layout = libraryLayout(entries, 'pro')
-    // Five pins, five strips — pinning spends no permanence, so no limit.
+    // Five pins, five strips — pinning adds no count, so no limit.
     expect(layout.strips).toEqual(['g-4', 'g-5', 'g-6', 'g-7', 'g-8'])
     // And all twelve keep their home cards in arrival order.
     expect(layout.compact).toEqual(slugs(12).map((item) => item.slug))

@@ -3569,14 +3569,14 @@ test.describe("per-gallery social cards", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Retention policy + density-aware staging.
+// Account gallery limits + density-aware staging.
 //
 // These specs run against the second seeded owner (`dbid:AAATESTretention`,
 // slug `retention-qa`, free tier, zero galleries after every reset) so their
 // gallery counts never depend on which MANORAMA_DEV_SOURCE_* vars are set.
 // Galleries are created through the `/.dev-seed/spawn` seam, which goes
-// through the same createGalleryWithinLimit policy as the real API, and
-// expired through `/.dev-seed/expire`, which runs the real expiry service.
+// through the same createGalleryWithinLimit policy as the real API. Tier
+// changes use the real reconciliation seam; galleries never expire.
 // ---------------------------------------------------------------------------
 
 const RETENTION_ACCOUNT = "dbid:AAATESTretention";
@@ -3654,7 +3654,7 @@ const retentionApi = async (playwright: PlaywrightApi): Promise<APIRequestContex
     extraHTTPHeaders: { Cookie: await sessionCookie(RETENTION_ACCOUNT) },
   });
 
-type Spawned = { ok: boolean; slug?: string; retention?: string; expiresAt?: string | null; reason?: string };
+type Spawned = { ok: boolean; slug?: string; readOnly?: boolean; reason?: string };
 
 const spawnGalleries = async (
   request: APIRequestContext,
@@ -3674,125 +3674,134 @@ const setRetentionTier = async (request: APIRequestContext, tier: "free" | "pro"
   expect(response.status()).toBe(200);
 };
 
-const runExpiry = async (request: APIRequestContext) => {
-  const response = await request.post(`${BASE}/.dev-seed/expire`, { data: {} });
-  expect(response.status()).toBe(200);
-  return (await response.json()) as { scanned: number; deleted: number; skipped: number; failed: number };
-};
-
 const slugs = (...names: string[]) => names.map((slug) => ({ slug }));
 
-test.describe("retention policy", () => {
-  test("a free account retains three galleries and overflow turns temporary", async ({ playwright }) => {
+test.describe("9/99 gallery policy", () => {
+  const downgraded = async (request: APIRequestContext, prefix: string) => {
+    await setRetentionTier(request, "pro");
+    await spawnGalleries(request, Array.from({ length: 10 }, (_, i) => ({
+      slug: `${prefix}-${i}`,
+      createdAt: new Date(Date.now() - (10 - i) * DAY_MS).toISOString(),
+      images: [fixtureImage(`${prefix}-photo`, 160, 120)],
+    })));
+    await setRetentionTier(request, "free");
+    return `${prefix}-9`;
+  };
+
+  test("a free account holds nine galleries and refuses a tenth", async ({ playwright }) => {
     const request = await retentionApi(playwright);
-    const results = await spawnGalleries(request, slugs("ret-a", "ret-b", "ret-c", "ret-d"));
-    expect(results.slice(0, 3).map((r) => r.retention)).toEqual(["retained", "retained", "retained"]);
-    expect(results.slice(0, 3).every((r) => r.expiresAt === null)).toBe(true);
-    expect(results[3].retention).toBe("pipeline");
-    const expiresIn = Date.parse(results[3].expiresAt!) - Date.now();
-    expect(expiresIn).toBeGreaterThan(29 * DAY_MS);
-    expect(expiresIn).toBeLessThan(31 * DAY_MS);
+    const results = await spawnGalleries(request, slugs(...Array.from({ length: 9 }, (_, i) => `free-${i}`)));
+    expect(results.every((r) => r.ok)).toBe(true);
+    const over = await spawnGalleries(request, slugs("free-9"));
+    expect(over[0]).toMatchObject({ ok: false, reason: "limit" });
     const listed = (await (await request.get(`${BASE}/api/galleries`)).json()).galleries;
-    expect(listed.filter((g: { retention?: string }) => g.retention === "retained")).toHaveLength(3);
-    const temp = listed.find((g: { slug: string }) => g.slug === "ret-d");
-    expect(temp.retention).toBe("pipeline");
-    expect(temp.expiresAt).toBeTruthy();
+    expect(listed).toHaveLength(9);
+    expect(listed.every((g: { readOnly?: boolean }) => !g.readOnly)).toBe(true);
     await request.dispose();
   });
 
-  test("temporary galleries stay public and deletable but reject every edit", async ({ playwright }) => {
+  test("read-only galleries stay public and pinnable but reject editing and deletion", async ({ playwright }) => {
     const request = await retentionApi(playwright);
-    await spawnGalleries(request, slugs("lk-a", "lk-b", "lk-c", "lk-d"));
-    const patch = await request.patch(`${BASE}/api/galleries/lk-d`, { data: { title: "renamed" } });
+    const slug = await downgraded(request, "locked");
+    const patch = await request.patch(`${BASE}/api/galleries/${slug}`, { data: { title: "renamed" } });
     expect(patch.status()).toBe(403);
     expect((await patch.json()).code).toBe("GALLERY_READ_ONLY");
-    const refresh = await request.post(`${BASE}/api/galleries/lk-d/refresh`);
-    expect(refresh.status()).toBe(403);
-    const publicPage = await request.get(`${BASE}/${RETENTION_OWNER}/lk-d`);
-    expect(publicPage.status()).toBe(200);
-    const deleted = await request.delete(`${BASE}/api/galleries/lk-d`);
-    expect(deleted.status()).toBe(200);
-    const gone = await request.get(`${BASE}/${RETENTION_OWNER}/lk-d`);
-    expect(gone.status()).toBe(404);
+    expect((await request.post(`${BASE}/api/galleries/${slug}/refresh`)).status()).toBe(403);
+    expect((await request.delete(`${BASE}/api/galleries/${slug}`)).status()).toBe(403);
+    expect((await request.patch(`${BASE}/api/galleries/${slug}/hide`, { data: { hidden: true } })).status()).toBe(403);
+    expect((await request.patch(`${BASE}/api/galleries/${slug}/pin`, { data: { pinned: true } })).status()).toBe(200);
+    expect((await request.get(`${BASE}/${RETENTION_OWNER}/${slug}`)).status()).toBe(200);
     await request.dispose();
   });
 
-  test("upgrade promotes temporary galleries and unlocks edits, safely on retries", async ({ playwright }) => {
+  test("upgrade restores control of every gallery, safely on retries", async ({ playwright }) => {
     const request = await retentionApi(playwright);
-    await spawnGalleries(request, slugs("up-a", "up-b", "up-c", "up-d"));
+    const slug = await downgraded(request, "revive");
     await setRetentionTier(request, "pro");
     const listed = (await (await request.get(`${BASE}/api/galleries`)).json()).galleries;
-    const upgraded = listed.find((g: { slug: string }) => g.slug === "up-d");
-    expect(upgraded.retention).toBe("retained");
-    expect(upgraded.expiresAt).toBeNull();
-    const patch = await request.patch(`${BASE}/api/galleries/up-d`, { data: { title: "unlocked" } });
-    expect(patch.status()).toBe(200);
+    expect(listed).toHaveLength(10);
+    expect(listed.every((g: { readOnly?: boolean }) => !g.readOnly)).toBe(true);
+    expect((await request.patch(`${BASE}/api/galleries/${slug}`, { data: { title: "unlocked" } })).status()).toBe(200);
     await setRetentionTier(request, "pro");
-    const again = await request.patch(`${BASE}/api/galleries/up-d`, { data: { caption: "still editable" } });
-    expect(again.status()).toBe(200);
+    expect((await request.patch(`${BASE}/api/galleries/${slug}`, { data: { caption: "still editable" } })).status()).toBe(200);
     await request.dispose();
   });
 
-  test("the daily expiry deletes only expired temporary galleries and reruns harmlessly", async ({ playwright }) => {
+  test("old galleries never expire and downgrade preserves their public URLs", async ({ playwright }) => {
     const request = await retentionApi(playwright);
-    await spawnGalleries(request, [
-      { slug: "ex-a" },
-      { slug: "ex-b" },
-      { slug: "ex-c" },
-      { slug: "ex-old", createdAt: new Date(Date.now() - 31 * DAY_MS).toISOString() },
-      { slug: "ex-fresh" },
-    ]);
-    const counters = await runExpiry(request);
-    expect(counters.deleted).toBe(1);
-    const oldPage = await request.get(`${BASE}/${RETENTION_OWNER}/ex-old`);
-    expect(oldPage.status()).toBe(404);
-    const freshPage = await request.get(`${BASE}/${RETENTION_OWNER}/ex-fresh`);
-    expect(freshPage.status()).toBe(200);
-    expect((await runExpiry(request)).deleted).toBe(0);
+    await spawnGalleries(request, [{ slug: "year-old", createdAt: new Date(Date.now() - 366 * DAY_MS).toISOString() }]);
+    await setRetentionTier(request, "pro");
+    await setRetentionTier(request, "free");
+    expect((await request.get(`${BASE}/${RETENTION_OWNER}/year-old`)).status()).toBe(200);
+    const listed = (await (await request.get(`${BASE}/api/galleries`)).json()).galleries;
+    expect(listed).toHaveLength(1);
+    expect(listed[0].slug).toBe("year-old");
+    expect(listed[0].readOnly).toBeFalsy();
     await request.dispose();
   });
 
-  test("a paid account stops at ninety-nine retained galleries", async ({ playwright }) => {
+  test("a paid account stops at ninety-nine galleries", async ({ playwright }) => {
     const request = await retentionApi(playwright);
     await setRetentionTier(request, "pro");
     const batch = await spawnGalleries(request, slugs(...Array.from({ length: 99 }, (_, i) => `cap-${i}`)));
-    expect(batch.every((r) => r.ok && r.retention === "retained")).toBe(true);
+    expect(batch.every((r) => r.ok)).toBe(true);
     const over = await spawnGalleries(request, slugs("cap-99"));
     expect(over[0]).toMatchObject({ ok: false, reason: "limit" });
     await request.dispose();
   });
 
-  test("the dashboard labels temporary galleries and keeps delete available", async ({ playwright, browser }) => {
+  test("read-only photographs remain in full colour for visitors and owners, including edit deep-links", async ({ playwright, browser }) => {
     const request = await retentionApi(playwright);
-    await spawnGalleries(request, slugs("ui-a", "ui-b", "ui-c", "ui-d"));
+    const slug = await downgraded(request, "view");
+    await request.dispose();
+    for (const isOwner of [false, true]) {
+      const context = await browser.newContext(isOwner ? { extraHTTPHeaders: { Cookie: await sessionCookie(RETENTION_ACCOUNT) } } : {});
+      const page = await context.newPage();
+      await dismissCurtain(page, `${BASE}/${RETENTION_OWNER}/${slug}?edit=1`);
+      await expect(page.locator('.viewer-edit-cell')).toHaveCount(0);
+      const image = page.locator('[data-stage] img').first();
+      await expect(image).toBeVisible();
+      await expect(image).toHaveCSS('filter', 'none');
+      await showChrome(page);
+      await page.locator('[data-chrome-position]').click();
+      await expect(page.locator('.viewer-filmstrip')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Switch to Reorder Photos' })).toHaveCount(0);
+      if (isOwner) await expect(page.locator('.viewer-picker-lock')).toContainText('read-only');
+      await context.close();
+    }
+  });
+
+  test("the dashboard explains read-only state and disables every management action", async ({ playwright, browser }) => {
+    const request = await retentionApi(playwright);
+    await downgraded(request, "ui");
     await request.dispose();
     const context = await browser.newContext({
       extraHTTPHeaders: { Cookie: await sessionCookie(RETENTION_ACCOUNT) },
     });
     const page = await context.newPage();
     await page.goto(`${BASE}/${RETENTION_OWNER}`, { waitUntil: "domcontentloaded" });
-    // The retention disclosure lives in Settings › Allowance.
+    await expect(page.locator('.admin-library-sub')).toContainText('hosting 10 of 9 galleries');
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(page.locator(".web-settings").getByText(/Free accounts retain up to 3 permanent galleries plus 96 temporary/)).toBeVisible();
+    await expect(page.locator(".web-settings").getByText(/Cloud and Local galleries share one account-wide allowance/)).toBeVisible();
     await page.locator(".web-settings").getByRole("button", { name: "Back to the library", exact: true }).click();
-    const card = page.locator('[data-gallery-card="ui-d"]');
-    await expect(card.locator(".lib-card-sub")).toContainText("Temporary gallery");
-    // Locked galleries keep management but lose mutation: Reorder is
-    // disabled, removal stays armed, and the upgrade path lives in the
-    // gallery's own settings sheet.
+    const card = page.locator('[data-gallery-card="ui-9"]');
+    await expect(card.locator(".lib-card-sub")).toContainText("Read-only");
+    // Viewing and sharing stay available; every mutation, including removal,
+    // is disabled and the existing upgrade path explains how to restore it.
     await card.locator(".lib-card-menu").click();
     await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();
     const lockedDetails = page.locator(".m-sheet").last();
     await expect(lockedDetails.locator(".m-actionrow").filter({ hasText: /^Reorder photographs/ })).toBeDisabled();
     // Reorder is a quick action; removal lives behind More Settings.
     await lockedDetails.getByRole("button", { name: "More Settings", exact: true }).click();
-    await expect(lockedDetails.locator(".m-actionrow").filter({ hasText: /^Remove from Library/ })).toBeEnabled();
+    await expect(lockedDetails.locator(".m-actionrow").filter({ hasText: /^Remove from Library/ })).toBeDisabled();
     await expect(lockedDetails.getByRole("link", { name: "Upgrade", exact: true })).toHaveAttribute("href", /^mailto:/);
     await lockedDetails.getByRole("button", { name: "Close", exact: true }).click();
     // From the drilled layer, one dismissal only steps back — Escape again
     // leaves the sheet entirely before the next card's menu can be hit.
     await page.keyboard.press("Escape");
-    const freeCard = page.locator('[data-gallery-card="ui-a"]');
+    await expect(page.locator('.m-scrim--open')).toHaveCount(0);
+    const freeCard = page.locator('[data-gallery-card="ui-0"]');
     await freeCard.locator(".lib-card-menu").click();
     await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();
     const freeDetails = page.locator(".m-sheet").last();

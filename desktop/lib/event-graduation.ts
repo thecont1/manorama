@@ -1,4 +1,5 @@
 import type { LocalGalleryRecord } from './catalogue'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { isReferencedRecord } from './referenced-gallery'
 import { scanLocalDirectory } from './local-scan'
 import type { CopyEventAssetsResult } from '../../packages/core/event-clustering'
@@ -31,6 +32,7 @@ export const graduateReferencedRecord = async (
     now?: string
   },
 ): Promise<GraduationOutcome> => {
+  if (record.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
   if (!isReferencedRecord(record)) throw new Error('Only a referenced record can graduate')
   if (!input.copy.copied) return { kind: 'empty' }
   // The copy folder scans like any folder — the extraction wrote real
@@ -77,6 +79,7 @@ export const graduateReferencedRecord = async (
       items: ordered,
       itemCount: ordered.length,
       reference: undefined,
+      creationSource: 'camera-roll',
       // Hidden stays behind with the reference: the entries name scan ids,
       // not the copy folder's, and the members they hid never crossed — so
       // nothing in the graduated gallery could wear them.
