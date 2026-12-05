@@ -42,7 +42,7 @@ describe('syncDeviceGalleries', () => {
         ? new Response(JSON.stringify({ galleries: [] }), { status: 200 })
         : new Response('{}', { status: 200 }))
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token-value', catalogue(galleries), fetcher)
-    expect(result).toEqual({ synced: 2, failed: 0, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: true, synced: 2, failed: 0, adoptedHidden: [], states: {} })
     // The mirror read lands first — the hidden reconcile needs it before
     // any PUT writes a stale flag.
     expect(calls[0]!.url).toBe('https://manorama.xyz/api/device-galleries')
@@ -80,7 +80,7 @@ describe('syncDeviceGalleries', () => {
       return new Response('{}', { status: 200 })
     })
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token', catalogue(galleries), fetcher)
-    expect(result).toEqual({ synced: 1, failed: 2, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: true, synced: 1, failed: 2, adoptedHidden: [], states: {} })
   })
 
   test('a remote-hidden mirror wins over a source record that never chose', async () => {
@@ -110,7 +110,7 @@ describe('syncDeviceGalleries', () => {
         ? new Response('{}', { status: 500 })
         : new Response('{}', { status: 200 }))
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token', catalogue(galleries), fetcher)
-    expect(result).toEqual({ synced: 0, failed: 2, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: false, synced: 0, failed: 2, adoptedHidden: [], states: {} })
     // The read was the only request — no PUT went out blind.
     expect(calls.length).toBe(1)
   })
@@ -123,7 +123,7 @@ describe('syncDeviceGalleries', () => {
       'https://manorama.xyz', 'token',
       catalogue([record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')]), throwing,
     )
-    expect(result).toEqual({ synced: 0, failed: 1, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: false, synced: 0, failed: 1, adoptedHidden: [], states: {} })
   })
 
   test('a source record with its own hiddenAt stays authoritative', async () => {
@@ -155,6 +155,33 @@ test('sync orders demotion then upgrade revival by generation without removing l
     expect(current.galleries[0].items).toEqual(local.items)
     expect(current.galleries[0].createdAt).toBe('2026-10-01T00:00:00Z')
   }
+})
+
+test('a failed mirror read leaves generation and a successful lock observation untouched', async () => {
+  const locked = { ...record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A'), readOnly: true }
+  const current = { ...catalogue([locked]), syncGeneration: 4 }
+  const result = await syncDeviceGalleries('https://manorama.xyz', 'token', current, async () => new Response('{}', { status: 500 }))
+  expect(result.observed).toBe(false)
+  const next = applyCatalogueSync(current, result)
+  expect(next.syncGeneration).toBe(4)
+  expect(next.galleries[0]?.readOnly).toBe(true)
+})
+
+test('mirror observation time prevents an older unlock from erasing a newer lock', () => {
+  const locked = { ...record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A'), readOnly: true, readOnlyObservedAt: 20 }
+  const current = { ...catalogue([locked]), syncGeneration: 4 }
+  const older = applyCatalogueSync(current, {
+    observed: true, synced: 1, failed: 0, adoptedHidden: [],
+    states: { [locked.id]: { readOnly: false, observedAt: 10 } },
+  })
+  expect(older.galleries[0]?.readOnly).toBe(true)
+  expect(older.galleries[0]?.readOnlyObservedAt).toBe(20)
+  const newer = applyCatalogueSync(older, {
+    observed: true, synced: 1, failed: 0, adoptedHidden: [],
+    states: { [locked.id]: { readOnly: true, observedAt: 30 } },
+  })
+  expect(newer.galleries[0]?.readOnly).toBe(true)
+  expect(newer.galleries[0]?.readOnlyObservedAt).toBe(30)
 })
 
 describe('removeDeviceGallery', () => {

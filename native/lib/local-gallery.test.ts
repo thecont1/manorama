@@ -183,6 +183,38 @@ describe('the on-device local catalogue', () => {
     expect(JSON.stringify(body)).not.toContain('IMG_001')
   })
 
+  test('an add applies only its own state from the shared remote answer', async () => {
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const other = manifestRecord({
+      id: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      rootPath: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      title: 'Other album',
+    })
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue(DEVICE_ID, 'Phone'),
+      galleries: [other],
+    }))
+    const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
+      if (init?.method === 'PUT') return new Response('{}')
+      return new Response(JSON.stringify({ galleries: [
+        { id: GALLERY_ID, hidden: true, readOnly: true },
+        { id: other.id, hidden: true, readOnly: true },
+      ] }), { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    await addLocalGallery('https://api.test', {
+      store: held.store,
+      bridge: bridgeStub(imported()),
+      fetcher,
+    })
+
+    const persisted = deserializeLocalCatalogue(held.written())!
+    expect(persisted.galleries.find((gallery) => gallery.id === GALLERY_ID)?.readOnly).toBe(true)
+    expect(persisted.galleries.find((gallery) => gallery.id === GALLERY_ID)?.hiddenAt).toBeDefined()
+    expect(persisted.galleries.find((gallery) => gallery.id === other.id)).toEqual(other)
+  })
+
   test('a signed-out add refuses before copying or writing', async () => {
     storage.delete(TOKEN_KEY)
     const held = memoryStore()
@@ -328,6 +360,61 @@ describe('the on-device local catalogue', () => {
     await expect(syncing).resolves.toBeNull()
     expect(events).toEqual(['DELETE'])
     expect(deserializeLocalCatalogue(held.written())!.galleries).toHaveLength(0)
+  })
+
+  test('creation commits behind an in-flight mirror reconciliation without losing either record', async () => {
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const existing = manifestRecord()
+    const addedId = 'bbbbcccc-dddd-4eee-8fff-ffffffffffff'
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue(DEVICE_ID, 'Phone'),
+      galleries: [existing],
+    }))
+    let markMirrorSaveStarted!: () => void
+    const mirrorSaveStarted = new Promise<void>((resolve) => { markMirrorSaveStarted = resolve })
+    let releaseMirrorSave!: () => void
+    const mirrorSavePending = new Promise<void>((resolve) => { releaseMirrorSave = resolve })
+    let firstSave = true
+    const store: LocalCatalogueStore = {
+      load: held.store.load,
+      save: async (next) => {
+        if (firstSave) {
+          firstSave = false
+          markMirrorSaveStarted()
+          await mirrorSavePending
+        }
+        await held.store.save(next)
+      },
+    }
+    const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
+      if (init?.method === 'PUT') return new Response('{}')
+      return new Response('{"galleries":[]}', { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const syncing = syncLocalGalleryMirror('https://api.test', 'session-token', existing.id, { store, fetcher })
+    await mirrorSaveStarted
+    let markPicked!: () => void
+    const picked = new Promise<void>((resolve) => { markPicked = resolve })
+    const adding = addLocalGallery('https://api.test', {
+      store,
+      bridge: bridgeStub({}, {}, {
+        importFolder: async () => {
+          markPicked()
+          return imported({ galleryId: addedId, rootPath: addedId, title: 'New album' })
+        },
+      }),
+      fetcher,
+    })
+    await picked
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const beforeMirrorCommit = deserializeLocalCatalogue(held.written())!.galleries.map((gallery) => gallery.id)
+
+    releaseMirrorSave()
+    await Promise.all([syncing, adding])
+
+    expect(beforeMirrorCommit).toEqual([existing.id])
+    expect(deserializeLocalCatalogue(held.written())!.galleries.map((gallery) => gallery.id)).toEqual([existing.id, addedId])
   })
 
   test('one mirror sync applies only its own record from the shared remote answer', async () => {

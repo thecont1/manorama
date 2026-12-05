@@ -2366,7 +2366,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a stale sync cannot revive editing after a newer read-only mirror refresh', async () => {
+  test('a stale sync preserves a newer lock without reviving editing', async () => {
     const defaultFetch = globals.fetch as typeof fetch
     const staleRead = deferred()
     let holdSyncRead = false
@@ -2388,12 +2388,12 @@ describe('desktop catalogue workbench', () => {
       }
       if (init?.method === 'PUT' && path.includes('/api/device-galleries/')) {
         // This response belongs to the sync that began before the demotion.
-        return json({ gallery: mirror(false) })
+        return json({ gallery: mirror(true) })
       }
       return defaultFetch(url, init)
     }) as unknown as typeof fetch
     try {
-      const container = await mount(true)
+      const container = await mount(true, undefined, 'free')
       container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
       await settle()
       const before = JSON.parse(files['catalogue.json']!) as { syncGeneration: number }
@@ -2402,16 +2402,17 @@ describe('desktop catalogue workbench', () => {
       await settle()
       expect(container.querySelector('.desktop-sync-progress')).not.toBeNull()
 
-      mirrorReadOnly = true
+      mirrorReadOnly = false
       dom.document.dispatchEvent(new dom.Event('visibilitychange'))
       await settle()
       const refreshed = JSON.parse(files['catalogue.json']!) as {
         syncGeneration: number
         galleries: { readOnly?: boolean }[]
       }
-      expect(refreshed.galleries[0]!.readOnly).toBe(true)
+      expect(refreshed.galleries[0]!.readOnly).toBe(false)
       expect(refreshed.syncGeneration).toBeGreaterThan(before.syncGeneration)
 
+      mirrorReadOnly = true
       staleRead.resolve()
       holdSyncRead = false
       await settle()

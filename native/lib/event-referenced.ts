@@ -5,6 +5,7 @@ import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
 import { applyCatalogueSync, syncDeviceGalleries } from '../../desktop/lib/sync'
 import { requireCreationAccess } from './api'
 import {
+  commitCatalogueOperation,
   loadLocalCatalogueStrict,
   saveLocalCatalogue,
   type LocalCatalogueStore,
@@ -50,13 +51,24 @@ export const addReferencedEventGallery = async (
     now: new Date().toISOString(),
   })
   if (!record) return { kind: 'empty' }
-  const catalogue = await loadLocalCatalogueStrict(deps.store)
-  catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
-  await saveLocalCatalogue(catalogue, deps.store)
+  const catalogue = await commitCatalogueOperation(async () => {
+    const latest = await loadLocalCatalogueStrict(deps.store)
+    latest.galleries = [...latest.galleries.filter((gallery) => gallery.id !== record.id), record]
+    await saveLocalCatalogue(latest, deps.store)
+    return latest
+  })
   const token = await getSessionToken()
   if (token) {
     const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
-    await saveLocalCatalogue(applyCatalogueSync(catalogue, result), deps.store)
+    await commitCatalogueOperation(async () => {
+      const latest = await loadLocalCatalogueStrict(deps.store)
+      const ownResult = {
+        ...result,
+        adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
+        states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
+      }
+      await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), deps.store)
+    })
   }
   return { kind: 'added', record }
 }

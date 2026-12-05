@@ -3,23 +3,27 @@ import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 
 type MirrorState = { id: string; hidden?: boolean; readOnly?: boolean; createdAt?: string }
 export type CatalogueSyncResult = {
+  observed: boolean
   synced: number
   failed: number
   adoptedHidden: string[]
   /** Explicit false matters: an upgrade revives the same local record. */
-  states: Record<string, { readOnly: boolean; createdAt?: string }>
+  states: Record<string, { readOnly: boolean; createdAt?: string; observedAt: number }>
 }
 
 export const applyCatalogueSync = (catalogue: LocalCatalogue, result: CatalogueSyncResult): LocalCatalogue => ({
   ...catalogue,
-  // Every applied mirror read draws a line under syncs that started before
-  // it. Their queued results must not put older server flags back.
-  syncGeneration: (catalogue.syncGeneration ?? 0) + 1,
-  galleries: catalogue.galleries.map((record) => ({
-    ...record,
-    ...result.states[record.id],
-    ...(result.adoptedHidden.includes(record.id) && !record.hiddenAt ? { hiddenAt: new Date().toISOString() } : {}),
-  })),
+  syncGeneration: (catalogue.syncGeneration ?? 0) + (result.observed ? 1 : 0),
+  galleries: catalogue.galleries.map((record) => {
+    const state = result.states[record.id]
+    return {
+      ...record,
+      ...(state && state.observedAt >= (record.readOnlyObservedAt ?? 0)
+        ? { ...state, readOnlyObservedAt: state.observedAt }
+        : {}),
+      ...(result.adoptedHidden.includes(record.id) && !record.hiddenAt ? { hiddenAt: new Date().toISOString() } : {}),
+    }
+  }),
 })
 
 /** Metadata only. Failed reads abort writes; neither demotion nor failed sync
@@ -30,7 +34,7 @@ export const syncDeviceGalleries = async (
   catalogue: LocalCatalogue,
   fetcher: typeof fetch = fetch,
 ): Promise<CatalogueSyncResult> => {
-  const result: CatalogueSyncResult = { synced: 0, failed: 0, adoptedHidden: [], states: {} }
+  const result: CatalogueSyncResult = { observed: false, synced: 0, failed: 0, adoptedHidden: [], states: {} }
   const remote = await fetcher(`${apiBase.replace(/\/+$/, '')}/api/device-galleries`, {
     headers: { Authorization: `Bearer ${token}` },
   }).then(async (response) => {
@@ -42,8 +46,9 @@ export const syncDeviceGalleries = async (
     result.failed = catalogue.galleries.length
     return result
   }
+  result.observed = true
   const adopt = (row: MirrorState) => {
-    result.states[row.id] = { readOnly: row.readOnly === true, ...(row.createdAt ? { createdAt: row.createdAt } : {}) }
+    result.states[row.id] = { readOnly: row.readOnly === true, ...(row.createdAt ? { createdAt: row.createdAt } : {}), observedAt: Date.now() }
     if (row.hidden && !result.adoptedHidden.includes(row.id)) result.adoptedHidden.push(row.id)
   }
   remote.forEach(adopt)

@@ -28,7 +28,7 @@ import { getSessionToken } from './session'
 // Remote work stays independent per gallery; only the shared JSON document's
 // read-modify-write commits need one more boundary to prevent cross-id clobbers.
 const catalogueOperations = createGalleryOperationQueue()
-const commitCatalogueOperation = <T>(operation: () => Promise<T>): Promise<T> =>
+export const commitCatalogueOperation = <T>(operation: () => Promise<T>): Promise<T> =>
   catalogueOperations.enqueue('local-catalogue', operation)
 
 /**
@@ -164,14 +164,25 @@ export const addLocalGallery = async (
     lastSeenAt: now,
   }
 
-  const catalogue = await loadLocalCatalogue(store)
-  catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
-  await saveLocalCatalogue(catalogue, store)
+  const catalogue = await commitCatalogueOperation(async () => {
+    const latest = await loadLocalCatalogue(store)
+    latest.galleries = [...latest.galleries.filter((gallery) => gallery.id !== record.id), record]
+    await saveLocalCatalogue(latest, store)
+    return latest
+  })
 
   const token = await getSessionToken()
   if (token) {
     const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
-    await saveLocalCatalogue(applyCatalogueSync(catalogue, result), store)
+    await commitCatalogueOperation(async () => {
+      const latest = await loadLocalCatalogue(store)
+      const ownResult = {
+        ...result,
+        adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
+        states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
+      }
+      await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), store)
+    })
   }
   return { kind: 'added', record }
 }

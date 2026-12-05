@@ -32,6 +32,8 @@ export type LocalGalleryRecord = {
   id: string
   title: string
   readOnly?: boolean
+  /** Client observation time for readOnly; never sent to the Worker. */
+  readOnlyObservedAt?: number
   createdAt?: string
   creationSource?: 'camera-roll'
   /** Absolute path of the picked root. Local-only by contract. */
@@ -152,6 +154,7 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
     id: record.id,
     title: record.title,
     ...(typeof record.readOnly === 'boolean' ? { readOnly: record.readOnly } : {}),
+    ...(typeof record.readOnlyObservedAt === 'number' && Number.isSafeInteger(record.readOnlyObservedAt) && record.readOnlyObservedAt >= 0 ? { readOnlyObservedAt: record.readOnlyObservedAt } : {}),
     ...(typeof record.createdAt === 'string' ? { createdAt: record.createdAt } : {}),
     ...(record.creationSource === 'camera-roll' ? { creationSource: 'camera-roll' as const } : {}),
     rootPath: record.rootPath,

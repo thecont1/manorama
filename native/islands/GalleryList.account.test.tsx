@@ -811,6 +811,64 @@ describe('signed-in account area', () => {
     expect(document.activeElement).toBe(restored.querySelector('[data-lib-card="kashmir"] .lib-card-title'))
   })
 
+  test('a suspended editor picks up a read-only account refresh', async () => {
+    installLocalStorage()
+    signInStorage()
+    let readOnly = false
+    const photo = (id: string) => ({
+      id,
+      filename: `${id}.svg`,
+      src: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+      width: 64,
+      height: 90,
+      alt: `${id} photograph`,
+      c2pa: false,
+      placeholder: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+    })
+    stubFetch({
+      galleries: () => json({ galleries: [accountSummary({ readOnly })] }),
+      fallback: (url) => url.includes('/api/gallery/')
+        ? new Response(JSON.stringify({
+            manifest: { slug: 'kashmir', title: 'Kashmir', caption: '', date: '', images: [photo('first'), photo('second')] },
+            settings: { title: 'Kashmir', caption: '', date: '', curtainKicker: '', curtainPrompt: '', defaultMode: 'strip', defaultShowArrows: false, defaultShowCaptions: false, imageCaptions: {}, imageAlts: {} },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response('{}', { status: 404 }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+
+    ;(container.querySelector('[data-lib-card="kashmir"] .lib-card-title') as HTMLButtonElement).click()
+    await settle()
+    ;(container.querySelector('[data-curtain]') as HTMLElement).click()
+    await settle()
+    ;(container.querySelector('[aria-label="Gallery Settings"]') as HTMLButtonElement).click()
+    await settle()
+    const moreSettings = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.includes('More Settings'))!
+    moreSettings.click()
+    await settle()
+    expect(container.querySelector('[data-screen="details"]')).not.toBeNull()
+    const reorder = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.querySelector('.m-actionrow-label')?.textContent === 'Reorder photographs')!
+    reorder.click()
+    await settle()
+    expect(container.querySelector('.viewer-stage')).not.toBeNull()
+    expect(container.querySelector('[data-gallery-editor]')).not.toBeNull()
+    expect(container.querySelector<HTMLButtonElement>('.native-editor-cell')?.disabled).toBe(false)
+
+    // The owner opened the editor while editable. A later account answer can
+    // demote the row; the suspended mount must follow that answer too.
+    readOnly = true
+    dom.document.dispatchEvent(new dom.Event('visibilitychange'))
+    await settle()
+
+    expect(container.querySelector('[data-gallery-editor] .native-editor-note')?.textContent).toContain('read-only')
+    expect(container.querySelector<HTMLButtonElement>('.native-editor-cell')?.disabled).toBe(true)
+    ;(container.querySelector('.native-editor-cancel') as HTMLButtonElement).click()
+    await settle()
+    expect(container.querySelector('[data-gallery-editor]')).toBeNull()
+  })
+
   test('PATCHes an edited address from Settings', async () => {
     installLocalStorage()
     signInStorage()
@@ -1253,6 +1311,21 @@ describe('signed-in account area', () => {
     const pin = calls.find((call) => call.url.endsWith('/pinned/pin'))
     expect(pin?.init?.method).toBe('PATCH')
     expect(JSON.parse(String(pin?.init?.body))).toEqual({ pinned: false })
+  })
+
+  test('a fresh server Free nudges stale store Pro, while an unanswered tier accepts store Pro', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ account: json({ ownerSlug: 'quiet-owner', tier: 'free', trialEndsAt: null, galleryCount: 0, galleryLimit: 9 }) })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+    expect(container.textContent).toContain('Free User')
+    expect(container.textContent).not.toContain('Visionary')
+
+    stubFetch({})
+    const fallback = mountAccount({ billing: entitlement('pro') })
+    await settle()
+    expect(fallback.container.textContent).toContain('Visionary')
   })
 
   test('an entitlement upgrade re-pulls the list once the webhook has settled', async () => {

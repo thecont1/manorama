@@ -6,6 +6,7 @@ import { applyCatalogueSync, syncDeviceGalleries } from '../../desktop/lib/sync'
 import { requireCreationAccess } from './api'
 import { eventClusteringClient, type EventClusteringClient } from './event-clustering'
 import {
+  commitCatalogueOperation,
   loadLocalCatalogueStrict,
   saveLocalCatalogue,
   type LocalCatalogueStore,
@@ -82,13 +83,24 @@ export const addExtractedEventGallery = async (
     addedAt: now,
     lastSeenAt: now,
   }
-  const catalogue = await loadLocalCatalogueStrict(deps.store)
-  catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
-  await saveLocalCatalogue(catalogue, deps.store)
+  const catalogue = await commitCatalogueOperation(async () => {
+    const latest = await loadLocalCatalogueStrict(deps.store)
+    latest.galleries = [...latest.galleries.filter((gallery) => gallery.id !== record.id), record]
+    await saveLocalCatalogue(latest, deps.store)
+    return latest
+  })
   const token = await getSessionToken()
   if (token) {
     const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
-    await saveLocalCatalogue(applyCatalogueSync(catalogue, result), deps.store)
+    await commitCatalogueOperation(async () => {
+      const latest = await loadLocalCatalogueStrict(deps.store)
+      const ownResult = {
+        ...result,
+        adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
+        states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
+      }
+      await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), deps.store)
+    })
   }
   return { kind: 'added', record, failed }
 }

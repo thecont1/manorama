@@ -1319,14 +1319,23 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           // the network answer but before this task runs. Its newer result
           // supersedes this one and completes the progress indicator too.
           if (sessionRef.current?.token !== active.token) return
-          if ((current.syncGeneration ?? 0) !== generation) { setSyncState('synced'); return }
+          if ((current.syncGeneration ?? 0) !== generation) {
+            if (active.tier === 'free') {
+              const locks = Object.fromEntries(Object.entries(result.states).filter(([, state]) => state.readOnly))
+              if (Object.keys(locks).length) {
+                await commitCatalogue(applyCatalogueSync(current, { ...result, states: locks, adoptedHidden: [] }), true)
+              }
+            }
+            setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
+            return
+          }
           setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
           await commitCatalogue(applyCatalogueSync(current, result), true)
         })
         return result.failed === 0
       } catch {
         if (sessionRef.current?.token !== active.token) return false
-        if (((catalogueRef.current ?? cat).syncGeneration ?? 0) !== generation) { setSyncState('synced'); return false }
+        if (((catalogueRef.current ?? cat).syncGeneration ?? 0) !== generation) { setSyncState('failed'); return false }
         setSyncState('failed')
         return false
       }
@@ -1551,9 +1560,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         void enqueueCatalogueWrite(async () => {
           if (!alive() || !catalogueRef.current) return
           await commitCatalogue(applyCatalogueSync(catalogueRef.current, {
-            synced: 0, failed: 0,
+            observed: true, synced: 0, failed: 0,
             adoptedHidden: rows.filter((row) => row.hidden).map((row) => row.id),
-            states: Object.fromEntries(rows.map((row) => [row.id, { readOnly: row.readOnly === true, ...(row.createdAt ? { createdAt: row.createdAt } : {}) }])),
+            states: Object.fromEntries(rows.map((row) => [row.id, { readOnly: row.readOnly === true, ...(row.createdAt ? { createdAt: row.createdAt } : {}), observedAt: Date.now() }])),
           }), true)
         }).catch(() => {})
       },

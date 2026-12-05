@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { deserializeLocalCatalogue } from '../../desktop/lib/catalogue'
+import { deserializeLocalCatalogue, newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
 import { addExtractedEventGallery } from './event-extraction'
+import { addReferencedEventGallery } from './event-referenced'
 import type { EventClusteringClient } from './event-clustering'
 import type { LocalCatalogueStore } from './local-gallery'
 
@@ -24,8 +25,8 @@ const installLocalStorage = () => {
   })
 }
 
-const memoryStore = (): { store: LocalCatalogueStore; written: () => string | null } => {
-  let contents: string | null = null
+const memoryStore = (initial?: string): { store: LocalCatalogueStore; written: () => string | null } => {
+  let contents: string | null = initial ?? null
   return {
     store: {
       load: async () => contents,
@@ -119,6 +120,59 @@ describe('mobile extraction registration', () => {
     expect(result.kind).toBe('empty')
     const persisted = deserializeLocalCatalogue(held.written())
     expect(persisted?.galleries ?? []).toHaveLength(0)
+  })
+
+  test('extracted and referenced adds apply only their own mirror state', async () => {
+    const other: LocalGalleryRecord = {
+      id: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      title: 'Other album',
+      rootPath: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      sourceKind: 'folder',
+      itemCount: 1,
+      items: [{ id: 'other.jpg', name: 'other.jpg', path: 'other.jpg' }],
+      addedAt: '2026-10-01T00:00:00.000Z',
+      lastSeenAt: '2026-10-01T00:00:00.000Z',
+    }
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue('1f2e3d4c-5b6a-4978-8a7b-6c5d4e3f2a1b', 'Phone'),
+      galleries: [other],
+    }))
+    const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
+      if (init?.method === 'PUT') {
+        const id = String(url).split('/').pop()
+        return new Response(JSON.stringify({ gallery: { id, readOnly: true } }), { headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ galleries: [{ id: other.id, hidden: true, readOnly: true }] }), { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+    const { client } = clientWith({ 'asset/L0/001': 'IMG_1.jpg' })
+
+    const extracted = await addExtractedEventGallery('https://api.test', {
+      ids: ['asset/L0/001'], title: 'Extracted',
+    }, { client, store: held.store, fetcher })
+    const referenced = await addReferencedEventGallery('https://api.test', {
+      ids: ['asset/L0/001'],
+      title: 'Referenced',
+      scan: {
+        clusters: [{
+          id: 'evt_00000000000000000000',
+          startDate: 0,
+          endDate: 1,
+          isMultiDay: false,
+          coverItemId: 'asset/L0/001',
+          itemIds: ['asset/L0/001'],
+        }],
+        screenshotCount: 0,
+        rootPath: null,
+      },
+    }, { store: held.store, fetcher })
+
+    if (extracted.kind !== 'added' || referenced.kind !== 'added') throw new Error('expected added records')
+    const persisted = deserializeLocalCatalogue(held.written())!
+    expect(persisted.galleries.map((gallery) => gallery.id)).toEqual([other.id, extracted.record.id, referenced.record.id])
+    expect(persisted.galleries.find((gallery) => gallery.id === other.id)).toEqual(other)
+    expect(persisted.galleries.find((gallery) => gallery.id === extracted.record.id)?.readOnly).toBe(true)
+    expect(persisted.galleries.find((gallery) => gallery.id === referenced.record.id)?.readOnly).toBe(true)
   })
 
   test('an empty title or empty selection is refused before the bridge is touched', async () => {

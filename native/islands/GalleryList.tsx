@@ -464,10 +464,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [removeCachedGallery, setRemoveCachedGallery] = useState<OfflineGridGallery | null>(null)
   const [galleryIds, setGalleryIds] = useState<Record<string, string>>({})
 
-  // The entitlement surfaces read two sources: the account record, which is
-  // the truth for web purchases and grants, and the store, which covers the
-  // window between an in-app purchase and its webhook landing. Either one
-  // answering pro makes the account pro.
+  // Union with a server nudge: either source can unlock Pro while the account
+  // answer is unknown, but the latest account answer wins once it arrives,
+  // including explicit Free. Stale billing cannot override that demotion.
   const isPro = accountTier ? accountTier === 'pro' : billingState?.isPro === true
   const cameraRollAllowed = accountProfile !== null && canUseCameraRoll(accountProfile.tier ?? 'free', accountProfile.trialEndsAt)
   useEffect(() => {
@@ -1952,6 +1951,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {suspendedViewer && nav.screen.kind === 'details' ? detailsView : null}
         {suspendedViewer && nav.screen.kind === 'reorder' && editorGallery ? (
           <GalleryEditor
+            readOnly={accountGalleries?.find((gallery) => gallery.slug === editorGallery.slug)?.readOnly}
             owner={editorGallery.owner}
             slug={editorGallery.slug}
             title={editorGallery.title}
