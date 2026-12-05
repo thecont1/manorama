@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { WebSettings } from './WebSettings'
-import { paidGalleryLimitError } from '../lib/gallery-policy'
+import { galleryLimitMessage } from '../../packages/core/account'
 
 const props = (overrides: Partial<Parameters<typeof WebSettings>[0]> = {}): Parameters<typeof WebSettings>[0] => ({
   ownerName: 'Test Owner',
@@ -12,8 +12,8 @@ const props = (overrides: Partial<Parameters<typeof WebSettings>[0]> = {}): Para
   identities: [{ provider: 'dropbox', displayName: 'Test Owner' }],
   onUnlinkIdentity: () => {},
   tier: 'free',
-  retainedCount: 2,
-  retainedLimit: 3,
+  galleryCount: 2,
+  galleryLimit: 9,
   upgradeHref: 'https://buy.stripe.com/example?client_reference_id=646f6964',
   theme: 'dark',
   onTheme: () => {},
@@ -38,7 +38,9 @@ describe('WebSettings', () => {
     expect(html).toContain('href="/auth/apple?link=1"')
     expect(html).toContain('href="https://buy.stripe.com/example?client_reference_id=646f6964"')
     expect(html).toContain('Free User')
-    expect(html).toContain('Permanent galleries')
+    expect(html).toContain('Galleries never expire')
+    expect(html).toContain('2 of 9')
+    expect(html).not.toContain('Temporary galleries')
     expect(html).toContain('© 2026 Mahesh Shantaram / <a href="https://thecontrarian.in"')
     expect(html).toContain('Allowance')
     expect(html).toContain('aria-label="Appearance"')
@@ -72,11 +74,21 @@ describe('WebSettings', () => {
   })
 
   test('paid settings show the cap warning without a redundant upgrade action', () => {
-    const html = String(WebSettings(props({ tier: 'pro', retainedCount: 99, retainedLimit: 99 })))
+    const html = String(WebSettings(props({ tier: 'pro', galleryCount: 99, galleryLimit: 99 })))
     expect(html).toContain('Visionary')
     expect(html).toContain('99 of 99')
-    expect(html).toContain(paidGalleryLimitError().message)
+    expect(html).toContain(galleryLimitMessage('pro'))
     expect(html).not.toContain('buy.stripe.com')
+  })
+
+  test('Free counts Local and hidden galleries within the shared nine-gallery cap', () => {
+    const html = String(WebSettings(props({ galleryCount: 9, galleryLimit: 9, localCount: 2, hiddenCount: 1 })))
+    expect(html).toContain('9 of 9')
+    expect(html).toContain('Local galleries')
+    expect(html).toContain('Hidden galleries')
+    expect(html).toContain(galleryLimitMessage('free'))
+    expect(html).not.toContain('0 of 0')
+    expect(html).not.toContain('∞')
   })
 
   test('the pane drops the screen frame and carries the way back to the Library', () => {

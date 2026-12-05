@@ -8,7 +8,7 @@ import viewerPage from './routes/[owner]/[slug]'
 import { resetUserStore, setUserTier } from './lib/user-repository'
 import { createGallery, resetGalleryStore, setGalleryPinned } from './lib/gallery-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from './lib/test-fixtures'
-import { FREE_RETENTION_DISCLOSURE, paidGalleryLimitError, PIPELINE_LOCK_MESSAGE } from './lib/gallery-policy'
+import { galleryLimitMessage, GALLERY_READ_ONLY_MESSAGE } from '../packages/core/account'
 import type { GalleryImage } from './lib/imagesource'
 import { WebSettings } from './components/WebSettings'
 import { GalleryDetailsView } from './components/GalleryDetailsView'
@@ -23,8 +23,8 @@ const renderSettings = (overrides: Partial<Parameters<typeof WebSettings>[0]> = 
   identities: [],
   onUnlinkIdentity: () => {},
   tier: 'free',
-  retainedCount: 3,
-  retainedLimit: 3,
+  galleryCount: 3,
+  galleryLimit: 9,
   upgradeHref: '/upgrade',
   theme: 'dark',
   onTheme: () => {},
@@ -84,13 +84,13 @@ const cardSection = (html: string, slug: string) => {
   return next === -1 ? rest : rest.slice(0, next)
 }
 
-const seedPipelineOwner = async () => {
-  for (let index = 0; index < 3; index += 1) {
+const seedReadOnlyOwner = async () => {
+  await setUserTier(TEST_OWNER.accountId, 'pro')
+  for (let index = 0; index < 9; index += 1) {
     await createGallery(TEST_OWNER.accountId, {
       slug: `kept-${index}`, title: `Kept ${index}`, caption: '', date: '', images: [image(`k-${index}`)],
     })
-    // Strips follow the pin now, not retention — pin the set so the
-    // library still has a rail section.
+    // Pinning creates strip views without consuming another account slot.
     await setGalleryPinned(TEST_OWNER.accountId, `kept-${index}`, true)
   }
   await createGallery(TEST_OWNER.accountId, {
@@ -100,10 +100,12 @@ const seedPipelineOwner = async () => {
     date: '',
     sourceUrl: 'https://www.dropbox.com/scl/fo/album',
     images: [image('img-locked')],
+    createdAt: '2099-01-01T00:00:00.000Z',
   })
+  await setUserTier(TEST_OWNER.accountId, 'free')
 }
 
-describe('the dashboard renders retention state', () => {
+describe('the dashboard renders read-only state', () => {
   test('the owner grid keeps its theme control and never paints a doodle field', async () => {
     const html = await renderDashboard(async () => {})
     // The Settings pill leads to Settings; Settings owns appearance.
@@ -119,7 +121,7 @@ describe('the dashboard renders retention state', () => {
   })
 
   test('the account opens from the Settings pill and editor rails need no repeated heading', async () => {
-    const html = await renderDashboard(seedPipelineOwner)
+    const html = await renderDashboard(seedReadOnlyOwner)
     expect(html).not.toContain('class="m-topbar"')
     expect(html).toContain('aria-label="Settings"')
     expect(html).not.toContain('admin-edge-tab')
@@ -127,7 +129,7 @@ describe('the dashboard renders retention state', () => {
     expect(html).not.toContain('admin-menu-bars')
     expect(html).not.toContain('admin-gallery-editor-label')
     expect(html).not.toContain('Photo Editor')
-    // The pipeline gallery is a compact row now — a cover under the
+    // The read-only gallery is a compact row — a cover under the
     // "Cloud galleries" section, not a rail of items.
     expect(html).toContain('data-gallery-card="locked"')
     expect(html).toContain('Cloud galleries')
@@ -136,7 +138,7 @@ describe('the dashboard renders retention state', () => {
   })
 
   test('the Library leads with its heading and keeps the plan line in Settings', async () => {
-    const html = await renderDashboard(seedPipelineOwner)
+    const html = await renderDashboard(seedReadOnlyOwner)
     // The account workbench moved off the Library: address lives in
     // Settings › Account, the plan summary in Settings › Plan.
     expect(html).not.toContain('class="admin-overview"')
@@ -149,21 +151,21 @@ describe('the dashboard renders retention state', () => {
   })
 
   test('the Library sub line states the plan, the hosted counts, and the upgrade path', async () => {
-    const html = await renderDashboard(seedPipelineOwner)
+    const html = await renderDashboard(seedReadOnlyOwner)
     expect(html).toContain('You are a manorama <strong>Free User</strong> hosting')
-    expect(html).toMatch(/hosting <strong>3<\/strong> of 3 Cloud galleries/)
-    expect(html).toContain('and <strong>1</strong> temporary gallery.')
+    expect(html).toMatch(/hosting <strong>10<\/strong> of 9 galleries/)
+    expect(html).not.toContain('temporary gallery')
     expect(html).toContain('Upgrade to Visionary?')
   })
 
-  test('a pipeline card folds the lock into its metadata line and Details carries the upgrade path', async () => {
-    const html = await renderDashboard(seedPipelineOwner)
-    expect(html).toContain('data-retention="pipeline"')
-    expect(html).toContain('data-retention="retained"')
+  test('a read-only card signals its state and Details carries the upgrade path', async () => {
+    const html = await renderDashboard(seedReadOnlyOwner)
+    expect(html).toContain('data-read-only="true"')
+    expect(html).not.toContain('data-retention=')
     const settings = renderSettings()
-    expect(settings).toContain(FREE_RETENTION_DISCLOSURE)
-    expect(settings).toContain('Permanent galleries')
-    expect(settings).toContain('3 of 3')
+    expect(settings).toContain('Galleries never expire')
+    expect(settings).toContain('Cloud and Local galleries share one account-wide allowance')
+    expect(settings).toContain('3 of 9')
 
     const card = cardSection(html, 'locked')
     // The card states the lock in its sub line; nothing on it is editable.
@@ -173,8 +175,8 @@ describe('the dashboard renders retention state', () => {
     expect(card).not.toContain('retention-locked')
     expect(card).not.toMatch(/<figure[^>]*draggable/)
     expect(card).toContain('draggable="false"')
-    expect(card).toContain('Temporary gallery')
-    expect(card).toContain('expires')
+    expect(card).toContain('Read-only')
+    expect(card).not.toContain('expires')
     expect(card).toContain('aria-label="Locked actions"')
 
     // The upgrade path moved off the card into Details (D5).
@@ -186,8 +188,7 @@ describe('the dashboard renders retention state', () => {
       imageCount: 1,
       mediaCount: { stills: 1, videos: 0 },
       sourceLabel: 'Dropbox',
-      temporary: true,
-      expiresAt: '2026-11-15T00:00:00.000Z',
+      readOnly: true,
       editable: false,
       streamOnly: false,
       platform: 'web',
@@ -203,14 +204,14 @@ describe('the dashboard renders retention state', () => {
       onStreamOnlyChange: () => {},
       onRemove: () => {},
     }))
-    expect(details).toContain('Temporary gallery')
-    expect(details).toContain(PIPELINE_LOCK_MESSAGE)
+    expect(details).toContain('Read-only')
+    expect(details).toContain(GALLERY_READ_ONLY_MESSAGE)
     expect(details).toContain('mailto:mahesh@thecontrarian.in')
     expect(details).toContain('Upgrade')
   })
 
-  test('retained cards expose the rail links and the action menu', async () => {
-    const html = await renderDashboard(seedPipelineOwner)
+  test('writable cards expose the rail links and the action menu', async () => {
+    const html = await renderDashboard(seedReadOnlyOwner)
     const card = cardSection(html, 'kept-0')
     expect(card).not.toContain('aria-disabled')
     expect(card).not.toContain('editable-value')
@@ -286,14 +287,14 @@ describe('the dashboard renders retention state', () => {
         })
       }
     })
-    const settings = renderSettings({ tier: 'pro', retainedLimit: 99 })
+    const settings = renderSettings({ tier: 'pro', galleryLimit: 99 })
     expect(settings).toContain('3 of 99')
-    expect(settings).toContain('Paid accounts retain up to 99 galleries.')
-    expect(settings).not.toContain(FREE_RETENTION_DISCLOSURE)
+    expect(settings).toContain('Galleries never expire')
+    expect(settings).not.toContain('temporary')
   })
 
-  test('a live pipeline gallery stays publicly viewable until its deadline', async () => {
-    await renderDashboard(seedPipelineOwner)
+  test('a read-only gallery stays publicly viewable without a deadline', async () => {
+    await renderDashboard(seedReadOnlyOwner)
     const response = await buildApp().request('/test-owner/locked', {}, env)
     expect(response.status).toBe(200)
     expect(await response.text()).toContain('Locked')
@@ -308,9 +309,9 @@ describe('the dashboard renders retention state', () => {
         })
       }
     })
-    const settings = renderSettings({ tier: 'pro', retainedCount: 99, retainedLimit: 99 })
+    const settings = renderSettings({ tier: 'pro', galleryCount: 99, galleryLimit: 99 })
     expect(settings).toContain('99 of 99')
-    expect(settings).toContain(paidGalleryLimitError().message)
+    expect(settings).toContain(galleryLimitMessage('pro'))
   })
 
   test('Settings carries the self-serve delete-account controls', async () => {
@@ -349,7 +350,7 @@ describe('the lean library layout', () => {
     expect(html).not.toContain('More galleries')
   })
 
-  test('a free library renders retained strips and keeps every home card', async () => {
+  test('a free library renders pinned strips and keeps every home card', async () => {
     const html = await renderDashboard(async () => {
       for (let index = 0; index < 3; index += 1) {
         await createGallery(TEST_OWNER.accountId, {
@@ -367,12 +368,12 @@ describe('the lean library layout', () => {
         })
       }
     })
-    // Free: the three pinned retained galleries strip; all five galleries
+    // Free: the three pinned galleries strip; all five galleries
     // — pinned or not — keep a compact card under "Cloud galleries".
     expect((html.match(/admin-gallery-strip-frame/g) ?? []).length).toBe(3)
     expect((html.match(/lib-compact-card/g) ?? []).length).toBe(5)
     expect(html).toContain('Cloud galleries')
-    expect(html).toContain('data-retention="pipeline"')
+    expect(html).not.toContain('data-read-only="true"')
   })
 
   test('a strip rail renders every item in the gallery', async () => {

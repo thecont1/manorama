@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import { applyTheme, readStoredTheme, storeTheme, type Theme } from '../lib/owner-theme'
 import type { GallerySummary } from '../lib/gallery-repository'
-import type { AccountTier } from '../../packages/core/account'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { Device } from '../../packages/core/devices'
 import { friendlySourceError } from '../lib/source-errors'
-import { FREE_RETAINED_LIMIT, PAID_RETAINED_LIMIT, isGalleryExpired, expiryCountdownText } from '../lib/gallery-policy'
+import { canCreateGallery, galleryLimit, galleryLimitMessage, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import type { AuthProvider } from '../lib/identity-repository'
 import { encodeStripeAccountRef } from '../lib/stripe-account-ref'
 import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../../native/lib/fold'
@@ -76,15 +75,14 @@ const sortRecent = (items: readonly GallerySummary[]) => [...items].sort((a, b) 
   return bTime - aTime || a.title.localeCompare(b.title)
 })
 
-const isLocked = (gallery: GallerySummary) => gallery.retention === 'pipeline'
+const isLocked = (gallery: GallerySummary) => Boolean(gallery.readOnly)
 
 // The Library prints the build commit under the mark; the guard keeps
 // unit tests and scripts, which never see vite's define, on 'dev'.
 const buildCommit = typeof __MANORAMA_COMMIT__ === 'string' ? __MANORAMA_COMMIT__ : 'dev'
 /** The pin is a display choice — it adds a strip view in "Pinned
  *  galleries" while the card stays in its own section. The strip order
- *  follows the stamped timestamp, not the retention flag. Permanence
- *  only moves through the swap or a tier change. */
+ *  follows the stamped timestamp. Read-only galleries can be pinned too. */
 const effectivePinned = (gallery: GallerySummary) => Boolean(gallery.pinnedAt)
 
 /** After a new gallery card mounts, bring it fully into view: centered with
@@ -152,7 +150,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     if (flash) { sessionStorage.removeItem('manorama-toast'); announce(flash) }
   }
   const [busy, setBusy] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
   // The account's sign-in methods — null until the identities answer lands.
   const [identities, setIdentities] = useState<AccountIdentity[] | null>(null)
   const [identityNote, setIdentityNote] = useState('')
@@ -198,16 +195,9 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     if (typeof document !== 'undefined' && document.documentElement.dataset.detailsConsumed === initialDetails) return null
     return initialDetails
   })
-  // The Free pin cap: when every permanent slot is taken, pinning opens a
-  // chooser between the pinned galleries and the plan instead of a refusal.
-  const [pinChoiceSlug, setPinChoiceSlug] = useState<string | null>(null)
   useEffect(() => () => releaseAllEncryptedDisplays(), [])
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 60_000)
-    return () => clearInterval(tick)
-  }, [])
 
-  // Library-load source freshness (#208): quietly probe each retained
+  // Library-load source freshness (#208): quietly probe each editable
   // source gallery whose last check is older than a day and refresh the
   // ones that moved — the product notices instead of the owner pressing
   // Refresh. Server-probeable sources answer changed/unchanged directly;
@@ -217,7 +207,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   // never make the Library slower or louder.
   useEffect(() => {
     const due = initialGalleries.filter((gallery) =>
-      gallery.sourceUrl && gallery.retention === 'retained' && sourceCheckDue(gallery.lastSourceCheckAt))
+      gallery.sourceUrl && !gallery.readOnly && sourceCheckDue(gallery.lastSourceCheckAt))
     if (!due.length) return
     let cancelled = false
     const probePost = (slug: string, body: string) =>
@@ -231,7 +221,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
       // whole manifest, so fetch the full one first.
       const full = await fetch(`/api/galleries/${encodeURIComponent(gallery.slug)}`)
       const payload = await full.json().catch(() => ({})) as { gallery?: GallerySummary }
-      if (!full.ok || !payload.gallery) return false
+      if (!full.ok || !payload.gallery || payload.gallery.readOnly) return false
       const { openEncryptedSource } = await import('../lib/encrypted-client')
       const session = await openEncryptedSource(source)
       try {
@@ -721,9 +711,22 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     if (/^https?:\/\/\S+\.\S+/.test(url)) void verifyAddUrl(url)
   }
 
+  const openAddGallery = () => {
+    if (!canCreateGallery(tier, galleries.length + deviceGalleries.length)) {
+      announce(galleryLimitMessage(tier))
+      return
+    }
+    setAddError(null)
+    setAddOpen(true)
+  }
+
   const addGallerySubmit = async (input: { url: string; name: string; caption: string }) => {
     const url = input.url.trim()
     if (!url) return
+    if (!canCreateGallery(tier, galleries.length + deviceGalleries.length)) {
+      setAddError(galleryLimitMessage(tier))
+      return
+    }
     setAddError(null)
     setBusy(true)
     announce('Adding gallery…', true)
@@ -810,10 +813,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     if (request === libraryRequestSeq.current) setGalleries(sortRecent(list.galleries))
   }
 
-  /** Pinning changes the strip/compact split, so the lean list is
-   *  refetched rather than patched — covers and rails come back in sync.
-   *  A Free owner at the pin cap is not refused outright: the chooser
-   *  makes them pick which permanent gallery to give up, or the plan. */
+  /** Refetch after a pin so both card and strip agree. Pinning is allowed
+   *  for every gallery, including read-only ones, and changes no count. */
   const togglePin = async (gallery: GallerySummary) => {
     const pinning = !effectivePinned(gallery)
     setBusy(true)
@@ -833,6 +834,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
    *  Library honors, so an unhidden gallery returns to the normal layout
    *  everywhere at once. */
   const unhideGallery = async (gallery: GallerySummary) => {
+    if (gallery.readOnly) { announce(GALLERY_READ_ONLY_MESSAGE); return }
     setBusy(true)
     setMenuSlug(null)
     try {
@@ -852,37 +854,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     }
   }
 
-  /** The stopwatch popover's permanence calls: promote into a free slot,
-   *  or swap position and expiry with a named permanent gallery. */
-  const keepGallery = async (temp: GallerySummary, withSlug?: string) => {
-    const response = await fetch(`/api/galleries/${encodeURIComponent(temp.slug)}/swap`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(withSlug ? { with: withSlug } : {}),
-    })
-    const payload = await response.json() as { error?: string }
-    if (!response.ok) throw new Error(payload.error || 'That gallery could not be kept')
-  }
-  const runKeep = async (temp: GallerySummary, withSlug?: string, victim?: GallerySummary) => {
-    setBusy(true)
-    try {
-      await keepGallery(temp, withSlug)
-      await refetchLibrary()
-      setPinChoiceSlug(null)
-      announce(victim
-        ? `“${temp.title}” is permanent — “${victim.title}” takes its expiry`
-        : `“${temp.title}” is permanent`)
-    } catch (error) {
-      announce(error instanceof Error ? error.message : 'That gallery could not be kept')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  // A card can cross its expiry while the dashboard stays open (the `now`
-  // ticker rerenders every minute): expired pipeline galleries are already
-  // gone logically and drop out of the next fetch, so skip them here too.
-  const liveGalleries = galleries.filter((gallery) => !isGalleryExpired(gallery, new Date(now).toISOString()))
+  const liveGalleries = galleries
   // Which galleries earn a rail and which collapse to a row is decided by
   // the shared layout rule, recomputed here so a PATCH response carrying a
   // full summary or a missing `layout` field never changes the shape.
@@ -934,7 +906,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     // One visible cover item is all the card needs — a state
     // summary carrying more never leaks past the render slice.
     const cover = gallery.images.find((image) => !image.hidden)
-    return <li key={gallery.slug} class="lib-compact-card" data-gallery-card={gallery.slug} data-retention={gallery.retention}>
+    return <li key={gallery.slug} class="lib-compact-card" data-gallery-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
       <a class="lib-compact-cover" href={deadEnd ? undefined : galleryPath(gallery.slug)} draggable="false" aria-label={`${title} cover`}>
         {blocked
           ? <EncryptedCoverPlaceholder provider={blocked} label={sourceLabelFor(gallery.sourceUrl)} note={blockedNoteFor(blocked)} storedWidth={cover?.width} storedHeight={cover?.height} />
@@ -943,14 +915,9 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
       <div class="lib-compact-body">
         <div class="lib-compact-main">
           <a class="lib-card-title" href={deadEnd ? undefined : galleryPath(gallery.slug)} draggable="false">{title}</a>
-          {locked ? (
-            <button type="button" class="lib-temp-flag" aria-label={`Temporary gallery${gallery.expiresAt ? ` — expires in ${expiryCountdownText(gallery.expiresAt, now)}` : ''}`} onClick={() => setPinChoiceSlug(gallery.slug)}>
-              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>
-            </button>
-          ) : null}
           <p class="lib-card-sub">
             {cardCountSource(formatMediaCount(summaryMediaCount(gallery)), sourceLabelFor(gallery.sourceUrl))}
-            {locked ? ` · Temporary gallery${gallery.expiresAt ? ` · expires in ${expiryCountdownText(gallery.expiresAt, now)}` : ''}` : ''}
+            {locked ? ' · Read-only' : ''}
           </p>
         </div>
         <button type="button" class="lib-card-menu lib-compact-menu" aria-label={`${title} actions`} aria-haspopup="dialog" onClick={() => setMenuSlug(gallery.slug)}>···</button>
@@ -958,16 +925,12 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     </li>
   }
 
-  const pinnedCount = liveGalleries.filter((gallery) => gallery.pinnedAt).length
-  const retainedCount = liveGalleries.filter((gallery) => gallery.retention !== 'pipeline').length
-  const retainedLimit = tier === 'pro' ? PAID_RETAINED_LIMIT : FREE_RETAINED_LIMIT
-  const temporaryCount = liveGalleries.filter(isLocked).length
+  // Count stored galleries, not rendered cards: hidden rows and every Local
+  // mirror count, including mirrors whose published card is deduplicated.
+  const galleryCount = galleries.length + deviceGalleries.length
+  const accountGalleryLimit = galleryLimit(tier)
   const menuGallery = menuSlug ? liveGalleries.find((gallery) => gallery.slug === menuSlug) ?? null : null
   const galSettingsGallery = galSettingsSlug ? liveGalleries.find((gallery) => gallery.slug === galSettingsSlug) ?? null : null
-  const pinChoiceGallery = pinChoiceSlug ? liveGalleries.find((gallery) => gallery.slug === pinChoiceSlug) ?? null : null
-  // The chooser lists the permanent set — on Free that set is what the pin
-  // cap actually bounds, pinned flag or not.
-  const permanentGalleries = liveGalleries.filter((gallery) => gallery.retention !== 'pipeline')
   const shareGallery = shareSlug ? liveGalleries.find((gallery) => gallery.slug === shareSlug) ?? null : null
   // client_reference_id is how the Stripe webhook maps a completed checkout
   // back to this account — hex-encoded because Stripe drops ids outside its
@@ -1017,13 +980,13 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             >
               <QuietIcon />
             </button>
-            <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => { setAddError(null); setAddOpen(true) }} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
+            <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={openAddGallery} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
           </div>
         </div>
         <p class="admin-library-sub">{tier === 'pro' ? (
-          <>You are a manorama <strong>Visionary</strong> hosting <strong>{retainedCount}</strong> of {PAID_RETAINED_LIMIT} Cloud galleries{deviceGalleries.length ? <> plus <strong>{deviceGalleries.length}</strong> Local {deviceGalleries.length === 1 ? 'gallery' : 'galleries'} on personal devices</> : null}.</>
+          <>You are a manorama <strong>Visionary</strong> hosting <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries.</>
         ) : (
-          <>You are a manorama <strong>Free User</strong> hosting <strong>{retainedCount}</strong> of {FREE_RETAINED_LIMIT} Cloud galleries{temporaryCount ? <> and <strong>{temporaryCount}</strong> temporary {temporaryCount === 1 ? 'gallery' : 'galleries'}</> : null}{deviceGalleries.length ? <> plus <strong>{deviceGalleries.length}</strong> Local {deviceGalleries.length === 1 ? 'gallery' : 'galleries'} on personal devices</> : null}. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
+          <>You are a manorama <strong>Free User</strong> hosting <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
         )}</p>
         {adsShow && accountAd ? (
           /* The sponsored panel sits between the Library heading and the
@@ -1066,13 +1029,13 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             Pinned galleries <span class="lib-hidden-count">({stripGalleries.length})</span>
           </button>
           {pinnedOpen ? (<>
-          <p class="lib-section-sub">Pinned galleries show up as strips here and download entirely — the card also stays in its own section below. Pinning is a display choice, not permanence.</p>
+          <p class="lib-section-sub">Pinned galleries show up as strips here and download entirely — the card also stays in its own section below. Pinning adds no extra gallery count.</p>
           <ul class="lib-list">{stripGalleries.map((gallery) => {
           const title = gallery.title || gallery.slug
           const locked = isLocked(gallery)
           const blocked = blockedProviderFor(gallery)
           const deadEnd = blocked === 'proton'
-          return <li key={gallery.slug}><article class="lib-card" data-gallery-card={gallery.slug} data-retention={gallery.retention}>
+          return <li key={gallery.slug}><article class="lib-card" data-gallery-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
             <div class="admin-gallery-strip-frame" aria-label={`${title} images`} onPointerDownCapture={trackTouchPointer} onPointerDown={startStripPan} onPointerMove={moveStripPan} onPointerUp={finishStripPan} onPointerCancel={finishStripPan} onClickCapture={suppressDraggedClick} onWheel={(event) => { const frame = event.currentTarget as HTMLDivElement; const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX; frame.scrollLeft += delta; event.preventDefault() }}>
               {blocked
                 ? <div class="lib-strip-encrypted"><EncryptedCoverPlaceholder provider={blocked} label={sourceLabelFor(gallery.sourceUrl)} note={blockedNoteFor(blocked)} fill /></div>
@@ -1115,16 +1078,11 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             </div>
             <div class="lib-card-head">
               <a class="lib-card-title" href={deadEnd ? undefined : galleryPath(gallery.slug)} draggable="false">{title}</a>
-              {locked ? (
-                <button type="button" class="lib-temp-flag" aria-label={`Temporary gallery${gallery.expiresAt ? ` — expires in ${expiryCountdownText(gallery.expiresAt, now)}` : ''}`} onClick={() => setPinChoiceSlug(gallery.slug)}>
-                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>
-                </button>
-              ) : null}
               <button type="button" class="lib-card-menu" aria-label={`${title} actions`} aria-haspopup="dialog" onClick={() => setMenuSlug(gallery.slug)}>···</button>
             </div>
             <p class="lib-card-sub">
               {cardCountSource(formatMediaCount(summaryMediaCount(gallery)), sourceLabelFor(gallery.sourceUrl))}
-              {locked ? ` · Temporary gallery${gallery.expiresAt ? ` · expires in ${expiryCountdownText(gallery.expiresAt, now)}` : ''}` : ''}
+              {locked ? ' · Read-only' : ''}
             </p>
             {gallery.caption?.trim() ? <p class="lib-card-caption">{gallery.caption}</p> : null}
           </article></li>
@@ -1181,7 +1139,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           <div class="lib-empty">
             <h3>No galleries yet</h3>
             <p>Paste a link to a folder or album you already share. Nothing is copied or moved.</p>
-            <button type="button" class="m-btn m-btn--primary" onClick={() => { setAddError(null); setAddOpen(true) }} disabled={busy}>Add a gallery</button>
+            <button type="button" class="m-btn m-btn--primary" onClick={openAddGallery} disabled={busy}>Add a gallery</button>
           </div>
         ) : null}
       </section>
@@ -1201,9 +1159,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           identityNote={identityNote}
           onUnlinkIdentity={(provider) => void removeIdentity(provider)}
           tier={tier}
-          retainedCount={retainedCount}
-          retainedLimit={retainedLimit}
-          temporaryCount={temporaryCount}
+          galleryCount={galleryCount}
+          galleryLimit={accountGalleryLimit}
           upgradeHref={upgradeHref}
           theme={theme}
           onTheme={setTheme}
@@ -1245,9 +1202,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           {/* Native buttons and links, not menu/menuitem roles: there is no
               arrow-key roving focus here, so the menu role would overpromise. */}
           <div class="lib-menu">
-            {/* The pin adds a strip view in "Pinned galleries" — the card
-                stays put in its own section. A display choice, never
-                permanence. */}
+            {/* Pins change display only, even when the gallery is read-only. */}
+            {menuGallery.readOnly ? <p class="m-note">{GALLERY_READ_ONLY_MESSAGE}</p> : null}
             <button
               type="button"
               disabled={busy}
@@ -1258,7 +1214,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
                 viewer's Settings popover hosts, so the owner edits in place. */}
             <button type="button" onClick={() => { setGalSettingsSlug(menuGallery.slug); setMenuSlug(null) }}>Gallery Settings</button>
             {menuGallery.hiddenAt ? (
-              <button type="button" disabled={busy} onClick={() => { void unhideGallery(menuGallery) }}>Unhide gallery</button>
+              <button type="button" disabled={busy || menuGallery.readOnly} onClick={() => { void unhideGallery(menuGallery) }}>Unhide gallery</button>
             ) : null}
           </div>
         </Sheet>
@@ -1275,8 +1231,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           sourceLabel={sourceLabelFor(galSettingsGallery.sourceUrl)}
           galleryId={galSettingsGallery.id}
           sourceUrl={galSettingsGallery.sourceUrl}
-          temporary={isLocked(galSettingsGallery)}
-          expiresAt={galSettingsGallery.expiresAt}
+          readOnly={galSettingsGallery.readOnly}
           mediaCount={summaryMediaCount(galSettingsGallery)}
           libraryHref={`/${owner}`}
           upgradeHref={upgradeHref}
@@ -1314,35 +1269,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             window.location.assign(`/${owner}`)
           }}
         />
-      ) : null}
-
-      {pinChoiceGallery ? (
-        <Sheet open onClose={() => setPinChoiceSlug(null)} title="Temporary gallery">
-          <div class="lib-pin-choice">
-            <p class="lib-pin-choice-copy">
-              “{pinChoiceGallery.title || pinChoiceGallery.slug}” is a temporary gallery{pinChoiceGallery.expiresAt ? ` and expires in ${expiryCountdownText(pinChoiceGallery.expiresAt, now)}.` : '.'} Choose a plan, or swap its place with a permanent gallery —
-              the two trade permanence, position and expiry, nothing else moves.
-            </p>
-            <ul class="lib-pin-choice-list">
-              <li>
-                <span class="lib-pin-choice-name">Visionary — unlimited permanent galleries</span>
-                <a class="m-btn" href={upgradeHref}>Upgrade</a>
-              </li>
-              {tier === 'pro' || retainedCount < FREE_RETAINED_LIMIT ? (
-                <li>
-                  <span class="lib-pin-choice-name">Keep it permanently — {tier === 'pro' ? 'Visionary is unlimited' : 'a slot is free'}</span>
-                  <button type="button" class="m-btn" disabled={busy} onClick={() => { void runKeep(pinChoiceGallery) }}>Keep it</button>
-                </li>
-              ) : null}
-              {permanentGalleries.map((gallery) => (
-                <li key={gallery.slug}>
-                  <span class="lib-pin-choice-name">{gallery.title || gallery.slug}</span>
-                  <button type="button" class="m-btn" disabled={busy} onClick={() => { void runKeep(pinChoiceGallery, gallery.slug, gallery) }}>Swap</button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </Sheet>
       ) : null}
 
       {shareGallery ? (

@@ -12,14 +12,14 @@ import { SectionChevron } from './SectionChevron'
 export const deviceTileCard = (gallery: DeviceGallery, devices: readonly Device[], options: { action?: Child; onOpen?: () => void } = {}) => {
   const device = findDevice(devices, gallery.deviceId)
   return (
-    <li key={gallery.id} class="lib-device-card" data-gallery-card={`device:${gallery.id}`}>
+    <li key={gallery.id} class="lib-device-card" data-gallery-card={`device:${gallery.id}`} data-read-only={gallery.readOnly ? 'true' : undefined}>
       {options.onOpen ? (
         <button type="button" class="lib-device-title lib-device-open" title={gallery.title} onClick={options.onOpen}>{gallery.title}</button>
       ) : (
         <p class="lib-device-title" title={gallery.title}>{gallery.title}</p>
       )}
       <p class="lib-device-meta">
-        <span>{gallery.itemCount} {gallery.itemCount === 1 ? 'photograph' : 'photographs'}</span>
+        <span>{gallery.itemCount} {gallery.itemCount === 1 ? 'photograph' : 'photographs'}{gallery.readOnly ? ' · Read-only' : ''}</span>
         <DevicePill device={device} devices={devices} />
       </p>
       {options.action ?? null}
@@ -46,8 +46,7 @@ export const DeviceGalleriesGrid = ({ galleries, devices, action, onOpen }: {
   </ul>
 )
 
-/** The compact thumbnail-less Local section the web Library gets. The feed
- *  itself answers empty for Free, so no tier gate lives here.
+/** The compact thumbnail-less Local section the web Library gets on both tiers.
  *
  *  `open`/`onToggle` make the section collapsible like the Cloud and Hidden
  *  sections around it — the host owns the state because this component is

@@ -62,7 +62,6 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
   .lib-card-action,
   .lib-device-open,
   .lib-devices-legend-forget,
-  .lib-temp-flag,
   .lib-remove-confirm button,
   .lib-menu > :is(button, a),
   .lib-menu [role="menuitem"],
@@ -140,4 +139,11 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
 :root[data-reduced-transparency] { --app-surface-alpha: 1; }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :root { --app-surface-alpha: 1; }
+}
+
+/* Separate from the wall and its fill-only backings: read-only is Library
+   state, not a viewing effect. Only image elements desaturate; titles keep
+   their ink, and hover never restores colour. */
+[data-gallery-card][data-read-only="true"] img {
+  filter: grayscale(1);
 }

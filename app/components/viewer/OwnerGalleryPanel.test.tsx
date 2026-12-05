@@ -55,8 +55,7 @@ const base: OwnerGalleryPanelProps = {
   title: 'Mixed album',
   caption: 'A quiet set',
   sourceLabel: 'Dropbox',
-  temporary: false,
-  expiresAt: null,
+  readOnly: false,
   mediaCount: { stills: 24, videos: 1, hidden: 0 },
   libraryHref: '/thecontrarian',
   onReorder: () => {},
@@ -290,18 +289,26 @@ describe('the web owner panel', () => {
     expect(calls).toEqual([])
   })
 
-  test('temporary galleries lock the edit rows but keep Copy link and Remove', () => {
-    // Half-hour padding keeps the floored countdown stable across test drift.
-    const expiresAt = new Date(Date.now() + 12 * 86_400_000 + 5.5 * 3_600_000).toISOString()
-    const root = mounted({ temporary: true, expiresAt })
-    expect(root.textContent).toContain('Temporary gallery · expires in 12 days 5 hours')
-    expect(root.textContent).toContain('temporary gallery cannot be edited')
-    for (const label of ['Name', 'Caption', 'Address', 'Reorder photographs', 'Refresh gallery contents']) {
+  test('read-only galleries refuse every mutation but still open and share', async () => {
+    calls = []
+    let reordered = false
+    let opened = false
+    const root = mounted({ readOnly: true, onReorder: () => { reordered = true }, onOpen: () => { opened = true } })
+    expect(root.textContent).toContain('Read-only')
+    expect(root.textContent).not.toContain('expires')
+    for (const label of ['Name', 'Caption', 'Address', 'Reorder photographs', 'Refresh gallery contents', 'Remove from Library']) {
       const button = row(root, label) as HTMLButtonElement
       expect(button.disabled).toBe(true)
+      flushSync(() => button.click())
     }
+    await settle()
+    expect(calls).toEqual([])
+    expect(reordered).toBe(false)
+    expect(root.querySelector('.m-owner-edit')).toBeNull()
+    expect(root.querySelector('.m-owner-confirm')).toBeNull()
     expect((row(root, 'Copy link') as HTMLButtonElement).disabled).toBe(false)
-    expect((row(root, 'Remove from Library') as HTMLButtonElement).disabled).toBe(false)
+    flushSync(() => row(root, 'Open gallery')?.click())
+    expect(opened).toBe(true)
     expect(root.querySelector('.m-owner-panel-lock a')?.getAttribute('href')).toBe('/thecontrarian')
   })
 

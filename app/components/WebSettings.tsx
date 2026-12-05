@@ -5,7 +5,7 @@ import { Segmented } from './ui/Segmented'
 import { TopBar } from './ui/TopBar'
 import type { AuthProvider } from '../lib/identity-repository'
 import type { Theme } from '../lib/owner-theme'
-import { FREE_PIPELINE_LIMIT, FREE_RETENTION_DISCLOSURE, paidGalleryLimitError } from '../lib/gallery-policy'
+import { galleryLimitMessage } from '../../packages/core/account'
 
 export type AccountIdentityWeb = { provider: AuthProvider; displayName?: string; email?: string }
 
@@ -29,16 +29,14 @@ type Props = {
   identityNote?: string | null
   onUnlinkIdentity: (provider: AuthProvider) => void
   tier: 'free' | 'pro'
-  retainedCount: number
-  retainedLimit: number
-  /** Pipeline (temporary) galleries — surfaced on every surface that can
-   *  count them. Absent surfaces omit the row entirely. */
-  temporaryCount?: number
+  /** Account-wide total, including hidden galleries and every device mirror. */
+  galleryCount: number
+  galleryLimit: number
   /** Hidden galleries are the concealment set across cloud, local, and
    *  device galleries — only native shells pass this. */
   hiddenCount?: number
-  /** Local galleries are a device concept — only native shells pass this;
-   *  the web has no persistence and omits the row (invariant 7). */
+  /** Optional Local subtotal, already included in galleryCount. It is
+   *  informational, never an additional allowance. */
   localCount?: number
   /** Already-composed by the container: either the Stripe payment link with
    *  the encoded client reference, or the plain mailto fallback. */
@@ -148,20 +146,15 @@ export function WebSettings(props: Props) {
 
       <ActionGroup
         label="Allowance"
-        note={props.tier === 'pro'
-          ? 'Paid accounts retain up to 99 galleries. Retained galleries stay until you delete them.'
-          : FREE_RETENTION_DISCLOSURE}
+        note="Cloud and Local galleries share one account-wide allowance. Hidden galleries and each device mirror count; pinning adds no extra count. Galleries never expire."
       >
         <ActionRow label="Plan" value={props.tier === 'pro' ? 'Visionary' : 'Free User'} chevron={false} />
-        <ActionRow label={props.tier === 'pro' ? 'Cloud galleries' : 'Permanent galleries'} value={`${props.retainedCount} of ${props.retainedLimit}`} chevron={false} />
-        {/* Temporary galleries are a Free concept — Visionary holds every
-            cloud gallery permanently, so the row is noise there. */}
-        {props.tier === 'free' && props.temporaryCount != null ? <ActionRow label="Temporary galleries" value={`${props.temporaryCount} of ${FREE_PIPELINE_LIMIT}`} chevron={false} /> : null}
-        {props.localCount != null ? <ActionRow label="Local galleries" value={props.tier === 'pro' ? `${props.localCount} of ∞` : '0 of 0'} chevron={false} /> : null}
-        {props.tier === 'pro' && props.hiddenCount != null ? <ActionRow label="Hidden galleries" value={props.hiddenCount} chevron={false} /> : null}
+        <ActionRow label="Galleries" value={`${props.galleryCount} of ${props.galleryLimit}`} chevron={false} />
+        {props.localCount != null ? <ActionRow label="Local galleries" value={props.localCount} chevron={false} /> : null}
+        {props.hiddenCount != null ? <ActionRow label="Hidden galleries" value={props.hiddenCount} chevron={false} /> : null}
         {props.tier === 'free' ? <ActionRow label="Upgrade" href={props.upgradeHref} /> : null}
-        {props.tier === 'pro' && props.retainedCount >= props.retainedLimit ? (
-          <p class="m-note m-panel-note" role="status">{paidGalleryLimitError().message}</p>
+        {props.galleryCount >= props.galleryLimit ? (
+          <p class="m-note m-panel-note" role="status">{galleryLimitMessage(props.tier)}</p>
         ) : null}
       </ActionGroup>
 

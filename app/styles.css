@@ -1984,7 +1984,7 @@ html.light .lib-quiet-toggle[aria-pressed="true"] { color: #e9e5dc; }
    sinks by opacity instead. Nothing that holds a photograph is touched.
    The primary buttons and the native sponsored slot are the only bright
    solids inside a quieted card, so they sink whole. */
-.lib-quiet :where(svg, .device-pill, .lib-temp-flag, .admin-strip-badge, .app-update-banner, .m-btn--primary, [data-account-ad]) { opacity: .05; }
+.lib-quiet :where(svg, .device-pill, .admin-strip-badge, .app-update-banner, .m-btn--primary, [data-account-ad]) { opacity: .05; }
 /* Quiet view sinks the rail with the list — photographs only. The way
    back is still there: the rail lifts back to its half-dim on hover or
    when keyboard focus lands inside it, so the toggle is findable without
@@ -1999,7 +1999,7 @@ html.light .lib-quiet-toggle[aria-pressed="true"] { color: #e9e5dc; }
 .lib-quiet :is(.lib-card, .lib-compact-card):is(:hover, :focus-within) :not(img) {
   -webkit-text-fill-color: currentColor !important;
 }
-.lib-quiet :is(.lib-card, .lib-compact-card):is(:hover, :focus-within) :where(svg, .device-pill, .lib-temp-flag, .admin-strip-badge, .app-update-banner, .m-btn--primary, [data-account-ad]) {
+.lib-quiet :is(.lib-card, .lib-compact-card):is(:hover, :focus-within) :where(svg, .device-pill, .admin-strip-badge, .app-update-banner, .m-btn--primary, [data-account-ad]) {
   opacity: 1;
 }
 /* And the photographs step a touch forward while the words step back. */
@@ -2577,14 +2577,6 @@ button.lib-card-title {
    inherit from the section header; only the ink is quieted. */
 .lib-menu-input { width: 100%; padding: 10px 12px; border: 1px solid rgba(var(--ink), .18); border-radius: 10px; background: var(--admin-surface, transparent); color: rgb(var(--ink)); font: inherit; }
 
-/* The Free pin-cap chooser: pick a permanent gallery to give up, or the
-   plan that lifts the cap. */
-.lib-pin-choice { display: flex; flex-direction: column; gap: 14px; }
-.lib-pin-choice-copy { margin: 0; color: rgba(var(--ink), .72); font-size: 14px; line-height: 1.5; }
-.lib-pin-choice-list { list-style: none; margin: 0; padding: 0; }
-.lib-pin-choice-list > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid rgba(var(--ink), .1); }
-.lib-pin-choice-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; color: rgb(var(--ink)); }
-.lib-pin-choice-upgrade { align-self: flex-start; }
 /* The compact feed is a real grid, not CSS columns: columns fill
    top-to-bottom and would scramble the Library's order. Until the masonry
    hook places the cards, auto rows still read left→right; once it sets
@@ -2848,14 +2840,6 @@ html.light {
 /* A pinned card carries the pin beside its title — presentation only,
    the pin itself lives in the ··· menu. */
 
-/* The stopwatch on a temporary card opens the keep/swap popover — an
-   icon the same size as the pin glyph, amber so the clock reads as
-   running out rather than decorative. */
-.lib-temp-flag { display: inline-flex; align-items: center; margin-left: 6px; padding: 2px; border: 0; background: none; color: #ffb45e; cursor: pointer; }
-.lib-temp-flag svg { width: 14px; height: 14px; display: block; }
-.lib-temp-flag:hover { color: #ffc987; }
-.lib-temp-flag:focus-visible { outline: 2px solid #ffb45e; outline-offset: 1px; border-radius: 4px; }
-
 /* The card menu is a sheet of rows, each a finger-sized target. Rows are
    plain buttons and links — no menu role, since there is no roving focus. */
 .lib-menu { display: grid; gap: 2px; }
@@ -2876,8 +2860,6 @@ html.light {
 .lib-menu > :is(button, a):focus-visible { outline: 2px solid var(--m-focus); outline-offset: -2px; }
 .lib-menu .lib-menu-danger:not(:disabled) { color: var(--m-negative); }
 
-/* The temporary-gallery upgrade line inside shared Details — it only
-   exists when a platform passes upgradeHref (web does, native does not). */
 .d-upgrade-note a { color: var(--m-ink); }
 
 /* The web strip is a real list of links: the li keeps the shared item
