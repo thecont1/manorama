@@ -196,6 +196,7 @@ for (const backend of ['memory', 'd1'] as const) {
 
     test('all owner content mutations refuse, while read-only pin/unpin and public reads remain available', withBackend(backend, async (b) => {
       await seedCombined(b)
+      await putDeviceGallery(OWNER, uuid(11), mirrorInput({ publicGallerySlug: 'cloud-0' }), b.env)
       await setUserTier(OWNER, 'free', b.env)
       const stored = (await getStoredGallery(OWNER, 'cloud-10', b.env))!
       const mutations = [
@@ -221,6 +222,7 @@ for (const backend of ['memory', 'd1'] as const) {
       expect((await getGallery(OWNER, stored.slug, b.env))?.readOnly).toBe(true)
       const mirror = (await listDeviceGalleries(OWNER, b.env)).find((row) => row.id === uuid(11))!
       expect(await putDeviceGallery(OWNER, uuid(11), mirrorInput({ title: 'No', itemCount: 1, publicGallerySlug: 'cloud-0', hidden: true }), b.env)).toEqual(mirror)
+      await policyError(putDeviceGallery(OWNER, uuid(11), mirrorInput({ publicGallerySlug: 'cloud-2' }), b.env), 'GALLERY_READ_ONLY')
       await policyError(setDeviceGalleryHidden(OWNER, uuid(11), true, b.env), 'GALLERY_READ_ONLY')
       await policyError(deleteDeviceGallery(OWNER, uuid(11), b.env), 'GALLERY_READ_ONLY')
       // An editable mirror cannot use its link field to republish a locked cloud row.
@@ -493,4 +495,92 @@ test('D1 rolls back flags and trial revocation when the ordered tier batch fails
   expect((await getUserByAccountId(OWNER, b.env))?.cameraRollTrialRevokedAt).toBeUndefined()
   expect((await listGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
   expect((await listDeviceGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
+}))
+
+test('D1 mutation batches roll back their writes when reconciliation fails and preserve constraint mapping', withBackend('d1', async (b) => {
+  await seedUser(b, 'pro')
+  const db = b.env!.DB!
+  const sourceUrl = 'https://www.dropbox.com/scl/fo/atomic'
+  const originalCloud = await createGallery(OWNER, gallery('atomic', { sourceUrl }), b.env)
+  const originalMirror = await putDeviceGallery(OWNER, uuid(200), mirrorInput({ publicGallerySlug: 'atomic' }), b.env)
+  // These are real D1 batch errors, not a mocked constraint classifier.
+  expect(await createGalleryWithinLimit(OWNER, gallery('atomic'), b.env)).toEqual({ ok: false, reason: 'conflict' })
+  expect(await createGalleryWithinLimit(OWNER, gallery('atomic-copy', { sourceUrl }), b.env)).toEqual({ ok: false, reason: 'duplicate-source' })
+
+  const broken = new Proxy(db, {
+    get(target, key) {
+      if (key === 'batch') return (statements: D1PreparedStatement[]) => target.batch([...statements, target.prepare('UPDATE missing_table SET nope = 1')])
+      const value = Reflect.get(target, key)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  const env = { DB: broken }
+  await expect(createGalleryWithinLimit(OWNER, gallery('rolled-back-create'), env)).rejects.toThrow()
+  expect(await getStoredGallery(OWNER, 'rolled-back-create', b.env)).toBeNull()
+
+  await expect(deleteGallery(OWNER, 'atomic', env)).rejects.toThrow()
+  expect(await getStoredGallery(OWNER, 'atomic', b.env)).toEqual(originalCloud)
+  expect((await listDeviceGalleries(OWNER, b.env))[0]?.publicGallerySlug).toBe('atomic')
+
+  await expect(putDeviceGallery(OWNER, uuid(200), mirrorInput({ title: 'Rolled back update' }), env)).rejects.toThrow()
+  await expect(putDeviceGallery(OWNER, uuid(201), mirrorInput(), env)).rejects.toThrow()
+  await expect(deleteDeviceGallery(OWNER, uuid(200), env)).rejects.toThrow()
+  expect(await listDeviceGalleries(OWNER, b.env)).toEqual([originalMirror])
+}), 15_000)
+
+test('D1 recreates a mirror that disappears between preflight and its update batch', withBackend('d1', async (b) => {
+  await seedUser(b)
+  const db = b.env!.DB!
+  const id = uuid(202)
+  await putDeviceGallery(OWNER, id, mirrorInput({ title: 'Before disappearance' }), b.env)
+  const env = beforeWriteEnv(db, async () => {
+    await db.prepare('DELETE FROM device_galleries WHERE owner_id = ? AND id = ?').bind(OWNER, id).run()
+  })
+  const recreated = await putDeviceGallery(OWNER, id, mirrorInput({ title: 'Recreated' }), env)
+  expect(recreated.title).toBe('Recreated')
+  expect(recreated.deviceId).toBe(uuid(999))
+  expect(await listDeviceGalleries(OWNER, b.env)).toEqual([recreated])
+  expect(await countGalleries(OWNER, b.env)).toBe(1)
+}))
+
+test('D1 sync backfills a legacy creation stamp from the previous update time', withBackend('d1', async (b) => {
+  await seedUser(b)
+  const db = b.env!.DB!
+  const id = uuid(204)
+  await putDeviceGallery(OWNER, id, mirrorInput(), b.env)
+  const previousUpdate = '2020-01-02T00:00:00.000Z'
+  await db.prepare("UPDATE device_galleries SET created_at = '', updated_at = ? WHERE owner_id = ? AND id = ?").bind(previousUpdate, OWNER, id).run()
+  const updated = await putDeviceGallery(OWNER, id, mirrorInput({ title: 'Legacy sync repaired' }), b.env)
+  expect(updated.createdAt).toBe(previousUpdate)
+  expect((await db.prepare('SELECT created_at FROM device_galleries WHERE owner_id = ? AND id = ?').bind(OWNER, id).first<{ created_at: string }>())?.created_at).toBe(previousUpdate)
+}))
+
+test('D1 mirror conflict restart is bounded and validates the second write result', withBackend('d1', async (b) => {
+  await seedUser(b)
+  const db = b.env!.DB!
+  const id = uuid(203)
+  let batches = 0
+  const racing = new Proxy(db, {
+    get(target, key) {
+      if (key === 'batch') return async (statements: D1PreparedStatement[]) => {
+        batches += 1
+        if (batches === 1) {
+          // Win the creation race after the first pass found no mirror.
+          await target.prepare(`INSERT INTO device_galleries
+            (owner_id, id, title, source_kind, item_count, device_id, updated_at, created_at)
+            VALUES (?, ?, 'Competing writer', 'folder', 1, ?, '2026-01-01', '2026-01-01')`)
+            .bind(OWNER, id, uuid(999)).run()
+        } else if (batches === 2) {
+          // The update restart must not turn a second miss into success.
+          await target.prepare('DELETE FROM device_galleries WHERE owner_id = ? AND id = ?').bind(OWNER, id).run()
+        }
+        return target.batch(statements)
+      }
+      const value = Reflect.get(target, key)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  await expect(putDeviceGallery(OWNER, id, mirrorInput(), { DB: racing })).rejects.toThrow('Device gallery could not be stored')
+  expect(batches).toBe(2)
+  expect(await listDeviceGalleries(OWNER, b.env)).toEqual([])
 }))

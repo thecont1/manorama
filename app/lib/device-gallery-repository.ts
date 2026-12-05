@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import type { DeviceGallery, DeviceGalleryInput } from '../../packages/core/device-gallery'
-import { assertAccountGalleryCreation, getStoredGallery, reconcileAccountGalleries } from './gallery-repository'
+import { accountGalleryReconciliationStatements, assertAccountGalleryCreation, getStoredGallery, reconcileAccountGalleries } from './gallery-repository'
 import { assertGalleryEditable, GalleryPolicyError } from './gallery-policy'
 
 export type DeviceGalleryEnv = { DB?: D1Database }
@@ -95,41 +95,93 @@ const assertLinkEditable = async (ownerId: string, slug: string | undefined, env
   if (linked) assertGalleryEditable(linked)
 }
 
+const readOnlySyncResult = (current: DeviceGallery, input: DeviceGalleryInput): DeviceGallery => {
+  // A routine retry may echo the link already stored. A different link is a
+  // publish mutation, not sync, and must not succeed with the stale slug.
+  if (input.publicGallerySlug !== undefined && input.publicGallerySlug !== current.publicGallerySlug) {
+    assertGalleryEditable(current)
+  }
+  return current
+}
+
 export const putDeviceGallery = async (ownerId: string, id: string, input: DeviceGalleryInput, env?: DeviceGalleryEnv): Promise<DeviceGallery> => {
+  if (env?.DB) {
+    const db = env.DB
+    // An update can miss because its mirror vanished; an insert can conflict
+    // because another writer created it. Re-read and take the opposite path
+    // once, never looping indefinitely on a persistently racing row.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const current = await storedDeviceGallery(ownerId, id, env)
+      assertDeviceIdentity(current, input.deviceId)
+      // Sync propagates the server's refusal without rejecting an entire
+      // batch. No content, timestamp, or public link changes on read-only.
+      if (current?.readOnly) return readOnlySyncResult(current, input)
+      if (!current) await assertAccountGalleryCreation(ownerId, env, { cameraRoll: input.creationSource === 'camera-roll' })
+      await assertLinkEditable(ownerId, input.publicGallerySlug, env)
+      const updatedAt = new Date().toISOString()
+      const write = current
+        ? db.prepare(`UPDATE device_galleries SET
+            title = ?, source_kind = ?, item_count = ?,
+            public_gallery_slug = COALESCE(?, public_gallery_slug),
+            hidden = COALESCE(?, hidden), updated_at = ?,
+            created_at = COALESCE(NULLIF(created_at, ''), updated_at)
+            WHERE owner_id = ? AND id = ? AND read_only = 0 AND device_id = ?
+              AND NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1)`)
+          .bind(input.title, input.sourceKind, input.itemCount, input.publicGallerySlug ?? null,
+            input.hidden === undefined ? null : Number(input.hidden), updatedAt,
+            ownerId, id, input.deviceId, ownerId, input.publicGallerySlug ?? null)
+        : db.prepare(`INSERT INTO device_galleries
+            (owner_id, id, title, source_kind, item_count, device_id, public_gallery_slug, hidden, updated_at, created_at, read_only)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0
+            WHERE NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1)`)
+          .bind(ownerId, id, input.title, input.sourceKind, input.itemCount, input.deviceId,
+            input.publicGallerySlug ?? null, input.hidden === undefined ? null : Number(input.hidden), updatedAt, updatedAt,
+            ownerId, input.publicGallerySlug ?? null)
+      let changes = 0
+      try {
+        const [result] = await db.batch([write, ...accountGalleryReconciliationStatements(ownerId, db)])
+        changes = result.meta.changes ?? 0
+      } catch (error) {
+        if (!current && attempt === 0 && String(error).includes('UNIQUE')) continue
+        throw error
+      }
+      if (changes > 0) {
+        const stored = await storedDeviceGallery(ownerId, id, env)
+        assertDeviceIdentity(stored, input.deviceId)
+        if (!stored) throw new Error('Device gallery could not be stored')
+        return stored
+      }
+
+      const latest = await storedDeviceGallery(ownerId, id, env)
+      if (latest) {
+        assertDeviceIdentity(latest, input.deviceId)
+        if (latest.readOnly) return readOnlySyncResult(latest, input)
+        // A conflicting insert restarts on the row that won the race.
+        if (!current && attempt === 0) continue
+      } else if (current && attempt === 0) {
+        // The update-only write proved the preflight row disappeared. The
+        // next pass performs the full creation cap check before inserting.
+        continue
+      }
+      // Zero changes can also be the linked cloud row's SQL read-only guard.
+      // Validate the actual post-write state rather than trusting preflight.
+      await assertLinkEditable(ownerId, input.publicGallerySlug, env)
+      if (!latest && !current && attempt === 0) continue
+      throw new Error('Device gallery could not be stored')
+    }
+    throw new Error('Device gallery could not be stored')
+  }
+
   const current = await storedDeviceGallery(ownerId, id, env)
   assertDeviceIdentity(current, input.deviceId)
-  // Sync propagates the server's refusal without rejecting an entire batch.
-  // No content, timestamp, or public link is changed on a read-only row.
-  if (current?.readOnly) return current
+  if (current?.readOnly) return readOnlySyncResult(current, input)
   if (!current) await assertAccountGalleryCreation(ownerId, env, { cameraRoll: input.creationSource === 'camera-roll' })
   await assertLinkEditable(ownerId, input.publicGallerySlug, env)
   const updatedAt = new Date().toISOString()
-  if (env?.DB) {
-    await env.DB.prepare(`INSERT INTO device_galleries
-      (owner_id, id, title, source_kind, item_count, device_id, public_gallery_slug, hidden, updated_at, created_at, read_only)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0
-      WHERE NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1)
-      ON CONFLICT(owner_id, id) DO UPDATE SET
-        title = excluded.title, source_kind = excluded.source_kind, item_count = excluded.item_count,
-        public_gallery_slug = COALESCE(excluded.public_gallery_slug, device_galleries.public_gallery_slug),
-        hidden = COALESCE(excluded.hidden, device_galleries.hidden), updated_at = excluded.updated_at,
-        created_at = COALESCE(NULLIF(device_galleries.created_at, ''), device_galleries.updated_at)
-      WHERE device_galleries.read_only = 0 AND device_galleries.device_id = excluded.device_id`)
-      .bind(ownerId, id, input.title, input.sourceKind, input.itemCount, input.deviceId,
-        input.publicGallerySlug ?? null, input.hidden === undefined ? null : Number(input.hidden), updatedAt, updatedAt,
-        ownerId, input.publicGallerySlug ?? null).run()
-    const stored = await storedDeviceGallery(ownerId, id, env)
-    assertDeviceIdentity(stored, input.deviceId)
-    if (!stored?.readOnly) await assertLinkEditable(ownerId, input.publicGallerySlug, env)
-    if (!stored) throw new Error('Device gallery could not be stored')
-    // Reconcile only a creation: an update does not allocate another slot.
-    if (!current) await reconcileAccountGalleries(ownerId, env)
-    return (await storedDeviceGallery(ownerId, id, env))!
-  }
   const store = memoryDeviceGalleries(ownerId)
   const latest = store.get(id) ?? null
   assertDeviceIdentity(latest, input.deviceId)
-  if (latest?.readOnly) return { ...latest }
+  if (latest?.readOnly) return { ...readOnlySyncResult(latest, input) }
   store.set(id, {
     id, title: input.title, sourceKind: input.sourceKind, itemCount: input.itemCount, deviceId: input.deviceId,
     updatedAt, createdAt: latest?.createdAt ?? updatedAt, readOnly: latest?.readOnly ?? false,
@@ -142,10 +194,9 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
 
 /** Link cleanup follows a deleted/renamed cloud identity, not an owner edit
  *  of the mirror's catalogue. It must also reach read-only mirrors. */
-export const clearDeviceGalleryLink = async (db: D1Database, ownerId: string, slug: string): Promise<void> => {
-  await db.prepare('UPDATE device_galleries SET public_gallery_slug = NULL WHERE owner_id = ? AND public_gallery_slug = ?')
-    .bind(ownerId, slug).run()
-}
+export const clearDeviceGalleryLink = (db: D1Database, ownerId: string, slug: string) =>
+  db.prepare('UPDATE device_galleries SET public_gallery_slug = NULL WHERE owner_id = ? AND public_gallery_slug = ?')
+    .bind(ownerId, slug)
 
 export const renameMemoryDeviceGalleryLink = (ownerId: string, slug: string, nextSlug: string | undefined): void => {
   for (const row of memoryDeviceGalleries(ownerId).values()) {
@@ -177,15 +228,19 @@ export const deleteDeviceGallery = async (ownerId: string, id: string, env?: Dev
   await assertStoredEditable(ownerId, id, env)
   let removed: boolean
   if (env?.DB) {
-    const result = await env.DB.prepare('DELETE FROM device_galleries WHERE owner_id = ? AND id = ? AND read_only = 0')
-      .bind(ownerId, id).run()
+    const deletion = env.DB.prepare('DELETE FROM device_galleries WHERE owner_id = ? AND id = ? AND read_only = 0')
+      .bind(ownerId, id)
+    const [result] = await env.DB.batch([
+      deletion,
+      ...accountGalleryReconciliationStatements(ownerId, env.DB),
+    ])
     if (!result.meta.changes) await assertStoredEditable(ownerId, id, env)
     removed = (result.meta.changes ?? 0) > 0
   } else {
     const current = memoryDeviceGalleries(ownerId).get(id)
     if (current) assertGalleryEditable(current)
     removed = memoryDeviceGalleries(ownerId).delete(id)
+    if (removed) await reconcileAccountGalleries(ownerId, env)
   }
-  if (removed) await reconcileAccountGalleries(ownerId, env)
   return removed
 }

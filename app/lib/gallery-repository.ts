@@ -242,10 +242,11 @@ export const createGalleryWithinLimit = async (
   }
   if (d1Configured(env)) {
     try {
-      await env.DB.prepare(
+      const insert = env.DB.prepare(
         `INSERT INTO galleries (id, manifest_version, slug, owner_id, title, caption, date, source_url, images_json, created_at, read_only)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-      ).bind(row.id, row.manifest_version, row.slug, ownerId, row.title, row.caption, row.date, row.source_url, row.images_json, row.created_at).run()
+      ).bind(row.id, row.manifest_version, row.slug, ownerId, row.title, row.caption, row.date, row.source_url, row.images_json, row.created_at)
+      await env.DB.batch([insert, ...accountGalleryReconciliationStatements(ownerId, env.DB)])
     } catch (error) {
       const message = String(error)
       if (message.includes('galleries.owner_id, galleries.source_url')) return { ok: false, reason: 'duplicate-source' }
@@ -260,8 +261,8 @@ export const createGalleryWithinLimit = async (
       ...gallery, id: row.id, manifestVersion: row.manifest_version,
       sourceUrl: row.source_url ?? undefined, createdAt: row.created_at, readOnly: false,
     }))
+    await reconcileAccountGalleries(ownerId, env)
   }
-  await reconcileAccountGalleries(ownerId, env)
   return { ok: true, gallery: (await getStoredGallery(ownerId, row.slug, env))! }
 }
 
@@ -648,19 +649,23 @@ export const deleteGallery = async (ownerId: string, slug: string, env?: Gallery
   assertGalleryEditable(current)
   const galleryId = current.id
   if (d1Configured(env)) {
-    const result = await env.DB
+    const deletion = env.DB
       .prepare('DELETE FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 0')
       .bind(ownerId, slug)
-      .run()
     // The device link bound to this gallery — a different gallery that
-    // later takes the slug must not inherit it.
-    if ((result.meta.changes ?? 0) > 0) await clearDeviceGalleryLink(env.DB, ownerId, slug)
+    // later takes the slug must not inherit it. The unconditional UPDATE
+    // is a no-op when no mirror points at this slug.
+    const [result] = await env.DB.batch([
+      deletion,
+      clearDeviceGalleryLink(env.DB, ownerId, slug),
+      ...accountGalleryReconciliationStatements(ownerId, env.DB),
+    ])
+    const removed = (result.meta.changes ?? 0) > 0
     // Its escrowed key is ciphertext nobody can open for a row that no
     // longer exists — best-effort: a failed sweep must not fail the delete.
-    if ((result.meta.changes ?? 0) > 0 && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
-    if (!result.meta.changes) await galleryMutationMiss(ownerId, slug, env)
-    if (result.meta.changes) await reconcileAccountGalleries(ownerId, env)
-    return (result.meta.changes ?? 0) > 0
+    if (removed && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
+    if (!removed) await galleryMutationMiss(ownerId, slug, env)
+    return removed
   }
   const latest = ownerStore(ownerId).get(slug)
   if (latest) assertGalleryEditable(latest)

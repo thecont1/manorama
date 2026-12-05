@@ -625,7 +625,7 @@ describe('Cloud and Local galleries share the account allowance', () => {
     await db.prepare('UPDATE device_galleries SET created_at = ? WHERE owner_id = ? AND id = ?')
       .bind('2020-02-01T00:00:00.000Z', owner.id, oldestId).run()
     const lockedId = crypto.randomUUID()
-    const input = deviceInput({ title: 'Keep my catalogue', hidden: true })
+    const input = deviceInput({ title: 'Keep my catalogue', hidden: true, publicGallerySlug: 'old-0' })
     expect((await putAs(owner.bearer, lockedId, input)).status).toBe(200)
     const before = (await galleriesOf(await listAs(owner.bearer))).find((row) => row.id === lockedId)!
     await setUserTier(owner.id, 'free', env())
@@ -636,6 +636,9 @@ describe('Cloud and Local galleries share the account allowance', () => {
     const synced = await putAs(owner.bearer, lockedId, { ...input, title: 'Overwrite', itemCount: 999, hidden: false })
     expect(synced.status).toBe(200)
     expect(await synced.json()).toEqual({ gallery: { ...before, readOnly: true } })
+    const changedLink = await putAs(owner.bearer, lockedId, { ...input, publicGallerySlug: 'old-1' })
+    expect(changedLink.status).toBe(403)
+    expect(await changedLink.json()).toEqual({ code: 'GALLERY_READ_ONLY', error: GALLERY_READ_ONLY_MESSAGE })
     for (const response of [await hideAs(owner.bearer, lockedId, true), await hideAs(owner.bearer, lockedId, false), await deleteAs(owner.bearer, lockedId)]) {
       expect(response.status).toBe(403)
       expect(await response.json()).toEqual({ code: 'GALLERY_READ_ONLY', error: GALLERY_READ_ONLY_MESSAGE })
