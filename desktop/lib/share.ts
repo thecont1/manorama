@@ -76,17 +76,18 @@ export const uploadFilesFor = (record: LocalGalleryRecord): UploadFile[] => {
 // --- The Worker wiring -------------------------------------------------------
 
 type CreateGalleryResponse = {
-  gallery?: { slug?: string }
+  gallery?: { slug?: string; readOnly?: boolean }
   galleryUrl?: string
   error?: string
 }
 
-const slugFromPayload = (payload: CreateGalleryResponse): { slug: string; galleryUrl: string } | null => {
+const slugFromPayload = (payload: CreateGalleryResponse): { slug: string; galleryUrl: string; readOnly: boolean } | null => {
   const slug = payload.gallery?.slug
   if (typeof slug !== 'string' || !slug) return null
   return {
     slug,
     galleryUrl: typeof payload.galleryUrl === 'string' && payload.galleryUrl ? payload.galleryUrl : `/${slug}`,
+    readOnly: payload.gallery?.readOnly === true,
   }
 }
 
@@ -104,7 +105,7 @@ export const createGalleryFromShareLink = async (
   token: string,
   shareUrl: string,
   fetcher: typeof fetch = fetch,
-): Promise<{ slug: string; galleryUrl: string }> => {
+): Promise<{ slug: string; galleryUrl: string; readOnly: boolean }> => {
   const response = await fetcher(`${normalizeApiBase(apiBase)}/api/galleries`, {
     method: 'POST',
     headers: {
@@ -184,12 +185,13 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
     const album = { name: sanitizeUploadName(deps.record.title), id: deps.record.id, files: uploadFilesFor(deps.record) }
     const existingShareUrl = await deps.provider.existingShareUrl?.(album)
     let shareUrl: string
-    let published: { slug: string; galleryUrl: string }
+    let published: { slug: string; galleryUrl: string; readOnly: boolean }
     if (existingShareUrl) {
       // Resolve a retry or re-share before repairing partial uploads. The
       // Worker accepts the existing gallery even when the account is at cap.
       shareUrl = existingShareUrl
       published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
+      if (published.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
       await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
     } else {
       await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseDeviceGalleryInput } from '../../packages/core/device-gallery'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { newCatalogue, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import type { UploadProvider } from './providers/types'
 import {
@@ -91,7 +92,7 @@ describe('createGalleryFromShareLink', () => {
       new Response(JSON.stringify({ gallery: { slug: 'trip-photos' }, galleryUrl: '/owner/trip-photos' }), { status: 201 }),
     )
     const result = await createGalleryFromShareLink('https://manorama.xyz/', 'token-value', 'https://www.dropbox.com/sh/abc/Trip', fetcher)
-    expect(result).toEqual({ slug: 'trip-photos', galleryUrl: '/owner/trip-photos' })
+    expect(result).toEqual({ slug: 'trip-photos', galleryUrl: '/owner/trip-photos', readOnly: false })
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe('https://manorama.xyz/api/galleries')
     expect(calls[0]!.init?.method).toBe('POST')
@@ -321,6 +322,36 @@ describe('shareLocalGallery', () => {
     ])
     expect(order).not.toContain('https://manorama.xyz/api/galleries/creation-access')
     expect(uploads).toHaveLength(1)
+  })
+
+  test('a resolved read-only gallery refuses repair before any upload', async () => {
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries')) return new Response(JSON.stringify({
+        error: 'A gallery from that link already exists',
+        gallery: { slug: 'locked-gallery', readOnly: true },
+        galleryUrl: '/owner/locked-gallery',
+      }), { status: 409 })
+      return new Response('{}', { status: 200 })
+    })
+    const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://dropbox.example/repaired' }))
+    provider.existingShareUrl = async () => 'https://dropbox.example/existing'
+    const outcome = await shareLocalGallery({
+      provider,
+      apiBase: 'https://manorama.xyz',
+      token: 't',
+      record: record(),
+      catalogue: catalogue([record()]),
+      readFile: async () => new Uint8Array([1]),
+      confirm: async () => true,
+      fetcher,
+    })
+    expect(outcome).toEqual({ status: 'failed', message: GALLERY_READ_ONLY_MESSAGE })
+    expect(uploads).toHaveLength(0)
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://manorama.xyz/api/device-galleries',
+      'https://manorama.xyz/api/galleries',
+    ])
   })
 
   test('a provider failure surfaces after the account gates — no publish follows', async () => {

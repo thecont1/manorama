@@ -2420,11 +2420,13 @@ describe('desktop catalogue workbench', () => {
         galleries: { readOnly?: boolean }[]
       }
       expect(afterStale.galleries[0]!.readOnly).toBe(true)
-      expect(afterStale.syncGeneration).toBe(refreshed.syncGeneration)
-      // The discarded result owns no status either; it cannot announce "Up
-      // to date" over the newer reconciliation that superseded it.
-      expect(container.querySelector('.desktop-sync-progress')).not.toBeNull()
-      expect(container.textContent).not.toContain('Up to date')
+      // The terminal state may request the usual post-sync read; generations
+      // only advance from there and never let the older result overwrite it.
+      expect(afterStale.syncGeneration).toBeGreaterThanOrEqual(refreshed.syncGeneration)
+      // The newer reconciliation owns a completed status, not an endless
+      // spinner from the discarded older run.
+      expect(container.querySelector('.desktop-sync-progress')).toBeNull()
+      expect(container.textContent).toContain('Up to date')
     } finally {
       staleRead.resolve()
       globals.fetch = defaultFetch

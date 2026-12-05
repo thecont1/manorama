@@ -1316,16 +1316,17 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         await enqueueCatalogueWrite(async () => {
           const current = catalogueRef.current ?? cat
           // The queue is part of the race: a mirror refresh can land after
-          // the network answer but before this task runs. A stale result
-          // owns neither the catalogue nor the visible sync outcome.
-          if (sessionRef.current?.token !== active.token || (current.syncGeneration ?? 0) !== generation) return
+          // the network answer but before this task runs. Its newer result
+          // supersedes this one and completes the progress indicator too.
+          if (sessionRef.current?.token !== active.token) return
+          if ((current.syncGeneration ?? 0) !== generation) { setSyncState('synced'); return }
           setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
           await commitCatalogue(applyCatalogueSync(current, result), true)
         })
         return result.failed === 0
       } catch {
         if (sessionRef.current?.token !== active.token) return false
-        if (((catalogueRef.current ?? cat).syncGeneration ?? 0) !== generation) return false
+        if (((catalogueRef.current ?? cat).syncGeneration ?? 0) !== generation) { setSyncState('synced'); return false }
         setSyncState('failed')
         return false
       }
