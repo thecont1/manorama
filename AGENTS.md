@@ -46,6 +46,11 @@ it means the SwiftUI shell; never route a macOS change through `src-tauri/`.
 These are not preferences. A change that violates one is wrong regardless of how well it
 works, and will be reverted.
 
+**Amendment.** An invariant changes only by the owner's explicit decision, landing as a
+standalone documentation commit before any code that depends on the change. A task that
+contradicts an invariant is never itself the amendment — stop and surface the conflict,
+exactly as before.
+
 1. **No image bytes or thumbnails are ever persisted server-side.** D1 holds metadata and
    ordered manifests. Provider media is proxied transiently through `/api/{provider}/*` and
    never written to D1, R2, KV, or the cache API as durable storage. Thumbnails exist only
@@ -65,9 +70,11 @@ works, and will be reverted.
 4. **No private Apple APIs.** Any WebKit `_features` frame-rate trick is an automatic App
    Store rejection. The supported lever is `CADisableMinimumFrameDurationOnPhone` in
    `Info.plist`.
-5. **Tier changes go through `setUserTier`.** It writes the tier *and* promotes every
-   unexpired pipeline gallery in one idempotent batch. A bare `tier` UPDATE leaves a paying
-   account with locked galleries.
+5. **Tier changes go through `setUserTier`.** It writes the tier *and* reconciles every
+   gallery's state in one idempotent, ordered batch: on demotion, the account's galleries
+   beyond the new cap — counted chronologically, oldest first — become read-only; on
+   promotion, every read-only gallery returns to full life in the same batch. A bare
+   `tier` UPDATE strands galleries in the wrong state in both directions.
 6. **No ambient surfaces.** No screensaver, widget, Lock Screen, StandBy, Apple TV, or
    Vision Pro work. manorama is a place people come to with the intent to look at
    photographs. Permanently out of scope unless the owner says otherwise.
@@ -81,23 +88,17 @@ works, and will be reverted.
    Dropbox, Drive, iCloud or MEGA is ever modified or deleted.
 10. **Never invent procedures.** If `docs/manorama-operations.md` does not cover something,
     say so plainly.
-11. **Pinned is display, permanence is separate.** A pin adds a strip view in
-    "Pinned galleries" while the card keeps its home-section slot in "Cloud
-    galleries" or "Local galleries" — any gallery can be pinned, and pinning or
-    unpinning never touches `retention` or
-    `expires_at` (the old pin↔permanence coupling let a Free owner launder a fresh
-    30-day window by pin-cycling). Permanence changes only through a tier change
-    or the temporary↔permanent swap, which exchanges the two galleries' retention,
-    expiry *and* pinned position in one move: the temporary gallery takes the
-    permanent slot, the permanent one takes the temporary's own clock.
-12. **Local galleries are a Visionary feature.** A Free account sees no Local
-    section and cannot add or sync a device folder — enforced on the client
-    and again at `/api/device-galleries` (GET answers an empty feed, PUT
-    answers 403, DELETE stays open for cleanup). Because the synced rows are
-    only mirrors of catalogues that live on the devices, `setUserTier`
-    deletes them in the same batch that demotes an account; they return on
-    upgrade the next time each device syncs. We take no responsibility for
-    the local catalogue itself.
+11. **Pinned is display — and there is no permanence to be separate from.** A pin adds
+    a strip view in "Pinned galleries" while the card keeps its home-section slot in
+    "Cloud galleries" or "Local galleries" — any gallery can be pinned, and pinning or
+    unpinning touches nothing else, because galleries carry no lifecycle state at all:
+    they are permanent until the owner deletes them.
+12. **Local galleries draw from the same account-wide count as Cloud galleries —
+    9 for Free, 99 for Visionary — each mirror counting once per device.** The
+    synced rows are only mirrors of catalogues that live on the devices, so they
+    are never deleted on demotion: they reconcile to read-only like every other
+    gallery and revive on return, while the devices' own catalogues stay theirs.
+    We take no responsibility for the local catalogue itself.
 13. **Pixelated images are anathema.** Never render a bitmap larger than its
     intrinsic pixel dimensions — thumbnails, compact covers, strips included.
     If a provider cannot offer a larger rendition, the surface shrinks to the
