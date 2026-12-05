@@ -1,20 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import {
   AUTH_PROVIDERS,
-  canRetainAnotherGallery,
-  countRetainedGalleries,
-  retainedAllowanceCounts,
-  FREE_PIPELINE_CAP_MESSAGE,
-  FREE_PIPELINE_LIMIT,
-  FREE_RETAINED_LIMIT,
-  FREE_RETENTION_DISCLOSURE,
+  canCreateGallery,
+  canUseCameraRoll,
+  FREE_GALLERY_LIMIT,
+  PAID_GALLERY_LIMIT,
+  GALLERY_READ_ONLY_MESSAGE,
+  galleryLimit,
+  galleryLimitMessage,
+  trialEndsAtFor,
   normalizeSlug,
-  nextGalleryRetentionFor,
-  PAID_RETAINED_CAP_MESSAGE,
-  PAID_RETAINED_LIMIT,
-  PIPELINE_LIFETIME_MS,
-  PIPELINE_LOCK_MESSAGE,
-  retainedGalleryLimit,
   tierTransitionImpact,
   unlinkIdentityPolicy,
   validateGalleryUrlSlug,
@@ -100,85 +95,76 @@ describe('unlinkIdentityPolicy', () => {
   })
 })
 
-describe('retained-gallery caps', () => {
-  test('limits mirror the server copy exactly', () => {
-    expect(FREE_RETAINED_LIMIT).toBe(3)
-    expect(PAID_RETAINED_LIMIT).toBe(99)
-    expect(PIPELINE_LIFETIME_MS).toBe(30 * 24 * 60 * 60 * 1000)
-    expect(PIPELINE_LOCK_MESSAGE).toContain('temporary gallery')
-    expect(FREE_RETENTION_DISCLOSURE).toContain('3 permanent galleries plus 96 temporary')
-    expect(PAID_RETAINED_CAP_MESSAGE).toContain('99 galleries')
+describe('account-wide gallery caps', () => {
+  test('Free gets 9 galleries and Visionary gets 99', () => {
+    expect(FREE_GALLERY_LIMIT).toBe(9)
+    expect(PAID_GALLERY_LIMIT).toBe(99)
+    expect(galleryLimit('free')).toBe(9)
+    expect(galleryLimit('pro')).toBe(99)
   })
 
-  test('retainedGalleryLimit is tier-aware', () => {
-    expect(retainedGalleryLimit('free')).toBe(3)
-    expect(retainedGalleryLimit('pro')).toBe(99)
-  })
-
-  test('free retains up to the cap, then new galleries become pipeline', () => {
-    for (const retained of [0, 1, 2]) {
-      expect(nextGalleryRetentionFor('free', retained)).toEqual({ allowed: true, retention: 'retained' })
-    }
-    for (const retained of [3, 4, 10, 99, 100]) {
-      expect(nextGalleryRetentionFor('free', retained)).toEqual({ allowed: true, retention: 'pipeline' })
-    }
-  })
-
-  test('free temporaries cap at 96 — 3 permanent + 96 temporary is the full 99', () => {
-    expect(FREE_PIPELINE_LIMIT).toBe(PAID_RETAINED_LIMIT - FREE_RETAINED_LIMIT)
-    for (const pipeline of [0, 1, 95]) {
-      expect(nextGalleryRetentionFor('free', FREE_RETAINED_LIMIT, pipeline)).toEqual({ allowed: true, retention: 'pipeline' })
-    }
-    for (const pipeline of [96, 97, 200]) {
-      const result = nextGalleryRetentionFor('free', FREE_RETAINED_LIMIT, pipeline)
-      expect(result).toEqual({ allowed: false, reason: 'pipeline-cap', message: FREE_PIPELINE_CAP_MESSAGE })
-    }
-    // The cap only bites once the retained slots are full — while a free
-    // account still has permanent room, its temporary count is irrelevant.
-    expect(nextGalleryRetentionFor('free', 0, 200)).toEqual({ allowed: true, retention: 'retained' })
-  })
-
-  test('paid retains up to the cap and refuses beyond it', () => {
-    for (const retained of [0, 1, 98]) {
-      expect(nextGalleryRetentionFor('pro', retained)).toEqual({ allowed: true, retention: 'retained' })
-    }
-    for (const retained of [99, 100, 200]) {
-      const result = nextGalleryRetentionFor('pro', retained)
-      expect(result.allowed).toBe(false)
-      expect(result).toMatchObject({ reason: 'paid-cap', message: PAID_RETAINED_CAP_MESSAGE })
-    }
-  })
-
-  test('canRetainAnotherGallery agrees with nextGalleryRetentionFor', () => {
+  test('creation is permitted below the cap and refused at or above it', () => {
     for (const tier of ['free', 'pro'] as const) {
-      for (const retained of [0, 1, 2, 3, 50, 98, 99, 100, 101]) {
-        const next = nextGalleryRetentionFor(tier, retained)
-        expect(canRetainAnotherGallery(tier, retained)).toBe(next.allowed && next.retention === 'retained')
-      }
+      const cap = galleryLimit(tier)
+      for (let count = 0; count < cap; count++) expect(canCreateGallery(tier, count)).toBe(true)
+      for (const count of [cap, cap + 1, 200]) expect(canCreateGallery(tier, count)).toBe(false)
     }
-    // A free account past its retained limit can still add — the gallery
-    // becomes pipeline, which is not a retained slot.
-    expect(nextGalleryRetentionFor('free', FREE_RETAINED_LIMIT)).toEqual({ allowed: true, retention: 'pipeline' })
-    expect(canRetainAnotherGallery('free', FREE_RETAINED_LIMIT)).toBe(false)
   })
 
-  test('countRetainedGalleries treats missing retention as retained', () => {
-    expect(countRetainedGalleries([])).toBe(0)
-    expect(countRetainedGalleries([{}, { retention: 'retained' }, { retention: 'pipeline' }])).toBe(2)
-    expect(countRetainedGalleries([{ retention: 'pipeline' }, { retention: 'pipeline' }])).toBe(0)
+  test('batch admission counts every requested gallery', () => {
+    expect(canCreateGallery('free', 8)).toBe(true)
+    expect(canCreateGallery('free', 8, 2)).toBe(false)
+    expect(canCreateGallery('free', 0, 9)).toBe(true)
+    expect(canCreateGallery('free', 0, 10)).toBe(false)
+    expect(canCreateGallery('pro', 98, 1)).toBe(true)
+    expect(canCreateGallery('pro', 98, 2)).toBe(false)
   })
 
-  test('retainedAllowanceCounts clamps permanent to the cap and reads overflow as temporary', () => {
-    // The normal case: everything under the cap reads straight through.
-    expect(retainedAllowanceCounts('free', 2, 5)).toEqual({ permanent: 2, temporary: 5 })
-    expect(retainedAllowanceCounts('pro', 40, 0)).toEqual({ permanent: 40, temporary: 0 })
-    // A pro-to-free downgrade keeps every retained row (the transition is
-    // non-destructive), so the free account can hold more permanents than
-    // its cap — display clamps permanent to the cap and folds the overflow
-    // into temporary rather than printing "7 of 3".
-    expect(retainedAllowanceCounts('free', 7, 2)).toEqual({ permanent: 3, temporary: 6 })
-    expect(retainedAllowanceCounts('free', 3, 0)).toEqual({ permanent: 3, temporary: 0 })
-    expect(retainedAllowanceCounts('pro', 150, 4)).toEqual({ permanent: 99, temporary: 55 })
+  test('refusal copy explains the limit without an expiry or retention promise', () => {
+    expect(galleryLimitMessage('free')).toContain('9 galleries')
+    expect(galleryLimitMessage('free')).toContain('upgrade to Visionary')
+    expect(galleryLimitMessage('pro')).toContain('99 galleries')
+    expect(GALLERY_READ_ONLY_MESSAGE).toContain('read-only')
+    expect(GALLERY_READ_ONLY_MESSAGE).toContain('Everyone can still view it')
+    for (const message of [galleryLimitMessage('free'), galleryLimitMessage('pro'), GALLERY_READ_ONLY_MESSAGE]) {
+      expect(message).not.toMatch(/temporary|retained|expires|30 days/i)
+    }
+  })
+})
+
+describe('Camera Roll sign-up trial', () => {
+  test('adds a calendar month, clamps month ends, and preserves the UTC time', () => {
+    for (const [start, end] of [
+      ['2026-01-31T12:34:56.789Z', '2026-02-28T12:34:56.789Z'],
+      ['2026-01-31 12:34:56', '2026-02-28T12:34:56.000Z'],
+      ['2028-01-31T12:34:56.789Z', '2028-02-29T12:34:56.789Z'],
+      ['2028-02-29T00:00:00.000Z', '2028-03-29T00:00:00.000Z'],
+      ['2026-03-31T23:59:59.999Z', '2026-04-30T23:59:59.999Z'],
+      ['2026-12-31T05:00:00.000Z', '2027-01-31T05:00:00.000Z'],
+      ['2026-02-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z'],
+      ['2026-10-15T12:00:00+02:00', '2026-11-15T10:00:00.000Z'],
+    ]) expect(trialEndsAtFor(start)).toBe(end)
+  })
+
+  test('a missing or invalid anchor never creates a trial', () => {
+    for (const start of [undefined, '', 'not-a-date']) expect(trialEndsAtFor(start)).toBeNull()
+  })
+
+  test('Free access ends exactly at the deadline, not one millisecond earlier', () => {
+    const deadline = '2026-11-30T00:00:00.000Z'
+    const now = Date.parse(deadline)
+    expect(canUseCameraRoll('free', deadline, now - 1)).toBe(true)
+    expect(canUseCameraRoll('free', deadline, now)).toBe(false)
+    expect(canUseCameraRoll('free', deadline, now + 1)).toBe(false)
+    for (const absent of [null, undefined, '', 'not-a-date']) expect(canUseCameraRoll('free', absent, now)).toBe(false)
+  })
+
+  test('Visionary access does not depend on a trial, including after re-upgrading', () => {
+    for (const deadline of [null, undefined, 'not-a-date', '2000-01-01T00:00:00.000Z']) {
+      expect(canUseCameraRoll('pro', deadline)).toBe(true)
+    }
+    expect(canUseCameraRoll('free', new Date(Date.now() + 60_000).toISOString())).toBe(true)
+    expect(canUseCameraRoll('free', new Date(Date.now() - 60_000).toISOString())).toBe(false)
   })
 })
 
@@ -246,30 +232,28 @@ describe('URL slug validation', () => {
 })
 
 describe('tier transitions', () => {
-  test('upgrade raises the retained cap and never destroys anything', () => {
+  test('upgrade restores control without destroying anything', () => {
     const impact = tierTransitionImpact('free', 'pro')
-    expect(impact.kind).toBe('upgrade')
-    expect(impact.retainedLimitBefore).toBe(3)
-    expect(impact.retainedLimitAfter).toBe(99)
-    expect(impact.destructive).toBe(false)
-    expect(impact.note).toContain('unexpired pipeline gallery')
+    expect(impact).toMatchObject({ from: 'free', to: 'pro', kind: 'upgrade', galleryLimitBefore: 9, galleryLimitAfter: 99, destructive: false })
+    expect(impact.note).toContain('every read-only gallery')
   })
 
-  test('downgrade narrows the cap but is explicitly non-destructive', () => {
+  test('downgrade narrows the cap but preserves every public gallery', () => {
     const impact = tierTransitionImpact('pro', 'free')
-    expect(impact.kind).toBe('downgrade')
-    expect(impact.retainedLimitBefore).toBe(99)
-    expect(impact.retainedLimitAfter).toBe(3)
-    expect(impact.destructive).toBe(false)
-    expect(impact.note).toContain('never deleted or evicted')
-    expect(impact.note).toContain('30 days')
+    expect(impact).toMatchObject({ from: 'pro', to: 'free', kind: 'downgrade', galleryLimitBefore: 99, galleryLimitAfter: 9, destructive: false })
+    expect(impact.note).toContain('oldest 9')
+    expect(impact.note).toContain('read-only')
+    expect(impact.note).toContain('nothing is deleted')
+    expect(impact.note).toContain('Camera Roll')
+    expect(impact.note).not.toContain('30 days')
   })
 
   test('same tier is no-change', () => {
     for (const tier of ['free', 'pro'] as const) {
       const impact = tierTransitionImpact(tier, tier)
       expect(impact.kind).toBe('no-change')
-      expect(impact.retainedLimitBefore).toBe(impact.retainedLimitAfter)
+      expect(impact.galleryLimitBefore).toBe(galleryLimit(tier))
+      expect(impact.galleryLimitBefore).toBe(impact.galleryLimitAfter)
       expect(impact.destructive).toBe(false)
     }
   })

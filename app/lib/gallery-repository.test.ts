@@ -16,6 +16,14 @@ const record = (images: GalleryRecord['images']): GalleryRecord => ({
 })
 
 describe('toSummary mediaCount', () => {
+  test('propagates server read-only state without legacy lifecycle fields', () => {
+    const summary = toSummary({ ...record([still('a')]), readOnly: true })
+    expect(summary.readOnly).toBe(true)
+    expect(toSummary(record([still('a')])).readOnly).toBe(false)
+    expect(summary).not.toHaveProperty('retention')
+    expect(summary).not.toHaveProperty('expiresAt')
+  })
+
   test('counts visible stills and videos separately and hidden on its own', () => {
     const summary = toSummary(record([still('a'), still('b'), video('v'), still('hid-p', true), video('hid-v', true)]))
     expect(summary.mediaCount).toEqual({ stills: 2, videos: 1, hidden: 2 })
