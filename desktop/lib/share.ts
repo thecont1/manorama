@@ -1,6 +1,6 @@
 import { deviceGalleryInput, visibleItemsFor, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import { baseName } from './local-scan'
-import { fetchDeviceGalleries, requireCreationAccess } from './account'
+import { fetchDeviceGalleries, refreshAccountGallery, requireCreationAccess } from './account'
 import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { normalizeApiBase } from './session'
 import type { ReadFileBytes, UploadFile, UploadProgress, UploadProvider } from './providers/types'
@@ -193,6 +193,7 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
       published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
       if (published.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
       await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
+      await refreshAccountGallery(deps.apiBase, deps.token, published.slug, { method: 'POST' }, deps.fetcher ?? fetch)
     } else {
       await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)
       const uploaded = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)

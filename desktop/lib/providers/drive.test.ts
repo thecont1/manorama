@@ -2,8 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import {
   createDriveUploadProvider,
   driveCreateFolderRequest,
+  driveFindAlbumByGalleryIdRequest,
   driveFindFolderRequest,
   driveFolderLink,
+  driveFolderPermissionsRequest,
   drivePermissionRequest,
   driveResumableInitRequest,
   driveSessionUploadRequest,
@@ -45,6 +47,18 @@ describe('drive request shapes', () => {
     expect(body.parents).toEqual(['parent-id'])
   })
 
+  test('gallery lookup uses a custom property and reads anyone-with-link permission', () => {
+    const created = driveCreateFolderRequest('token', 'Trip', 'parent-id', { manoramaGalleryId: 'gallery-1' })
+    expect(JSON.parse(created.init.body as string).properties).toEqual({ manoramaGalleryId: 'gallery-1' })
+    const lookup = driveFindAlbumByGalleryIdRequest('token', 'gallery-1')
+    const url = new URL(lookup.url)
+    expect(url.searchParams.get('q')).toContain("properties has { key = 'manoramaGalleryId' and value = 'gallery-1' }")
+    expect(url.searchParams.get('q')).toContain('trashed = false')
+    const permissions = driveFolderPermissionsRequest('token', 'folder-1')
+    expect(new URL(permissions.url).origin + new URL(permissions.url).pathname).toBe('https://www.googleapis.com/drive/v3/files/folder-1')
+    expect(new URL(permissions.url).searchParams.get('fields')).toBe('id,permissions(type,role)')
+  })
+
   test('resumable init carries only name+parents metadata', () => {
     const request = driveResumableInitRequest('token', { name: 'photo.jpg', parents: ['album-id'] })
     expect(request.url).toBe('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable')
@@ -67,6 +81,48 @@ describe('drive request shapes', () => {
     expect(request.url).toBe('https://www.googleapis.com/drive/v3/files/folder-id/permissions')
     expect(JSON.parse(request.init.body as string)).toEqual({ role: 'reader', type: 'anyone' })
     expect(driveFolderLink('folder-id')).toBe('https://drive.google.com/drive/folders/folder-id')
+  })
+})
+
+describe('existingShareUrl', () => {
+  const tagged: UploadAlbum = { name: 'Trip', id: 'gallery-1', files: [{ name: 'one.jpg', path: '/local/root/one.jpg' }] }
+
+  test('resolves exactly one completed permissioned folder', async () => {
+    const { fetcher } = captureFetch((url) => {
+      if (url.includes('q=')) return new Response(JSON.stringify({ files: [{ id: 'folder-1' }] }), { status: 200 })
+      if (new URL(url).pathname.endsWith('folder-1')) return new Response(JSON.stringify({ permissions: [{ type: 'anyone', role: 'reader' }] }), { status: 200 })
+      return new Response('{}', { status: 500 })
+    })
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    await expect(provider.existingShareUrl!(tagged)).resolves.toBe('https://drive.google.com/drive/folders/folder-1')
+  })
+
+  test('id-less albums return null without an account or provider call', async () => {
+    const { calls, fetcher } = captureFetch(() => new Response('{}'))
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    await expect(provider.existingShareUrl!({ ...tagged, id: undefined })).resolves.toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
+  test('zero or two permissioned folders refuse to guess a gallery', async () => {
+    for (const permissioned of [0, 2]) {
+      const { fetcher } = captureFetch((url) => {
+        if (url.includes('q=')) return new Response(JSON.stringify({ files: [{ id: 'a' }, { id: 'b' }] }), { status: 200 })
+        return new Response(JSON.stringify({ permissions: permissioned === 2 ? [{ type: 'anyone', role: 'reader' }] : [] }), { status: 200 })
+      })
+      const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+      await expect(provider.existingShareUrl!(tagged)).resolves.toBeNull()
+    }
+  })
+
+  test('permission-check failures skip candidates rather than aborting the lookup', async () => {
+    const { fetcher } = captureFetch((url) => {
+      if (url.includes('q=')) return new Response(JSON.stringify({ files: [{ id: 'a' }, { id: 'b' }] }), { status: 200 })
+      if (new URL(url).pathname.endsWith('/a')) return new Response('{}', { status: 500 })
+      return new Response(JSON.stringify({ permissions: [{ type: 'anyone', role: 'reader' }] }), { status: 200 })
+    })
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    await expect(provider.existingShareUrl!(tagged)).resolves.toBe('https://drive.google.com/drive/folders/b')
   })
 })
 
@@ -114,6 +170,25 @@ describe('uploadAlbum', () => {
     expect(albumBody.name).toBe('Trip')
     expect(albumBody.parents).toEqual(['folder-1'])
     expect(result.shareUrl).toBe('https://drive.google.com/drive/folders/folder-2')
+  })
+
+  test('repair uploads reuse the completed album folder instead of creating a competing share', async () => {
+    const calls: { url: string; init?: RequestInit }[] = []
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, init })
+      if (url.includes('manoramaGalleryId')) return new Response(JSON.stringify({ files: [{ id: 'folder-2' }] }), { status: 200 })
+      if (url.includes('q=')) return new Response(JSON.stringify({ files: [{ id: 'folder-1' }] }), { status: 200 })
+      if (new URL(url).pathname.endsWith('/folder-2')) return new Response(JSON.stringify({ permissions: [{ type: 'anyone', role: 'reader' }] }), { status: 200 })
+      if (url.includes('uploadType=resumable')) return new Response('{}', { status: 200, headers: { Location: 'https://upload.example.com/repair-session' } })
+      if (url.startsWith('https://upload.example.com/repair-session')) return new Response('{}', { status: 200 })
+      return new Response('{}', { status: 200 })
+    }) as typeof fetch
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    const result = await provider.uploadAlbum({ ...album, id: 'gallery-1' }, async () => new Uint8Array([1]))
+    expect(result.shareUrl).toBe('https://drive.google.com/drive/folders/folder-2')
+    expect(calls.filter((call) => call.url.endsWith('drive/v3/files') && call.init?.method === 'POST')).toHaveLength(0)
+    const init = calls.find((call) => call.url.includes('uploadType=resumable'))!
+    expect(JSON.parse(String(init.init?.body)).parents).toEqual(['folder-2'])
   })
 
   test('reuses an existing manorama folder instead of duplicating it', async () => {
