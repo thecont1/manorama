@@ -2366,6 +2366,111 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
+  test('a stale sync cannot revive editing after a newer read-only mirror refresh', async () => {
+    const defaultFetch = globals.fetch as typeof fetch
+    const staleRead = deferred()
+    let holdSyncRead = false
+    let mirrorReadOnly = false
+    const mirror = (readOnly: boolean) => ({
+      id: GALLERY_ID, title: TITLE, sourceKind: 'folder', itemCount: 2,
+      deviceId: DEVICE_ID, updatedAt: record.lastSeenAt, hidden: false, readOnly,
+    })
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/device-galleries')) {
+        // The sync read has no AbortSignal; the account effect's mirror read
+        // does. Hold only the former so the newer refresh can land first.
+        if (holdSyncRead && !init?.signal) await staleRead.promise
+        return json({ galleries: [mirror(mirrorReadOnly)] })
+      }
+      if (init?.method === 'PUT' && path.includes('/api/device-galleries/')) {
+        // This response belongs to the sync that began before the demotion.
+        return json({ gallery: mirror(false) })
+      }
+      return defaultFetch(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+      await settle()
+      const before = JSON.parse(files['catalogue.json']!) as { syncGeneration: number }
+      holdSyncRead = true
+      ;[...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Sync now')!.click()
+      await settle()
+      expect(container.querySelector('.desktop-sync-progress')).not.toBeNull()
+
+      mirrorReadOnly = true
+      dom.document.dispatchEvent(new dom.Event('visibilitychange'))
+      await settle()
+      const refreshed = JSON.parse(files['catalogue.json']!) as {
+        syncGeneration: number
+        galleries: { readOnly?: boolean }[]
+      }
+      expect(refreshed.galleries[0]!.readOnly).toBe(true)
+      expect(refreshed.syncGeneration).toBeGreaterThan(before.syncGeneration)
+
+      staleRead.resolve()
+      holdSyncRead = false
+      await settle()
+      const afterStale = JSON.parse(files['catalogue.json']!) as {
+        syncGeneration: number
+        galleries: { readOnly?: boolean }[]
+      }
+      expect(afterStale.galleries[0]!.readOnly).toBe(true)
+      expect(afterStale.syncGeneration).toBe(refreshed.syncGeneration)
+      // The discarded result owns no status either; it cannot announce "Up
+      // to date" over the newer reconciliation that superseded it.
+      expect(container.querySelector('.desktop-sync-progress')).not.toBeNull()
+      expect(container.textContent).not.toContain('Up to date')
+    } finally {
+      staleRead.resolve()
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('a fresh revival result still applies and reports Up to date', async () => {
+    const defaultFetch = globals.fetch as typeof fetch
+    let mirrorReadOnly = true
+    const mirror = () => ({
+      id: GALLERY_ID, title: TITLE, sourceKind: 'folder', itemCount: 2,
+      deviceId: DEVICE_ID, updatedAt: record.lastSeenAt, hidden: false, readOnly: mirrorReadOnly,
+    })
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/device-galleries')) return json({ galleries: [mirror()] })
+      if (init?.method === 'PUT' && path.includes('/api/device-galleries/')) return json({ gallery: mirror() })
+      return defaultFetch(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(JSON.parse(files['catalogue.json']!).galleries[0].readOnly).toBe(true)
+      container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+      await settle()
+      const before = JSON.parse(files['catalogue.json']!).syncGeneration as number
+
+      mirrorReadOnly = false
+      ;[...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Sync now')!.click()
+      await settle()
+
+      const saved = JSON.parse(files['catalogue.json']!) as {
+        syncGeneration: number
+        galleries: { readOnly?: boolean }[]
+      }
+      expect(saved.galleries[0]!.readOnly).toBe(false)
+      expect(saved.syncGeneration).toBeGreaterThan(before)
+      expect(container.querySelector('.desktop-sync-progress')).toBeNull()
+      expect(container.textContent).toContain('Up to date')
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
   test('a deep-linked local gallery opens for a Free account', async () => {
     dom.window.history.replaceState(null, '', `http://localhost/?details=${GALLERY_ID}`)
     const container = await mount(true, undefined, 'free')

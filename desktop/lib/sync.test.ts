@@ -139,14 +139,17 @@ describe('syncDeviceGalleries', () => {
   })
 })
 
-test('sync carries both read-only and revival without removing local records', async () => {
+test('sync orders demotion then upgrade revival by generation without removing local records', async () => {
   const local = record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')
   let current = catalogue([local])
+  let generation = 0
   for (const readOnly of [true, false]) {
     const { fetcher } = captureFetch((url) => new Response(JSON.stringify(url.endsWith('/api/device-galleries')
       ? { galleries: [{ id: local.id, readOnly: !readOnly }] }
       : { gallery: { id: local.id, readOnly, createdAt: '2026-10-01T00:00:00Z' } })))
     current = applyCatalogueSync(current, await syncDeviceGalleries('https://manorama.xyz', 'token', current, fetcher))
+    generation += 1
+    expect(current.syncGeneration).toBe(generation)
     expect(current.galleries).toHaveLength(1)
     expect(current.galleries[0].readOnly).toBe(readOnly)
     expect(current.galleries[0].items).toEqual(local.items)

@@ -12,6 +12,9 @@ export type CatalogueSyncResult = {
 
 export const applyCatalogueSync = (catalogue: LocalCatalogue, result: CatalogueSyncResult): LocalCatalogue => ({
   ...catalogue,
+  // Every applied mirror read draws a line under syncs that started before
+  // it. Their queued results must not put older server flags back.
+  syncGeneration: (catalogue.syncGeneration ?? 0) + 1,
   galleries: catalogue.galleries.map((record) => ({
     ...record,
     ...result.states[record.id],

@@ -88,6 +88,10 @@ export type LocalCatalogue = {
   /** Install-stable UUID for the deviceId field of every sync record. */
   deviceId: string
   deviceLabel: string
+  /** Orders mirror reconciliations against syncs already in flight. Optional
+   * only so in-memory callers from before the field remain compatible; the
+   * persisted codec always writes it and reads a missing value as zero. */
+  syncGeneration?: number
   galleries: LocalGalleryRecord[]
 }
 
@@ -99,6 +103,7 @@ export const newCatalogue = (deviceId: string, deviceLabel: string): LocalCatalo
   version: LOCAL_CATALOGUE_VERSION,
   deviceId,
   deviceLabel,
+  syncGeneration: 0,
   galleries: [],
 })
 
@@ -175,6 +180,8 @@ export const parseLocalCatalogue = (value: unknown): LocalCatalogue | null => {
   if (body.version !== LOCAL_CATALOGUE_VERSION) return null
   if (typeof body.deviceId !== 'string' || !UUID_PATTERN.test(body.deviceId)) return null
   if (typeof body.deviceLabel !== 'string' || !body.deviceLabel) return null
+  const syncGeneration = body.syncGeneration === undefined ? 0 : body.syncGeneration
+  if (typeof syncGeneration !== 'number' || !Number.isSafeInteger(syncGeneration) || syncGeneration < 0) return null
   if (!Array.isArray(body.galleries)) return null
   const galleries = body.galleries.map(parseRecord)
   if (galleries.some((gallery) => gallery === null)) return null
@@ -182,6 +189,7 @@ export const parseLocalCatalogue = (value: unknown): LocalCatalogue | null => {
     version: LOCAL_CATALOGUE_VERSION,
     deviceId: body.deviceId,
     deviceLabel: body.deviceLabel,
+    syncGeneration,
     galleries: galleries as LocalGalleryRecord[],
   }
 }
@@ -202,7 +210,7 @@ export const coverItemFor = (record: LocalGalleryRecord): LocalGalleryItem | und
   visibleItemsFor(record)[0]
 
 export const serializeLocalCatalogue = (catalogue: LocalCatalogue): string =>
-  JSON.stringify(catalogue)
+  JSON.stringify({ ...catalogue, syncGeneration: catalogue.syncGeneration ?? 0 })
 
 export const deserializeLocalCatalogue = (contents: string | null | undefined): LocalCatalogue | null => {
   if (!contents) return null

@@ -889,6 +889,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // reversible read-only flag onto each local catalogue record.
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
   const [accountRevision, setAccountRevision] = useState(0)
+  const previousSyncState = useRef<SyncState>('idle')
   useEffect(() => {
     const refresh = () => { if (document.visibilityState !== 'hidden') setAccountRevision((revision) => revision + 1) }
     document.addEventListener('visibilitychange', refresh)
@@ -1305,19 +1306,26 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       // An emptied catalogue has nothing to publish — reset rather than
       // leave a prior outcome ("Up to date") showing for zero galleries.
       if (!cat.galleries.length) { setSyncState('idle'); return true }
+      const generation = (catalogueRef.current ?? cat).syncGeneration ?? 0
       setSyncState('syncing')
       try {
         const result = await syncDeviceGalleries(base, active.token, cat)
         // The sync belongs to the account that started it — signing out or
         // into another account must not inherit its outcome.
         if (sessionRef.current?.token !== active.token) return false
-        setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
         await enqueueCatalogueWrite(async () => {
-          await commitCatalogue(applyCatalogueSync(catalogueRef.current ?? cat, result), true)
+          const current = catalogueRef.current ?? cat
+          // The queue is part of the race: a mirror refresh can land after
+          // the network answer but before this task runs. A stale result
+          // owns neither the catalogue nor the visible sync outcome.
+          if (sessionRef.current?.token !== active.token || (current.syncGeneration ?? 0) !== generation) return
+          setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
+          await commitCatalogue(applyCatalogueSync(current, result), true)
         })
         return result.failed === 0
       } catch {
         if (sessionRef.current?.token !== active.token) return false
+        if (((catalogueRef.current ?? cat).syncGeneration ?? 0) !== generation) return false
         setSyncState('failed')
         return false
       }
@@ -1508,6 +1516,12 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // replaces the sign-in copy stored in session.json — it goes stale the
   // moment a rename happens elsewhere, so a failed refresh is worth a note.
   useEffect(() => {
+    // Starting a sync is not itself a reason to read the mirrors: that read
+    // would advance the generation and invalidate the sync that caused it.
+    // Account/session/visibility changes during the sync still refresh, and
+    // the terminal sync state still requests the usual post-sync read.
+    const syncStarted = syncState === 'syncing' && previousSyncState.current !== 'syncing'
+    previousSyncState.current = syncState
     if (!session) {
       setAccountProfile(null)
       setAccountGalleries(null)
@@ -1519,6 +1533,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       setOwnerSlug(null)
       return
     }
+    if (syncStarted) return
     const controller = new AbortController()
     const alive = () => !controller.signal.aborted
     void fetchAccountGalleries(base, session.token, fetch, controller.signal).then(

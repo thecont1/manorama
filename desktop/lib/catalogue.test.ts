@@ -68,6 +68,20 @@ describe('catalogue serialization', () => {
     expect(parsed).toEqual(cat)
   })
 
+  test('defaults an absent sync generation to zero and always serializes it', () => {
+    const legacy = catalogue()
+    delete legacy.syncGeneration
+    expect(deserializeLocalCatalogue(JSON.stringify(legacy))?.syncGeneration).toBe(0)
+    expect(JSON.parse(serializeLocalCatalogue(legacy)).syncGeneration).toBe(0)
+    expect(JSON.parse(serializeLocalCatalogue({ ...legacy, syncGeneration: 7 })).syncGeneration).toBe(7)
+  })
+
+  test('rejects an invalid sync generation instead of loading an unordered catalogue', () => {
+    for (const syncGeneration of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1', null]) {
+      expect(deserializeLocalCatalogue(JSON.stringify({ ...catalogue(), syncGeneration }))).toBeNull()
+    }
+  })
+
   test('rejects corrupt or foreign payloads instead of throwing', () => {
     expect(deserializeLocalCatalogue(null)).toBeNull()
     expect(deserializeLocalCatalogue('not json')).toBeNull()
