@@ -181,10 +181,22 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
     if (latest.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
     const mirrors = await fetchDeviceGalleries(deps.apiBase, deps.token, deps.fetcher ?? fetch)
     if (mirrors.find((gallery) => gallery.id === latest.id)?.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
-    await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)
     const album = { name: sanitizeUploadName(deps.record.title), id: deps.record.id, files: uploadFilesFor(deps.record) }
-    const { shareUrl } = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
-    const published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
+    const existingShareUrl = await deps.provider.existingShareUrl?.(album)
+    let shareUrl: string
+    let published: { slug: string; galleryUrl: string }
+    if (existingShareUrl) {
+      // Resolve a retry or re-share before repairing partial uploads. The
+      // Worker accepts the existing gallery even when the account is at cap.
+      shareUrl = existingShareUrl
+      published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
+      await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
+    } else {
+      await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)
+      const uploaded = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
+      shareUrl = uploaded.shareUrl
+      published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
+    }
     await linkDeviceGallery(deps.apiBase, deps.token, deps.record, deps.catalogue, published.slug, deps.fetcher ?? fetch)
     return { status: 'published', shareUrl, slug: published.slug, galleryUrl: published.galleryUrl }
   } catch (error) {

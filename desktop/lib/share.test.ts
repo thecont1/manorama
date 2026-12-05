@@ -172,16 +172,27 @@ describe('shareLocalGallery', () => {
 
   test('a newly read-only mirror blocks publishing before upload despite a stale local flag', async () => {
     const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
+    let peeks = 0
+    provider.existingShareUrl = async () => {
+      peeks += 1
+      return null
+    }
     const { fetcher } = captureFetch(() => new Response(JSON.stringify({ galleries: [{ id: record().id, readOnly: true }] })))
     const outcome = await shareLocalGallery({ provider, apiBase: 'https://manorama.xyz', token: 't', record: record(), catalogue: catalogue([record()]), readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher })
     expect(outcome.status).toBe('failed')
     expect((outcome as { message: string }).message).toContain('read-only')
     expect(uploads).toHaveLength(0)
+    expect(peeks).toBe(0)
   })
 
   test('the confirm gate: a cancelled confirmation means ZERO network calls', async () => {
     const { calls, fetcher } = captureFetch(() => new Response('{}', { status: 200 }))
     const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
+    let peeks = 0
+    provider.existingShareUrl = async () => {
+      peeks += 1
+      return null
+    }
     const outcome = await shareLocalGallery({
       provider,
       apiBase: 'https://manorama.xyz',
@@ -195,6 +206,7 @@ describe('shareLocalGallery', () => {
     expect(outcome.status).toBe('cancelled')
     expect(calls).toHaveLength(0)
     expect(uploads).toHaveLength(0)
+    expect(peeks).toBe(0)
   })
 
   test('confirmed: uploads under the sanitized title, publishes the link, links the device record', async () => {
@@ -214,6 +226,10 @@ describe('shareLocalGallery', () => {
       expect(album.files.map((f) => f.name)).toEqual(['one.jpg', 'one (2).jpg'])
       return { shareUrl: 'https://www.dropbox.com/sh/abc/Trip' }
     })
+    provider.existingShareUrl = async () => {
+      order.push('peek')
+      return null
+    }
     const progress: number[] = []
     const outcome = await shareLocalGallery({
       provider,
@@ -232,9 +248,11 @@ describe('shareLocalGallery', () => {
       slug: 'trip',
       galleryUrl: '/owner/trip',
     })
-    // Account flags and creation access are checked before any upload.
+    // With no existing link, account flags and creation access are checked
+    // before any upload.
     expect(order).toEqual([
       'https://manorama.xyz/api/device-galleries',
+      'peek',
       'https://manorama.xyz/api/galleries/creation-access',
       'upload',
       'https://manorama.xyz/api/galleries',
@@ -244,6 +262,64 @@ describe('shareLocalGallery', () => {
     expect(Object.keys(galleriesBody)).toEqual(['url'])
     const putBody = JSON.parse(calls[3]!.init?.body as string)
     expect(putBody.publicGallerySlug).toBe('trip')
+    expect(uploads).toHaveLength(1)
+  })
+
+  test('an existing link resolves before repair upload at cap and skips the creation preflight', async () => {
+    const order: string[] = []
+    const { fetcher } = captureFetch((url) => {
+      order.push(url)
+      if (url.endsWith('/api/device-galleries')) return new Response('{"galleries":[]}')
+      if (url.endsWith('/api/galleries/creation-access')) {
+        return new Response('{"error":"Gallery limit reached"}', { status: 403 })
+      }
+      if (url.endsWith('/api/galleries')) {
+        // The Worker resolves this duplicate before applying the account cap.
+        return new Response(
+          JSON.stringify({
+            error: 'A gallery from that link already exists',
+            gallery: { slug: 'existing-trip' },
+            galleryUrl: '/owner/existing-trip',
+          }),
+          { status: 409 },
+        )
+      }
+      return new Response('{}', { status: 200 })
+    })
+    const shareUrl = 'https://www.dropbox.com/sh/existing/Trip'
+    const { provider, calls: uploads } = providerWith(async () => {
+      order.push('upload')
+      return { shareUrl }
+    })
+    provider.existingShareUrl = async (album) => {
+      order.push('peek')
+      expect(album.id).toBe(record().id)
+      return shareUrl
+    }
+    const outcome = await shareLocalGallery({
+      provider,
+      apiBase: 'https://manorama.xyz',
+      token: 't',
+      record: record(),
+      catalogue: catalogue([record()]),
+      readFile: async () => new Uint8Array([1]),
+      confirm: async () => true,
+      fetcher,
+    })
+    expect(outcome).toEqual({
+      status: 'published',
+      shareUrl,
+      slug: 'existing-trip',
+      galleryUrl: '/owner/existing-trip',
+    })
+    expect(order).toEqual([
+      'https://manorama.xyz/api/device-galleries',
+      'peek',
+      'https://manorama.xyz/api/galleries',
+      'upload',
+      'https://manorama.xyz/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    ])
+    expect(order).not.toContain('https://manorama.xyz/api/galleries/creation-access')
     expect(uploads).toHaveLength(1)
   })
 

@@ -54,6 +54,50 @@ describe('dropboxSharedLinkRequest', () => {
   })
 })
 
+describe('existingShareUrl', () => {
+  const album: UploadAlbum = {
+    name: 'Trip',
+    id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    files: [{ name: 'one.jpg', path: '/local/root/one.jpg' }],
+  }
+
+  test('only lists direct links for the id-pinned album folder', async () => {
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.includes('list_shared_links')) {
+        return new Response(JSON.stringify({ links: [{ url: 'https://www.dropbox.com/sh/existing/Trip' }] }), { status: 200 })
+      }
+      return new Response('{}', { status: 500 })
+    })
+    const provider = createDropboxUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    const result = await provider.existingShareUrl?.(album)
+    expect(result).toBe('https://www.dropbox.com/sh/existing/Trip')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe('https://api.dropboxapi.com/2/sharing/list_shared_links')
+    expect(JSON.parse(calls[0]!.init?.body as string)).toEqual({
+      path: '/manorama/Trip-aaaaaaaa',
+      direct_only: true,
+    })
+  })
+
+  test('returns null when the folder has no direct shared link', async () => {
+    const { calls, fetcher } = captureFetch(() => new Response('{"links":[]}', { status: 200 }))
+    const provider = createDropboxUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    await expect(provider.existingShareUrl?.(album)).resolves.toBeNull()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toContain('list_shared_links')
+  })
+
+  test('a missing first-share folder means no existing link', async () => {
+    const { calls, fetcher } = captureFetch(() =>
+      new Response(JSON.stringify({ error_summary: 'path/not_found/...' }), { status: 409 }),
+    )
+    const provider = createDropboxUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    await expect(provider.existingShareUrl?.(album)).resolves.toBeNull()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toContain('list_shared_links')
+  })
+})
+
 describe('uploadAlbum', () => {
   const album: UploadAlbum = {
     name: 'Trip',
