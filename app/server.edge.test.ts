@@ -1,24 +1,21 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 
-describe('the gallery expiry scheduler', () => {
+describe('the permanent gallery Worker', () => {
   const appSource = readFileSync(new URL('./server.ts', import.meta.url), 'utf8')
   const wrangler = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8')
 
-  test('the default export gains a scheduled handler without losing the app', () => {
-    expect(appSource).toContain('Object.assign(app')
-    expect(appSource).toContain('scheduled')
+  test('serves the app without an expiry scheduler', () => {
+    expect(appSource).toContain('export default app')
+    expect(appSource).not.toContain('scheduled')
+    expect(appSource).not.toContain('expirePipelineGalleries')
+    expect(appSource).not.toContain('listExpiredPipelineGalleries')
+    expect(appSource).not.toContain('deleteExpiredPipelineGallery')
+    expect(appSource).not.toContain('gallery-expiry')
   })
 
-  test('the handler is wired to the expiry orchestration and repository', () => {
-    expect(appSource).toContain('expirePipelineGalleries')
-    expect(appSource).toContain('listExpiredPipelineGalleries')
-    expect(appSource).toContain('deleteExpiredPipelineGallery')
-  })
-
-  test('wrangler registers a daily cron trigger', () => {
-    expect(wrangler).toContain('[triggers]')
-    expect(wrangler).toContain('crons')
+  test('wrangler no longer schedules gallery deletion', () => {
+    expect(wrangler).not.toMatch(/^\s*crons\s*=/m)
   })
 
   test('the sign-in host gate is mounted before the routes', () => {

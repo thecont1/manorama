@@ -12,11 +12,8 @@ export type AdminSourceCount = { provider: AdminGallerySource; count: number }
 export type AdminDeviceCount = { kind: DeviceKind; count: number }
 
 export type AccountActivity = {
-  /** Pipeline galleries — the Free tier's expiring shelf. */
-  temporaryGalleryCount: number
+  readOnlyGalleryCount: number
   hiddenGalleryCount: number
-  /** Soonest future expiry among temporary galleries; absent when none. */
-  nextGalleryExpiryAt?: string
   mediaCount: number
   /** Gallery sources by provider, most-used first. */
   sources: AdminSourceCount[]
@@ -26,7 +23,7 @@ export type AccountActivity = {
 }
 
 export const emptyAccountActivity = (): AccountActivity => ({
-  temporaryGalleryCount: 0,
+  readOnlyGalleryCount: 0,
   hiddenGalleryCount: 0,
   mediaCount: 0,
   sources: [],
@@ -58,17 +55,7 @@ export const summarizeAccountActivity = (
     const ownerId = ownerOf(row)
     if (!ownerId) continue
     const entry = at(ownerId)
-    if (row.retention === 'pipeline') {
-      entry.temporaryGalleryCount += 1
-      if (typeof row.expires_at === 'string') {
-        const expiryMs = Date.parse(row.expires_at)
-        if (!Number.isNaN(expiryMs) && expiryMs > now
-          && (!entry.nextGalleryExpiryAt
-            || Date.parse(entry.nextGalleryExpiryAt) > expiryMs)) {
-          entry.nextGalleryExpiryAt = row.expires_at
-        }
-      }
-    }
+    if (row.read_only === 1) entry.readOnlyGalleryCount += 1
     if (typeof row.hidden_at === 'string' && row.hidden_at.length > 0) entry.hiddenGalleryCount += 1
     entry.mediaCount += Number(row.media_count) || 0
     if (typeof row.created_at === 'string' && row.created_at.length > 0

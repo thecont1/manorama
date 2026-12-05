@@ -3,8 +3,6 @@ import { createManoramaApi } from './api'
 import openapiDocument from '../openapi.json'
 import type { HonoSessionEnv, SessionEnv } from './lib/session'
 import type { RuntimeEnv } from './api'
-import { expirePipelineGalleries } from './lib/gallery-expiry'
-import { deleteExpiredPipelineGallery, listExpiredPipelineGalleries } from './lib/gallery-repository'
 import { injectDevD1 } from './lib/dev-d1'
 import { handleDownloads, isDownloadHost } from './lib/downloads'
 import { signinHostGate } from './lib/signin-host'
@@ -73,23 +71,4 @@ const init = (app: ReturnType<typeof createApp<AppEnv>>) => {
 
 const app = createApp({ init })
 
-export default Object.assign(app, {
-  /** Runs the bounded gallery-expiry job and logs its counters. Throws when the
-   *  database binding is absent, listing fails, or any removal throws. */
-  async scheduled(controller: ScheduledController, env: AppEnv['Bindings']) {
-    const now = new Date(controller.scheduledTime).toISOString()
-    if (!env?.DB) throw new Error('Gallery expiry requires the D1 database binding')
-    let counters: { scanned: number; deleted: number; skipped: number; failed: number; truncated: boolean }
-    try {
-      counters = await expirePipelineGalleries({
-        list: (at, after, limit) => listExpiredPipelineGalleries(at, env, after, limit),
-        remove: (key, at) => deleteExpiredPipelineGallery(key, at, env),
-      }, now)
-    } catch {
-      console.log(JSON.stringify({ event: 'gallery_expiry', at: now, failed: -1 }))
-      throw new Error('Gallery expiry failed')
-    }
-    console.log(JSON.stringify({ event: 'gallery_expiry', at: now, ...counters }))
-    if (counters.failed || counters.truncated) throw new Error('Gallery expiry incomplete')
-  },
-})
+export default app

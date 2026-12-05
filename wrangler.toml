@@ -46,9 +46,6 @@ enabled = true
 # into logs an auditor could read provider references out of.
 head_sampling_rate = 0.1
 
-[triggers]
-crons = ["17 3 * * *"]
-
 [env.production]
 workers_dev = false
 

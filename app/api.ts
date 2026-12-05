@@ -8,8 +8,9 @@ import { fetchICloudCkImage, fetchICloudCkVideo, fetchICloudImage, fetchICloudVi
 import { fetchGPhotosImage } from './lib/gphotos-shared'
 import { canonicalSourceMatches, detectSource, scanSource, UNRECOGNIZED_LINK_MESSAGE } from './lib/sources'
 import { localSourcesEnabled, serveLocalMedia } from './lib/local-source'
-import { createGalleryWithinLimit, deleteGallery, getGallery, getStoredGallery, listGalleries, markGallerySourceChecked, setGalleryHidden, setGalleryPinned, setGalleryPositions, setGalleryRetained, swapGalleryRetention, toLibrarySummaries, toSummary, updateGalleryHidden, updateGalleryImages, updateGalleryMetadata, updateGalleryOrder, updateGalleryRecord, updateGallerySlug, type GalleryEnv, type GalleryRecord } from './lib/gallery-repository'
-import { assertGalleryEditable, FREE_RETAINED_LIMIT, GalleryPolicyError, isGalleryExpired, PAID_RETAINED_LIMIT, paidGalleryLimitError, pinLimitError, pipelineGalleryLimitError } from './lib/gallery-policy'
+import { assertAccountGalleryCreation, countGalleries, createGalleryWithinLimit, deleteGallery, getGallery, getStoredGallery, listGalleries, markGallerySourceChecked, setGalleryHidden, setGalleryPinned, setGalleryPositions, toLibrarySummaries, toSummary, updateGalleryHidden, updateGalleryImages, updateGalleryMetadata, updateGalleryOrder, updateGalleryRecord, updateGallerySlug, type GalleryEnv, type GalleryRecord } from './lib/gallery-repository'
+import { assertGalleryEditable, GalleryPolicyError, galleryLimitError } from './lib/gallery-policy'
+import { galleryLimit, trialEndsAtFor } from '../packages/core/account'
 import { createLinkHandoffToken, createSessionToken, privateNoStore, requireMasterSession, requireSession, resolveManoramaSession, SESSION_COOKIE, type HonoSessionEnv, verifyNativeHandoffToken } from './lib/session'
 import { deleteAccount, getUserByAccountId, listUsersForAdmin, OwnerSlugError, setUserDisabled, setUserTier, updateOwnerSlug, getUserByOwnerSlug } from './lib/user-repository'
 import { configuredMasterAccountId, grantMasterAccount, isMasterAccountId, revokeMasterAccount } from './lib/master-accounts'
@@ -95,24 +96,16 @@ const slugify = (value: string) => value
   .replace(/^-+|-+$/g, '')
   .slice(0, 48) || 'gallery'
 
-/** Pin policy in one place: a pin is a display choice — it adds a strip
- *  view in "Pinned galleries" while the card keeps its home-section slot,
- *  and nothing more.
- *  Permanence is a separate axis handled by the swap route, so no
- *  pin-only request can mint a fresh expiry window or a free retain. */
+// Pins remain a display choice even for read-only galleries.
 const applyGalleryPin = async (accountId: string, gallery: GalleryRecord, pinned: boolean, env: GalleryEnv | undefined) =>
   setGalleryPinned(accountId, gallery.slug, pinned, env)
 
-/** Rejects editorial requests for pipeline galleries before their handlers
- *  run. Missing galleries continue to the handler so it can return 404. */
+// Missing galleries continue to the handler so it can return 404.
 const requireEditableGallery = (): MiddlewareHandler<HonoSessionEnv> =>
   async (c, next) => {
     const session = c.get('manoramaSession')
     try {
       const gallery = await getStoredGallery(session.accountId, c.req.param('slug') ?? '', dbEnv(c))
-      // Expired pipeline rows linger until the daily sweep; logically they
-      // are already gone, so they miss with 404 rather than READ_ONLY.
-      if (gallery && isGalleryExpired(gallery)) return c.json({ error: 'That gallery was not found' }, 404)
       if (gallery) assertGalleryEditable(gallery)
     } catch (error) {
       if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
@@ -495,8 +488,7 @@ export const createManoramaApi = () => {
     }
     return c.json({ ok: true, accountId, isMaster: granted || await isMasterAccountId(accountId, dbEnv(c)) })
   })
-  /** Plan changes ride the same seam as billing webhooks: setUserTier writes
-   *  the tier and promotes every unexpired pipeline gallery in one batch. */
+  // Tier and gallery flags must move together through the billing seam.
   api.put('/api/admin/users/:accountId/tier', async (c) => {
     const accountId = c.req.param('accountId').trim()
     const payload = await c.req.json().catch(() => null) as unknown
@@ -554,6 +546,7 @@ export const createManoramaApi = () => {
   api.use('/api/galleries', privateNoStore, requireSession())
   api.use('/api/galleries/*', privateNoStore, requireSession())
   api.use('/api/library', privateNoStore, requireSession())
+  api.use('/api/library/*', privateNoStore, requireSession())
   api.use('/api/account', privateNoStore, requireSession())
   api.use('/api/account/*', privateNoStore, requireSession())
 
@@ -633,7 +626,7 @@ export const createManoramaApi = () => {
     }
   })
 
-  api.put('/api/galleries/:slug/key', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
+  api.put('/api/galleries/:slug/key', bodyLimit({ maxSize: 4 * 1024 }), requireEditableGallery(), async (c) => {
     const session = c.get('manoramaSession')
     const payload = await c.req.json().catch(() => null) as Record<string, unknown> | null
     const wrappedSource = typeof payload?.wrappedSource === 'string' ? payload.wrappedSource : ''
@@ -655,10 +648,13 @@ export const createManoramaApi = () => {
         session.accountId, gallery.id, { wrappedSource, nonce }, expected, dbEnv(c),
       )
       if (!stored) {
+        const latest = await getStoredGallery(session.accountId, gallery.slug, dbEnv(c))
+        if (latest) assertGalleryEditable(latest)
         return c.json({ error: 'conflict', key: await getGalleryKey(session.accountId, gallery.id, dbEnv(c)) }, 409)
       }
       return c.json({ ok: true, key: stored })
-    } catch {
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ error: 'That gallery key could not be saved' }, 503)
     }
   })
@@ -704,8 +700,13 @@ export const createManoramaApi = () => {
       .filter(([slug, position]) => slug.length <= 200 && typeof position === 'number' && Number.isFinite(position))
       .slice(0, 1000)
     if (!entries.length) return c.json({ error: 'Provide at least one gallery position' }, 400)
-    await setGalleryPositions(session.accountId, Object.fromEntries(entries) as Record<string, number>, dbEnv(c))
-    return c.json({ ok: true })
+    try {
+      await setGalleryPositions(session.accountId, Object.fromEntries(entries) as Record<string, number>, dbEnv(c))
+      return c.json({ ok: true })
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
+      return c.json({ error: 'The library order could not be saved' }, 503)
+    }
   })
 
   api.get('/api/galleries/:slug', async (c) => {
@@ -716,6 +717,23 @@ export const createManoramaApi = () => {
       return c.json({ gallery: toSummary(gallery) })
     } catch {
       return c.json({ error: 'That gallery is temporarily unavailable' }, 503)
+    }
+  })
+
+  api.post('/api/galleries/creation-access', bodyLimit({ maxSize: 1024 }), async (c) => {
+    const session = c.get('manoramaSession')
+    const payload = await c.req.json<{ cameraRoll?: boolean; count?: number }>().catch(() => null)
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+      || (payload.cameraRoll !== undefined && typeof payload.cameraRoll !== 'boolean')
+      || (payload.count !== undefined && (!Number.isInteger(payload.count) || payload.count < 1 || payload.count > 99))) {
+      return c.json({ error: 'Provide a valid gallery creation request' }, 400)
+    }
+    try {
+      await assertAccountGalleryCreation(session.accountId, dbEnv(c), { cameraRoll: payload.cameraRoll, count: payload.count })
+      return c.json({ ok: true })
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
+      return c.json({ error: 'Your gallery allowance is temporarily unavailable' }, 503)
     }
   })
 
@@ -751,16 +769,7 @@ export const createManoramaApi = () => {
         const reply = duplicateGalleryReply(payload.quick, session.ownerSlug, existingBefore)
         return c.json(reply.body, reply.status)
       }
-      // A pro account already at its retained-gallery ceiling is refused
-      // before the provider scan — the listing, title and per-item probes
-      // would all be spend on a request that can only fail. Free accounts
-      // fall back to pipeline galleries, so the limit never applies to
-      // them. The atomic check in createGalleryWithinLimit below remains
-      // the real guard against concurrent creates.
-      if (session.tier === 'pro' && galleries.filter((item) => item.retention === 'retained').length >= PAID_RETAINED_LIMIT) {
-        const error = paidGalleryLimitError()
-        return c.json({ code: error.code, error: error.message, dashboardUrl: `/${session.ownerSlug}` }, 403)
-      }
+      await assertAccountGalleryCreation(session.accountId, dbEnv(c))
       const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(sourceInput, envOf(c))
       const sourceUrlMatch = galleries.find((item) => item.sourceUrl === scan.sourceUrl)
       // A revisit to /<share-url> must reopen the gallery that link already
@@ -802,10 +811,7 @@ export const createManoramaApi = () => {
         slug = `${baseSlug}-${suffix}`
         suffix += 1
       }
-      // The pro-at-limit fast reject happened before the scan above;
-      // this atomic insert is the real guard — concurrent requests cannot
-      // both pass the count and exceed the limit. Retry on slug conflict
-      // (a concurrent create may have grabbed the same slug).
+      // Retry if a concurrent create grabbed the same slug.
       // The caption rides the same smartQuotes/length policy as the PATCH
       // metadata path — create is just an earlier chance to set it.
       const caption = typeof payload.caption === 'string' ? smartQuotes(payload.caption.trim().slice(0, 500)) : ''
@@ -829,8 +835,9 @@ export const createManoramaApi = () => {
           // so truncation is never silent.
           ...(scan.truncated ? { truncated: { kept: orderedImages.length, total: scan.truncated } } : {}),
         }, 201)
-        if (result.reason === 'limit' || result.reason === 'pipeline-limit') {
-          const error = result.reason === 'limit' ? paidGalleryLimitError() : pipelineGalleryLimitError()
+        if (result.reason === 'limit') {
+          const user = await getUserByAccountId(session.accountId, dbEnv(c))
+          const error = galleryLimitError(user?.tier ?? 'free')
           return c.json({ code: error.code, error: error.message, dashboardUrl: `/${session.ownerSlug}` }, 403)
         }
         if (result.reason === 'duplicate-source') {
@@ -845,7 +852,7 @@ export const createManoramaApi = () => {
         suffix += 1
       }
     } catch (error) {
-      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, error.code === 'MANIFEST_TOO_LARGE' ? 422 : 403)
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message, ...(error.code === 'GALLERY_LIMIT' ? { dashboardUrl: `/${session.ownerSlug}` } : {}) }, error.code === 'MANIFEST_TOO_LARGE' ? 422 : 403)
       return c.json({ error: error instanceof Error ? error.message : 'That gallery could not be added' }, 422)
     }
   })
@@ -903,8 +910,9 @@ export const createManoramaApi = () => {
           gallery: toSummary(result.gallery),
           galleryUrl: galleryUrlFor(session.ownerSlug, result.gallery.slug),
         }, 201)
-        if (result.reason === 'limit' || result.reason === 'pipeline-limit') {
-          const error = result.reason === 'limit' ? paidGalleryLimitError() : pipelineGalleryLimitError()
+        if (result.reason === 'limit') {
+          const user = await getUserByAccountId(session.accountId, dbEnv(c))
+          const error = galleryLimitError(user?.tier ?? 'free')
           return c.json({ code: error.code, error: error.message, dashboardUrl: `/${session.ownerSlug}` }, 403)
         }
         if (result.reason === 'duplicate-source') {
@@ -919,7 +927,8 @@ export const createManoramaApi = () => {
         slug = `${baseSlug}-${suffix}`
         suffix += 1
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message, ...(error.code === 'GALLERY_LIMIT' ? { dashboardUrl: `/${session.ownerSlug}` } : {}) }, 403)
       return c.json({ error: 'That gallery could not be added' }, 422)
     }
   })
@@ -942,9 +951,6 @@ export const createManoramaApi = () => {
       let gallery = nextSlug !== undefined ? await updateGallerySlug(session.accountId, c.req.param('slug'), nextSlug, dbEnv(c)) : await getGallery(session.accountId, c.req.param('slug'), dbEnv(c))
       if (!gallery) return c.json({ error: 'That gallery was not found' }, 404)
       if (pinned !== undefined) {
-        // The edit middleware already ran, so only retained rows reach
-        // this branch — pin semantics still go through the shared policy
-        // so a Free unpin demotes and a Free pin respects the cap.
         gallery = await applyGalleryPin(session.accountId, gallery, pinned, dbEnv(c))
         if (!gallery) return c.json({ error: 'That gallery was not found' }, 404)
       }
@@ -961,9 +967,7 @@ export const createManoramaApi = () => {
     }
   })
 
-  /** The pin route stands apart from the edit PATCH on purpose: pinning a
-   *  pipeline gallery is exactly how a Free owner makes it permanent, so
-   *  requireEditableGallery must not run ahead of it. */
+  // Pinning does not change a gallery's read-only state.
   api.patch('/api/galleries/:slug/pin', async (c) => {
     const session = c.get('manoramaSession')
     const payload = await c.req.json<{ pinned?: boolean }>().catch((): { pinned?: boolean } => ({}))
@@ -971,28 +975,24 @@ export const createManoramaApi = () => {
     if (pinned === undefined) return c.json({ error: 'Provide a pin state to update' }, 400)
     try {
       const stored = await getStoredGallery(session.accountId, c.req.param('slug'), dbEnv(c))
-      if (!stored || isGalleryExpired(stored)) return c.json({ error: 'That gallery was not found' }, 404)
+      if (!stored) return c.json({ error: 'That gallery was not found' }, 404)
       const gallery = await applyGalleryPin(session.accountId, stored, pinned, dbEnv(c))
       if (!gallery) return c.json({ error: 'That gallery was not found' }, 404)
       return c.json({ gallery: toSummary(gallery) })
     } catch (error) {
-      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, error.code === 'PIN_LIMIT' ? 409 : 403)
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ error: error instanceof Error ? error.message : 'That gallery could not be pinned' }, 422)
     }
   })
 
-  /** The hide route mirrors the pin route's separation: concealment is a
-   *  display choice — it removes a card from every Library (and the web
-   *  Library) without touching permanence, expiry, or the gallery itself.
-   *  Account-wide, so any signed-in device can set or clear it. */
-  api.patch('/api/galleries/:slug/hide', async (c) => {
+  api.patch('/api/galleries/:slug/hide', requireEditableGallery(), async (c) => {
     const session = c.get('manoramaSession')
     const payload = await c.req.json<{ hidden?: boolean }>().catch((): { hidden?: boolean } => ({}))
     const hidden = typeof payload.hidden === 'boolean' ? payload.hidden : undefined
     if (hidden === undefined) return c.json({ error: 'Provide a hidden state to update' }, 400)
     try {
       const stored = await getStoredGallery(session.accountId, c.req.param('slug'), dbEnv(c))
-      if (!stored || isGalleryExpired(stored)) return c.json({ error: 'That gallery was not found' }, 404)
+      if (!stored) return c.json({ error: 'That gallery was not found' }, 404)
       const gallery = await setGalleryHidden(session.accountId, stored.slug, hidden, dbEnv(c))
       if (!gallery) return c.json({ error: 'That gallery was not found' }, 404)
       return c.json({ gallery: toSummary(gallery) })
@@ -1002,44 +1002,14 @@ export const createManoramaApi = () => {
     }
   })
 
-  /** The permanence swap: a temporary gallery claims a permanent slot,
-   *  either bare (when the owner's permanent set has room) or by
-   *  exchanging permanence, expiry *and* pinned position with a named
-   *  retained gallery — the exchange the card's chooser promises. */
-  api.post('/api/galleries/:slug/swap', async (c) => {
-    const session = c.get('manoramaSession')
-    const payload = await c.req.json<unknown>().catch((): unknown => ({}))
-    const withSlug = typeof payload === 'object' && payload !== null && typeof (payload as { with?: unknown }).with === 'string'
-      ? (payload as { with: string }).with
-      : null
-    try {
-      const target = await getStoredGallery(session.accountId, c.req.param('slug'), dbEnv(c))
-      if (!target || isGalleryExpired(target)) return c.json({ error: 'That gallery was not found' }, 404)
-      if (target.retention !== 'pipeline') return c.json({ error: 'That gallery is already permanent' }, 422)
-      if (withSlug) {
-        const swapped = await swapGalleryRetention(session.accountId, target.slug, withSlug, dbEnv(c))
-        if (!swapped) return c.json({ error: 'Choose a permanent gallery to swap with' }, 422)
-        return c.json({ incoming: toSummary(swapped.incoming), outgoing: toSummary(swapped.outgoing) })
-      }
-      const user = await getUserByAccountId(session.accountId, dbEnv(c))
-      // The limit lives inside the promote's guarded UPDATE — Visionary
-      // promotes unconditionally.
-      const promoted = await setGalleryRetained(session.accountId, target.slug, user?.tier === 'pro' ? null : FREE_RETAINED_LIMIT, dbEnv(c))
-      if (promoted === 'limit') return c.json({ code: 'PIN_LIMIT', error: pinLimitError().message }, 409)
-      if (!promoted) return c.json({ error: 'That gallery was not found' }, 404)
-      return c.json({ gallery: toSummary(promoted) })
-    } catch {
-      return c.json({ error: 'That gallery is temporarily unavailable' }, 503)
-    }
-  })
-
-  api.delete('/api/galleries/:slug', async (c) => {
+  api.delete('/api/galleries/:slug', requireEditableGallery(), async (c) => {
     const session = c.get('manoramaSession')
     try {
       const deleted = await deleteGallery(session.accountId, c.req.param('slug'), dbEnv(c))
       if (!deleted) return c.json({ error: 'That gallery cannot be deleted' }, 404)
       return c.json({ ok: true })
-    } catch {
+    } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ error: 'That gallery could not be deleted' }, 503)
     }
   })
@@ -1087,6 +1057,7 @@ export const createManoramaApi = () => {
       const outcome = await probeSource(gallery, envOf(c))
       return c.json({ ...outcome, lastSourceCheckAt: checked?.lastSourceCheckAt ?? null })
     } catch (error) {
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ status: 'unknown', reason: error instanceof Error ? error.message : 'listing-incomplete' })
     }
   })
@@ -1239,12 +1210,22 @@ export const createManoramaApi = () => {
    *  DELETE below needs it as the typed confirmation. */
   api.get('/api/account', async (c) => {
     const session = c.get('manoramaSession')
-    // The desktop reads this row on every sync tick — tier rides along so a
-    // downgrade propagates without waiting for a fresh sign-in exchange. A
-    // failed lookup omits the field rather than reporting free, so a
-    // transient database error cannot demote a stored session.
-    const user = await getUserByAccountId(session.accountId, dbEnv(c)).catch(() => undefined)
-    return c.json({ ownerSlug: session.ownerSlug, ...(user === undefined ? {} : { tier: user?.tier ?? 'free' }) })
+    try {
+      const [user, galleryCount] = await Promise.all([
+        getUserByAccountId(session.accountId, dbEnv(c)),
+        countGalleries(session.accountId, dbEnv(c)),
+      ])
+      const tier = user?.tier ?? 'free'
+      return c.json({
+        ownerSlug: session.ownerSlug,
+        tier,
+        trialEndsAt: user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.createdAt),
+        galleryCount,
+        galleryLimit: galleryLimit(tier),
+      })
+    } catch {
+      return c.json({ error: 'Your account is temporarily unavailable' }, 503)
+    }
   })
 
   /** The sign-in methods bound to the account. Provider subjects never
@@ -1437,7 +1418,6 @@ export const createManoramaApi = () => {
       // covers legacy MEGA rows and stale `?i=` bookmarks from before M7.
       if (gallery?.sourceUrl && isEncryptedSourceUrl(gallery.sourceUrl)) return fallback()
       const first = gallery?.images?.find((image) => !image.hidden) as GalleryMediaItem | undefined
-      const pipeline = gallery?.retention === 'pipeline'
       if (!first) return noStore(fallback())
       // `?i=` only keys the edge cache — the card never depends on it.
       // Any supplied value that is not the item's own key is normalised
@@ -1448,12 +1428,9 @@ export const createManoramaApi = () => {
       if (supplied !== undefined && supplied !== canonical) {
         const url = new URL(c.req.path, baseUrl)
         url.searchParams.set('i', canonical)
-        const redirect = c.redirect(url.toString(), 302)
-        return pipeline ? noStore(redirect) : redirect
+        return c.redirect(url.toString(), 302)
       }
-      const response = await ogCardResponse(first, baseUrl)
-      if (!pipeline) return response
-      return noStore(response)
+      return ogCardResponse(first, baseUrl)
     } catch (error) {
       console.error('og card failure', { path: c.req.path, error })
       return noStore(fallback())

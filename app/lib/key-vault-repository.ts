@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types'
+import { assertGalleryEditable } from './gallery-policy'
 
 /** Gallery-key escrow storage. Every field here is ciphertext or KDF
  *  parameters written by the client — the server stores blobs it cannot
@@ -121,16 +122,23 @@ export const putGalleryKey = async (
     const result = expectedUpdatedAt === null
       ? await env.DB
         .prepare(`INSERT INTO gallery_keys (owner_id, gallery_id, wrapped_source, nonce, updated_at)
-          VALUES (?, ?, ?, ?, ?) ON CONFLICT (owner_id, gallery_id) DO NOTHING`)
-        .bind(ownerId, stored.galleryId, stored.wrappedSource, stored.nonce, stored.updatedAt)
+          SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+            SELECT 1 FROM galleries WHERE owner_id = ? AND id = ? AND read_only = 1
+          ) ON CONFLICT (owner_id, gallery_id) DO NOTHING`)
+        .bind(ownerId, stored.galleryId, stored.wrappedSource, stored.nonce, stored.updatedAt, ownerId, galleryId)
         .run()
       : await env.DB
         .prepare(`UPDATE gallery_keys SET wrapped_source = ?, nonce = ?, updated_at = ?
-          WHERE owner_id = ? AND gallery_id = ? AND updated_at = ?`)
-        .bind(stored.wrappedSource, stored.nonce, stored.updatedAt, ownerId, galleryId, expectedUpdatedAt)
+          WHERE owner_id = ? AND gallery_id = ? AND updated_at = ? AND NOT EXISTS (
+            SELECT 1 FROM galleries WHERE owner_id = ? AND id = ? AND read_only = 1
+          )`)
+        .bind(stored.wrappedSource, stored.nonce, stored.updatedAt, ownerId, galleryId, expectedUpdatedAt, ownerId, galleryId)
         .run()
     return result.meta.changes ? stored : null
   }
+  const { listGalleries } = await import('./gallery-repository')
+  const gallery = (await listGalleries(ownerId)).find((item) => item.id === galleryId)
+  if (gallery) assertGalleryEditable(gallery)
   const id = runtimeKeyId(ownerId, galleryId)
   const existing = runtimeKeys.get(id)
   if (expectedUpdatedAt === null ? existing !== undefined : existing?.updatedAt !== expectedUpdatedAt) return null

@@ -4,7 +4,7 @@ import { createGallery, resetGalleryStore } from './lib/gallery-repository'
 import { resetUserStore, setUserTier, upsertUser } from './lib/user-repository'
 import { sessionCookieFor, TEST_SESSION_SECRET } from './lib/test-fixtures'
 import { fetchMegaPreview } from './lib/mega-client'
-import { FREE_RETAINED_LIMIT } from './lib/gallery-policy'
+import { FREE_GALLERY_LIMIT } from '../packages/core/account'
 
 /**
  * The pipeline's platform ceilings.
@@ -83,7 +83,7 @@ describe('subrequest budget', () => {
 
 describe('limit checks before spend', () => {
   test('a paid account already at its gallery limit does not scan the album first', async () => {
-    // 99 retained galleries is the paid ceiling; the 100th is refused.
+    // 99 galleries is the paid ceiling; the 100th is refused.
     const owner = await upsertUser({ accountId: 'dbid:AAAlimit', displayName: 'At Limit' })
     await setUserTier(owner.accountId, 'pro')
     for (let index = 0; index < 99; index += 1) await createGallery(owner.accountId, gallery(`full-${index}`))
@@ -115,19 +115,21 @@ describe('limit checks before spend', () => {
     }
   })
 
-  test('free accounts get temporary galleries, so they are never limit-blocked', async () => {
+  test('Free accounts refuse a tenth gallery before spending provider requests', async () => {
     const owner = await upsertUser({ accountId: 'dbid:AAAfree', displayName: 'Free Tier' })
-    for (let index = 0; index < FREE_RETAINED_LIMIT; index += 1) await createGallery(owner.accountId, gallery(`free-${index}`))
+    for (let index = 0; index < FREE_GALLERY_LIMIT; index += 1) await createGallery(owner.accountId, gallery(`free-${index}`))
     const realFetch = globalThis.fetch
-    globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 })) as typeof fetch
+    let calls = 0
+    globalThis.fetch = (async () => { calls++; throw new Error('provider access attempted') }) as typeof fetch
     try {
-      // No listing shape needed: this only asserts the tier is not refused.
       const response = await api.request('/api/galleries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: await sessionCookieFor(owner.accountId) },
         body: JSON.stringify({ url: 'https://www.dropbox.com/scl/fo/free?rlkey=K' }),
       }, env)
-      expect(response.status).not.toBe(403)
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
+      expect(calls).toBe(0)
     } finally {
       globalThis.fetch = realFetch
     }

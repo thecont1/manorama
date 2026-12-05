@@ -8,6 +8,7 @@ import {
   type Device,
   type DeviceKind,
 } from '../../packages/core/devices'
+import { accountGalleryReconciliationStatements } from './gallery-repository'
 
 export type DeviceEnv = { DB?: D1Database }
 
@@ -44,7 +45,7 @@ const expiryCutoff = (now: string): string =>
 
 /** The account's live devices. Expiry is evaluated here rather than by a
  *  sweeper: a device unseen for the whole window is simply not listed, and
- *  the next register call removes it (and its mirrors) for good. */
+ *  the next register call removes the device row. Gallery mirrors never expire. */
 export const listDevices = async (ownerId: string, env?: DeviceEnv): Promise<Device[]> => {
   const db = requireDb(env)
   const result = await db.prepare(`${DEVICE_SELECT} ORDER BY kind ASC, ordinal ASC`).bind(ownerId).all<DeviceRow>()
@@ -91,9 +92,7 @@ export const registerDevice = async (ownerId: string, id: string, kind: DeviceKi
   if (!known && existing.length >= DEVICE_COLOUR_SLOTS) return { status: 'full' }
 
   await db.batch([
-    // Sweep: an expired device takes its mirrors with it.
-    db.prepare('DELETE FROM device_galleries WHERE owner_id = ? AND device_id IN (SELECT id FROM devices WHERE owner_id = ? AND last_seen_at < ?)')
-      .bind(ownerId, ownerId, cutoff),
+    // Device expiry never deletes a gallery mirror or changes its permission.
     db.prepare('DELETE FROM devices WHERE owner_id = ? AND last_seen_at < ?').bind(ownerId, cutoff),
     // A known device only refreshes the stamp, and only once a day.
     db.prepare('UPDATE devices SET last_seen_at = ? WHERE owner_id = ? AND id = ? AND last_seen_at < ?')
@@ -123,6 +122,7 @@ export const forgetDevice = async (ownerId: string, id: string, env?: DeviceEnv)
   const results = await db.batch([
     db.prepare('DELETE FROM device_galleries WHERE owner_id = ? AND device_id = ?').bind(ownerId, id),
     db.prepare('DELETE FROM devices WHERE owner_id = ? AND id = ?').bind(ownerId, id),
+    ...accountGalleryReconciliationStatements(ownerId, db),
   ])
   return (results[1]?.meta.changes ?? 0) > 0
 }

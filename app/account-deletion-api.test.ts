@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { getPlatformProxy } from 'wrangler'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { D1Database } from '@cloudflare/workers-types'
 import { createManoramaApi } from './api'
@@ -51,6 +51,7 @@ describe('deleteAccount', () => {
       '0007_device_galleries.sql',
       '0008_master_accounts_and_country.sql',
       '0012_gallery_pinned.sql',
+      '0013_gallery_identity_and_manifest_version.sql',
       '0015_gallery_key_vault.sql',
       '0016_gallery_hidden.sql',
       '0017_device_gallery_hidden.sql',
@@ -59,6 +60,7 @@ describe('deleteAccount', () => {
       '0021_devices.sql',
       '0022_device_label_drop.sql',
       '0024_gallery_position.sql',
+      '0027_account_tiers.sql',
     ]) {
       await applyMigration(db, migration)
     }
@@ -226,7 +228,9 @@ describe('DELETE /api/account', () => {
   test('GET /api/account answers the owner slug and tier so a client can recover both', async () => {
     const response = await api.request('/api/account', { headers: { Cookie: cookie } }, env)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ownerSlug, tier: 'free' })
+    const { trialEndsAtFor } = await import('../packages/core/account')
+    const user = (await getUserByAccountId(TEST_OWNER.accountId))!
+    expect(await response.json()).toEqual({ ownerSlug, tier: 'free', trialEndsAt: trialEndsAtFor(user.createdAt), galleryCount: 0, galleryLimit: 9 })
   })
 
   test('deletes the account, expires the session cookie, and invalidates it', async () => {
@@ -272,7 +276,9 @@ describe('key-vault CAS on D1', () => {
       persist: false,
     })
     sharedD1 = { proxy }
-    await applyMigration(proxy.env.DB, '0015_gallery_key_vault.sql')
+    for (const name of readdirSync(`${repoRoot}/migrations`).filter((file) => file.endsWith('.sql')).sort()) {
+      await applyMigration(proxy.env.DB, name)
+    }
   }, 15_000)
 
   afterAll(async () => {
