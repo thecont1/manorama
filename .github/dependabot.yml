@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Version updates are disabled outright — the overrides section in
+  # package.json is this repository's dependency-security mechanism, and
+  # dependabot's bun.lock writer cannot stay consistent through it: every
+  # auto-merged bot PR has broken `bun install --frozen-lockfile` on main.
+  # Security alerts remain visible in the security tab regardless.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
