@@ -3800,6 +3800,7 @@ test.describe("9/99 gallery policy", () => {
     // From the drilled layer, one dismissal only steps back — Escape again
     // leaves the sheet entirely before the next card's menu can be hit.
     await page.keyboard.press("Escape");
+    await expect(page.locator('.m-scrim--open')).toHaveCount(0);
     const freeCard = page.locator('[data-gallery-card="ui-0"]');
     await freeCard.locator(".lib-card-menu").click();
     await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();
