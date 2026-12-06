@@ -5,7 +5,7 @@ import { SourceFetchError, isVideoItem, stillSourceOf, MAX_GALLERY_ITEMS, type G
 import { fetchDropboxFile, fetchDropboxThumbnail } from './lib/dropbox-public'
 import { fetchDriveFile, fetchDriveThumbnail } from './lib/gdrive-public'
 import { fetchICloudCkImage, fetchICloudCkVideo, fetchICloudImage, fetchICloudVideo, isAlbumToken } from './lib/icloud-shared'
-import { fetchGPhotosImage } from './lib/gphotos-shared'
+import { canonicalGPhotosUrl, extractGPhotosShare, fetchGPhotosImage, resolveGPhotosShare } from './lib/gphotos-shared'
 import { canonicalSourceMatches, detectSource, scanSource, UNRECOGNIZED_LINK_MESSAGE } from './lib/sources'
 import { localSourcesEnabled, serveLocalMedia } from './lib/local-source'
 import { assertAccountGalleryCreation, countGalleries, createGalleryWithinLimit, deleteGallery, getGallery, getStoredGallery, listGalleries, markGallerySourceChecked, setGalleryHidden, setGalleryPinned, setGalleryPositions, toLibrarySummaries, toSummary, updateGalleryHidden, updateGalleryImages, updateGalleryMetadata, updateGalleryOrder, updateGalleryRecord, updateGallerySlug, type GalleryEnv, type GalleryRecord } from './lib/gallery-repository'
@@ -769,8 +769,29 @@ export const createManoramaApi = () => {
         const reply = duplicateGalleryReply(payload.quick, session.ownerSlug, existingBefore)
         return c.json(reply.body, reply.status)
       }
+      // A photos.app.goo.gl link carries no album identity until Google
+      // resolves it. Resolve that identity before the cap so pasting the
+      // original short link still reopens the gallery it already created;
+      // a genuinely new album remains subject to the allowance below.
+      let scanInput = sourceInput
+      if (!submitted && extractGPhotosShare(sourceInput)?.kind === 'short') {
+        try {
+          const resolved = await resolveGPhotosShare(sourceInput)
+          scanInput = canonicalGPhotosUrl(resolved.albumId, resolved.key)
+          const resolvedMatch = galleries
+            .find((item) => item.sourceUrl && canonicalSourceMatches(item.sourceUrl, scanInput))
+          if (resolvedMatch) {
+            const reply = duplicateGalleryReply(payload.quick, session.ownerSlug, resolvedMatch)
+            return c.json(reply.body, reply.status)
+          }
+        } catch {
+          // Resolution failures are indistinguishable from a new link for
+          // allowance purposes: enforce the cap first, then let scanSource
+          // report the provider failure for an account with room.
+        }
+      }
       await assertAccountGalleryCreation(session.accountId, dbEnv(c))
-      const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(sourceInput, envOf(c))
+      const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(scanInput, envOf(c))
       const sourceUrlMatch = galleries.find((item) => item.sourceUrl === scan.sourceUrl)
       // A revisit to /<share-url> must reopen the gallery that link already
       // produced, so the 409 carries the existing gallery and its address.
@@ -1099,11 +1120,12 @@ export const createManoramaApi = () => {
       // read before the scan — a concurrent metadata change is preserved.
       // A client-scanned manifest also promotes the stored version: its
       // keyless media refs can never render through the legacy path again.
-      const updated = await updateGalleryImages(session.accountId, gallery.slug, refreshed, dbEnv(c), submitted ? ENCRYPTED_MANIFEST_VERSION : undefined)
+      // A refresh is itself a source read. The stamp rides the same guarded
+      // manifest write so a demotion cannot split a committed refresh from a
+      // refused timestamp.
+      const refreshedAt = new Date().toISOString()
+      const updated = await updateGalleryImages(session.accountId, gallery.slug, refreshed, dbEnv(c), submitted ? ENCRYPTED_MANIFEST_VERSION : undefined, refreshedAt)
       if (!updated) return c.json({ error: 'That gallery was not found' }, 404)
-      // A refresh is itself a source read — stamp the freshness check so
-      // the next Library load does not immediately re-probe.
-      await markGallerySourceChecked(session.accountId, gallery.slug, dbEnv(c))
       return c.json({ gallery: toSummary(updated) })
     } catch (error) {
       if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, error.code === 'MANIFEST_TOO_LARGE' ? 422 : 403)
@@ -1211,18 +1233,22 @@ export const createManoramaApi = () => {
   api.get('/api/account', async (c) => {
     const session = c.get('manoramaSession')
     try {
-      const [user, galleryCount] = await Promise.all([
-        getUserByAccountId(session.accountId, dbEnv(c)),
-        countGalleries(session.accountId, dbEnv(c)),
-      ])
-      const tier = user?.tier ?? 'free'
-      return c.json({
-        ownerSlug: session.ownerSlug,
-        tier,
-        trialEndsAt: user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.createdAt),
-        galleryCount,
-        galleryLimit: galleryLimit(tier),
-      })
+      const user = await getUserByAccountId(session.accountId, dbEnv(c))
+      try {
+        const galleryCount = await countGalleries(session.accountId, dbEnv(c))
+        const tier = user?.tier ?? 'free'
+        return c.json({
+          ownerSlug: session.ownerSlug,
+          tier,
+          trialEndsAt: user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.createdAt),
+          galleryCount,
+          galleryLimit: galleryLimit(tier),
+        })
+      } catch {
+        // Name recovery must not depend on gallery storage. This is still a
+        // 503 so full-profile clients fail closed instead of reading a made-up count.
+        return c.json({ ownerSlug: session.ownerSlug, accountRecovery: true, error: 'Your account is temporarily unavailable' }, 503)
+      }
     } catch {
       return c.json({ error: 'Your account is temporarily unavailable' }, 503)
     }

@@ -200,6 +200,18 @@ export const getStoredGallery = async (ownerId: string, slug: string, env?: Gall
   return stored ? normalizeRecord(stored) : null
 }
 
+const getStoredGalleryById = async (ownerId: string, id: string, env?: GalleryEnv): Promise<GalleryRecord | null> => {
+  if (d1Configured(env)) {
+    const row = await env.DB
+      .prepare(`SELECT ${GALLERY_COLUMNS} FROM galleries WHERE owner_id = ? AND id = ?`)
+      .bind(ownerId, id)
+      .first<GalleryRow>()
+    return rowToRecord(row)
+  }
+  const stored = [...ownerStore(ownerId).values()].find((gallery) => gallery.id === id)
+  return stored ? normalizeRecord(stored) : null
+}
+
 // SQL may refuse a row demoted after the preflight. Report the same typed
 // refusal rather than turning an account-state race into a missing gallery.
 const galleryMutationMiss = async (ownerId: string, slug: string, env?: GalleryEnv): Promise<null> => {
@@ -263,7 +275,9 @@ export const createGalleryWithinLimit = async (
     }))
     await reconcileAccountGalleries(ownerId, env)
   }
-  return { ok: true, gallery: (await getStoredGallery(ownerId, row.slug, env))! }
+  const inserted = await getStoredGalleryById(ownerId, row.id, env)
+  if (!inserted) throw new Error('That gallery could not be stored')
+  return { ok: true, gallery: inserted }
 }
 
 export const createGallery = async (ownerId: string, gallery: GalleryRecord, env?: GalleryEnv): Promise<GalleryRecord> => {
@@ -328,25 +342,25 @@ export const updateGalleryRecord = async (ownerId: string, gallery: GalleryRecor
  *  manifestVersion is written only when a caller supplies it — a refresh
  *  that persisted a client-scanned manifest promotes the gallery to it.
  *  Throws a typed read-only error for read-only galleries. */
-export const updateGalleryImages = async (ownerId: string, slug: string, images: readonly GalleryMediaItem[], env?: GalleryEnv, manifestVersion?: number): Promise<GalleryRecord | null> => {
+export const updateGalleryImages = async (ownerId: string, slug: string, images: readonly GalleryMediaItem[], env?: GalleryEnv, manifestVersion?: number, sourceCheckedAt?: string): Promise<GalleryRecord | null> => {
   const imagesJson = manifestImagesJson(images)
   if (d1Configured(env)) {
     const current = await getStoredGallery(ownerId, slug, env)
     if (!current) return null
     assertGalleryEditable(current)
-    const sets = manifestVersion === undefined ? 'images_json = ?' : 'images_json = ?, manifest_version = ?'
-    const binds = manifestVersion === undefined ? [imagesJson] : [imagesJson, manifestVersion]
+    const sets = `images_json = ?${manifestVersion === undefined ? '' : ', manifest_version = ?'}${sourceCheckedAt ? ', last_source_check_at = ?' : ''}`
+    const binds = [imagesJson, ...(manifestVersion === undefined ? [] : [manifestVersion]), ...(sourceCheckedAt ? [sourceCheckedAt] : [])]
     const result = await env.DB.prepare(
       `UPDATE galleries SET ${sets} WHERE owner_id = ? AND slug = ? AND read_only = 0`,
     ).bind(...binds, ownerId, slug).run()
     if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
-    return getGallery(ownerId, slug, env)
+    return getStoredGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
   const current = store.get(slug)
   if (!current) return null
   assertGalleryEditable(current)
-  const updated = { ...normalizeRecord(current), images: [...images], ...(manifestVersion === undefined ? {} : { manifestVersion }) }
+  const updated = { ...normalizeRecord(current), images: [...images], ...(manifestVersion === undefined ? {} : { manifestVersion }), ...(sourceCheckedAt ? { lastSourceCheckAt: sourceCheckedAt } : {}) }
   store.set(slug, updated)
   return updated
 }
@@ -368,7 +382,7 @@ export const updateGalleryMetadata = async (ownerId: string, slug: string, patch
       `UPDATE galleries SET ${sets.join(', ')} WHERE owner_id = ? AND slug = ? AND read_only = 0`,
     ).bind(...params).run()
     if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
-    return getGallery(ownerId, slug, env)
+    return getStoredGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
   const current = store.get(slug)
@@ -402,7 +416,7 @@ export const updateGallerySlug = async (ownerId: string, slug: string, nextSlug:
       await env.DB.prepare(
         `UPDATE device_galleries SET public_gallery_slug = ? WHERE owner_id = ? AND public_gallery_slug = ?`,
       ).bind(nextSlug, ownerId, slug).run()
-      return getGallery(ownerId, nextSlug, env)
+      return getStoredGallery(ownerId, nextSlug, env)
     } catch (error) {
       // UNIQUE constraint violation on (owner_id, slug) — another gallery
       // already holds the target slug.
@@ -438,7 +452,7 @@ export const setGalleryPinned = async (ownerId: string, slug: string, pinned: bo
       .prepare(`UPDATE galleries SET pinned_at = ?, position = CASE WHEN ? IS NULL AND pinned_at IS NOT NULL THEN NULL ELSE position END WHERE owner_id = ? AND slug = ?`)
       .bind(pinnedAt, pinnedAt, ownerId, slug).run()
     if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
-    return getGallery(ownerId, slug, env)
+    return getStoredGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
   const current = store.get(slug)
@@ -457,43 +471,57 @@ export const setGalleryPositions = async (ownerId: string, positions: Record<str
   const entries = Object.entries(positions).filter(([, position]) => Number.isFinite(position))
   if (!entries.length) return
   if (d1Configured(env)) {
-    // Permission preflight needs only the read-only flags — one narrow read
-    // rather than a serial full-row load (images_json included) per slug.
     const json = JSON.stringify(Object.fromEntries(entries))
-    const flags = await env.DB.prepare(`SELECT slug, read_only FROM galleries
+    const readFlags = async () => (await env.DB.prepare(`SELECT slug, read_only FROM galleries
       WHERE owner_id = ? AND slug IN (SELECT key FROM json_each(?))`)
-      .bind(ownerId, json).all<{ slug: string; read_only: number }>()
-    for (const row of flags.results ?? []) {
-      if (row.read_only) assertGalleryEditable({ readOnly: true })
+      .bind(ownerId, json).all<{ slug: string; read_only: number }>()).results ?? []
+    // A section map includes locked cards because they still occupy the
+    // owner's arrangement. They are fixed points, not a veto: writable rows
+    // in the same map still move, while locked rows keep the rank they had.
+    const partition = async () => {
+      const flags = await readFlags()
+      const editableSlugs = new Set(flags.filter((row) => !row.read_only).map((row) => row.slug))
+      const lockedSlugs = new Set(flags.filter((row) => row.read_only).map((row) => row.slug))
+      return {
+        editable: entries.filter(([slug]) => editableSlugs.has(slug)),
+        locked: entries.filter(([slug]) => lockedSlugs.has(slug)),
+      }
     }
-  } else {
-    for (const [slug] of entries) {
-      const current = await getStoredGallery(ownerId, slug, env)
-      if (current) assertGalleryEditable(current)
-    }
-  }
-  if (d1Configured(env)) {
-    const json = JSON.stringify(Object.fromEntries(entries))
-    const result = await env.DB.prepare(`UPDATE galleries
-      SET position = (SELECT value FROM json_each(?) WHERE key = galleries.slug)
-      WHERE owner_id = ? AND slug IN (SELECT key FROM json_each(?))
-        AND NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND read_only = 1
-          AND slug IN (SELECT key FROM json_each(?)))`)
-      .bind(json, ownerId, json, ownerId, json).run()
-    if (!result.meta.changes) {
-      for (const [slug] of entries) await galleryMutationMiss(ownerId, slug, env)
+    const initial = await partition()
+    // A map aimed only at locked rows is still a read-only mutation attempt.
+    // In a mixed map the locked rows are fixed points and the live rows move.
+    if (!initial.editable.length && initial.locked.length) assertGalleryEditable({ readOnly: true })
+    let targets = initial.editable
+    for (let attempt = 0; attempt < 2 && targets.length; attempt += 1) {
+      const updateJson = JSON.stringify(Object.fromEntries(targets))
+      const result = await env.DB.prepare(`UPDATE galleries
+        SET position = (SELECT value FROM json_each(?) WHERE key = galleries.slug)
+        WHERE owner_id = ? AND slug IN (SELECT key FROM json_each(?)) AND read_only = 0`)
+        .bind(updateJson, ownerId, updateJson).run()
+      if ((result.meta.changes ?? 0) >= targets.length) return
+      const after = await partition()
+      const remaining = after.editable
+      if (!remaining.length) {
+        if (after.locked.length) assertGalleryEditable({ readOnly: true })
+        return
+      }
+      if (attempt === 0) {
+        // The demote/promote race in galleryMutationMiss can otherwise turn
+        // a no-op write into a false success. Retry the rows editable now;
+        // rows still locked are fixed points and intentionally unsent.
+        targets = remaining
+        continue
+      }
+      throw new Error('The library order changed while it was being saved')
     }
     return
   }
   const store = ownerStore(ownerId)
-  // Recheck after the preflight awaits, before changing any in-memory row.
-  for (const [slug] of entries) {
-    const current = store.get(slug)
-    if (current) assertGalleryEditable(current)
-  }
+  const existing = entries.map(([slug]) => store.get(slug)).filter((row): row is NonNullable<typeof row> => Boolean(row))
+  if (existing.length && existing.every((row) => row.readOnly)) assertGalleryEditable({ readOnly: true })
   for (const [slug, position] of entries) {
     const current = store.get(slug)
-    if (current) store.set(slug, { ...normalizeRecord(current), position })
+    if (current && !current.readOnly) store.set(slug, { ...normalizeRecord(current), position })
   }
 }
 
@@ -510,7 +538,7 @@ export const setGalleryHidden = async (ownerId: string, slug: string, hidden: bo
       .prepare(`UPDATE galleries SET hidden_at = ? WHERE owner_id = ? AND slug = ? AND read_only = 0`)
       .bind(hiddenAt, ownerId, slug).run()
     if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
-    return getGallery(ownerId, slug, env)
+    return getStoredGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
   const current = store.get(slug)
@@ -536,7 +564,7 @@ export const markGallerySourceChecked = async (ownerId: string, slug: string, en
       .prepare(`UPDATE galleries SET last_source_check_at = ? WHERE owner_id = ? AND slug = ? AND read_only = 0`)
       .bind(at, ownerId, slug).run()
     if ((result.meta.changes ?? 0) === 0) return galleryMutationMiss(ownerId, slug, env)
-    return getGallery(ownerId, slug, env)
+    return getStoredGallery(ownerId, slug, env)
   }
   const store = ownerStore(ownerId)
   const current = store.get(slug)

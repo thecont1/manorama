@@ -124,5 +124,5 @@ export const forgetDevice = async (ownerId: string, id: string, env?: DeviceEnv)
     db.prepare('DELETE FROM devices WHERE owner_id = ? AND id = ?').bind(ownerId, id),
     ...accountGalleryReconciliationStatements(ownerId, db),
   ])
-  return (results[1]?.meta.changes ?? 0) > 0
+  return ((results[0]?.meta.changes ?? 0) > 0) || ((results[1]?.meta.changes ?? 0) > 0)
 }

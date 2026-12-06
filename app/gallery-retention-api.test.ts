@@ -99,11 +99,13 @@ describe('downgraded galleries remain viewable but cannot be managed', () => {
     expect(await getStoredGallery(TEST_OWNER.accountId, 'locked')).toEqual(before)
   })
 
-  test('a mixed library reorder is refused atomically', async () => {
+  test('a mixed library reorder saves live neighbours while the locked card keeps its rank', async () => {
     await seedGalleries()
-    const before = await getStoredGallery(TEST_OWNER.accountId, 'kept-0')
-    await expectReadOnly(await mutate('/api/library/order', 'PUT', { positions: { 'kept-0': 99, locked: 0 } }))
-    expect(await getStoredGallery(TEST_OWNER.accountId, 'kept-0')).toEqual(before)
+    const response = await mutate('/api/library/order', 'PUT', { positions: { 'kept-0': 99, locked: 0 } })
+    expect(response.status).toBe(200)
+    expect((await getStoredGallery(TEST_OWNER.accountId, 'kept-0'))?.position).toBe(99)
+    expect((await getStoredGallery(TEST_OWNER.accountId, 'locked'))?.position).toBeNull()
+    await expectReadOnly(await mutate('/api/library/order', 'PUT', { positions: { locked: 0 } }))
   })
 
   test('pins are display-only even on a read-only gallery and consume no allowance', async () => {
@@ -173,6 +175,39 @@ describe('account creation allowance', () => {
       })
     })
   }
+
+
+  test('a Google Photos short link reopens its existing gallery before the cap', async () => {
+    await setUserTier(TEST_OWNER.accountId, 'pro')
+    const albumId = 'AF1QipAlbumId0123456789abcdef'
+    const canonical = `https://photos.google.com/share/${albumId}?key=K1`
+    await createGallery(TEST_OWNER.accountId, {
+      slug: 'photos-album', title: 'Photos album', caption: '', date: '', sourceUrl: canonical,
+      images: [image('photos-1')], createdAt: '2020-01-01T00:00:00.000Z',
+    })
+    for (let index = 0; index < 8; index += 1) {
+      await createGallery(TEST_OWNER.accountId, {
+        slug: `fill-${index}`, title: `Fill ${index}`, caption: '', date: '', images: [image(`fill-${index}`)],
+        createdAt: `2020-02-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`,
+      })
+    }
+    await setUserTier(TEST_OWNER.accountId, 'free')
+    const realFetch = globalThis.fetch
+    const calls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calls.push(String(input))
+      return new Response(`<link href="${canonical}" rel="canonical">`, { status: 200 })
+    }) as typeof fetch
+    try {
+      const response = await mutate('/api/galleries', 'POST', { url: 'https://photos.app.goo.gl/o9RAqWymhNRetMTW7' })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ galleryUrl: `/${ownerSlug}/photos-album`, gallery: { slug: 'photos-album' } })
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('photos.app.goo.gl/o9RAqWymhNRetMTW7')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
 
   test('adopting a gallery uses the same cap, without affecting its original owner', async () => {
     const sourceOwner = await seedTestUser({ accountId: 'dbid:AAATESTcopy-source', displayName: 'Copy Source' })

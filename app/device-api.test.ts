@@ -270,6 +270,12 @@ describe('forgetting and expiry', () => {
     expect(row).toBeNull()
     const gallery = await db.prepare('SELECT id FROM device_galleries WHERE id = ?').bind(mirror).first()
     expect(gallery?.id).toBe(mirror)
+
+    // Forgetting afterwards is still the owner's explicit mirror removal:
+    // success reflects the rows that disappeared even though the device row
+    // itself was already swept.
+    expect((await forgetAs({ Authorization: owner.bearer }, stale)).status).toBe(200)
+    expect(await db.prepare('SELECT id FROM device_galleries WHERE id = ?').bind(mirror).first()).toBeNull()
   })
 
   test('a thirteenth live device is refused rather than sharing a colour', async () => {
@@ -287,6 +293,29 @@ describe('forgetting and expiry', () => {
     expect((await registerAs({ Authorization: owner.bearer }, listed[0]!.id, { kind: 'mac' })).status).toBe(200)
   })
 })
+
+
+  test('account recovery returns the session owner slug without inventing a gallery count', async () => {
+    const owner = await seedOwner()
+    const brokenCountDb = new Proxy(db, {
+      get(target, key) {
+        if (key === 'prepare') {
+          return (sql: string) => target.prepare(
+            sql.includes('(SELECT COUNT(*) FROM galleries') ? sql.replaceAll('device_galleries', 'missing_device_galleries') : sql,
+          )
+        }
+        const value = Reflect.get(target, key)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const response = await api.request('/api/account', {
+      headers: { Authorization: owner.bearer },
+    }, { DB: brokenCountDb as D1Database, HOST_API_JWT_SECRET: TEST_SESSION_SECRET })
+    expect(response.status).toBe(503)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ ownerSlug: owner.slug, accountRecovery: true })
+    expect(body).not.toHaveProperty('galleryCount')
+  })
 
 describe('account deletion', () => {
   test('deleting the account removes its device list', async () => {

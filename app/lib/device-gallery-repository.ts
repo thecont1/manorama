@@ -1,7 +1,9 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import type { DeviceGallery, DeviceGalleryInput } from '../../packages/core/device-gallery'
 import { accountGalleryReconciliationStatements, assertAccountGalleryCreation, getStoredGallery, reconcileAccountGalleries } from './gallery-repository'
-import { assertGalleryEditable, GalleryPolicyError } from './gallery-policy'
+import { assertGalleryEditable, cameraRollRequiredError, GalleryPolicyError } from './gallery-policy'
+import { getUserByAccountId } from './user-repository'
+import { canUseCameraRoll, trialEndsAtFor } from '../../packages/core/account'
 
 export type DeviceGalleryEnv = { DB?: D1Database }
 
@@ -119,6 +121,9 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
       if (!current) await assertAccountGalleryCreation(ownerId, env, { cameraRoll: input.creationSource === 'camera-roll' })
       await assertLinkEditable(ownerId, input.publicGallerySlug, env)
       const updatedAt = new Date().toISOString()
+      const cameraRollInsert = !current && input.creationSource === 'camera-roll'
+      const cameraRollUser = cameraRollInsert ? await getUserByAccountId(ownerId, env) : null
+      const cameraRollTrialEndsAt = cameraRollUser?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(cameraRollUser?.createdAt)
       const write = current
         ? db.prepare(`UPDATE device_galleries SET
             title = ?, source_kind = ?, item_count = ?,
@@ -133,13 +138,20 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
         : db.prepare(`INSERT INTO device_galleries
             (owner_id, id, title, source_kind, item_count, device_id, public_gallery_slug, hidden, updated_at, created_at, read_only)
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0
-            WHERE NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1)`)
+            WHERE NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1)
+              AND (? = 0 OR EXISTS (
+                SELECT 1 FROM users WHERE account_id = ?
+                  AND (tier = 'pro' OR (camera_roll_trial_revoked_at IS NULL AND datetime(?) > datetime('now')))
+              ))`)
           .bind(ownerId, id, input.title, input.sourceKind, input.itemCount, input.deviceId,
             input.publicGallerySlug ?? null, input.hidden === undefined ? null : Number(input.hidden), updatedAt, updatedAt,
-            ownerId, input.publicGallerySlug ?? null)
+            ownerId, input.publicGallerySlug ?? null,
+            cameraRollInsert ? 1 : 0, ownerId, cameraRollTrialEndsAt)
       let changes = 0
       try {
-        const [result] = await db.batch([write, ...accountGalleryReconciliationStatements(ownerId, db)])
+        const [result] = await db.batch(current
+          ? [write]
+          : [write, ...accountGalleryReconciliationStatements(ownerId, db)])
         changes = result.meta.changes ?? 0
       } catch (error) {
         if (!current && attempt === 0 && String(error).includes('UNIQUE')) continue
@@ -163,9 +175,15 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
         // next pass performs the full creation cap check before inserting.
         continue
       }
-      // Zero changes can also be the linked cloud row's SQL read-only guard.
+      // Zero changes can also be the linked cloud row's SQL read-only guard,
+      // or a Camera Roll trial revoked while this admitted insert was in flight.
       // Validate the actual post-write state rather than trusting preflight.
       await assertLinkEditable(ownerId, input.publicGallerySlug, env)
+      if (cameraRollInsert) {
+        const latestUser = await getUserByAccountId(ownerId, env)
+        const latestTrial = latestUser?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(latestUser?.createdAt)
+        if (!canUseCameraRoll(latestUser?.tier ?? 'free', latestTrial)) throw cameraRollRequiredError()
+      }
       if (!latest && !current && attempt === 0) continue
       throw new Error('Device gallery could not be stored')
     }
@@ -195,8 +213,10 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
 /** Link cleanup follows a deleted/renamed cloud identity, not an owner edit
  *  of the mirror's catalogue. It must also reach read-only mirrors. */
 export const clearDeviceGalleryLink = (db: D1Database, ownerId: string, slug: string) =>
-  db.prepare('UPDATE device_galleries SET public_gallery_slug = NULL WHERE owner_id = ? AND public_gallery_slug = ?')
-    .bind(ownerId, slug)
+  db.prepare(`UPDATE device_galleries SET public_gallery_slug = NULL
+    WHERE owner_id = ? AND public_gallery_slug = ?
+      AND NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ?)`)
+    .bind(ownerId, slug, ownerId, slug)
 
 export const renameMemoryDeviceGalleryLink = (ownerId: string, slug: string, nextSlug: string | undefined): void => {
   for (const row of memoryDeviceGalleries(ownerId).values()) {
