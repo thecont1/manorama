@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { DEVICE_GALLERY_ID_PATTERN, parseDeviceGalleryInput } from '../packages/core/device-gallery'
-import { deleteDeviceGallery, listDeviceGalleries, putDeviceGallery, setDeviceGalleryHidden, type DeviceGalleryEnv } from './lib/device-gallery-repository'
+import { deleteDeviceGallery, listDeviceGalleries, putDeviceGallery, setDeviceGalleryHidden, storedDeviceGallery, type DeviceGalleryEnv } from './lib/device-gallery-repository'
 import { getStoredGallery } from './lib/gallery-repository'
 import { assertGalleryEditable, GalleryPolicyError } from './lib/gallery-policy'
 import { privateNoStore, requireBearerSession, requireSession, type HonoSessionEnv } from './lib/session'
@@ -45,7 +45,11 @@ export const createDeviceGalleryApi = () => {
       let linked = null as Awaited<ReturnType<typeof getStoredGallery>>
       try {
         linked = await getStoredGallery(session.accountId, input.publicGallerySlug, dbEnv(c))
-        if (linked) assertGalleryEditable(linked)
+        // A re-sent link is a sync echo, not a publish: editability is only
+        // asserted when the link would actually change, matching the
+        // repository's own guards.
+        const stored = await storedDeviceGallery(session.accountId, id, dbEnv(c))
+        if (linked && input.publicGallerySlug !== stored?.publicGallerySlug) assertGalleryEditable(linked)
       } catch (error) {
         if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
         return c.json({ error: 'The device gallery list is temporarily unavailable' }, 503)

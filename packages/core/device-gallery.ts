@@ -9,7 +9,11 @@ export type DeviceGalleryInput = {
   /** The source device's own hidden flag — a mirror hides wherever the
    *  account lists it, matching the account-wide hide on cloud galleries. */
   hidden?: boolean
-  /** Camera Roll graduation must pass the account's server-side trial gate. */
+  /** Camera Roll graduation must pass the account's server-side trial gate.
+   *  Honest-flag contract: the gate is enforced only for clients that declare
+   *  the source — a build that omits it creates inside the plain allowance.
+   *  That is deliberate (PLAN-tier-system §Honest flags): the flag exists to
+   *  keep honest clients honest, not to wall off a determined one. */
   creationSource?: 'camera-roll'
 }
 

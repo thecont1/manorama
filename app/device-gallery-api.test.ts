@@ -650,6 +650,31 @@ describe('Cloud and Local galleries share the account allowance', () => {
     expect((await deleteAs(owner.bearer, lockedId)).status).toBe(200)
   })
 
+  test('an editable mirror re-sending its stored link syncs even when that cloud gallery is read-only', async () => {
+    const owner = await seedOwner()
+    // The mirror is the account's oldest row, so demotion never locks it;
+    // the newest cloud row is the one demotion does lock.
+    for (let index = 0; index < 10; index++) await seedGallery(owner.id, `cloud-${index}`, { createdAt: `2021-01-${String(index + 1).padStart(2, '0')}T00:00:00.000Z` })
+    const mirrorId = crypto.randomUUID()
+    const input = deviceInput({ title: 'Mirror', publicGallerySlug: 'cloud-8' })
+    expect((await putAs(owner.bearer, mirrorId, input)).status).toBe(200)
+    await db.prepare('UPDATE device_galleries SET created_at = ? WHERE owner_id = ? AND id = ?')
+      .bind('2020-01-01T00:00:00.000Z', owner.id, mirrorId).run()
+    await setUserTier(owner.id, 'free', env())
+    const rows = await galleriesOf(await listAs(owner.bearer))
+    expect(rows.find((row) => row.id === mirrorId)?.readOnly).toBe(false)
+    const locked = await db.prepare('SELECT read_only FROM galleries WHERE owner_id = ? AND slug = ?').bind(owner.id, 'cloud-8').first<{ read_only: number }>()
+    expect(locked?.read_only).toBe(1)
+    // Echoing the stored slug is a no-op retry, not a publish: the sync and
+    // its metadata lands. Changing the link is still refused.
+    const echoed = await putAs(owner.bearer, mirrorId, { ...input, title: 'Retitled mirror', itemCount: 42 })
+    expect(echoed.status).toBe(200)
+    expect(await echoed.json()).toMatchObject({ gallery: { title: 'Retitled mirror', itemCount: 42, publicGallerySlug: 'cloud-8', readOnly: false } })
+    const changed = await putAs(owner.bearer, mirrorId, { ...input, publicGallerySlug: 'cloud-9' })
+    expect(changed.status).toBe(403)
+    await setUserTier(owner.id, 'pro', env())
+  })
+
   test('a writable mirror cannot be republished to a read-only public gallery', async () => {
     const owner = await seedOwner()
     await seedGallery(owner.id, 'locked-public', { readOnly: true })

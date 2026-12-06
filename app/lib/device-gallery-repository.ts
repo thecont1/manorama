@@ -73,7 +73,7 @@ export const listDeviceGalleries = async (ownerId: string, env?: DeviceGalleryEn
     .map((row) => publicMemoryRecord(ownerId, row)))
 }
 
-const storedDeviceGallery = async (ownerId: string, id: string, env?: DeviceGalleryEnv): Promise<DeviceGallery | null> => {
+export const storedDeviceGallery = async (ownerId: string, id: string, env?: DeviceGalleryEnv): Promise<DeviceGallery | null> => {
   if (env?.DB) {
     const row = await env.DB.prepare(`${DEVICE_GALLERY_SELECT} WHERE d.owner_id = ? AND d.id = ?`)
       .bind(ownerId, id).first<DeviceGalleryRow>()
@@ -91,8 +91,11 @@ const assertDeviceIdentity = (current: DeviceGallery | null, deviceId: string): 
   }
 }
 
-const assertLinkEditable = async (ownerId: string, slug: string | undefined, env?: DeviceGalleryEnv): Promise<void> => {
-  if (!slug) return
+const assertLinkEditable = async (ownerId: string, slug: string | undefined, storedSlug: string | undefined, env?: DeviceGalleryEnv): Promise<void> => {
+  // An echo of the link already stored is a no-op retry, not a publish —
+  // the same exemption readOnlySyncResult states. Only a link CHANGE onto
+  // a read-only cloud gallery is refused.
+  if (!slug || slug === storedSlug) return
   const linked = await getStoredGallery(ownerId, slug, env)
   if (linked) assertGalleryEditable(linked)
 }
@@ -119,7 +122,7 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
       // batch. No content, timestamp, or public link changes on read-only.
       if (current?.readOnly) return readOnlySyncResult(current, input)
       if (!current) await assertAccountGalleryCreation(ownerId, env, { cameraRoll: input.creationSource === 'camera-roll' })
-      await assertLinkEditable(ownerId, input.publicGallerySlug, env)
+      await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
       const updatedAt = new Date().toISOString()
       const cameraRollInsert = !current && input.creationSource === 'camera-roll'
       const cameraRollUser = cameraRollInsert ? await getUserByAccountId(ownerId, env) : null
@@ -131,10 +134,14 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
             hidden = COALESCE(?, hidden), updated_at = ?,
             created_at = COALESCE(NULLIF(created_at, ''), updated_at)
             WHERE owner_id = ? AND id = ? AND read_only = 0 AND device_id = ?
-              AND NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1)`)
+              AND (? IS NULL
+                OR ? = (SELECT public_gallery_slug FROM device_galleries WHERE owner_id = ? AND id = ?)
+                OR NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1))`)
           .bind(input.title, input.sourceKind, input.itemCount, input.publicGallerySlug ?? null,
             input.hidden === undefined ? null : Number(input.hidden), updatedAt,
-            ownerId, id, input.deviceId, ownerId, input.publicGallerySlug ?? null)
+            ownerId, id, input.deviceId,
+            input.publicGallerySlug ?? null, input.publicGallerySlug ?? null, ownerId, id,
+            ownerId, input.publicGallerySlug ?? null)
         : db.prepare(`INSERT INTO device_galleries
             (owner_id, id, title, source_kind, item_count, device_id, public_gallery_slug, hidden, updated_at, created_at, read_only)
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0
@@ -178,7 +185,7 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
       // Zero changes can also be the linked cloud row's SQL read-only guard,
       // or a Camera Roll trial revoked while this admitted insert was in flight.
       // Validate the actual post-write state rather than trusting preflight.
-      await assertLinkEditable(ownerId, input.publicGallerySlug, env)
+      await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
       if (cameraRollInsert) {
         const latestUser = await getUserByAccountId(ownerId, env)
         const latestTrial = latestUser?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(latestUser?.createdAt)
@@ -194,7 +201,7 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
   assertDeviceIdentity(current, input.deviceId)
   if (current?.readOnly) return readOnlySyncResult(current, input)
   if (!current) await assertAccountGalleryCreation(ownerId, env, { cameraRoll: input.creationSource === 'camera-roll' })
-  await assertLinkEditable(ownerId, input.publicGallerySlug, env)
+  await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
   const updatedAt = new Date().toISOString()
   const store = memoryDeviceGalleries(ownerId)
   const latest = store.get(id) ?? null
