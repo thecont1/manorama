@@ -303,6 +303,16 @@ describe('the picker Edit mode', () => {
 })
 
 describe('loadGalleryItems', () => {
+  test('refuses editing when the fresh summary has become read-only', async () => {
+    const previousFetch = globals.fetch
+    globals.fetch = (async () => new Response(JSON.stringify({ gallery: { readOnly: true, images: [] } }))) as typeof fetch
+    try {
+      await expect(loadGalleryItems('mixed')).rejects.toThrow('read-only')
+    } finally {
+      globals.fetch = previousFetch
+    }
+  })
+
   test('maps the slug\'s summary, keeping hidden flags and orderKeys from ref ?? filename', async () => {
     globals.fetch = (async (input: string | URL | Request) => new Response(JSON.stringify(
       typeof input === 'string' && input.includes('/api/galleries/mixed')
@@ -425,12 +435,12 @@ describe('the picker Edit mode pointer drag', () => {
 })
 
 describe('the Edit affordance', () => {
-  test('a temporary gallery shows the lock message instead of a button', () => {
+  test('a read-only gallery shows the refusal instead of an edit button', () => {
     const container = dom.document.createElement('div')
     dom.document.body.appendChild(container)
-    flushSync(() => { mounts.mount(<PickerEditButton temporary loading={false} onBegin={() => {}} />, container as unknown as HTMLElement) })
+    flushSync(() => { mounts.mount(<PickerEditButton readOnly loading={false} onBegin={() => {}} />, container as unknown as HTMLElement) })
     expect(container.querySelector('button')).toBeNull()
-    expect(container.textContent).toContain('temporary gallery cannot be edited')
+    expect(container.textContent).toContain('read-only')
   })
 })
 

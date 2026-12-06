@@ -9,11 +9,7 @@ import renderer from '../../routes/_renderer'
 import indexPage from '../../routes/index'
 import { resetUserStore } from '../../lib/user-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from '../../lib/test-fixtures'
-import {
-  FREE_PIPELINE_LIMIT,
-  FREE_RETAINED_LIMIT,
-  PAID_RETAINED_LIMIT,
-} from '../../lib/gallery-policy'
+import { FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT } from '../../../packages/core/account'
 
 const HEADLINE = 'Your photographic life. One beautiful Library.'
 const HEADLINE_HTML =
@@ -296,10 +292,12 @@ describe('the pricing section', () => {
 
   test('states the limits the policy actually enforces', () => {
     const html = page()
-    expect(html).toContain(`${FREE_RETAINED_LIMIT} permanent cloud galleries`)
-    expect(html).toContain(`${PAID_RETAINED_LIMIT} permanent cloud galleries`)
-    expect(html).toContain(`${FREE_PIPELINE_LIMIT} temporary cloud galleries`)
-    expect(html).toContain('30 days')
+    expect(html).toContain(`${FREE_GALLERY_LIMIT} Cloud and Local galleries combined`)
+    expect(html).toContain(`${PAID_GALLERY_LIMIT} Cloud and Local galleries combined`)
+    expect(html).toContain('Camera Roll: one-month trial from sign-up')
+    expect(html).toContain('Each device mirror counts once')
+    expect(html).not.toContain('temporary cloud galleries')
+    expect(html).not.toContain('30 days')
   })
 
   test('compares the two plans in a table with scopes', () => {
@@ -318,13 +316,13 @@ describe('the pricing section', () => {
     expect(html).toContain('All saved galleries')
     expect(html).toContain('Included with both')
     expect(html).toContain('The same viewing')
-    expect(html).toContain('Editing your permanent galleries')
+    expect(html).toContain('Editing galleries within your allowance')
   })
 
   test('carries the approved qualification and renewal notes', () => {
     const html = page()
     expect(html).toContain('Good to know')
-    expect(html).toContain('Permanent galleries stay as long as their source link works.')
+    expect(html).toContain('Galleries never expire. Viewing photographs still depends on their source link working.')
     expect(html).toContain('Manorama is not a backup service.')
     expect(html).toContain('Deleting a gallery from Manorama never deletes the photographs at the source.')
     expect(html).toContain('Visionary renews yearly. Subscribe on the web or in the iPhone and iPad app.')
@@ -439,6 +437,8 @@ describe('the copy makes no promise the product does not keep', () => {
   test('the visible copy carries none of the forbidden claims', () => {
     const text = page()
       .replace(APPROVED, '')
+      // The approved Camera Roll trial is not a trial of the paid plan.
+      .replace(/one-month trial from sign-up/gi, '')
       .replace(/<[^>]*>/g, ' ')
       .replace(/&[a-z]+;/g, ' ')
     for (const [pattern, label] of FORBIDDEN) {

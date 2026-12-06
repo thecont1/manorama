@@ -14,7 +14,7 @@ import type { AuthProvider } from '../../app/lib/identity-repository'
  */
 
 export class AccountApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message)
     this.name = 'AccountApiError'
   }
@@ -137,10 +137,23 @@ export const fetchDeviceGalleries = async (
   return payload.galleries
 }
 
-/** The account fields the app refreshes on every sync tick. `tier` is
- *  optional in the wire shape — an older server only ever sent the slug —
- *  so callers apply it only when present. */
-export type AccountProfile = { ownerSlug: string; tier?: 'free' | 'pro' }
+/** Fresh account state: the server is authoritative for the shared count
+ * and the signup-anchored Camera Roll trial, including its revocation. */
+export type AccountProfile = { ownerSlug: string; tier?: 'free' | 'pro'; trialEndsAt: string | null; galleryCount: number; galleryLimit: number }
+
+/** Check before any local copy, extraction or upload. Only the intent crosses
+ * the wire — never the selected paths or photographs. Creation checks again. */
+export const requireCreationAccess = async (
+  apiBase: string, token: string, cameraRoll = false, fetcher: typeof fetch = fetch, count = 1,
+): Promise<void> => {
+  const response = await fetcher(`${normalizeApiBase(apiBase)}/api/galleries/creation-access`, {
+    method: 'POST',
+    headers: { ...bearer(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cameraRoll, ...(count > 1 ? { count } : {}) }),
+  })
+  const body = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; code?: string }
+  if (!response.ok || body.ok !== true) throw new AccountApiError(response.status, body.error || 'Gallery creation access could not be checked', body.code)
+}
 
 /** GET {apiBase}/api/account — the current owner slug and tier, resolved
  *  from the account row on every call. session.json keeps both from
@@ -157,11 +170,14 @@ export const fetchAccountProfile = async (
     headers: bearer(token),
     signal,
   })
-  const payload = await response.json().catch(() => ({})) as { ownerSlug?: string; tier?: unknown; error?: string }
+  const payload = await response.json().catch(() => ({})) as Partial<AccountProfile> & { error?: string }
   if (!response.ok) throw new AccountApiError(response.status, payload.error || `Account request failed (${response.status})`)
   if (typeof payload.ownerSlug !== 'string' || !payload.ownerSlug) throw new Error('Account response was incomplete')
   return {
     ownerSlug: payload.ownerSlug,
+    trialEndsAt: typeof payload.trialEndsAt === 'string' ? payload.trialEndsAt : null,
+    galleryCount: typeof payload.galleryCount === 'number' ? payload.galleryCount : 0,
+    galleryLimit: typeof payload.galleryLimit === 'number' ? payload.galleryLimit : payload.tier === 'pro' ? 99 : 9,
     ...(payload.tier === 'free' || payload.tier === 'pro' ? { tier: payload.tier } : {}),
   }
 }

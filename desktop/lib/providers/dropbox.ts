@@ -101,12 +101,24 @@ export const dropboxListSharedLinksRequest = (
 
 // --- Error decoding ---------------------------------------------------------
 
-type DropboxErrorPayload = { error?: { '.tag'?: string }; error_summary?: string }
+type DropboxErrorPayload = {
+  error?: { '.tag'?: string; path?: { '.tag'?: string } }
+  error_summary?: string
+}
 
 const dropboxError = async (response: Response, fallback: string): Promise<Error> => {
   const payload = (await response.json().catch(() => ({}))) as DropboxErrorPayload
   const summary = typeof payload.error_summary === 'string' ? payload.error_summary.trim() : ''
   return new Error(summary ? `Dropbox: ${summary.replace(/\.+$/, '')}.` : fallback)
+}
+
+const dropboxPathNotFound = async (response: Response): Promise<boolean> => {
+  const payload = (await response.json().catch(() => ({}))) as DropboxErrorPayload
+  return (
+    payload.error?.['.tag'] === 'not_found' ||
+    payload.error?.path?.['.tag'] === 'not_found' ||
+    (payload.error_summary ?? '').startsWith('path/not_found')
+  )
 }
 
 const sharedLinkAlreadyExists = async (response: Response): Promise<boolean> => {
@@ -130,6 +142,21 @@ export const createDropboxUploadProvider = (deps?: {
 }): UploadProvider => {
   const fetcher = deps?.fetcher ?? fetch
   const token = () => deps?.getToken?.() ?? accessTokenFor('dropbox', fetcher)
+
+  const existingShareUrl = async (album: UploadAlbum): Promise<string | null> => {
+    const accessToken = await token()
+    const request = dropboxListSharedLinksRequest(accessToken, albumFolderPath(album.name, album.id))
+    const response = await fetcher(request.url, request.init)
+    if (!response.ok) {
+      // A first share has no provider folder yet; that is an absent link,
+      // not a failure, so the caller can continue through its preflight.
+      if (await dropboxPathNotFound(response.clone())) return null
+      throw await dropboxError(response, 'The existing Dropbox share links could not be listed.')
+    }
+    const payload = (await response.json().catch(() => ({}))) as { links?: { url?: string }[] }
+    const url = payload.links?.[0]?.url
+    return typeof url === 'string' && url ? url : null
+  }
 
   const uploadAlbum = async (
     album: UploadAlbum,
@@ -179,6 +206,7 @@ export const createDropboxUploadProvider = (deps?: {
     isConnected: async () => (await loadProviderTokens('dropbox')) !== null,
     connect: () => connectProvider('dropbox'),
     completeConnect: (url) => completeProviderConnect(url),
+    existingShareUrl,
     uploadAlbum,
     disconnect: () => clearProviderTokens('dropbox'),
   }

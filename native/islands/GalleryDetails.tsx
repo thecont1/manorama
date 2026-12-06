@@ -9,6 +9,7 @@ import { refreshEncryptedGallery } from '../lib/encrypted-gallery'
 import { isEncryptedSourceUrl } from '../../packages/core/encrypted-source'
 import { sourceLabelFor } from '../lib/library-media'
 import { nativeDeviceLabel } from '../lib/device-label'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 
 type Props = {
   apiBase: string
@@ -65,6 +66,7 @@ export default function GalleryDetails({
   const title = gallery.title || gallery.slug
 
   const saveMetadata = async () => {
+    if (gallery.readOnly) { setNote(GALLERY_READ_ONLY_MESSAGE); return }
     if (!editing || busy) return
     if (editing === 'name' && !draft.trim()) {
       setNote('A gallery title cannot be empty')
@@ -85,6 +87,7 @@ export default function GalleryDetails({
   }
 
   const refresh = async () => {
+    if (gallery.readOnly) { setNote(GALLERY_READ_ONLY_MESSAGE); return }
     if (busy) return
     setBusy('refresh')
     setNote(null)
@@ -104,6 +107,7 @@ export default function GalleryDetails({
   }
 
   const remove = async () => {
+    if (gallery.readOnly) { setNote(GALLERY_READ_ONLY_MESSAGE); return }
     if (busy) return
     setBusy('remove')
     setNote(null)
@@ -125,9 +129,8 @@ export default function GalleryDetails({
         imageCount={gallery.imageCount}
         mediaCount={summaryMediaCount(gallery)}
         sourceLabel={sourceLabelFor(gallery.sourceUrl)}
-        temporary={gallery.retention === 'pipeline'}
-        expiresAt={gallery.expiresAt}
-        editable={gallery.retention !== 'pipeline'}
+        readOnly={gallery.readOnly}
+        editable={!gallery.readOnly}
         busy={busy !== null}
         note={note}
         streamOnly={streamOnly}
@@ -156,7 +159,7 @@ export default function GalleryDetails({
         title={editing === 'name' ? 'Gallery name' : 'Gallery caption'}
         dismissible={!busy}
         footer={(
-          <Button variant="primary" block type="submit" form="m-gallery-metadata-form" disabled={busy !== null}>
+          <Button variant="primary" block type="submit" form="m-gallery-metadata-form" disabled={busy !== null || gallery.readOnly}>
             {busy === 'metadata' ? 'Saving…' : 'Save'}
           </Button>
         )}
@@ -165,9 +168,9 @@ export default function GalleryDetails({
           <label class="m-field">
             <span>{editing === 'name' ? 'Name' : 'Caption'}</span>
             {editing === 'name' ? (
-              <input class="m-input" type="text" value={draft} maxLength={120} required disabled={busy !== null} onInput={(event) => setDraft((event.currentTarget as HTMLInputElement).value)} />
+              <input class="m-input" type="text" value={draft} maxLength={120} required disabled={busy !== null || gallery.readOnly} onInput={(event) => setDraft((event.currentTarget as HTMLInputElement).value)} />
             ) : (
-              <textarea class="m-input m-input--textarea" value={draft} maxLength={500} rows={4} disabled={busy !== null} onInput={(event) => setDraft((event.currentTarget as HTMLTextAreaElement).value)} />
+              <textarea class="m-input m-input--textarea" value={draft} maxLength={500} rows={4} disabled={busy !== null || gallery.readOnly} onInput={(event) => setDraft((event.currentTarget as HTMLTextAreaElement).value)} />
             )}
           </label>
         </form>
@@ -176,7 +179,7 @@ export default function GalleryDetails({
       <Sheet open={confirmingRemove} onClose={() => { if (!busy) setConfirmingRemove(false) }} title={`Remove “${title}”?`} dismissible={!busy}>
         <p>This removes the gallery from manorama. Originals remain at their source; this cannot be undone.</p>
         <div class="m-form-inline">
-          <Button variant="destructive" disabled={busy !== null} onClick={() => void remove()}>{busy === 'remove' ? 'Removing…' : 'Remove gallery'}</Button>
+          <Button variant="destructive" disabled={busy !== null || gallery.readOnly} onClick={() => void remove()}>{busy === 'remove' ? 'Removing…' : 'Remove gallery'}</Button>
           <Button variant="secondary" disabled={busy !== null} onClick={() => setConfirmingRemove(false)}>Cancel</Button>
         </div>
       </Sheet>

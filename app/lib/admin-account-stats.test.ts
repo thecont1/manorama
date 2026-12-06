@@ -7,8 +7,7 @@ const DAY = 24 * 60 * 60 * 1000
 const gallery = (overrides: Record<string, unknown> = {}) => ({
   owner_id: 'acct_a',
   source_url: null,
-  retention: 'retained',
-  expires_at: null,
+  read_only: 0,
   hidden_at: null,
   created_at: '2026-11-01 10:00:00',
   media_count: 0,
@@ -39,15 +38,17 @@ describe('summarizeAccountActivity', () => {
     expect(JSON.stringify(sources)).not.toContain('scl/fo')
   })
 
-  test('temporary galleries count only future expiries for nextGalleryExpiryAt', () => {
-    const { temporaryGalleryCount, nextGalleryExpiryAt } = summarizeAccountActivity([
-      gallery({ retention: 'pipeline', expires_at: new Date(NOW + 10 * DAY).toISOString() }),
-      gallery({ retention: 'pipeline', expires_at: new Date(NOW + 4 * DAY).toISOString() }),
-      gallery({ retention: 'pipeline', expires_at: new Date(NOW - DAY).toISOString() }),
-      gallery({ retention: 'retained', expires_at: null }),
-    ], [], NOW).get('acct_a')!
-    expect(temporaryGalleryCount).toBe(3)
-    expect(nextGalleryExpiryAt).toBe(new Date(NOW + 4 * DAY).toISOString())
+  test('read-only galleries count even when hidden, with no legacy expiry fields', () => {
+    const activity = summarizeAccountActivity([
+      gallery({ read_only: 1 }),
+      gallery({ read_only: 1, hidden_at: '2026-11-02 00:00:00' }),
+      gallery({ read_only: 0 }),
+      gallery({ owner_id: 'acct_b', read_only: 1 }),
+    ], [], NOW)
+    expect(activity.get('acct_a')).toMatchObject({ readOnlyGalleryCount: 2, hiddenGalleryCount: 1 })
+    expect(activity.get('acct_b')).toMatchObject({ readOnlyGalleryCount: 1 })
+    expect(activity.get('acct_a')).not.toHaveProperty('temporaryGalleryCount')
+    expect(activity.get('acct_a')).not.toHaveProperty('nextGalleryExpiryAt')
   })
 
   test('hidden galleries and media counts aggregate per owner', () => {

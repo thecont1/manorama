@@ -1,6 +1,6 @@
 import { useRef, useState } from 'hono/jsx'
 import { announce } from '../../lib/announce'
-import { PIPELINE_LOCK_MESSAGE } from '../../lib/gallery-policy'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../../packages/core/account'
 import { formatDuration } from '../../islands/VideoSlide'
 import { formatMediaCount, isVideoItem, type GalleryMediaItem } from '../../lib/imagesource'
 import { isHeicFilename } from '../../lib/heic'
@@ -60,10 +60,11 @@ export const loadGalleryItems = async (slug: string, apiBase = '', token?: strin
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = `Bearer ${token}`
   const response = await fetch(url, { headers })
-  const payload = await response.json().catch(() => ({})) as { gallery?: { images: SummaryImages }; error?: string }
+  const payload = await response.json().catch(() => ({})) as { gallery?: { images: SummaryImages; readOnly?: boolean }; error?: string }
   if (!response.ok) throw new Error(payload.error || 'That gallery could not be read')
   const summary = payload.gallery
   if (!summary) throw new Error('That gallery could not be found in the account')
+  if (summary.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
   // Media paths are server-relative — on a non-web shell they must resolve
   // against the API origin or the cells ask tauri://localhost for them.
   const mediaUrl = <T extends string | undefined>(src: T): T =>
@@ -91,11 +92,10 @@ export const loadGalleryItems = async (slug: string, apiBase = '', token?: strin
   })
 }
 
-/** The browse top bar's affordance — a button, a busy label while the
- *  summary loads, or the lock message on a temporary gallery. */
-export const PickerEditButton = ({ temporary, loading, onBegin }: { temporary: boolean; loading: boolean; onBegin: () => void }) =>
-  temporary ? (
-    <span class="viewer-picker-lock">{PIPELINE_LOCK_MESSAGE}</span>
+/** Read-only galleries remain browsable, but cannot enter owner editing. */
+export const PickerEditButton = ({ readOnly = false, loading, onBegin }: { readOnly?: boolean; loading: boolean; onBegin: () => void }) =>
+  readOnly ? (
+    <span class="viewer-picker-lock">{GALLERY_READ_ONLY_MESSAGE}</span>
   ) : (
     <button type="button" class="viewer-picker-switch" onClick={onBegin} disabled={loading}>{loading ? 'Loading…' : 'Switch to Reorder Photos'}</button>
   )

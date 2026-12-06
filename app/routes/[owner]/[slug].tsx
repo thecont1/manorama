@@ -6,7 +6,6 @@ import { BundledSource, mediaCountOf } from '../../lib/imagesource'
 import { defaultGallerySettings } from '../../lib/gallery-settings'
 import {
   getGallery,
-  retentionOf,
   type GalleryEnv,
   type GalleryRecord,
 } from '../../lib/gallery-repository'
@@ -56,7 +55,7 @@ export default createRoute(async (c) => {
   const photoParam = c.req.query('photo')
   // `?edit=1` is the owner's picker's Edit mode deep-link — it also counts
   // as entered (no curtain); for anyone else it is ignored entirely.
-  const ownerEdit = viewerRole === 'owner' && c.req.query('edit') === '1'
+  const ownerEdit = viewerRole === 'owner' && !gallery.readOnly && c.req.query('edit') === '1'
   // Hidden items are kept in the stored manifest (so a source refresh can
   // merge around them) but never reach a public surface — not even for the
   // owner, whose view must match what the gallery publishes.
@@ -101,8 +100,7 @@ export default createRoute(async (c) => {
       caption: gallery.caption,
       sourceLabel: sourceLabelFor(gallery.sourceUrl),
       sourceUrl: gallery.sourceUrl,
-      temporary: retentionOf(gallery) === 'pipeline',
-      expiresAt: gallery.expiresAt,
+      readOnly: gallery.readOnly,
       mediaCount: { ...media, hidden: gallery.images.length - visible.length },
     } : undefined,
     initialEdit: ownerEdit,

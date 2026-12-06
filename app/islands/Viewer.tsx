@@ -153,8 +153,7 @@ type Props = {
     caption: string
     sourceLabel: string
     sourceUrl?: string | null
-    temporary: boolean
-    expiresAt?: string | null
+    readOnly?: boolean
     mediaCount: MediaCount
   }
   /** `?edit=1` — the owner's reorder/hide intent, opening the picker
@@ -525,7 +524,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const ownerInline = Boolean(ownerGallery) && !onOpenDetails
   // The picker's Edit mode unlocks for any gallery with a persistence
   // path — the owner's API summary, or a shell-provided store (locals).
-  const canEdit = ownerInline || Boolean(editStore)
+  const canEdit = (ownerInline || Boolean(editStore)) && !ownerGallery?.readOnly
   const [popoverAnchor, setPopoverAnchor] = useState<Record<string, string | undefined>>({})
   const updatePopoverAnchor = () => {
     // The card anchors to the bottom nav, not the Settings pill: centred
@@ -604,7 +603,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // fetch starts when the picker opens, not when Reorder is tapped, so
   // the switch is a same-screen mode change instead of a load screen.
   const loadEditItems = () => {
-    if (editItems || editLoadingRef.current) return
+    if (!canEdit || editItems || editLoadingRef.current) return
     editLoadingRef.current = true
     setEditLoading(true)
     setEditNote(null)
@@ -628,7 +627,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     })()
   }
   const beginEdit = () => {
-    if (pickerEdit) return
+    if (!canEdit || pickerEdit) return
     if (editItems) {
       setGridSel(Math.max(0, editItems.findIndex((item) => item.id === images[indexRef.current]?.id)))
       setPickerEdit(true)
@@ -1155,10 +1154,12 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // the adopt pill waiting.
   const adoptResetRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [adoptState, setAdoptState] = useState<'idle' | 'busy' | 'failed'>('idle')
+  const [adoptError, setAdoptError] = useState<{ message: string; atLimit: boolean } | null>(null)
   const addToLibrary = onAddToLibrary ?? (viewerRole === 'member' && galleryOwner ? () => {
     if (adoptState === 'busy') return
     if (adoptResetRef.current) clearTimeout(adoptResetRef.current)
     setAdoptState('busy')
+    setAdoptError(null)
     void (async () => {
       try {
         const response = await fetch('/api/galleries/adopt', {
@@ -1166,12 +1167,15 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ owner: galleryOwner, slug }),
         })
-        const payload = await response.json().catch(() => ({})) as { galleryUrl?: string }
+        const payload = await response.json().catch(() => ({})) as { galleryUrl?: string; error?: string; code?: string }
         if ((response.ok || response.status === 409) && typeof payload.galleryUrl === 'string') {
           window.location.assign(payload.galleryUrl)
           return
         }
-      } catch { /* falls through to the failed pill */ }
+        setAdoptError({ message: payload.error || 'That gallery could not be added. Try again.', atLimit: payload.code === 'GALLERY_LIMIT' })
+      } catch {
+        setAdoptError({ message: 'That gallery could not be added. Check your connection and try again.', atLimit: false })
+      }
       setAdoptState('failed')
       adoptResetRef.current = setTimeout(() => setAdoptState('idle'), 3200)
     })()
@@ -1195,6 +1199,8 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         onClick={addToLibrary}
         disabled={addToLibraryBusy ?? adoptState === 'busy'}
       />
+      {adoptError ? <p class="m-note m-panel-note" role="alert">{adoptError.message}</p> : null}
+      {adoptError?.atLimit && libraryHref ? <ActionRow label="View allowance" href={`${libraryHref}?settings=1`} /> : null}
     </ActionGroup>
   ) : resolvedSignInHref ? (
     <ActionGroup>
@@ -1217,8 +1223,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     sourceLabel: ownerGallery.sourceLabel,
     galleryId,
     sourceUrl: ownerGallery.sourceUrl,
-    temporary: ownerGallery.temporary,
-    expiresAt: ownerGallery.expiresAt,
+    readOnly: ownerGallery.readOnly,
     mediaCount: ownerGallery.mediaCount,
     libraryHref,
     headless: true,
@@ -1247,8 +1252,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       title={titleOverride ?? ownerGallery.title}
       caption={captionOverride ?? ownerGallery.caption}
       sourceLabel={ownerGallery.sourceLabel}
-      temporary={ownerGallery.temporary}
-      expiresAt={ownerGallery.expiresAt}
+      readOnly={ownerGallery.readOnly}
       mediaCount={ownerGallery.mediaCount}
     />
   ) : undefined
@@ -3944,8 +3948,8 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             </strong>
             <div class="viewer-picker-actions">
               <PickerSizer value={pickerItemH} onChange={setPickerItemH} />
-              {canEdit ? (
-                <PickerEditButton temporary={ownerGallery?.temporary ?? false} loading={editLoading} onBegin={beginEdit} />
+              {ownerInline || Boolean(editStore) ? (
+                <PickerEditButton readOnly={ownerGallery?.readOnly} loading={editLoading} onBegin={beginEdit} />
               ) : null}
               <button type="button" class="viewer-picker-end" onClick={pickerDoneHref ? () => window.location.assign(pickerDoneHref) : requestCloseModals} aria-label={`Close ${displayTitle || slug}`}>Close</button>
             </div>

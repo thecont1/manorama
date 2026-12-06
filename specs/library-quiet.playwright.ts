@@ -24,8 +24,7 @@ const openLibrary = async (page: Page, surface: string) => {
       localStorage.setItem('capacitor-storage_manorama.owner-slug', JSON.stringify('fixture'))
     })
     const galleries = ['A quiet afternoon', 'Along the coast', 'Portraits'].map((title, index) => ({
-      slug: `quiet-${index}`, title, caption: '', date: '', imageCount: 1, retention: 'retained',
-      expiresAt: null, sourceUrl: null, createdAt: null, pinnedAt: index === 0 ? '2026-11-16T00:00:00Z' : null,
+      slug: `quiet-${index}`, title, caption: '', date: '', imageCount: 1, readOnly: false, sourceUrl: null, createdAt: null, pinnedAt: index === 0 ? '2026-11-16T00:00:00Z' : null,
       images: [{ id: `photo-${index}`, filename: 'photo.gif', src: PIXEL, width: 1, height: 1 }],
     }))
     await page.route('**/api/**', (route) => route.fulfill({ json: route.request().url().endsWith('/api/galleries')

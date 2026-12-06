@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 23 November 2026
+Last updated: 5 December 2026
 
 Manorama is a place to share and look at photographs. This policy covers manorama.xyz, the Manorama mobile app, and the Manorama desktop app for macOS, Windows, and Linux. Start with the part that sounds like you; if you both view and publish galleries, both parts apply.
 
@@ -20,11 +20,11 @@ Paid plans use the same account data. On mobile, RevenueCat and your app store h
 
 ## Where photographs go
 
-For a cloud-source gallery, your photographs and videos stay with the public source you chose: Dropbox, Google Drive, iCloud Shared Albums, or MEGA. For each gallery, we keep its title, caption, public source link, media names and descriptive details, order, and any expiry date. When someone opens a gallery, Manorama fetches media from that source and passes it through to the viewer; we do not keep copies of ordinary image or video bytes on our server. Today only iCloud Shared Albums can include video — the other sources supply photographs. Source services may process requests under their own privacy policies. A shared album or folder must remain publicly reachable for a cloud-source gallery to work.
+For a cloud-source gallery, your photographs and videos stay with the public source you chose: Dropbox, Google Drive, iCloud Shared Albums, or MEGA. For each gallery, we keep its title, caption, public source link, media names and descriptive details, order, and read-only state. When someone opens a gallery, Manorama fetches media from that source and passes it through to the viewer; we do not keep copies of ordinary image or video bytes on our server. Today only iCloud Shared Albums can include video — the other sources supply photographs. Source services may process requests under their own privacy policies. A shared album or folder must remain publicly reachable for a cloud-source gallery to work.
 
 The desktop app can also scan a folder you choose on that computer. Its local catalogue keeps the folder path and file list on the device; the catalogue metadata may sync to Manorama and contains only a title, source type, item count, and an anonymous device identifier. Opening, rescanning, launching, or mounting a folder does not upload the original files. If you explicitly choose **Share**, the app uploads supported originals to your connected Dropbox or Google Drive, creates a public provider link, and sends Manorama that link plus the gallery metadata. Local paths, file lists, and image bytes are not sent to the Manorama Worker.
 
-The apps keep a short device list on your account so you can see which devices your Local galleries live on. Signing in on the Mac app, iPhone, iPad or Android app registers a random identifier for that device and its general type — Mac, Windows, Linux, iPhone, iPad or Android. Your device’s name, model, serial number and hardware identifiers are never sent. Signing in on the website records no device, because the website keeps no lasting device identifier. A device you remove, or one unused for 180 days, drops off the list along with its Local gallery entries, and deleting your account removes the list.
+The apps keep a short device list on your account so you can see which devices your Local galleries live on. Signing in on the Mac app, iPhone, iPad or Android app registers a random identifier for that device and its general type — Mac, Windows, Linux, iPhone, iPad or Android. Your device’s name, model, serial number and hardware identifiers are never sent. Signing in on the website records no device, because the website keeps no lasting device identifier. A device you remove drops off the list along with its Local gallery entries. One unused for 180 days leaves only the device list; its gallery mirrors do not expire. Deleting your account removes the list and all gallery mirrors.
 
 If an image includes Content Credentials — information about where an image came from and how it changed — verification happens on the viewer’s device when requested. We do not upload its provenance record for that check. Link previews may fetch a cover image transiently; they are not a stored photo library.
 
@@ -52,7 +52,7 @@ RevenueCat and your app store process purchases and restores on mobile; Stripe p
 
 Looking at a gallery without signing in does not require a Manorama login cookie. Signing in on the web uses short-lived safety cookies, a login cookie lasting up to seven days, and a returning-visitor hint lasting up to one year. Signing out clears the login cookie; you can clear the returning hint with browser site data. In the apps, a sign-in token is kept in secure device storage.
 
-An owner’s account and retained gallery details remain until deleted. A Free owner’s extra temporary galleries expire after 30 days unless upgraded in time. You can delete a gallery from your dashboard; that removes its Manorama record, not the source files.
+An owner’s account and gallery details remain until deleted; galleries never expire. Free includes 9 galleries and Visionary includes 99, counting Cloud galleries and each Local device mirror together. On downgrade, galleries beyond the oldest 9 become read-only, remain publicly viewable, and return to full control on upgrade. You can delete an editable Cloud gallery from your dashboard; an editable Local mirror is deleted in the desktop app. Either removal deletes only its Manorama record, never the source files.
 
 You can delete your account yourself, from your dashboard or in the app under account settings. Deletion removes your account, gallery records, device catalogue, and linked sign-in methods from Manorama. It does not delete files at the photo source, and app stores or Stripe keep their own billing records under their policies. You can also ask us to access, correct, or export your account information. Rights vary by location, and service providers may keep their own records under their policies.
 

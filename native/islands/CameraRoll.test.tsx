@@ -5,6 +5,7 @@ import { useState } from 'hono/jsx'
 import { render } from 'hono/jsx/dom'
 import { closeTopOverlay, overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
 import { createEventClustering, type EventClusteringBridge } from '../lib/event-clustering'
+import { canUseCameraRoll } from '../../packages/core/account'
 import type { EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
 import CameraRoll, { CameraRollFolderAction, LibraryModeToggle } from './CameraRoll'
 import GalleryList from './GalleryList'
@@ -104,6 +105,26 @@ const mountMode = async (deps: ReturnType<typeof fake>, _onClose = () => {}, onO
 }
 
 describe('Camera Roll Library mode', () => {
+  test('tier-or-trial gating disables activation without touching the scan', async () => {
+    const deps = fake()
+    let opened = 0
+    const now = Date.parse('2026-12-05T00:00:00Z')
+    for (const [tier, trial, allowed] of [
+      ['free', '2026-12-06T00:00:00Z', true],
+      ['free', '2026-12-05T00:00:00Z', false],
+      ['free', null, false],
+      ['pro', null, true],
+    ] as const) {
+      render(<LibraryModeToggle client={deps.client} mode="galleries" cameraRollAllowed={canUseCameraRoll(tier, trial, now)} onMode={() => { opened++ }} />, root)
+      await settle()
+      const camera = button('Camera Roll')
+      expect(camera.disabled).toBe(!allowed)
+      const before = opened
+      camera.click()
+      expect(opened).toBe(before + (allowed ? 1 : 0))
+      expect(deps.scans).toBe(0)
+    }
+  })
   test('the normal Library contains no event contents and Settings owns only the folder action', async () => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
     const storage = new Map([['capacitor-storage_manorama.session-token', 'test-token']])
@@ -183,7 +204,7 @@ describe('Camera Roll Library mode', () => {
     let trigger: HTMLElement | null = null
     function ModeFixture() {
       const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
-      return <LibraryModeToggle client={deps.client} mode={mode} onMode={(next: 'galleries' | 'camera-roll', from: HTMLElement) => { trigger = from; setMode(next) }} />
+      return <LibraryModeToggle cameraRollAllowed={true} client={deps.client} mode={mode} onMode={(next: 'galleries' | 'camera-roll', from: HTMLElement) => { trigger = from; setMode(next) }} />
     }
     render(<ModeFixture />, root)
     await until(() => !!button('Camera Roll'))

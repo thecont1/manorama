@@ -1,9 +1,4 @@
-import {
-  FREE_PIPELINE_LIMIT,
-  FREE_RETAINED_LIMIT,
-  PAID_RETAINED_LIMIT,
-  PIPELINE_LIFETIME_MS,
-} from '../../lib/gallery-policy'
+import { FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT } from '../../../packages/core/account'
 
 /**
  * The single source of truth for the marketing homepage.
@@ -13,8 +8,8 @@ import {
  * prices: so the page can be corrected in one place and the numbers can
  * never drift from the limits the code enforces.
  *
- * The limits are imported from `gallery-policy.ts` rather than written out,
- * because a page that says "3" while the policy says 4 is a lie the owner
+ * The limits are imported from `packages/core/account.ts` rather than written out,
+ * because a page that promises more than the policy allows is a lie the owner
  * has to find in production.
  */
 
@@ -29,9 +24,6 @@ export const SAMPLE_GALLERY_PATH = '/thecontrarian/italy'
  */
 export const HOME_DEMO_ENABLED = true
 
-/** A temporary gallery's life, in whole days, derived from the policy. */
-export const TEMPORARY_GALLERY_DAYS = Math.round(PIPELINE_LIFETIME_MS / 86_400_000)
-
 export const PRICING = {
   /** Owner-approved launch prices (plan §1). */
   free: '$0',
@@ -41,10 +33,8 @@ export const PRICING = {
 
 /** The allowance, in the words the page uses. */
 export const LIMITS = {
-  freePermanent: FREE_RETAINED_LIMIT,
-  freeTemporary: FREE_PIPELINE_LIMIT,
-  visionaryPermanent: PAID_RETAINED_LIMIT,
-  temporaryDays: TEMPORARY_GALLERY_DAYS,
+  free: FREE_GALLERY_LIMIT,
+  visionary: PAID_GALLERY_LIMIT,
 }
 
 /**

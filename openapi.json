@@ -49,7 +49,7 @@
             }
           }
         },
-        "description": "Retention policy refused the operation: GALLERY_LIMIT at the retained-gallery cap (with dashboardUrl), or GALLERY_READ_ONLY on a temporary pipeline gallery"
+        "description": "Account policy refused the operation: GALLERY_LIMIT at the shared Cloud/Local cap (9 Free, 99 Visionary), GALLERY_READ_ONLY for an over-cap gallery, or CAMERA_ROLL_REQUIRED when the sign-up trial has ended"
       },
       "Unprocessable": {
         "content": {
@@ -429,12 +429,12 @@
           "code": {
             "description": "Machine-readable refusal code, when the failure carries one",
             "enum": [
+              "CAMERA_ROLL_REQUIRED",
               "CLIENT_SCAN_REQUIRED",
               "GALLERY_LIMIT",
               "GALLERY_READ_ONLY",
               "MANIFEST_TOO_LARGE",
-              "PARTIAL_SCAN",
-              "PIN_LIMIT"
+              "PARTIAL_SCAN"
             ],
             "type": "string"
           },
@@ -468,27 +468,15 @@
             "minimum": 0,
             "type": "integer"
           },
-          "expiresAt": {
-            "description": "ISO 8601 removal deadline; set only on pipeline galleries",
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "images": {
             "items": {
               "$ref": "#/components/schemas/Image"
             },
             "type": "array"
           },
-          "retention": {
-            "description": "retained galleries are editable; pipeline galleries are temporary and read-only until upgrade or expiry",
-            "enum": [
-              "retained",
-              "pipeline"
-            ],
-            "type": "string"
+          "readOnly": {
+            "description": "Owner management is disabled beyond the account cap; public viewing is unchanged and the gallery never expires",
+            "type": "boolean"
           },
           "slug": {
             "description": "Stable URL segment identifying the gallery",
@@ -509,8 +497,7 @@
           "caption",
           "imageCount",
           "images",
-          "retention",
-          "expiresAt"
+          "readOnly"
         ],
         "type": "object"
       },
@@ -761,7 +748,7 @@
             "type": "array"
           },
           "pinned": {
-            "description": "Pin state applied through the same policy as PATCH /api/galleries/{slug}/pin — a Free pin spends a pin slot, a Free unpin returns the gallery to the pipeline.",
+            "description": "Pinning adds a display strip only. Use PATCH /api/galleries/{slug}/pin to pin or unpin a read-only gallery.",
             "type": "boolean"
           },
           "title": {
@@ -1077,6 +1064,64 @@
         ]
       }
     },
+    "/api/account": {
+      "get": {
+        "summary": "Read account gallery allowance and Camera Roll trial",
+        "operationId": "getAccount",
+        "responses": {
+          "200": {
+            "description": "Current account policy; private and never cached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ownerSlug", "tier", "trialEndsAt", "galleryCount", "galleryLimit"],
+                  "properties": {
+                    "ownerSlug": { "type": "string" },
+                    "tier": { "type": "string", "enum": ["free", "pro"] },
+                    "trialEndsAt": { "type": ["string", "null"], "format": "date-time" },
+                    "galleryCount": { "type": "integer", "minimum": 0 },
+                    "galleryLimit": { "type": "integer", "enum": [9, 99] }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/galleries/creation-access": {
+      "post": {
+        "summary": "Check the shared gallery cap before on-device creation",
+        "operationId": "checkGalleryCreationAccess",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cameraRoll": { "type": "boolean" },
+                  "count": { "type": "integer", "minimum": 1, "maximum": 99, "default": 1, "description": "Number of new galleries this batch will create" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Creation is allowed; sync rechecks the same policy",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["ok"], "properties": { "ok": { "const": true } } } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/api/galleries": {
       "get": {
         "description": "List all photo galleries with titles, captions, dates, and image counts.",
@@ -1270,7 +1315,7 @@
         }
       ],
       "patch": {
-        "description": "Update a gallery's title, caption, image order, hidden set, pin state, or URL slug (rename via newSlug). Pinning a pipeline gallery also spends a pin slot — see PATCH /api/galleries/{slug}/pin.",
+        "description": "Update a gallery's title, caption, image order, hidden set, pin state, or URL slug (rename via newSlug). Read-only galleries refuse management; the dedicated pin route remains available.",
         "operationId": "update_gallery",
         "requestBody": {
           "content": {
@@ -1576,7 +1621,7 @@
         }
       ],
       "patch": {
-        "description": "Set a gallery's pin state. Unlike the edit PATCH this route is not restricted to retained galleries — pinning a pipeline gallery is how a Free owner makes it permanent. A Free pin spends one of the owner's pin slots and fails with PIN_LIMIT when none remain; a Free unpin returns the gallery to the pipeline with a fresh window.",
+        "description": "Set a gallery's pin state. Available for every gallery, including read-only galleries. A pin adds a strip view without changing the account-wide gallery count or read-only state.",
         "operationId": "pin_gallery",
         "requestBody": {
           "content": {

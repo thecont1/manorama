@@ -185,13 +185,13 @@ export function DropFoldersSheet({
  *  translucent dark, a hairline in the app's shocking-pink accent, and a
  *  centred pill naming the gesture. Decorative: aria-hidden, pointer-events
  *  off, so it can never eat a click or a drop. */
-export const DropVeil = ({ folders, pro }: { folders: number; pro: boolean }) => (
+export const DropVeil = ({ folders }: { folders: number }) => (
   <div class="desktop-drop-veil" aria-hidden="true">
     <div class="desktop-drop-pill">
       <span class="desktop-drop-title">
-        {pro ? 'Drop folders to add them' : 'Local galleries are included with Visionary'}
+        Drop folders to add them
       </span>
-      {pro && folders > 0 ? (
+      {folders > 0 ? (
         <span class="desktop-drop-count">{`${folders} ${folders === 1 ? 'folder' : 'folders'}`}</span>
       ) : null}
     </div>

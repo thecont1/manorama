@@ -24,7 +24,7 @@ Pasting a supported link runs a server-side scan using platform credentials (Dro
 
 Added galleries are stored as metadata and ordered media manifests in D1. Original media bytes remain with the provider and are streamed through same-origin Manorama routes when the public gallery is viewed. Removing a gallery removes Manorama's reference only; it does not delete anything at the source.
 
-Free accounts retain up to 3 permanent galleries plus 96 temporary galleries. Creates beyond the permanent three land as temporary `pipeline` galleries — public and listed, but read-only: their cards show a deadline panel with an upgrade link, and title/caption/slug edits, image reordering, and refresh announce the lock instead of acting. Upgrading to Visionary (up to 99 retained galleries) promotes every still-live pipeline gallery back to permanent. Pipeline galleries can still be opened, shared, copied, and deleted. See Gallery retention below.
+Free accounts have a shared 9-gallery allowance and Visionary accounts 99, across Cloud galleries and Local device mirrors. Galleries never expire. Downgrading preserves the oldest nine as editable and makes the remainder read-only without changing public viewing. Upgrading restores management. Camera Roll is included with Visionary and a one-month sign-up trial; downgrade revokes the trial. See Account gallery policy below.
 
 The internal tier string is `free` | `pro`; **Visionary** is the product-facing name for `pro` (`packages/core/account.ts`, `app/components/home/entitlements.ts`). Product copy, the dashboard, the ops console and the pricing table all use the customer name; only the database and the API use the short string.
 
@@ -45,7 +45,7 @@ Four sections, each collapsible, all held in island state and **not persisted** 
 
 The chevron is a decorative `aria-hidden` glyph (`app/components/library/SectionChevron.tsx`); the host button carries `aria-expanded` and the accessible name. Adding a gallery reveals the section it landed in — `revealGallerySection` opens the right section *before* the scroll query runs, so a card inside a folded section mounts first and can be scrolled to.
 
-Which galleries earn a strip and which collapse to a card is decided by `libraryLayout` (`packages/core/library-layout.ts`): a gallery is a strip iff it is pinned, and pinned rows lead by `pinnedAt` so the top of the Library is stable until the owner re-pins. The pin is a display choice only — it never touches `retention` or `expires_at`.
+Which galleries earn a strip and which collapse to a card is decided by `libraryLayout` (`packages/core/library-layout.ts`): a gallery is a strip iff it is pinned, and pinned rows lead by `pinnedAt` so the top of the Library is stable until the owner re-pins. The pin is a display choice only — it never changes the count or `read_only`.
 
 ### Fluid grid
 
@@ -53,7 +53,7 @@ The compact grid is a masonry, not a table of boxes. `app/lib/masonry.ts` places
 
 The cover image owns its own slot. `app/components/library/CompactCoverImg.tsx` keeps the decoded natural size in state and sets `aspect-ratio` from it, falling back to the stored dimensions; `max-width` is the natural width, so a bitmap is never stretched to fill its box (invariant 13). The anchor reserves no ratio of its own, so the card hugs the image through EXIF-rotated frames and video posters alike.
 
-Local galleries are a different shape: `app/components/library/DeviceGalleriesSection.tsx` renders a `repeat(auto-fill, minmax(150px, 1fr))` grid of super-compact tiles with no masonry, no thumbnail and no cover — the title, the item count and the device's coloured pill (`DevicePill`, whose colour slot is unique per device on the account). The rows arrive from `GET /api/device-galleries`, which returns an **empty array** for a free account rather than a 403, and the web computes no ghost flag (that reconciliation is desktop-only, matched by `deviceId`). The device list itself is `GET /api/devices`; the web reads it and never writes it, because a browser is not a device.
+Local galleries are a different shape: `app/components/library/DeviceGalleriesSection.tsx` renders a `repeat(auto-fill, minmax(150px, 1fr))` grid of super-compact tiles with no masonry, no thumbnail and no cover — the title, the item count and the device's coloured pill (`DevicePill`, whose colour slot is unique per device on the account). The rows arrive from `GET /api/device-galleries` for every tier, and the web computes no ghost flag (that reconciliation is desktop-only, matched by `deviceId`). The device list itself is `GET /api/devices`; the web reads it and never writes it, because a browser is not a device.
 
 Encrypted sources that this browser cannot open render an `EncryptedCoverPlaceholder` instead of a cover: the provider mark, a label and a note. Proton refuses web transport outright and its card is a dead end — no cover link, no title link. MEGA and Ente are blocked only while the tab does not hold the gallery key; a keyed tab opens them normally.
 
@@ -83,7 +83,7 @@ The compare rules live in `app/lib/source-freshness.ts` and are platform-free, s
 
 **Device verdicts.** MEGA, Ente and Proton answer `device` *without* stamping the check, so an un-keyed device cannot suppress another device's listing. A shell that holds the key performs the compare locally and reports the verdict back with `{ reported: 'changed' | 'unchanged' | 'unknown' }`; that report is what stamps the check.
 
-**Client trigger.** `app/islands/Admin.tsx` runs the probe on Library load for every retained, source-backed gallery whose check is due. The probes are strictly sequential, every failure is swallowed, and the only visible effect is a silent `refetchLibrary()` when something actually moved — a source check must never make the Library slower or louder. The native and desktop shells run the same effect against their own account endpoints.
+**Client trigger.** `app/islands/Admin.tsx` runs the probe on Library load for every editable, source-backed gallery whose check is due. The probes are strictly sequential, every failure is swallowed, and the only visible effect is a silent `refetchLibrary()` when something actually moved — a source check must never make the Library slower or louder. The native and desktop shells run the same effect against their own account endpoints.
 
 **Cost protection.** `app/lib/scan-budget.ts` caps the sub-request budget at `SCAN_SUBREQUEST_BUDGET = 950` with `PROBE_CONCURRENCY = 8`; budget exhaustion returns `unknown`, never a false `unchanged`. Listings break early once more items are found than the manifest holds.
 
@@ -161,23 +161,22 @@ D1 is the production store (`DB` binding, `migrations/`); vite dev and tests use
 | `sourceUrl` | The public provider link |
 | `createdAt` | Recency ordering |
 | `imagesJson` | Ordered media manifest — `image` and `video` items in one union |
-| `retention` | `retained` (permanent, editable) or `pipeline` (temporary, read-only) |
-| `expires_at` | Pipeline removal deadline; `NULL` on retained rows |
-| `pinned_at` | Display-only pin stamp; never affects retention |
+| `read_only` | Over-cap owner-management lock; never restricts public viewing |
+| `pinned_at` | Display-only pin stamp; never affects the account count or read-only state |
 | `hidden_at` | Hidden-section stamp |
 | `last_source_check_at` | When the provider source was last probed for changes |
 
 Remaining tables: `auth_identities` (linked sign-in methods), `auth_flows` (in-flight OAuth state), `device_galleries` (metadata-only sync rows for shell galleries), `ad_suppressions` (per-day/per-region plate switch), `master_accounts` (operations console access), `owner_slug_reservations` (released slugs held for their account).
 
-### Gallery retention
+### Account gallery policy
 
-Free accounts keep at most 3 `retained` galleries; further creates insert as `pipeline` rows with `expires_at` exactly 30 days after `created_at`, up to 96 live temporaries — a create beyond the 96 is refused `pipeline-limit`, surfaced as a typed `GALLERY_LIMIT` 403 alongside the paid cap's `limit`. Paid accounts cap at 99 retained galleries — a create beyond that is the same typed `GALLERY_LIMIT` 403. The public cutoff is enforced at read time: once `expires_at` passes, lists and gallery/OG reads hide the row immediately, while stored-record reads keep it reachable for owner deletes and the expiry walk. A daily cron (`17 3 * * *`, 03:17 UTC) physically removes expired rows with a guarded delete — a gallery recreated under the same slug after the scan survives, and manual deletes/upgrades mid-scan are safe skips. Deletion removes only the Manorama row; nothing at the provider is ever touched.
+`packages/core/account.ts` defines the 9/99 limits. The server counts all Cloud rows and Local device mirrors together, including hidden and read-only galleries. A pin is only a view. Creation paths use `assertAccountGalleryCreation`; a full account receives `GALLERY_LIMIT` 403. Reconciliation marks race stragglers read-only rather than deleting them.
 
-All galleries present before `migrations/0002_gallery_retention.sql` normalize to `retained` with `NULL` expiry — nothing existing goes temporary.
+`setUserTier` writes the tier and both tables' read-only flags in one ordered batch. Downgrade ranks the combined gallery set oldest-first with stable identity tie-breakers; only the first nine stay editable. Upgrade clears every flag. Billing timestamps and event IDs protect the whole batch from stale or replayed events. All owner mutations except display-only pin/unpin refuse read-only galleries; public manifests and media remain available indefinitely. `Forget` is the one account-level exception: removing a device deletes every mirror that device published, including read-only mirrors, because the mirror and its device are one record of presence.
 
-Upgrades run through `setUserTier`, the trusted seam: it writes the tier and promotes every unexpired pipeline gallery (`expires_at > now`, strictly — a deadline equal to now stays expired) in one idempotent batch, so a repeated Visionary write is safe. Never update the D1 `tier` column alone — that would leave pipeline galleries locked on a paying account. Payment verification is the caller's responsibility. Two server-side callers exist: `POST /api/revenuecat-webhook` (native IAP events, ordered by billing-event fields) and `POST /api/stripe-webhook` (web checkout). Promotion can lift an owner past 99 retained galleries; the cap applies only to subsequent creates.
+Migration 0027 adds `read_only` to both tables, stable `created_at` to device mirrors, and `camera_roll_trial_revoked_at` to users. Legacy retention/expiry columns remain physically present but are no longer selected by the Worker. They may only be dropped after this Worker deploys, following the 0022/0023 ordering rule. The expiry job and its cron are removed.
 
-A gallery's Manorama-owned state is the D1 row only — no per-gallery persisted assets or auxiliary tables exist. Pipeline OG cards are served `Cache-Control: no-store` (composite and fallback alike); retained cards keep the existing day cache. Provider-keyed transient caches and browser-local viewer preferences are unchanged and hold no gallery copies.
+Camera Roll access is derived from the tier or one calendar month after `users.created_at`, clamped to the following month's final day. Downgrade revokes any remaining trial. `/api/account` returns `trialEndsAt`, the shared count and the limit. Clients gate on launch/sync, and Camera Roll creation is checked at the server boundary. Gallery data and local catalogues survive loss of access; image bytes are never changed by this policy.
 
 ## Provider ingestion
 
@@ -361,7 +360,7 @@ The opening surface (`native/islands/GalleryList.tsx`) shows the same icon-orb s
 
 `app/api.ts` mounts the session-gated API on the Worker:
 
-- `/api/galleries*` — scan, create, read, refresh, delete (session required; `requireEditableGallery` enforces pipeline locks)
+- `/api/galleries*` — scan, create, read, refresh, delete (session required; `requireEditableGallery` enforces read-only locks)
 - `/api/galleries/:slug/probe` — the cheap source-change probe (see Source freshness)
 - `/api/library` — the lean Library list the web dashboard renders from
 - `/api/account*` — profile, linked identities (unlink refuses the last method), slug update, self-service delete

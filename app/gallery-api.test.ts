@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'bun:test'
+import { beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { createManoramaApi } from './api'
 import { createGallery, getGallery, listGalleries, resetGalleryStore } from './lib/gallery-repository'
 import type { GalleryImage } from './lib/imagesource'
@@ -283,10 +283,9 @@ describe('owner URL changes', () => {
   })
 })
 
-describe('galleries beyond the free allowance', () => {
-  test('a fourth gallery is created as a temporary pipeline gallery', async () => {
-    // test-final (from the rename suite) plus these two fills the free
-    // allowance; the next create is the fourth.
+describe('galleries within the free allowance', () => {
+  test('a fourth gallery is permanently writable like the first three', async () => {
+    // The retired three-gallery ceiling must not leave the fourth locked.
     await createGallery(TEST_OWNER.accountId, { slug: 'filler-two', title: 'Filler Two', caption: '', date: '', images: [] })
     await createGallery(TEST_OWNER.accountId, { slug: 'filler-three', title: 'Filler Three', caption: '', date: '', images: [] })
     const realFetch = globalThis.fetch
@@ -309,10 +308,11 @@ describe('galleries beyond the free allowance', () => {
         body: JSON.stringify({ url: 'https://www.dropbox.com/scl/fo/fourth', title: 'Named Overflow' }),
       }, { ...env, DROPBOX_APP_KEY: 'key', DROPBOX_APP_SECRET: 'secret' })
       expect(response.status).toBe(201)
-      const payload = await response.json() as { gallery?: { slug?: string; title?: string; retention?: string; expiresAt?: string | null } }
+      const payload = await response.json() as { gallery?: { slug?: string; title?: string; readOnly?: boolean } }
       expect(payload.gallery?.title).toBe('Named Overflow')
-      expect(payload.gallery?.retention).toBe('pipeline')
-      expect(payload.gallery?.expiresAt).toBeTruthy()
+      expect(payload.gallery?.readOnly).toBe(false)
+      expect(payload.gallery).not.toHaveProperty('retention')
+      expect(payload.gallery).not.toHaveProperty('expiresAt')
     } finally {
       globalThis.fetch = realFetch
     }
@@ -348,6 +348,15 @@ describe('galleries beyond the free allowance', () => {
 })
 
 describe('quick-add naming', () => {
+  // Each naming/race case gets its own Free allowance; earlier management
+  // fixtures must not turn a naming assertion into an accidental cap test.
+  let cookie: string
+  let ownerSequence = 0
+  beforeEach(async () => {
+    const owner = await seedTestUser({ accountId: `dbid:AAATESTquickname${++ownerSequence}`, displayName: `Quick Name ${ownerSequence}` })
+    cookie = await sessionCookieFor(owner.accountId)
+  })
+
   const stubScan = (name: string) => {
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
@@ -453,7 +462,7 @@ describe('quick-add naming', () => {
       expect(payload.existing).toBe(true)
       expect(payload.error).toBeUndefined()
       expect(payload.gallery?.slug).toBeTruthy()
-      // /{owner}/{slug} — the owner slug is renamed by earlier describes.
+      // /{owner}/{slug} — the destination belongs to this case's owner.
       expect(payload.galleryUrl).toMatch(new RegExp(`^/[^/]+/${payload.gallery!.slug!}$`))
     } finally {
       restore()
@@ -508,8 +517,8 @@ describe('quick-add naming', () => {
 })
 
 describe('source ordering', () => {
-  // A dedicated owner: TEST_OWNER's allowance is already spent on earlier
-  // describes, so its further seeds land as read-only pipeline galleries.
+  // A dedicated owner keeps provider-order tests independent of the gallery
+  // allowance spent by the earlier management fixtures.
   const ORDER_OWNER = 'dbid:AAATESTordering'
   let orderCookie: string
 
@@ -931,7 +940,7 @@ describe('pinning and the lean library', () => {
       body: JSON.stringify({ pinned }),
     }, env)
 
-  test('a pro owner pins any number of galleries, and unpin keeps retention', async () => {
+  test('a pro owner pins any number of galleries, and unpin keeps editability', async () => {
     const { setUserTier } = await import('./lib/user-repository')
     await setUserTier(TEST_OWNER.accountId, 'pro')
     await seed('pin-me')
@@ -946,89 +955,73 @@ describe('pinning and the lean library', () => {
     expect(payload.gallery?.pinnedAt).toBeTruthy()
     const unpinned = await patchPin('pin-me', false)
     expect(unpinned.status).toBe(200)
-    const after = await unpinned.json() as { gallery?: { pinnedAt?: string | null; retention?: string } }
+    const after = await unpinned.json() as { gallery?: { pinnedAt?: string | null; readOnly?: boolean } }
     expect(after.gallery?.pinnedAt).toBeNull()
-    expect(after.gallery?.retention).toBe('retained')
+    expect(after.gallery?.readOnly).toBe(false)
   })
 
-  test('the metadata PATCH honors pinned for a retained gallery through the same policy', async () => {
+  test('the metadata PATCH no longer carries pinned — pin-only is a 400, and /pin answers regardless of read-only', async () => {
     const { setUserTier } = await import('./lib/user-repository')
     await setUserTier(TEST_OWNER.accountId, 'pro')
-    const response = await patch('pin-many-0', { pinned: true })
-    expect(response.status).toBe(200)
-  })
-
-  test('the pin is layout-only — it never moves retention or expiry', async () => {
-    const { setUserTier } = await import('./lib/user-repository')
+    // A pin-only body is no longer an edit at all, so it fails the
+    // provide-something validation rather than silently doing nothing.
+    expect((await patch('pin-many-0', { pinned: true })).status).toBe(400)
+    // A locked row refuses the edit route wholesale — yet the same pin
+    // through /pin still succeeds, which is the one contract now.
     const { resetGalleryStore, getStoredGallery } = await import('./lib/gallery-repository')
-    await setUserTier(TEST_OWNER.accountId, 'free')
     resetGalleryStore()
-    for (let index = 0; index < 3; index += 1) await seed(`free-keep-${index}`, index + 10)
-    await seed('free-temp', 40)
-    // A temporary gallery pins fine — permanence is not for sale here.
-    const pinned = await patchPin('free-temp', true)
-    expect(pinned.status).toBe(200)
-    const after = await getStoredGallery(TEST_OWNER.accountId, 'free-temp')
-    expect(after?.pinnedAt).toBeTruthy()
-    expect(after?.retention).toBe('pipeline')
-    expect(after?.expiresAt).toBeTruthy()
-    // And an unpin hands nothing back — no fresh window, no demotion.
-    const unpin = await patchPin('free-keep-0', false)
-    expect(unpin.status).toBe(200)
-    const kept = await getStoredGallery(TEST_OWNER.accountId, 'free-keep-0')
-    expect(kept?.pinnedAt).toBeNull()
-    expect(kept?.retention).toBe('retained')
-    expect(kept?.expiresAt).toBeNull()
+    for (let index = 0; index < 9; index += 1) await seed(`meta-keep-${index}`, index + 10)
+    await seed('meta-locked', 0)
+    await setUserTier(TEST_OWNER.accountId, 'free')
+    expect((await patch('meta-locked', { pinned: true })).status).toBe(403)
+    expect((await patchPin('meta-locked', true)).status).toBe(200)
+    expect((await getStoredGallery(TEST_OWNER.accountId, 'meta-locked'))?.pinnedAt).toBeTruthy()
     await setUserTier(TEST_OWNER.accountId, 'pro')
   })
 
-  test('the swap route exchanges permanence, expiry and position', async () => {
+  test('the pin is layout-only — it never changes editability or creation order', async () => {
+    const { setUserTier } = await import('./lib/user-repository')
+    const { resetGalleryStore, getStoredGallery, countGalleries } = await import('./lib/gallery-repository')
+    resetGalleryStore()
+    await setUserTier(TEST_OWNER.accountId, 'pro')
+    for (let index = 0; index < 9; index += 1) await seed(`free-keep-${index}`, index + 10)
+    await seed('free-locked', 0)
+    await setUserTier(TEST_OWNER.accountId, 'free')
+    const before = await getStoredGallery(TEST_OWNER.accountId, 'free-locked')
+    expect(before?.readOnly).toBe(true)
+    for (const pinned of [true, false]) {
+      expect((await patchPin('free-locked', pinned)).status).toBe(200)
+      const after = await getStoredGallery(TEST_OWNER.accountId, 'free-locked')
+      expect(Boolean(after?.pinnedAt)).toBe(pinned)
+      expect(after?.readOnly).toBe(true)
+      expect(after?.createdAt).toBe(before?.createdAt)
+      expect(after?.images).toEqual(before?.images)
+      expect(await countGalleries(TEST_OWNER.accountId)).toBe(10)
+    }
+    expect((await patchPin('free-keep-0', false)).status).toBe(200)
+    expect((await getStoredGallery(TEST_OWNER.accountId, 'free-keep-0'))?.readOnly).toBe(false)
+    await setUserTier(TEST_OWNER.accountId, 'pro')
+  })
+
+  test('the retired swap route cannot exchange read-only state or pinned position', async () => {
     const { setUserTier } = await import('./lib/user-repository')
     const { resetGalleryStore, getStoredGallery } = await import('./lib/gallery-repository')
-    await setUserTier(TEST_OWNER.accountId, 'free')
     resetGalleryStore()
-    for (let index = 0; index < 3; index += 1) await seed(`swap-keep-${index}`, index + 10)
-    await seed('swap-temp', 40)
-    // All three permanent slots are spoken for — a bare ask is the
-    // chooser answer, not a silent demote.
-    const refused = await api.request('/api/galleries/swap-temp/swap', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({}),
-    }, env)
-    expect(refused.status).toBe(409)
-    expect(((await refused.json()) as { code?: string }).code).toBe('PIN_LIMIT')
-    // The named swap exchanges permanence, expiry and pinned position.
-    const temp = await getStoredGallery(TEST_OWNER.accountId, 'swap-temp')
+    await setUserTier(TEST_OWNER.accountId, 'pro')
+    for (let index = 0; index < 9; index += 1) await seed(`swap-keep-${index}`, index + 10)
+    await seed('swap-locked', 0)
     await patchPin('swap-keep-0', true)
-    const response = await api.request('/api/galleries/swap-temp/swap', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({ with: 'swap-keep-0' }),
-    }, env)
-    expect(response.status).toBe(200)
-    const incoming = await getStoredGallery(TEST_OWNER.accountId, 'swap-temp')
-    const outgoing = await getStoredGallery(TEST_OWNER.accountId, 'swap-keep-0')
-    // Position and permanence cross together: the temp takes the
-    // victim's pin, the victim takes the temp's own clock — not a fresh
-    // thirty days.
-    expect(incoming?.retention).toBe('retained')
-    expect(incoming?.expiresAt).toBeNull()
-    expect(incoming?.pinnedAt).toBeTruthy()
-    expect(outgoing?.retention).toBe('pipeline')
-    expect(outgoing?.expiresAt).toBe(temp?.expiresAt)
-    expect(outgoing?.pinnedAt).toBeNull()
-    // A slot opens (a delete): the bare request promotes the pipeline
-    // row that is still temporary — no victim needed.
-    const { deleteGallery } = await import('./lib/gallery-repository')
-    await deleteGallery(TEST_OWNER.accountId, 'swap-keep-2')
-    const kept = await api.request('/api/galleries/swap-keep-0/swap', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({}),
-    }, env)
-    expect(kept.status).toBe(200)
-    expect((await getStoredGallery(TEST_OWNER.accountId, 'swap-keep-0'))?.retention).toBe('retained')
+    await setUserTier(TEST_OWNER.accountId, 'free')
+    const before = await getStoredGallery(TEST_OWNER.accountId, 'swap-locked')
+    const kept = await getStoredGallery(TEST_OWNER.accountId, 'swap-keep-0')
+    for (const body of [{}, { with: 'swap-keep-0' }]) {
+      const response = await api.request('/api/galleries/swap-locked/swap', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body),
+      }, env)
+      expect(response.status).toBe(404)
+    }
+    expect(await getStoredGallery(TEST_OWNER.accountId, 'swap-locked')).toEqual(before)
+    expect(await getStoredGallery(TEST_OWNER.accountId, 'swap-keep-0')).toEqual(kept)
     await setUserTier(TEST_OWNER.accountId, 'pro')
   })
 

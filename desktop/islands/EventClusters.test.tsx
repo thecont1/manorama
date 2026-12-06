@@ -161,7 +161,7 @@ afterEach(async () => {
 })
 
 const mountMode = async (deps: ReturnType<typeof fake>, props: Partial<Parameters<typeof CameraRoll>[0]> = {}) => {
-  render(<CameraRoll client={deps.client} native {...props} />, root)
+  render(<CameraRoll beforeCreate={async () => {}} client={deps.client} native {...props} />, root)
   await until(() => !!root.querySelector('[data-camera-roll-mode]'))
 }
 
@@ -188,7 +188,7 @@ describe('Camera Roll controls', () => {
     let trigger: HTMLElement | null = null
     function Fixture() {
       const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
-      return <LibraryModeToggle client={deps.client} native mode={mode} onMode={(next, from) => { trigger = from; setMode(next) }} />
+      return <LibraryModeToggle cameraRollAllowed={true} client={deps.client} native mode={mode} onMode={(next, from) => { trigger = from; setMode(next) }} />
     }
     render(<Fixture />, root)
     await until(() => !!button('Camera Roll'))
@@ -251,9 +251,9 @@ describe('Camera Roll rail', () => {
     function Fixture() {
       const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
       return <>
-        <LibraryModeToggle client={deps.client} native mode={mode} onMode={(next) => setMode(next)} />
+        <LibraryModeToggle cameraRollAllowed={true} client={deps.client} native mode={mode} onMode={(next) => setMode(next)} />
         <section data-test-rail>{mode === 'camera-roll'
-          ? <CameraRoll client={deps.client} native />
+          ? <CameraRoll beforeCreate={async () => {}} client={deps.client} native />
           : <div data-gallery-list>Cloud galleries</div>}</section>
       </>
     }

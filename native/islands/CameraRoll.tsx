@@ -24,7 +24,8 @@ export type LibraryMode = 'galleries' | 'camera-roll'
  *  the modes are peers, so the control reads as the mode switch it is rather
  *  than one more action in the row. Unsupported shells render no toggle at
  *  all: with one mode there is nothing to switch. */
-export function LibraryModeToggle({ client, mode, onMode }: {
+export function LibraryModeToggle({ client, mode, onMode, cameraRollAllowed = false }: {
+  cameraRollAllowed?: boolean
   client?: EventClusteringClient
   mode: LibraryMode
   onMode: (mode: LibraryMode, trigger: HTMLElement) => void
@@ -39,7 +40,7 @@ export function LibraryModeToggle({ client, mode, onMode }: {
   return <div class="library-mode-toggle" role="group" aria-label="Library mode">
     <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
       onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
-    <button type="button" aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
+    <button type="button" disabled={!cameraRollAllowed} title={!cameraRollAllowed ? 'Camera Roll: Visionary, with a one-month trial from sign-up' : undefined} aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
       onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
   </div>
 }
@@ -173,8 +174,8 @@ export default function CameraRoll({ client, presentation, actionsRef, onOpenSet
       setSelectedIds(new Set())
       setCreateOpen(false)
       setSelected(null)
-    } catch {
-      setCreateError('The gallery could not be created.')
+    } catch (reason) {
+      setCreateError(reason instanceof Error ? reason.message : 'The gallery could not be created.')
     } finally {
       setCreateBusy(false)
     }

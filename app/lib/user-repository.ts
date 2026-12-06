@@ -1,6 +1,8 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import { isMasterAccountId, type MasterAccountEnv } from './master-accounts'
 import { emptyAccountActivity, summarizeAccountActivity, type AccountActivity } from './admin-account-stats'
+import { accountGalleryReconciliationStatements, reconcileMemoryAccountGalleries } from './gallery-repository'
+import { dropOwnerDeviceGalleries } from './device-gallery-repository'
 
 /**
  * Manorama user accounts. Identity is the immutable account ID —
@@ -17,6 +19,8 @@ export type UserRecord = {
   tier: 'free' | 'pro'
   billingEventTimestampMs?: number
   billingEventId?: string
+  /** An actual pro → free transition ends any residual Camera Roll trial. */
+  cameraRollTrialRevokedAt?: string
   lastSeenCountry?: string
   /** When the latest signed-in access happened — the datetime behind the
    *  ops table's Last active column. */
@@ -99,6 +103,7 @@ const rowToUser = (row: Record<string, unknown> | null): UserRecord | null => {
   if (typeof row.sessions_revoked_at === 'string' && row.sessions_revoked_at.length > 0) {
     user.sessionsRevokedAt = row.sessions_revoked_at
   }
+  if (typeof row.camera_roll_trial_revoked_at === 'string') user.cameraRollTrialRevokedAt = row.camera_roll_trial_revoked_at
   if (typeof row.created_at === 'string') user.createdAt = row.created_at
   if (typeof row.updated_at === 'string') user.updatedAt = row.updated_at
   return user
@@ -305,7 +310,7 @@ export const listUsersForAdmin = async (
       // Activity stats ride two slim reads — images_json stays in D1, only
       // its length crosses the wire.
       env.DB.prepare(`
-        SELECT owner_id, source_url, retention, expires_at, hidden_at, created_at,
+        SELECT owner_id, source_url, read_only, hidden_at, created_at,
           CASE WHEN json_valid(images_json) THEN json_array_length(images_json) ELSE 0 END AS media_count
         FROM galleries
       `).all<Record<string, unknown>>(),
@@ -504,10 +509,9 @@ export const setUserDisabled = async (
 
 export class OwnerSlugError extends Error {}
 
-/** Promotes or demotes an account's tier. Promotion also converts every
- *  unexpired pipeline gallery to retained and clears its deadline. There is no
- *  self-serve billing seam yet — upgrades land through this (or a manual D1
- *  update) only. Sign-in never writes tier: upsertUser keeps what is stored. */
+/** The only tier-writing seam. D1 commits the permission reconciliation and
+ *  tier together; no observer sees one without the other. Billing freshness
+ *  guards every statement, including promotions, not just the users row. */
 export const setUserTier = async (
   accountId: string,
   tier: 'free' | 'pro',
@@ -524,74 +528,37 @@ export const setUserTier = async (
     if (isOlder) return null
   }
   if (d1Configured(env)) {
-    if (billingEvent) {
-      const eventTimestamp = billingEvent.timestampMs
-      const eventId = billingEvent.eventId
-      const update = await env.DB.prepare(
-        `UPDATE users SET tier = ?, updated_at = ?, billing_event_timestamp_ms = ?, billing_event_id = ?
-         WHERE account_id = ? AND (
-           billing_event_timestamp_ms IS NULL
-           OR billing_event_timestamp_ms < ?
-           OR (billing_event_timestamp_ms = ? AND COALESCE(billing_event_id, '') < ?)
-         )`,
-      ).bind(tier, now, eventTimestamp, eventId, accountId, eventTimestamp, eventTimestamp, eventId)
-      const statements = tier === 'pro'
-        ? [
-            update,
-            env.DB.prepare(
-              `UPDATE galleries SET retention = 'retained', expires_at = NULL
-               WHERE owner_id = ? AND retention = 'pipeline' AND expires_at > ?`,
-            ).bind(accountId, now),
-          ]
-        : [
-            update,
-            // A demotion ends Local galleries — the synced rows are the
-            // devices' own catalogues, so they go rather than linger
-            // served. The EXISTS guard ties the delete to *this* event's
-            // stamp: a stale event that fails the ordering update leaves
-            // different event fields stored and deletes nothing.
-            env.DB.prepare(
-              `DELETE FROM device_galleries WHERE owner_id = ? AND EXISTS (
-                 SELECT 1 FROM users
-                 WHERE users.account_id = device_galleries.owner_id
-                   AND users.billing_event_timestamp_ms = ?
-                   AND users.billing_event_id = ?
-               )`,
-            ).bind(accountId, eventTimestamp, eventId),
-          ]
-      const results = await env.DB.batch(statements)
-      if (!results[0].meta.changes) return null
-      return {
-        ...current,
-        tier,
-        billingEventTimestampMs: eventTimestamp,
-        billingEventId: eventId,
-      }
-    }
-    if (tier === 'pro') {
-      await env.DB.batch([
-        env.DB.prepare(`UPDATE users SET tier = ?, updated_at = ? WHERE account_id = ?`).bind(tier, now, accountId),
-        env.DB.prepare(`UPDATE galleries SET retention = 'retained', expires_at = NULL WHERE owner_id = ? AND retention = 'pipeline' AND expires_at > ?`).bind(accountId, now),
-      ])
-    } else {
-      await env.DB.batch([
-        env.DB.prepare(
-          `UPDATE users SET tier = ?, updated_at = datetime('now') WHERE account_id = ?`,
-        ).bind(tier, accountId),
-        env.DB.prepare('DELETE FROM device_galleries WHERE owner_id = ?').bind(accountId),
-      ])
-    }
-    return { ...current, tier }
+    const guard = billingEvent ? ` AND (
+      billing_event_timestamp_ms IS NULL OR billing_event_timestamp_ms < ? OR
+      (billing_event_timestamp_ms = ? AND COALESCE(billing_event_id, '') < ?))` : ''
+    const eventSet = billingEvent ? ', billing_event_timestamp_ms = ?, billing_event_id = ?' : ''
+    // Tier is written last so the reconciliation statements share the exact
+    // same pre-transition event guard. A duplicate arriving between preflight
+    // and batch execution therefore changes neither tier nor gallery flags.
+    const results = await env.DB.batch([
+      ...accountGalleryReconciliationStatements(accountId, env.DB, { tier, billingEvent }),
+      env.DB.prepare(`UPDATE users SET
+        camera_roll_trial_revoked_at = CASE WHEN tier = 'pro' AND ? = 'free'
+          THEN COALESCE(camera_roll_trial_revoked_at, ?) ELSE camera_roll_trial_revoked_at END,
+        tier = ?, updated_at = ?${eventSet} WHERE account_id = ?${guard}`)
+        .bind(tier, now, tier, now,
+          ...(billingEvent ? [billingEvent.timestampMs, billingEvent.eventId] : []), accountId,
+          ...(billingEvent ? [billingEvent.timestampMs, billingEvent.timestampMs, billingEvent.eventId] : [])),
+    ])
+    if (!results[results.length - 1].meta.changes) return null
+    return getUserByAccountId(accountId, env)
   }
+  // No await below here: the live memory record and both catalogues change
+  // in one turn, including a race with another billing notification.
+  const revive = tier === 'pro'
+  if (current.tier === 'pro' && tier === 'free') current.cameraRollTrialRevokedAt ??= now
   if (billingEvent) {
     current.billingEventTimestampMs = billingEvent.timestampMs
     current.billingEventId = billingEvent.eventId
   }
-  if (tier === 'pro') {
-    const { promotePipelineGalleries } = await import('./gallery-repository')
-    current.tier = tier
-    await promotePipelineGalleries(accountId, now, env)
-  } else current.tier = tier
+  reconcileMemoryAccountGalleries(accountId, tier, revive)
+  current.tier = tier
+  current.updatedAt = now
   return { ...current }
 }
 
@@ -693,6 +660,7 @@ export const deleteAccount = async (accountId: string, env?: UserRepositoryEnv):
   ownerSlugIndex.delete(user.ownerSlug)
   const { dropOwnerGalleries } = await import('./gallery-repository')
   dropOwnerGalleries(accountId)
+  dropOwnerDeviceGalleries(accountId)
   const { dropOwnerKeyVault } = await import('./key-vault-repository')
   await dropOwnerKeyVault(accountId)
   return true

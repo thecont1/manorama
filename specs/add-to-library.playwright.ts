@@ -3,7 +3,7 @@
 // popover, and the visitor's Sign in row that returns them to the gallery.
 // The member is the seeded retention account (`retention-qa`, free tier,
 // no galleries): adopting mints its first gallery, so the spec also proves
-// the copy lands retained and openable.
+// the copy lands editable and openable.
 
 import { test as base, expect } from "@playwright/test";
 import { showChrome } from "./playwright-helpers";
@@ -85,6 +85,18 @@ test.describe("the role rows in the Settings popover", () => {
     await expect(owned.getByRole("button", { name: "Remove from Library" })).toBeVisible();
     await expect(owned.getByRole("button", { name: "Manage gallery" })).toHaveCount(0);
     await expect(owned.getByRole("button", { name: "Add to Library" })).toHaveCount(0);
+  });
+
+  test("a gallery-cap refusal explains the limit and links to the existing allowance and upgrade surface", async ({ page }) => {
+    await page.route('**/api/galleries/adopt', (route) => route.fulfill({ status: 403, json: {
+      code: 'GALLERY_LIMIT', error: 'Free accounts can have up to 9 galleries. Remove a gallery or upgrade to Visionary to add another.',
+    } }));
+    await enter(page);
+    const popover = await openSettings(page);
+    await popover.getByRole('button', { name: 'Add to Library', exact: true }).click();
+    await expect(popover.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries');
+    await expect(popover.getByRole('link', { name: 'View allowance' })).toHaveAttribute('href', '/retention-qa?settings=1');
+    await expect(page).toHaveURL(GALLERY);
   });
 
   test("a second adopt resolves to the existing copy, not a duplicate", async ({ page }) => {

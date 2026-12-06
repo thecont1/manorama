@@ -370,7 +370,7 @@ const placeholderFor = (width: number, height: number) =>
 const imageProxy = (baseUrl: string, rendition: string) =>
   `/api/gphotos/image?u=${encodeURIComponent(baseUrl)}&r=${rendition}`
 
-export const scanGPhotosAlbum = async (input: string, fetchImpl: typeof fetch = fetch): Promise<GPhotosScan> => {
+const readGPhotosSharePage = async (input: string, fetchImpl: typeof fetch): Promise<{ html: string; pageUrl: string; resolved: Extract<GPhotosShare, { kind: 'share' }> }> => {
   const share = extractGPhotosShare(input)
   if (!share) throw new Error('Use a public Google Photos shared album link')
 
@@ -404,7 +404,17 @@ export const scanGPhotosAlbum = async (input: string, fetchImpl: typeof fetch = 
     return share.kind === 'share' ? share : null
   })()
   if (!resolved) throw new Error('Manorama could not read that Google Photos album — check that it is shared with "Anyone with the link"')
+  return { html, pageUrl: page.url, resolved }
+}
 
+/** Resolve the stable share identity without enumerating media. Creation
+ *  uses this before enforcing the gallery cap so a pasted short link can
+ *  still reopen the gallery it already names. */
+export const resolveGPhotosShare = async (input: string, fetchImpl: typeof fetch = fetch): Promise<Extract<GPhotosShare, { kind: 'share' }>> =>
+  (await readGPhotosSharePage(input, fetchImpl)).resolved
+
+export const scanGPhotosAlbum = async (input: string, fetchImpl: typeof fetch = fetch): Promise<GPhotosScan> => {
+  const { html, resolved } = await readGPhotosSharePage(input, fetchImpl)
   const first = parseSharePage(html)
   // Dedupe runs as pages arrive so the enumeration bound counts qualifying
   // items, not raw nodes — a page of duplicates must not stop the walk

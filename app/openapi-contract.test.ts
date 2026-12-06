@@ -34,9 +34,9 @@ describe('OpenAPI contract: static spec', () => {
     expect(spec.openapi).toBe('3.1.0')
   })
 
-  test('contains exactly the fourteen Manorama operations', () => {
+  test('contains the gallery operations plus account allowance and creation access', () => {
     expect(operationIds().sort()).toEqual([
-      'create_gallery', 'delete_gallery', 'get_drive_file', 'get_drive_thumbnail',
+      'checkGalleryCreationAccess', 'create_gallery', 'delete_gallery', 'getAccount', 'get_drive_file', 'get_drive_thumbnail',
       'get_dropbox_file', 'get_dropbox_thumbnail', 'get_icloud_image',
       'list_galleries', 'migrate_gallery', 'pin_gallery', 'probe_gallery', 'refresh_gallery', 'scan_gallery_source', 'update_gallery',
     ])
@@ -57,19 +57,40 @@ describe('OpenAPI contract: static spec', () => {
     expect(fields).toContain('pinned')
   })
 
-  test('the Gallery schema requires retention and expiresAt', () => {
+  test('the Gallery schema requires readOnly and retires retention and expiry', () => {
     const gallery = spec.components.schemas.Gallery as { properties: Record<string, Record<string, unknown>>; required: string[] }
-    expect(gallery.required).toContain('retention')
-    expect(gallery.required).toContain('expiresAt')
-    expect(gallery.properties.retention.enum).toEqual(['retained', 'pipeline'])
-    expect(gallery.properties.expiresAt.format).toBe('date-time')
+    expect(gallery.required).toContain('readOnly')
+    expect(gallery.properties.readOnly.type).toBe('boolean')
+    for (const field of ['retention', 'expiresAt']) {
+      expect(gallery.required).not.toContain(field)
+      expect(gallery.properties).not.toHaveProperty(field)
+    }
+  })
+
+  test('account and creation-access document the shared allowance and fail-closed responses', () => {
+    type Schema = { required?: string[]; properties: Record<string, { type?: unknown; enum?: unknown; const?: unknown }> }
+    type Operation = {
+      requestBody?: { content: { 'application/json': { schema: Schema } } }
+      responses: Record<string, { $ref?: string; content?: { 'application/json': { schema: Schema } } }>
+    }
+    const account = spec.paths['/api/account'].get as Operation
+    const schema = account.responses['200'].content!['application/json'].schema
+    expect(schema.required).toEqual(['ownerSlug', 'tier', 'trialEndsAt', 'galleryCount', 'galleryLimit'])
+    expect(schema.properties.galleryLimit.enum).toEqual([9, 99])
+    expect(schema.properties.trialEndsAt.type).toEqual(['string', 'null'])
+    expect(account.responses['503'].$ref).toBe('#/components/responses/Unavailable')
+    const access = spec.paths['/api/galleries/creation-access'].post as Operation
+    expect(access.requestBody?.content['application/json'].schema.properties.cameraRoll.type).toBe('boolean')
+    expect(access.responses['200'].content!['application/json'].schema.properties.ok.const).toBe(true)
+    expect(access.responses['403'].$ref).toBe('#/components/responses/Forbidden')
+    expect(access.responses['503'].$ref).toBe('#/components/responses/Unavailable')
   })
 
   test('the Error schema carries the refusal codes and dashboardUrl', () => {
     const error = spec.components.schemas.Error as { properties: Record<string, Record<string, unknown>> }
     expect(error.properties.code.enum).toEqual([
-      'CLIENT_SCAN_REQUIRED', 'GALLERY_LIMIT', 'GALLERY_READ_ONLY',
-      'MANIFEST_TOO_LARGE', 'PARTIAL_SCAN', 'PIN_LIMIT',
+      'CAMERA_ROLL_REQUIRED', 'CLIENT_SCAN_REQUIRED', 'GALLERY_LIMIT', 'GALLERY_READ_ONLY',
+      'MANIFEST_TOO_LARGE', 'PARTIAL_SCAN',
     ])
     expect(error.properties.dashboardUrl.type).toBe('string')
   })
@@ -133,7 +154,7 @@ describe('OpenAPI contract: static spec', () => {
     expect(request.required).toEqual(['manifest', 'deviceId'])
   })
 
-  test('pin_gallery documents the required pin body and the PIN_LIMIT conflict', () => {
+  test('pin_gallery documents the required display-only pin body', () => {
     const pin = spec.paths['/api/galleries/{slug}/pin'].patch as {
       operationId: string
       requestBody: { required: boolean; content: Record<string, { schema: { $ref?: string } }> }
@@ -249,8 +270,8 @@ describe('OpenAPI contract: runtime behavior', () => {
     // Every operation the spec declares must match an implemented route shape.
     const specPaths = Object.keys(spec.paths).sort()
     expect(specPaths).toEqual([
-      '/api/drive/file', '/api/drive/thumbnail', '/api/dropbox/file', '/api/dropbox/thumbnail',
-      '/api/galleries', '/api/galleries/scan', '/api/galleries/{slug}',
+      '/api/account', '/api/drive/file', '/api/drive/thumbnail', '/api/dropbox/file', '/api/dropbox/thumbnail',
+      '/api/galleries', '/api/galleries/creation-access', '/api/galleries/scan', '/api/galleries/{slug}',
       '/api/galleries/{slug}/migrate', '/api/galleries/{slug}/pin', '/api/galleries/{slug}/probe',
       '/api/galleries/{slug}/refresh', '/api/icloud/image',
     ])

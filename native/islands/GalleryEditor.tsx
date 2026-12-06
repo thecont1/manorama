@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import type { GalleryManifest, GalleryMediaItem } from '../../app/lib/imagesource'
 import { isVideoItem } from '../../app/lib/imagesource'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { fetchGallery, updateGalleryOrder } from '../lib/api'
 import { TopBar } from '../../app/components/ui/TopBar'
 import { Button } from '../../app/components/ui/Button'
@@ -42,6 +43,10 @@ type Props = {
   owner: string
   slug: string
   title: string
+  readOnly?: boolean
+  /** False while the account answer is still out — editing stays locked,
+   *  but the read-only banner would be a guess, so a neutral note stands in. */
+  readOnlyKnown?: boolean
   apiBase: string
   onClose: () => void
   onSaved?: () => void
@@ -86,10 +91,21 @@ const editorRowHeight = () => Math.max(72, Math.min(160, Math.round((typeof wind
 /** Reset holds this beat before closing so the settle reads as deliberate. */
 const SETTLE_MS = 240
 
-export default function GalleryEditor({ owner, slug, title, apiBase, onClose, onSaved }: Props) {
+export default function GalleryEditor({ owner, slug, title, apiBase, onClose, onSaved, readOnly = false, readOnlyKnown = true }: Props) {
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   const [session, setSession] = useState<ReorderState<EditorPhoto> | null>(null)
   const [movedIds, setMovedIds] = useState<ReadonlySet<string>>(new Set())
   const [note, setNote] = useState<string | null>(null)
+  const wasReadOnly = useRef(readOnly)
+  useEffect(() => {
+    if (readOnly && !wasReadOnly.current) {
+      // Interaction instructions — never load or save errors — are stale the
+      // moment editing locks: a hand still "picked up" can go nowhere.
+      setNote((current) => current && (current.startsWith('Picked up') || current === 'Nothing is in hand now.') ? null : current)
+    }
+    wasReadOnly.current = readOnly
+  }, [readOnly])
   const [busy, setBusy] = useState(false)
   const [settling, setSettling] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -223,6 +239,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
   }, [])
 
   const pickUp = (photo: EditorPhoto) => {
+    if (readOnlyRef.current) { setNote(GALLERY_READ_ONLY_MESSAGE); return }
     const current = sessionRef.current
     if (!current) return
     setRevealedId(photo.id)
@@ -238,6 +255,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
     setMovedIds((previous) => previous.has(id) ? previous : new Set(previous).add(id))
 
   const putDown = (target: EditorPhoto) => {
+    if (readOnlyRef.current) { setNote(GALLERY_READ_ONLY_MESSAGE); return }
     const current = sessionRef.current
     if (!current?.heldId) return
     setRevealedId(target.id)
@@ -259,6 +277,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
   }
 
   const toggleHidden = (photo: EditorPhoto) => {
+    if (readOnlyRef.current) { setNote(GALLERY_READ_ONLY_MESSAGE); return }
     const current = sessionRef.current
     if (!current || busy || settlingRef.current) return
     const next = new Set(hiddenRef.current)
@@ -275,6 +294,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
   }
 
   const save = async () => {
+    if (readOnlyRef.current) { setNote(GALLERY_READ_ONLY_MESSAGE); return }
     const current = sessionRef.current
     if (!current || busy || !dirtyRef.current) return
     setBusy(true)
@@ -354,6 +374,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
    *  The handler lives on the modal itself, so the keys only act while focus
    *  is inside the editor (never while a sheet owns the top overlay). */
   const onSectionKeyDown = (event: KeyboardEvent) => {
+    if (readOnlyRef.current) return
     const current = sessionRef.current
     if (!current?.heldId || confirmOpen || settling) return
     const from = current.items.findIndex((item) => item.id === current.heldId)
@@ -433,13 +454,15 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
               variant="primary"
               class="native-editor-save"
               onClick={() => void save()}
-              disabled={!dirty || busy || settling || !session}
+              disabled={readOnly || !dirty || busy || settling || !session}
             >
               {busy ? 'Saving…' : 'Save'}
             </Button>
           }
         />
-        <p class="native-editor-note" role="status" aria-live="polite">{note ?? hint}</p>
+        {readOnly && readOnlyKnown ? <p class="native-editor-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p> : null}
+        {readOnly && !readOnlyKnown ? <p class="native-editor-note" role="status">Confirming whether this gallery can be edited…</p> : null}
+        <p class="native-editor-note" role="status" aria-live="polite">{note ?? (readOnly ? null : hint)}</p>
         <div
           class="native-editor-scroll"
           ref={scrollRef}
@@ -471,9 +494,9 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
                             data-order-key={photo.orderKey}
                             aria-label={`${photo.label}, position ${(indexOf.get(photo.id) ?? 0) + 1} of ${itemCount}`}
                             aria-pressed={isHeld ? 'true' : 'false'}
-                            disabled={busy || settling}
+                            disabled={readOnly || busy || settling}
                             style={{ width: '100%', height: '100%' }}
-                            draggable={finePointer}
+                            draggable={!readOnly && finePointer}
                             onDragStart={dragStart(photo)}
                             onDragOver={dragOver(photo)}
                             onDrop={drop(photo)}
@@ -495,7 +518,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
                             class="native-editor-hide"
                             aria-label={isHidden ? `Show ${photo.label}` : `Hide ${photo.label}`}
                             aria-pressed={isHidden ? 'true' : 'false'}
-                            disabled={busy || settling}
+                            disabled={readOnly || busy || settling}
                             onClick={(event) => { event.stopPropagation(); toggleHidden(photo) }}
                           >
                             {isHidden

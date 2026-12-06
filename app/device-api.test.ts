@@ -5,7 +5,7 @@ import { getPlatformProxy } from 'wrangler'
 import type { D1Database } from '@cloudflare/workers-types'
 import { createManoramaApi } from './api'
 import { createSessionToken, SESSION_COOKIE } from './lib/session'
-import { deleteAccount } from './lib/user-repository'
+import { deleteAccount, setUserTier } from './lib/user-repository'
 import { TEST_SESSION_SECRET } from './lib/test-fixtures'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -53,6 +53,7 @@ beforeAll(async () => {
   await applyMigration(db, '0021_devices.sql')
   await applyMigration(db, '0022_device_label_drop.sql')
   await applyMigration(db, '0024_gallery_position.sql')
+  await applyMigration(db, '0027_account_tiers.sql')
 }, 15_000)
 
 afterAll(async () => {
@@ -90,11 +91,11 @@ const forgetAs = (headers: Record<string, string>, id: string) =>
 type ListedDevice = { id: string; kind: string; ordinal: number; colour: number; lastSeenAt: string }
 const devicesOf = async (response: Response) => (await response.json() as { devices?: ListedDevice[] }).devices ?? []
 
-const seedDeviceGallery = async (ownerId: string, deviceId: string, title = 'A catalogue') => {
+const seedDeviceGallery = async (ownerId: string, deviceId: string, title = 'A catalogue', createdAt = new Date().toISOString()) => {
   const id = uuid()
   await db
-    .prepare('INSERT INTO device_galleries (owner_id, id, title, source_kind, item_count, device_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(ownerId, id, title, 'folder', 3, deviceId, new Date().toISOString())
+    .prepare('INSERT INTO device_galleries (owner_id, id, title, source_kind, item_count, device_id, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(ownerId, id, title, 'folder', 3, deviceId, createdAt, createdAt)
     .run()
   return id
 }
@@ -108,14 +109,22 @@ describe('the device list session gate', () => {
     expect(await devicesOf(read)).toEqual([])
   })
 
-  test('registering and forgetting are device-token only — a web session records no device', async () => {
+  test('registering is device-token only — a web session records no device', async () => {
     const owner = await seedOwner()
     const id = uuid()
     const cookiePut = await registerAs({ Cookie: owner.cookie }, id, { kind: 'mac' })
     expect(cookiePut.status).toBe(401)
+    // Nothing was written by the attempt.
+    expect(await devicesOf(await listAs({ Cookie: owner.cookie }))).toEqual([])
+  })
+
+  test('a web session may forget — removal is owner-level account management', async () => {
+    const owner = await seedOwner()
+    const id = uuid()
+    await registerAs({ Authorization: owner.bearer }, id, { kind: 'mac' })
+    expect(await devicesOf(await listAs({ Cookie: owner.cookie }))).toHaveLength(1)
     const cookieDelete = await forgetAs({ Cookie: owner.cookie }, id)
-    expect(cookieDelete.status).toBe(401)
-    // Nothing was written by either attempt.
+    expect(cookieDelete.status).toBe(200)
     expect(await devicesOf(await listAs({ Cookie: owner.cookie }))).toEqual([])
   })
 
@@ -233,7 +242,27 @@ describe('forgetting and expiry', () => {
     expect(device.ordinal).toBe(3)
   })
 
-  test('a device unseen for the whole window is hidden, then swept with its mirrors', async () => {
+  test('forgetting devices reconciles the remaining mirrors in the same batch', async () => {
+    const owner = await seedOwner()
+    const devices: string[] = []
+    for (let index = 0; index < 3; index++) {
+      const deviceId = uuid()
+      devices.push(deviceId)
+      await registerAs({ Authorization: owner.bearer }, deviceId, { kind: 'mac' })
+      for (let item = 0; item < 4; item++) {
+        const date = new Date(Date.UTC(2026, 0, index * 4 + item + 1)).toISOString()
+        await seedDeviceGallery(owner.id, deviceId, `Folder ${index}-${item}`, date)
+      }
+    }
+    await setUserTier(owner.id, 'free', env())
+    const before = await db.prepare('SELECT COUNT(*) AS count FROM device_galleries WHERE owner_id = ? AND read_only = 1').bind(owner.id).first<{ count: number }>()
+    expect(before?.count).toBe(3)
+    for (const id of devices.slice(0, 2)) expect((await forgetAs({ Authorization: owner.bearer }, id)).status).toBe(200)
+    const after = await db.prepare('SELECT COUNT(*) AS count, SUM(read_only) AS locked FROM device_galleries WHERE owner_id = ?').bind(owner.id).first<{ count: number; locked: number }>()
+    expect(after).toEqual({ count: 4, locked: 0 })
+  })
+
+  test('a device unseen for the whole window is hidden, then swept without deleting its mirrors', async () => {
     const owner = await seedOwner()
     const stale = uuid()
     await registerAs({ Authorization: owner.bearer }, stale, { kind: 'mac' })
@@ -243,12 +272,18 @@ describe('forgetting and expiry', () => {
 
     expect(await devicesOf(await listAs({ Authorization: owner.bearer }))).toEqual([])
 
-    // Registering anything sweeps it for good — row and mirrors.
+    // Registering anything sweeps the device row, never a gallery.
     await registerAs({ Authorization: owner.bearer }, uuid(), { kind: 'mac' })
     const row = await db.prepare('SELECT id FROM devices WHERE owner_id = ? AND id = ?').bind(owner.id, stale).first()
     expect(row).toBeNull()
     const gallery = await db.prepare('SELECT id FROM device_galleries WHERE id = ?').bind(mirror).first()
-    expect(gallery).toBeNull()
+    expect(gallery?.id).toBe(mirror)
+
+    // Forgetting afterwards is still the owner's explicit mirror removal:
+    // success reflects the rows that disappeared even though the device row
+    // itself was already swept.
+    expect((await forgetAs({ Authorization: owner.bearer }, stale)).status).toBe(200)
+    expect(await db.prepare('SELECT id FROM device_galleries WHERE id = ?').bind(mirror).first()).toBeNull()
   })
 
   test('a thirteenth live device is refused rather than sharing a colour', async () => {
@@ -266,6 +301,29 @@ describe('forgetting and expiry', () => {
     expect((await registerAs({ Authorization: owner.bearer }, listed[0]!.id, { kind: 'mac' })).status).toBe(200)
   })
 })
+
+
+  test('account recovery returns the session owner slug without inventing a gallery count', async () => {
+    const owner = await seedOwner()
+    const brokenCountDb = new Proxy(db, {
+      get(target, key) {
+        if (key === 'prepare') {
+          return (sql: string) => target.prepare(
+            sql.includes('(SELECT COUNT(*) FROM galleries') ? sql.replaceAll('device_galleries', 'missing_device_galleries') : sql,
+          )
+        }
+        const value = Reflect.get(target, key)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const response = await api.request('/api/account', {
+      headers: { Authorization: owner.bearer },
+    }, { DB: brokenCountDb as D1Database, HOST_API_JWT_SECRET: TEST_SESSION_SECRET })
+    expect(response.status).toBe(503)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ ownerSlug: owner.slug, accountRecovery: true })
+    expect(body).not.toHaveProperty('galleryCount')
+  })
 
 describe('account deletion', () => {
   test('deleting the account removes its device list', async () => {

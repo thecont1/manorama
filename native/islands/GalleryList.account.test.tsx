@@ -454,6 +454,7 @@ describe('signed-in account area', () => {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
       calls.push({ url, init })
+      if (url.endsWith('/api/galleries/creation-access')) return json({ ok: true })
       // The verify scan is its own call — before the create catch-all,
       // which also matches the /api/galleries prefix.
       if (url.includes('/api/galleries/scan') && init?.method === 'POST') {
@@ -497,8 +498,7 @@ describe('signed-in account area', () => {
     imageCount: 12,
     sourceUrl: null,
     createdAt: null,
-    retention: 'retained',
-    expiresAt: null,
+    readOnly: false,
     images: [],
     ...overrides,
   })
@@ -811,6 +811,64 @@ describe('signed-in account area', () => {
     expect(document.activeElement).toBe(restored.querySelector('[data-lib-card="kashmir"] .lib-card-title'))
   })
 
+  test('a suspended editor picks up a read-only account refresh', async () => {
+    installLocalStorage()
+    signInStorage()
+    let readOnly = false
+    const photo = (id: string) => ({
+      id,
+      filename: `${id}.svg`,
+      src: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+      width: 64,
+      height: 90,
+      alt: `${id} photograph`,
+      c2pa: false,
+      placeholder: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+    })
+    stubFetch({
+      galleries: () => json({ galleries: [accountSummary({ readOnly })] }),
+      fallback: (url) => url.includes('/api/gallery/')
+        ? new Response(JSON.stringify({
+            manifest: { slug: 'kashmir', title: 'Kashmir', caption: '', date: '', images: [photo('first'), photo('second')] },
+            settings: { title: 'Kashmir', caption: '', date: '', curtainKicker: '', curtainPrompt: '', defaultMode: 'strip', defaultShowArrows: false, defaultShowCaptions: false, imageCaptions: {}, imageAlts: {} },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response('{}', { status: 404 }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+
+    ;(container.querySelector('[data-lib-card="kashmir"] .lib-card-title') as HTMLButtonElement).click()
+    await settle()
+    ;(container.querySelector('[data-curtain]') as HTMLElement).click()
+    await settle()
+    ;(container.querySelector('[aria-label="Gallery Settings"]') as HTMLButtonElement).click()
+    await settle()
+    const moreSettings = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.includes('More Settings'))!
+    moreSettings.click()
+    await settle()
+    expect(container.querySelector('[data-screen="details"]')).not.toBeNull()
+    const reorder = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.querySelector('.m-actionrow-label')?.textContent === 'Reorder photographs')!
+    reorder.click()
+    await settle()
+    expect(container.querySelector('.viewer-stage')).not.toBeNull()
+    expect(container.querySelector('[data-gallery-editor]')).not.toBeNull()
+    expect(container.querySelector<HTMLButtonElement>('.native-editor-cell')?.disabled).toBe(false)
+
+    // The owner opened the editor while editable. A later account answer can
+    // demote the row; the suspended mount must follow that answer too.
+    readOnly = true
+    dom.document.dispatchEvent(new dom.Event('visibilitychange'))
+    await settle()
+
+    expect(container.querySelector('[data-gallery-editor] .native-editor-note')?.textContent).toContain('read-only')
+    expect(container.querySelector<HTMLButtonElement>('.native-editor-cell')?.disabled).toBe(true)
+    ;(container.querySelector('.native-editor-cancel') as HTMLButtonElement).click()
+    await settle()
+    expect(container.querySelector('[data-gallery-editor]')).toBeNull()
+  })
+
   test('PATCHes an edited address from Settings', async () => {
     installLocalStorage()
     signInStorage()
@@ -903,7 +961,86 @@ describe('signed-in account area', () => {
     expect(section!.textContent).not.toContain('87654321')
   })
 
-  test('a Free account never sees the Local section — the feature is Visionary only', async () => {
+  test('a mirror tile menu forgets the publishing device — even one already gone from the list', async () => {
+    installLocalStorage()
+    signInStorage()
+    // The device list answers empty: the publishing device expired or was
+    // swept. The mirror row's own device id is the only way left to forget
+    // it — the orphan path the Settings legend cannot reach.
+    stubFetch({
+      deviceGalleries: json({
+        galleries: [
+          deviceGallery({ readOnly: true }),
+          deviceGallery({ id: 'abcdefab-1234-1234-1234-1234567890ab', title: 'Field card', itemCount: 9 }),
+        ],
+      }),
+      devices: json({ devices: [] }),
+    })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+
+    const section = container.querySelector('[data-local-galleries]') as HTMLElement
+    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(2)
+    const menuButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
+    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
+    await settle()
+    // The read-only note names the way out rather than leaving a dead end.
+    expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+    menuButton('Forget that device…')!.click()
+    await settle()
+    expect(container.textContent).toContain('Forget that device?')
+    expect(container.textContent).toContain('Its 2 Local galleries')
+    menuButton('Forget device')!.click()
+    await settle()
+    const forget = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/devices/'))
+    expect(forget?.url).toContain('/api/devices/87654321-4321-4321-4321-ba0987654321')
+    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(0)
+  })
+
+  test('an editable mirror tile menu removes the row — a read-only one disables it', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({
+      deviceGalleries: json({
+        galleries: [
+          deviceGallery(),
+          deviceGallery({ id: 'abcdefab-1234-1234-1234-1234567890ab', title: 'Field card', itemCount: 9, readOnly: true }),
+        ],
+      }),
+      devices: json({ devices: [] }),
+    })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+
+    const section = container.querySelector('[data-local-galleries]') as HTMLElement
+    const menuButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
+
+    // The read-only row offers the action but keeps it disabled — the
+    // read-only note beside it names the device-forget way out.
+    ;(section.querySelector('[aria-label="Field card actions"]') as HTMLButtonElement).click()
+    await settle()
+    expect(menuButton('Remove gallery…')!.disabled).toBe(true)
+    expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+    expect(menuButton('Forget that device…')).toBeDefined()
+    ;(container.querySelector('.m-sheet [aria-label="Close"]') as HTMLButtonElement).click()
+    await settle()
+    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
+    await settle()
+    expect(menuButton('Remove gallery…')!.disabled).toBe(false)
+    menuButton('Remove gallery…')!.click()
+    await settle()
+    expect(container.textContent).toContain('The folder on that device is untouched.')
+    menuButton('Remove gallery')!.click()
+    await settle()
+    const removal = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/device-galleries/'))
+    expect(removal?.url).toContain('/api/device-galleries/12345678-1234-1234-1234-1234567890ab')
+    // Only the removed row leaves; the read-only mirror stays.
+    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(1)
+  })
+
+  test('a Free account sees Local galleries in its shared allowance', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -914,8 +1051,8 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
 
-    expect(container.querySelector('[data-local-galleries]')).toBeNull()
-    expect(container.textContent).not.toContain('Living room folder')
+    expect(container.querySelector('[data-local-galleries]')).not.toBeNull()
+    expect(container.textContent).toContain('Living room folder')
   })
 
   test('a published row opens its cloud gallery from the tile', async () => {
@@ -1211,7 +1348,7 @@ describe('signed-in account area', () => {
     }
   })
 
-  test('Library partitions pins, compact covers and hidden galleries without changing retention', async () => {
+  test('Library partitions pins, compact covers and hidden galleries without changing read-only state', async () => {
     installLocalStorage()
     signInStorage()
     const images = [
@@ -1221,7 +1358,7 @@ describe('signed-in account area', () => {
     ]
     stubFetch({ galleries: json({ galleries: [
       accountSummary({ slug: 'compact', images }),
-      accountSummary({ slug: 'pinned', images, pinnedAt: '2026-11-16T00:00:00Z', retention: 'pipeline' }),
+      accountSummary({ slug: 'pinned', images, pinnedAt: '2026-11-16T00:00:00Z', readOnly: true }),
       accountSummary({ slug: 'hidden-gallery', images, hiddenAt: '2026-11-16T00:00:00Z' }),
     ] }) })
     const { container } = mountAccount()
@@ -1230,7 +1367,7 @@ describe('signed-in account area', () => {
     // The strip card's rail thumbs; the pinned gallery's compact cover in
     // Cloud galleries is a .lib-th too, so scope to the rail itself.
     expect(container.querySelectorAll('[data-lib-card="pinned"] .lib-rail .lib-th')).toHaveLength(2)
-    expect(container.querySelector('[data-lib-card="pinned"]')?.textContent).toContain('Temporary gallery')
+    expect(container.querySelector('[data-lib-card="pinned"]')?.textContent).toContain('Read-only')
     // The unpinned cover plus the pinned gallery's own home card — a pin
     // adds a strip, it never removes the compact card.
     expect(container.querySelectorAll('[aria-labelledby="native-cloud-title"] .native-library-cover')).toHaveLength(2)
@@ -1255,6 +1392,24 @@ describe('signed-in account area', () => {
     expect(JSON.parse(String(pin?.init?.body))).toEqual({ pinned: false })
   })
 
+  test('union: store Pro holds Pro even against a fresh server Free, while an unanswered tier accepts store Pro', async () => {
+    installLocalStorage()
+    signInStorage()
+    // The union rule: a store-confirmed purchase unlocks Pro the moment billing
+    // knows — the webhook re-pull converges the account answer within a
+    // roundtrip, and a genuine cancellation lapses billing itself, so neither
+    // direction of skew leaves Pro wrongly open or wrongly closed for long.
+    stubFetch({ account: json({ ownerSlug: 'quiet-owner', tier: 'free', trialEndsAt: null, galleryCount: 0, galleryLimit: 9 }) })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+    expect(container.textContent).toContain('Visionary')
+
+    stubFetch({})
+    const fallback = mountAccount({ billing: entitlement('pro') })
+    await settle()
+    expect(fallback.container.textContent).toContain('Visionary')
+  })
+
   test('an entitlement upgrade re-pulls the list once the webhook has settled', async () => {
     installLocalStorage()
     signInStorage()
@@ -1264,8 +1419,7 @@ describe('signed-in account area', () => {
     let promoted = false
     stubFetch({
       galleries: () => json({ galleries: [accountSummary({
-        retention: promoted ? 'retained' : 'pipeline',
-        expiresAt: promoted ? null : '2036-12-19T00:00:00.000Z',
+        readOnly: !promoted,
       })] }),
     })
     let setBilling!: (next: BillingState | undefined) => void
@@ -1278,16 +1432,16 @@ describe('signed-in account area', () => {
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
     render(<Harness />, container)
     await settle()
-    expect(container.querySelector('[data-lib-card="kashmir"]')?.textContent).toContain('Temporary gallery')
+    expect(container.querySelector('[data-lib-card="kashmir"]')?.textContent).toContain('Read-only')
 
     setBilling(entitlement('pro'))
     await settle()
     // The immediate re-pull answers before the webhook lands — still Free-era.
-    expect(container.querySelector('[data-lib-card="kashmir"]')?.textContent).toContain('Temporary gallery')
+    expect(container.querySelector('[data-lib-card="kashmir"]')?.textContent).toContain('Read-only')
     promoted = true
     await new Promise((resolve) => setTimeout(resolve, 2400))
     await settle()
-    expect(container.querySelector('[data-lib-card="kashmir"]')?.textContent).not.toContain('Temporary gallery')
+    expect(container.querySelector('[data-lib-card="kashmir"]')?.textContent).not.toContain('Read-only')
     expect(container.querySelector('[data-lib-card="kashmir"]')?.textContent).toContain('12 photographs')
   })
 
@@ -1417,13 +1571,9 @@ describe('signed-in account area', () => {
     await settle()
     expect(container.querySelectorAll('.native-gallery-list > li')).toHaveLength(5)
     // The plan line at the foot is the warning now — every gallery still lists.
-    // A downgraded account can hold more permanents than the free cap; the
-    // allowance helper clamps the permanent count to the cap and folds the
-    // over-cap share into the temporary number.
     const foot = container.querySelector('.native-lib-foot')
-    expect(foot?.textContent).toContain('3 of 3 Cloud galleries')
-    expect(foot?.textContent).toContain('2 of 96 Temporary galleries')
-    expect(foot?.textContent).toContain('Go Visionary')
+    expect(foot?.textContent).toContain('5 of 9 galleries')
+    expect(foot?.textContent).not.toContain('Temporary galleries')
     expect(container.querySelectorAll('.lib-th.is-active')).toHaveLength(0)
     expect(container.querySelector('main .native-account-delete')).toBeNull()
   })
@@ -1433,7 +1583,7 @@ describe('signed-in account area', () => {
     signInStorage()
     stubFetch({
       galleries: json({ galleries: [accountSummary()] }),
-      account: json({ ownerSlug: 'quiet-owner', tier: 'pro' }),
+      account: json({ ownerSlug: 'quiet-owner', tier: 'pro', trialEndsAt: null, galleryCount: 3, galleryLimit: 99 }),
     })
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
@@ -1468,14 +1618,14 @@ describe('signed-in account area', () => {
     signInStorage()
     stubFetch({
       galleries: json({ galleries: [accountSummary()] }),
-      account: json({ ownerSlug: 'quiet-owner', tier: 'free' }),
+      account: json({ ownerSlug: 'quiet-owner', tier: 'free', trialEndsAt: null, galleryCount: 1, galleryLimit: 9 }),
     })
     const { container } = mountAccount()
     await settle()
 
     const foot = container.querySelector('.native-lib-foot')
     expect(foot?.textContent).toContain('Free User')
-    expect(foot?.textContent).toContain('1 of 3 Cloud galleries')
+    expect(foot?.textContent).toContain('1 of 9 galleries')
     // The summary is the door — it opens the same Settings the gear does.
     ;(foot?.querySelector('.native-lib-foot-open') as HTMLButtonElement).click()
     await settle()
@@ -1491,26 +1641,26 @@ describe('signed-in account area', () => {
         accountSummary({ slug: 'ladakh', title: 'Ladakh' }),
         accountSummary({ slug: 'secret', title: 'Secret', hiddenAt: '2026-11-01T00:00:00.000Z' }),
       ] }),
-      account: json({ ownerSlug: 'quiet-owner', tier: 'pro' }),
+      account: json({ ownerSlug: 'quiet-owner', tier: 'pro', trialEndsAt: null, galleryCount: 3, galleryLimit: 99 }),
     })
     const { container } = mountAccount()
     await settle()
 
     const foot = container.querySelector('.native-lib-foot')
-    expect(foot?.textContent).toContain('3 of 99 Cloud galleries')
+    expect(foot?.textContent).toContain('3 of 99 galleries')
     // The hidden row still renders only inside its own disclosure.
     ;(container.querySelector('#native-hidden-title') as HTMLButtonElement).click()
     await settle()
     expect(container.querySelector('[aria-labelledby="native-hidden-title"]')?.textContent).toContain('Secret')
   })
 
-  test('names pipeline galleries without a shortened internal label', async () => {
+  test('names read-only galleries without a shortened internal label', async () => {
     installLocalStorage()
     signInStorage()
-    stubFetch({ galleries: json({ galleries: [accountSummary({ retention: 'pipeline' })] }) })
+    stubFetch({ galleries: json({ galleries: [accountSummary({ readOnly: true })] }) })
     const { container } = mountAccount()
     await settle()
-    expect(container.querySelector('.native-gallery-list')?.textContent).toContain('Temporary gallery')
+    expect(container.querySelector('.native-gallery-list')?.textContent).toContain('Read-only')
     expect(container.innerHTML).not.toContain('Temp Galleries')
   })
 
@@ -2275,21 +2425,21 @@ describe('signed-in account area', () => {
     expect(container.querySelector('#m-gallery-metadata-form')).toBeNull()
   })
 
-  test('the card menu reads in the contract order, with pipeline items disabled', async () => {
+  test('the card menu reads in the contract order, with read-only items disabled', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({ galleries: json({ galleries: [
       accountSummary({ slug: 'kashmir', title: 'Kashmir', sourceUrl: 'https://www.dropbox.com/sh/example' }),
-      accountSummary({ slug: 'temp', title: 'Temp', retention: 'pipeline', expiresAt: '2026-10-30T00:00:00Z' }),
+      accountSummary({ slug: 'temp', title: 'Temp', readOnly: true }),
     ] }) })
     const { container } = mountAccount()
     await settle()
 
-    // One menu per card; nothing else exposes actions.
-    expect(container.querySelectorAll('.lib-card-menu')).toHaveLength(2)
+    // Scope to cloud cards: Free also sees its local catalogue.
+    expect(container.querySelectorAll('[data-lib-card] .lib-card-menu')).toHaveLength(2)
     expect(container.querySelector('.native-gallery-actions')).toBeNull()
 
-    ;([...container.querySelectorAll('.lib-card-menu')] as HTMLButtonElement[])[0].click()
+    ;([...container.querySelectorAll('[data-lib-card] .lib-card-menu')] as HTMLButtonElement[])[0].click()
     await settle()
     const items = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
     expect(items.map((item) => item.textContent)).toEqual([
@@ -2300,17 +2450,17 @@ describe('signed-in account area', () => {
     ;(container.querySelector('.m-scrim') as HTMLElement).click()
     await settle()
 
-    // A pipeline gallery cannot be reordered or refreshed — both menuitems
+    // A read-only gallery cannot be reordered or refreshed — both menuitems
     // are disabled with the plan's reason on them.
-    ;([...container.querySelectorAll('.lib-card-menu')] as HTMLButtonElement[])[1].click()
+    ;([...container.querySelectorAll('[data-lib-card] .lib-card-menu')] as HTMLButtonElement[])[1].click()
     await settle()
-    const pipelineItems = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
-    const reorder = pipelineItems.find((item) => item.textContent === 'Reorder photographs')!
-    const refresh = pipelineItems.find((item) => item.textContent === 'Refresh gallery')!
+    const readOnlyItems = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const reorder = readOnlyItems.find((item) => item.textContent === 'Reorder photographs')!
+    const refresh = readOnlyItems.find((item) => item.textContent === 'Refresh gallery')!
     expect(reorder.disabled).toBe(true)
     expect(refresh.disabled).toBe(true)
-    expect(reorder.title).toBe('Temporary galleries cannot be edited on this plan')
-    expect(pipelineItems.find((item) => item.textContent === 'Copy link')!.disabled).toBe(false)
+    expect(reorder.title).toContain('read-only')
+    expect(readOnlyItems.find((item) => item.textContent === 'Copy link')!.disabled).toBe(false)
   })
 
   test('Add is a deliberate sheet and the gear returns to the Library', async () => {

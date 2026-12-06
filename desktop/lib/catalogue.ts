@@ -1,5 +1,19 @@
 import { parseDeviceGalleryInput, type DeviceGalleryInput } from '../../packages/core/device-gallery'
 import { MAX_GALLERY_ITEMS } from '../../packages/core/imagesource'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+
+/** Pinning is display only. All other edits must use the latest sync flag,
+ * not the snapshot an editor captured before a downgrade. */
+export const assertCatalogueMutation = (current: LocalCatalogue, next: LocalCatalogue): void => {
+  for (const record of current.galleries) {
+    if (!record.readOnly) continue
+    const updated = next.galleries.find((candidate) => candidate.id === record.id)
+    const managed = ({ pinnedAt: _pin, ...fields }: LocalGalleryRecord) => fields
+    if (!updated || JSON.stringify(managed(record)) !== JSON.stringify(managed(updated))) {
+      throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    }
+  }
+}
 import type { LocalGalleryItem } from './local-scan'
 
 /**
@@ -17,6 +31,17 @@ export type LocalGalleryRecord = {
   /** UUID — becomes the row id in PUT /api/device-galleries/:id. */
   id: string
   title: string
+  readOnly?: boolean
+  /** Client observation time for readOnly; never sent to the Worker. */
+  readOnlyObservedAt?: number
+  /** Monotonic catalogue generation that observed readOnly; unlike the
+   *  wall-clock stamp, this cannot move backwards across reloads. */
+  readOnlyObservedGeneration?: number
+  /** Catalogue generation of the last local hide/unhide write — the
+   *  per-record invalidation stamp for stale hidden adoption. */
+  hiddenEditGeneration?: number
+  createdAt?: string
+  creationSource?: 'camera-roll'
   /** Absolute path of the picked root. Local-only by contract. */
   rootPath: string
   sourceKind: 'folder' | 'card'
@@ -71,6 +96,10 @@ export type LocalCatalogue = {
   /** Install-stable UUID for the deviceId field of every sync record. */
   deviceId: string
   deviceLabel: string
+  /** Orders mirror reconciliations against syncs already in flight. Optional
+   * only so in-memory callers from before the field remain compatible; the
+   * persisted codec always writes it and reads a missing value as zero. */
+  syncGeneration?: number
   galleries: LocalGalleryRecord[]
 }
 
@@ -82,6 +111,7 @@ export const newCatalogue = (deviceId: string, deviceLabel: string): LocalCatalo
   version: LOCAL_CATALOGUE_VERSION,
   deviceId,
   deviceLabel,
+  syncGeneration: 0,
   galleries: [],
 })
 
@@ -129,6 +159,12 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
   return {
     id: record.id,
     title: record.title,
+    ...(typeof record.readOnly === 'boolean' ? { readOnly: record.readOnly } : {}),
+    ...(typeof record.readOnlyObservedAt === 'number' && Number.isSafeInteger(record.readOnlyObservedAt) && record.readOnlyObservedAt >= 0 ? { readOnlyObservedAt: record.readOnlyObservedAt } : {}),
+    ...(typeof record.readOnlyObservedGeneration === 'number' && Number.isSafeInteger(record.readOnlyObservedGeneration) && record.readOnlyObservedGeneration >= 0 ? { readOnlyObservedGeneration: record.readOnlyObservedGeneration } : {}),
+    ...(typeof record.hiddenEditGeneration === 'number' && Number.isSafeInteger(record.hiddenEditGeneration) && record.hiddenEditGeneration >= 0 ? { hiddenEditGeneration: record.hiddenEditGeneration } : {}),
+    ...(typeof record.createdAt === 'string' ? { createdAt: record.createdAt } : {}),
+    ...(record.creationSource === 'camera-roll' ? { creationSource: 'camera-roll' as const } : {}),
     rootPath: record.rootPath,
     sourceKind: record.sourceKind,
     ...(typeof record.mountPoint === 'string' && record.mountPoint ? { mountPoint: record.mountPoint } : {}),
@@ -155,6 +191,8 @@ export const parseLocalCatalogue = (value: unknown): LocalCatalogue | null => {
   if (body.version !== LOCAL_CATALOGUE_VERSION) return null
   if (typeof body.deviceId !== 'string' || !UUID_PATTERN.test(body.deviceId)) return null
   if (typeof body.deviceLabel !== 'string' || !body.deviceLabel) return null
+  const syncGeneration = body.syncGeneration === undefined ? 0 : body.syncGeneration
+  if (typeof syncGeneration !== 'number' || !Number.isSafeInteger(syncGeneration) || syncGeneration < 0) return null
   if (!Array.isArray(body.galleries)) return null
   const galleries = body.galleries.map(parseRecord)
   if (galleries.some((gallery) => gallery === null)) return null
@@ -162,6 +200,7 @@ export const parseLocalCatalogue = (value: unknown): LocalCatalogue | null => {
     version: LOCAL_CATALOGUE_VERSION,
     deviceId: body.deviceId,
     deviceLabel: body.deviceLabel,
+    syncGeneration,
     galleries: galleries as LocalGalleryRecord[],
   }
 }
@@ -182,7 +221,7 @@ export const coverItemFor = (record: LocalGalleryRecord): LocalGalleryItem | und
   visibleItemsFor(record)[0]
 
 export const serializeLocalCatalogue = (catalogue: LocalCatalogue): string =>
-  JSON.stringify(catalogue)
+  JSON.stringify({ ...catalogue, syncGeneration: catalogue.syncGeneration ?? 0 })
 
 export const deserializeLocalCatalogue = (contents: string | null | undefined): LocalCatalogue | null => {
   if (!contents) return null
@@ -243,6 +282,7 @@ export const deviceGalleryInput = (
   // The hidden flag rides the sync — a hidden local disappears from every
   // device that lists this mirror, same contract as a cloud gallery.
   hidden: Boolean(record.hiddenAt),
+  ...(record.creationSource ? { creationSource: record.creationSource } : {}),
 })
 
 /** The request descriptor for one record — kept pure so tests can assert

@@ -15,12 +15,21 @@ import {
   toGalleryMediaItem,
   type LocalGalleryItem,
 } from '../../desktop/lib/local-scan'
-import { removeDeviceGallery, syncDeviceGalleries } from '../../desktop/lib/sync'
+import { applyCatalogueSync, removeDeviceGallery, syncDeviceGalleries } from '../../desktop/lib/sync'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+import { requireCreationAccess } from './api'
 import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
 import { MAX_GALLERY_ITEMS, type GalleryManifest } from '../../packages/core/imagesource'
 import { nativeDeviceId } from './device-identity'
 import { nativeDeviceLabel } from './device-label'
+import { createGalleryOperationQueue, galleryOperations } from './gallery-operations'
 import { getSessionToken } from './session'
+
+// Remote work stays independent per gallery; only the shared JSON document's
+// read-modify-write commits need one more boundary to prevent cross-id clobbers.
+const catalogueOperations = createGalleryOperationQueue()
+export const commitCatalogueOperation = <T>(operation: () => Promise<T>): Promise<T> =>
+  catalogueOperations.enqueue('local-catalogue', operation)
 
 /**
  * Local galleries on the phone: a picked folder's photographs are copied
@@ -131,6 +140,7 @@ export const addLocalGallery = async (
 ): Promise<LocalGalleryAdd> => {
   const bridge = deps.bridge ?? productionBridge()
   const store = deps.store ?? filesystemStore
+  await requireCreationAccess(apiBase, false, deps.fetcher)
   const imported = await bridge.importFolder({ extensions: pickExtensions, maxItems: MAX_GALLERY_ITEMS })
   if (imported.cancelled || !imported.galleryId || !imported.rootPath || !imported.title) return { kind: 'cancelled' }
   const items = (imported.items ?? []).map((item): LocalGalleryItem => ({
@@ -154,23 +164,76 @@ export const addLocalGallery = async (
     lastSeenAt: now,
   }
 
-  const catalogue = await loadLocalCatalogue(store)
-  catalogue.galleries = [...catalogue.galleries.filter((gallery) => gallery.id !== record.id), record]
-  await saveLocalCatalogue(catalogue, store)
+  const catalogue = await commitCatalogueOperation(async () => {
+    const latest = await loadLocalCatalogue(store)
+    latest.galleries = [...latest.galleries.filter((gallery) => gallery.id !== record.id), record]
+    await saveLocalCatalogue(latest, store)
+    return latest
+  })
 
   const token = await getSessionToken()
   if (token) {
-    await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher).catch(() => {})
+    try {
+      await galleryOperations.enqueue(record.id, async () => {
+        const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
+        await commitCatalogueOperation(async () => {
+          const latest = await loadLocalCatalogue(store)
+          const ownResult = {
+            ...result,
+            adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
+            states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
+          }
+          await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), store)
+        })
+      })
+    } catch {
+      // The gallery is already committed locally. A mirror failure must not
+      // masquerade as a creation failure — the caller would keep a completed
+      // gallery hidden and invite a duplicate retry.
+    }
   }
   return { kind: 'added', record }
 }
+
+/** Sync one mirror and reconcile only a record that still exists when the
+ *  operation reaches the catalogue. Removal uses the same per-id queue, so a
+ *  queued stale sync cannot PUT an already-removed mirror back into being. */
+export const syncLocalGalleryMirror = async (
+  apiBase: string,
+  token: string,
+  galleryId: string,
+  deps: {
+    store?: LocalCatalogueStore
+    fetcher?: typeof fetch
+  } = {},
+): Promise<LocalCatalogue | null> => galleryOperations.enqueue(galleryId, async () => {
+  const store = deps.store ?? filesystemStore
+  const local = await loadLocalCatalogue(store)
+  const record = local.galleries.find((gallery) => gallery.id === galleryId)
+  if (!record) return null
+  const result = await syncDeviceGalleries(apiBase, token, { ...local, galleries: [record] }, deps.fetcher)
+  return commitCatalogueOperation(async () => {
+    const latest = await loadLocalCatalogue(store)
+    if (!latest.galleries.some((gallery) => gallery.id === galleryId)) return null
+    const ownResult = {
+      ...result,
+      adoptedHidden: result.adoptedHidden.filter((id) => id === galleryId),
+      states: result.states[galleryId] ? { [galleryId]: result.states[galleryId] } : {},
+    }
+    const reconciled = applyCatalogueSync(latest, ownResult)
+    await saveLocalCatalogue(reconciled, store)
+    return reconciled
+  })
+})
 
 /** Removes the copied originals, the catalogue record, and — best-effort —
  *  the synced mirror row. The catalogue is validated before the folder is
  *  touched: a corrupt or unreadable file propagates so the native copy
  *  survives with every record, and the catalogue record is dropped only
- *  when the folder was removed or was already absent. */
-export const removeLocalGallery = async (
+ *  when the folder was removed or was already absent. The entire operation
+ *  shares the background sync's per-gallery queue, so DELETE cannot overtake
+ *  an in-flight PUT and leave an orphan mirror behind. */
+export const removeLocalGallery = (
   apiBase: string,
   record: LocalGalleryRecord,
   deps: {
@@ -178,19 +241,24 @@ export const removeLocalGallery = async (
     store?: LocalCatalogueStore
     fetcher?: typeof fetch
   } = {},
-): Promise<void> => {
+): Promise<void> => galleryOperations.enqueue(record.id, async () => {
   const bridge = deps.bridge ?? productionBridge()
   const store = deps.store ?? filesystemStore
   const catalogue = await loadLocalCatalogueStrict(store)
+  const latest = catalogue.galleries.find((gallery) => gallery.id === record.id) ?? record
+  if (latest.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+  const token = await getSessionToken()
+  if (token) await removeDeviceGallery(apiBase, token, latest, deps.fetcher)
   if (!isReferencedRecord(record)) {
     const { exists } = await bridge.exists({ path: record.rootPath })
     if (exists) await bridge.removeGallery({ path: record.rootPath })
   }
-  catalogue.galleries = catalogue.galleries.filter((gallery) => gallery.id !== record.id)
-  await saveLocalCatalogue(catalogue, store)
-  const token = await getSessionToken()
-  if (token) await removeDeviceGallery(apiBase, token, record, deps.fetcher).catch(() => {})
-}
+  await commitCatalogueOperation(async () => {
+    const latestCatalogue = await loadLocalCatalogueStrict(store)
+    latestCatalogue.galleries = latestCatalogue.galleries.filter((gallery) => gallery.id !== record.id)
+    await saveLocalCatalogue(latestCatalogue, store)
+  })
+})
 
 /** The LocalGalleries root's file URI, resolved fresh — the app container
  *  moves between launches, so nothing absolute is ever persisted. */

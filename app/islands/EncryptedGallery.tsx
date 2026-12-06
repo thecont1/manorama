@@ -84,6 +84,7 @@ export default function EncryptedGallery({ galleryId, sourceUrl, legacySourceUrl
   const heldSourceRef = useRef<string | null>(null)
 
   const submitMigration = async (manifest: ClientManifest, optOut: boolean) => {
+    if (viewerProps.ownerGallery?.readOnly) return
     const response = await fetch(`/api/galleries/${encodeURIComponent(viewerProps.slug)}/migrate`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ manifest, deviceId: migrationDeviceId(), optOut }),
@@ -101,7 +102,7 @@ export default function EncryptedGallery({ galleryId, sourceUrl, legacySourceUrl
    *  syncs silently; otherwise the owner gets the passphrase card. Ciphertext
    *  only — the source never reaches the server. */
   const syncHeldKey = async (source: string) => {
-    if (viewerProps.viewerRole !== 'owner') return
+    if (viewerProps.viewerRole !== 'owner' || viewerProps.ownerGallery?.readOnly) return
     try {
       const vaultKey = await cachedVaultKey()
       if (vaultKey) {
@@ -124,7 +125,7 @@ export default function EncryptedGallery({ galleryId, sourceUrl, legacySourceUrl
   const submitKeySync = async (event: Event) => {
     event.preventDefault()
     const source = heldSourceRef.current
-    if (!source || !passphrase) return
+    if (!source || !passphrase || viewerProps.ownerGallery?.readOnly) return
     setKeySyncNote(null)
     try {
       const vaultKey = await ensureVaultKey(passphrase)

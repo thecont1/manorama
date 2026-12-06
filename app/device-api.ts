@@ -9,8 +9,10 @@ const dbEnv = (c: { env: unknown }) => c.env as DeviceEnv
 /**
  * The account's device list. The read is open to any account session so the
  * web Library can always show the owner which devices their Local galleries
- * live on. Writes are device-token only: a browser is never a device, so a
- * web sign-in records nothing — the cookie is refused here by construction.
+ * live on. Registration stays device-token only: a browser is never a
+ * device, so a web sign-in records nothing. Forgetting is owner-level
+ * account management — it removes the device and every mirror it published
+ * — so any account session may do it, the web dashboard included.
  */
 export const createDeviceApi = () => {
   const api = new Hono<HonoSessionEnv>()
@@ -50,7 +52,7 @@ export const createDeviceApi = () => {
   /** Forgetting is never gated by a plan: a device the owner removed must be
    *  removable whatever tier the account is on. Idempotent — a device that is
    *  already gone answers 404, which the clients treat as success. */
-  api.delete('/api/devices/:id', requireBearerSession(), async (c) => {
+  api.delete('/api/devices/:id', requireSession(), async (c) => {
     const session = c.get('manoramaSession')
     const id = c.req.param('id')
     if (!isDeviceId(id)) return c.json({ error: 'That device was not found' }, 404)

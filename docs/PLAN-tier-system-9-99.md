@@ -1,6 +1,6 @@
 # The 9/99 Tier System — Plan
 
-Status: approved direction, pre-implementation. Owner decisions locked 2026-12-05.
+Status: implemented; production rollout pending. Owner decisions locked 2026-12-05.
 Supersedes: the temporary/permanent retention model and every document section
 that depends on it.
 

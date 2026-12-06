@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { createGalleryFromManifest, createGalleryFromQuickAdd, createGalleryFromSource, fetchAccountGalleries, fetchAccountTier, fetchDeviceGalleries, fetchGallery, NativeGalleryHttpError, refreshGalleryWithManifest, unlinkAccountIdentity } from './api'
+import { createGalleryFromManifest, createGalleryFromQuickAdd, createGalleryFromSource, fetchAccountGalleries, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchGallery, NativeGalleryHttpError, refreshGalleryWithManifest, unlinkAccountIdentity } from './api'
 
 const originalFetch = globalThis.fetch
 const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -341,34 +341,46 @@ describe('unlinkAccountIdentity', () => {
   })
 })
 
-describe('fetchAccountTier', () => {
+
+describe('fetchAccountOwnerSlug', () => {
+  test('uses only the explicitly marked account-recovery 503 payload', async () => {
+    installLocalStorage().set(TOKEN_KEY, 'session-token-1')
+    fetchSpy(() => json({ ownerSlug: 'recovered-name', accountRecovery: true, error: 'count unavailable' }, 503))
+    await expect(fetchAccountOwnerSlug('https://manorama.xyz')).resolves.toBe('recovered-name')
+
+    fetchSpy(() => json({ ownerSlug: 'not-safe' }, 503))
+    await expect(fetchAccountOwnerSlug('https://manorama.xyz')).resolves.toBeUndefined()
+  })
+})
+
+describe('fetchAccountProfile', () => {
   test('requests the account record with the stored bearer token and returns the tier', async () => {
     const storage = installLocalStorage()
     storage.set(TOKEN_KEY, 'session-token-1')
     const calls = fetchSpy(() => json({ ownerSlug: 'mahesh', tier: 'pro' }))
 
-    const tier = await fetchAccountTier('https://manorama.xyz/')
+    const tier = await fetchAccountProfile('https://manorama.xyz/')
 
     expect(calls).toHaveLength(1)
     expect(calls[0].url).toBe('https://manorama.xyz/api/account')
     expect((calls[0].init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token-1')
-    expect(tier).toBe('pro')
+    expect(tier).toMatchObject({ tier: 'pro', trialEndsAt: null, galleryCount: 0, galleryLimit: 99 })
   })
 
   test('returns undefined when the record carries no recognizable tier — unanswered, not free', async () => {
     installLocalStorage()
     fetchSpy(() => json({ ownerSlug: 'mahesh' }))
-    expect(await fetchAccountTier('https://manorama.xyz')).toBeUndefined()
+    expect((await fetchAccountProfile('https://manorama.xyz')).tier).toBeUndefined()
 
     fetchSpy(() => json({ tier: 'enterprise' }))
-    expect(await fetchAccountTier('https://manorama.xyz')).toBeUndefined()
+    expect((await fetchAccountProfile('https://manorama.xyz')).tier).toBeUndefined()
   })
 
   test('maps a non-OK response to NativeGalleryHttpError', async () => {
     installLocalStorage()
     fetchSpy(() => json({ error: 'Authentication required' }, 401))
 
-    const request = fetchAccountTier('https://manorama.xyz')
+    const request = fetchAccountProfile('https://manorama.xyz')
     await expect(request).rejects.toBeInstanceOf(NativeGalleryHttpError)
     await expect(request).rejects.toMatchObject({ status: 401, message: 'Authentication required' })
   })

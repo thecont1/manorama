@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { parseDeviceGalleryInput, DEVICE_GALLERY_ID_PATTERN } from '../../packages/core/device-gallery'
 import { deserializeLocalCatalogue, newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
-import { addLocalGallery, loadLocalCatalogue, localGalleryManifest, removeLocalGallery, type LocalCatalogueStore, type LocalGalleryBridge } from './local-gallery'
+import { addLocalGallery, loadLocalCatalogue, localGalleryManifest, removeLocalGallery, syncLocalGalleryMirror, type LocalCatalogueStore, type LocalGalleryBridge } from './local-gallery'
 
 const TOKEN_KEY = 'capacitor-storage_manorama.session-token'
 const DEVICE_ID_KEY = 'capacitor-storage_manorama.device-id.v1'
@@ -10,6 +10,7 @@ const DEVICE_ID = '1f2e3d4c-5b6a-4978-8a7b-6c5d4e3f2a1b'
 
 const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
 let storage: Map<string, string>
+const originalFetch = globalThis.fetch
 
 const installLocalStorage = () => {
   storage = new Map<string, string>()
@@ -79,9 +80,12 @@ const bridgeStub = (
 
 beforeEach(() => {
   installLocalStorage()
+  storage.set(TOKEN_KEY, 'session-token')
+  globalThis.fetch = (async () => new Response('{"ok":true,"galleries":[]}')) as typeof fetch
 })
 
 afterEach(() => {
+  globalThis.fetch = originalFetch
   if (localStorageDescriptor) {
     Object.defineProperty(globalThis, 'localStorage', localStorageDescriptor)
   } else {
@@ -137,7 +141,7 @@ describe('the on-device local catalogue', () => {
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const parsed = deserializeLocalCatalogue(held.written())
     expect(parsed).not.toBeNull()
@@ -150,13 +154,29 @@ describe('the on-device local catalogue', () => {
     expect(record.items[0].width).toBe(4032)
   })
 
+
+  test('a post-commit mirror sync failure still reports the local add as successful', async () => {
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const held = memoryStore()
+    const result = await addLocalGallery('https://api.test', {
+      store: held.store,
+      bridge: bridgeStub(imported()),
+      fetcher: async (url) => {
+        if (String(url).endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
+        throw new Error('offline')
+      },
+    })
+    expect(result.kind).toBe('added')
+    expect(deserializeLocalCatalogue(held.written())?.galleries).toHaveLength(1)
+  })
+
   test('the sync payload carries no path or filename — only the mirror fields', async () => {
     storage.set(TOKEN_KEY, 'session-token')
     storage.set(DEVICE_ID_KEY, DEVICE_ID)
     const requests: { url: string; init?: RequestInit }[] = []
     const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(url), init })
-      return new Response('{"galleries":[]}', { headers: { 'content-type': 'application/json' } })
+      return new Response('{"ok":true,"galleries":[]}', { headers: { 'content-type': 'application/json' } })
     }) as typeof fetch
     await addLocalGallery('https://api.test', {
       store: memoryStore().store,
@@ -179,15 +199,69 @@ describe('the on-device local catalogue', () => {
     expect(JSON.stringify(body)).not.toContain('IMG_001')
   })
 
-  test('a signed-out add still keeps the gallery on the device', async () => {
-    const held = memoryStore()
-    const result = await addLocalGallery('https://api.test', {
+  test('an add applies only its own state from the shared remote answer', async () => {
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const other = manifestRecord({
+      id: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      rootPath: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      title: 'Other album',
+    })
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue(DEVICE_ID, 'Phone'),
+      galleries: [other],
+    }))
+    const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
+      if (init?.method === 'PUT') return new Response('{}')
+      return new Response(JSON.stringify({ galleries: [
+        { id: GALLERY_ID, hidden: true, readOnly: true },
+        { id: other.id, hidden: true, readOnly: true },
+      ] }), { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => { throw new Error('must not be called') },
+      fetcher,
     })
-    expect(result.kind).toBe('added')
-    expect(deserializeLocalCatalogue(held.written())!.galleries).toHaveLength(1)
+
+    const persisted = deserializeLocalCatalogue(held.written())!
+    expect(persisted.galleries.find((gallery) => gallery.id === GALLERY_ID)?.readOnly).toBe(true)
+    expect(persisted.galleries.find((gallery) => gallery.id === GALLERY_ID)?.hiddenAt).toBeDefined()
+    expect(persisted.galleries.find((gallery) => gallery.id === other.id)).toEqual(other)
+  })
+
+  test('a signed-out add refuses before copying or writing', async () => {
+    storage.delete(TOKEN_KEY)
+    const held = memoryStore()
+    const calls: { options?: { extensions: string[]; maxItems: number } } = {}
+    await expect(addLocalGallery('https://api.test', {
+      store: held.store,
+      bridge: bridgeStub(imported(), calls),
+      fetcher: async () => { throw new Error('must not be called') },
+    })).rejects.toThrow('Sign in')
+    expect(calls.options).toBeUndefined()
+    expect(held.written()).toBeNull()
+  })
+
+  test('the shared cap refuses before the folder picker has side effects', async () => {
+    const calls: { options?: { extensions: string[]; maxItems: number } } = {}
+    const held = memoryStore()
+    await expect(addLocalGallery('https://api.test', {
+      store: held.store, bridge: bridgeStub(imported(), calls),
+      fetcher: async () => new Response(JSON.stringify({ code: 'GALLERY_LIMIT', error: 'All 9 slots are in use' }), { status: 403 }),
+    })).rejects.toThrow('All 9 slots')
+    expect(calls.options).toBeUndefined()
+    expect(held.written()).toBeNull()
+  })
+
+  test('read-only from the latest catalogue blocks a stale removal command', async () => {
+    const stale = manifestRecord()
+    const held = memoryStore(serializeLocalCatalogue({ ...newCatalogue(DEVICE_ID, 'Phone'), galleries: [{ ...stale, readOnly: true }] }))
+    const calls: { removed?: string } = {}
+    await expect(removeLocalGallery('https://api.test', stale, { store: held.store, bridge: bridgeStub({}, calls) })).rejects.toThrow('read-only')
+    expect(calls.removed).toBeUndefined()
+    expect(deserializeLocalCatalogue(held.written())?.galleries).toHaveLength(1)
   })
 
   test('removing deletes the copied folder, the record, and the mirror row', async () => {
@@ -197,7 +271,7 @@ describe('the on-device local catalogue', () => {
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const record = deserializeLocalCatalogue(held.written())!.galleries[0]
     const calls: { removed?: string } = {}
@@ -216,12 +290,184 @@ describe('the on-device local catalogue', () => {
     expect(deletes).toEqual([`https://api.test/api/device-galleries/${record.id}`])
   })
 
+  test('a removal queued behind an in-flight sync cannot be overtaken by its PUT', async () => {
+    storage.set(TOKEN_KEY, 'session-token')
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const record = manifestRecord()
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue(DEVICE_ID, 'Phone'),
+      galleries: [record],
+    }))
+    const mirrors = new Set<string>()
+    const events: string[] = []
+    let putStarted!: () => void
+    const started = new Promise<void>((resolve) => { putStarted = resolve })
+    let releasePut!: (response: Response) => void
+    const pendingPut = new Promise<Response>((resolve) => { releasePut = resolve })
+    let puts = 0
+    const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && String(url).endsWith('/api/device-galleries')) {
+        events.push('GET')
+        return new Response('{"ok":true,"galleries":[]}', { headers: { 'content-type': 'application/json' } })
+      }
+      if (method === 'PUT') {
+        puts += 1
+        events.push('PUT:start')
+        putStarted()
+        const response = await pendingPut
+        mirrors.add(record.id)
+        events.push('PUT:end')
+        return response
+      }
+      if (method === 'DELETE') {
+        events.push('DELETE')
+        mirrors.delete(record.id)
+        return new Response('{"ok":true}')
+      }
+      throw new Error(`Unexpected ${method} ${String(url)}`)
+    }) as typeof fetch
+
+    const syncing = syncLocalGalleryMirror('https://api.test', 'session-token', record.id, {
+      store: held.store,
+      fetcher,
+    })
+    await started
+    const removing = removeLocalGallery('https://api.test', record, {
+      store: held.store,
+      bridge: bridgeStub({}),
+      fetcher,
+    })
+    await Promise.resolve()
+    expect(events).toEqual(['GET', 'PUT:start'])
+
+    releasePut(new Response('{}'))
+    await Promise.all([syncing, removing])
+    expect(events).toEqual(['GET', 'PUT:start', 'PUT:end', 'DELETE'])
+    expect(puts).toBe(1)
+    expect(mirrors.has(record.id)).toBe(false)
+    expect(deserializeLocalCatalogue(held.written())!.galleries).toHaveLength(0)
+  })
+
+  test('a sync queued after removal neither recreates the mirror nor restores the record', async () => {
+    storage.set(TOKEN_KEY, 'session-token')
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const record = manifestRecord()
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue(DEVICE_ID, 'Phone'),
+      galleries: [record],
+    }))
+    const events: string[] = []
+    const fetcher = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      events.push(init?.method ?? 'GET')
+      return new Response('{"ok":true,"galleries":[]}', { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const removing = removeLocalGallery('https://api.test', record, {
+      store: held.store,
+      bridge: bridgeStub({}),
+      fetcher,
+    })
+    const syncing = syncLocalGalleryMirror('https://api.test', 'session-token', record.id, {
+      store: held.store,
+      fetcher,
+    })
+    await removing
+    await expect(syncing).resolves.toBeNull()
+    expect(events).toEqual(['DELETE'])
+    expect(deserializeLocalCatalogue(held.written())!.galleries).toHaveLength(0)
+  })
+
+  test('creation commits behind an in-flight mirror reconciliation without losing either record', async () => {
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const existing = manifestRecord()
+    const addedId = 'bbbbcccc-dddd-4eee-8fff-ffffffffffff'
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue(DEVICE_ID, 'Phone'),
+      galleries: [existing],
+    }))
+    let markMirrorSaveStarted!: () => void
+    const mirrorSaveStarted = new Promise<void>((resolve) => { markMirrorSaveStarted = resolve })
+    let releaseMirrorSave!: () => void
+    const mirrorSavePending = new Promise<void>((resolve) => { releaseMirrorSave = resolve })
+    let firstSave = true
+    const store: LocalCatalogueStore = {
+      load: held.store.load,
+      save: async (next) => {
+        if (firstSave) {
+          firstSave = false
+          markMirrorSaveStarted()
+          await mirrorSavePending
+        }
+        await held.store.save(next)
+      },
+    }
+    const fetcher = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
+      if (init?.method === 'PUT') return new Response('{}')
+      return new Response('{"galleries":[]}', { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const syncing = syncLocalGalleryMirror('https://api.test', 'session-token', existing.id, { store, fetcher })
+    await mirrorSaveStarted
+    let markPicked!: () => void
+    const picked = new Promise<void>((resolve) => { markPicked = resolve })
+    const adding = addLocalGallery('https://api.test', {
+      store,
+      bridge: bridgeStub({}, {}, {
+        importFolder: async () => {
+          markPicked()
+          return imported({ galleryId: addedId, rootPath: addedId, title: 'New album' })
+        },
+      }),
+      fetcher,
+    })
+    await picked
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const beforeMirrorCommit = deserializeLocalCatalogue(held.written())!.galleries.map((gallery) => gallery.id)
+
+    releaseMirrorSave()
+    await Promise.all([syncing, adding])
+
+    expect(beforeMirrorCommit).toEqual([existing.id])
+    expect(deserializeLocalCatalogue(held.written())!.galleries.map((gallery) => gallery.id)).toEqual([existing.id, addedId])
+  })
+
+  test('one mirror sync applies only its own record from the shared remote answer', async () => {
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const record = manifestRecord()
+    const other = manifestRecord({
+      id: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      rootPath: 'bbbbcccc-dddd-4eee-8fff-ffffffffffff',
+      title: 'Other album',
+    })
+    const held = memoryStore(serializeLocalCatalogue({
+      ...newCatalogue(DEVICE_ID, 'Phone'),
+      galleries: [record, other],
+    }))
+    const fetcher = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') return new Response('{}')
+      return new Response(JSON.stringify({ galleries: [
+        { id: record.id, readOnly: true },
+        { id: other.id, readOnly: true },
+      ] }), { headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const reconciled = await syncLocalGalleryMirror('https://api.test', 'session-token', record.id, {
+      store: held.store,
+      fetcher,
+    })
+    expect(reconciled?.galleries.find((gallery) => gallery.id === record.id)?.readOnly).toBe(true)
+    expect(reconciled?.galleries.find((gallery) => gallery.id === other.id)?.readOnly).toBeUndefined()
+    expect(deserializeLocalCatalogue(held.written())?.galleries.find((gallery) => gallery.id === other.id)?.readOnly).toBeUndefined()
+  })
+
   test('a folder already gone skips native removal but still drops the record', async () => {
     const held = memoryStore()
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const record = deserializeLocalCatalogue(held.written())!.galleries[0]
     const calls: { removed?: string } = {}
@@ -239,7 +485,7 @@ describe('the on-device local catalogue', () => {
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),
-      fetcher: async () => new Response('{"galleries":[]}'),
+      fetcher: async () => new Response('{"ok":true,"galleries":[]}'),
     })
     const record = deserializeLocalCatalogue(held.written())!.galleries[0]
     await expect(
@@ -307,7 +553,7 @@ describe('the on-device local catalogue', () => {
 
   test('removing one record preserves every other record in the catalogue', async () => {
     const held = memoryStore()
-    const fetcher = async () => new Response('{"galleries":[]}')
+    const fetcher = async () => new Response('{"ok":true,"galleries":[]}')
     await addLocalGallery('https://api.test', {
       store: held.store,
       bridge: bridgeStub(imported()),

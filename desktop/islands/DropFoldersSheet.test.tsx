@@ -320,19 +320,19 @@ describe('DropVeil', () => {
   test('pro tier names the gesture and counts folders', async () => {
     const container = dom.document.createElement('div') as unknown as HTMLElement
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
-    mounts.mount(<DropVeil folders={3} pro={true} />, container)
+    mounts.mount(<DropVeil folders={3} />, container)
     await settle()
     expect(container.textContent).toContain('Drop folders to add them')
     expect(container.textContent).toContain('3 folders')
     expect(container.querySelector('.desktop-drop-veil')?.getAttribute('aria-hidden')).toBe('true')
   })
 
-  test('free tier explains the gate instead', async () => {
+  test('both tiers receive the folder-drop affordance', async () => {
     const container = dom.document.createElement('div') as unknown as HTMLElement
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
-    mounts.mount(<DropVeil folders={2} pro={false} />, container)
+    mounts.mount(<DropVeil folders={2} />, container)
     await settle()
-    expect(container.textContent).toContain('Local galleries are included with Visionary')
-    expect(container.textContent).not.toContain('folders')
+    expect(container.textContent).toContain('Drop folders to add them')
+    expect(container.textContent).toContain('2 folders')
   })
 })
