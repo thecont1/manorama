@@ -310,6 +310,27 @@ final class AppModel {
     /// `windowDidResize` → SwiftUI view update → `updateNSView`). The
     /// `window` handle itself is `@ObservationIgnored`, so recording it
     /// cannot re-trigger the representable's update cycle.
+    /// Bring the Library window back, however it went away. An existing
+    /// window is ordered front (out of the Dock first); a released one is
+    /// re-minted through the scene's opener. Shared by the Window menu item
+    /// and the AppDelegate's reopen and deep-link paths, so there is exactly
+    /// one answer to "the user wants the window".
+    func reopenLibrary() {
+        if let window {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            // The weak reference is gone — the Library window was closed
+            // (or never mounted). Restore it through the scene's own opener;
+            // the deep-link readiness reset keeps a staged URL deliverable
+            // to the fresh webview.
+            bridge.resetDeepLinkReadiness()
+            openLibraryWindow?()
+        }
+    }
+
     func configureWindow(_ window: NSWindow) {
         if self.window !== window {
             self.window = window
