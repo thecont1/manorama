@@ -9,22 +9,39 @@ export type CatalogueSyncResult = {
   adoptedHidden: string[]
   /** Explicit false matters: an upgrade revives the same local record. */
   states: Record<string, { readOnly: boolean; createdAt?: string; observedAt: number }>
+  /** The catalogue generation this network pass started from. */
+  syncGeneration?: number
 }
 
-export const applyCatalogueSync = (catalogue: LocalCatalogue, result: CatalogueSyncResult): LocalCatalogue => ({
-  ...catalogue,
-  syncGeneration: (catalogue.syncGeneration ?? 0) + (result.observed ? 1 : 0),
-  galleries: catalogue.galleries.map((record) => {
-    const state = result.states[record.id]
-    return {
-      ...record,
-      ...(state && state.observedAt >= (record.readOnlyObservedAt ?? 0)
-        ? { ...state, readOnlyObservedAt: state.observedAt }
-        : {}),
-      ...(result.adoptedHidden.includes(record.id) && !record.hiddenAt ? { hiddenAt: new Date().toISOString() } : {}),
-    }
-  }),
-})
+export const applyCatalogueSync = (catalogue: LocalCatalogue, result: CatalogueSyncResult): LocalCatalogue => {
+  // A pass that started before a local edit belongs to the old catalogue.
+  // Dropping it whole is deliberate: even a partial hidden/read-only adoption
+  // would re-impose the state the owner has just changed.
+  if (result.observed && result.syncGeneration !== undefined && result.syncGeneration < (catalogue.syncGeneration ?? 0)) return catalogue
+  const generation = (catalogue.syncGeneration ?? 0) + (result.observed ? 1 : 0)
+  return {
+    ...catalogue,
+    syncGeneration: generation,
+    galleries: catalogue.galleries.map((record) => {
+      const state = result.states[record.id]
+      // Real mirror observations are ordered by the persisted generation,
+      // which cannot retreat when the clock does. Records written before
+      // that field existed have no generation and accept their first new
+      // observation; pre-generation synthetic results keep wall-clock order.
+      const useGeneration = result.observed
+      const accept = state && (useGeneration
+        ? generation >= (record.readOnlyObservedGeneration ?? 0)
+        : state.observedAt >= (record.readOnlyObservedAt ?? 0))
+      return {
+        ...record,
+        ...(accept
+          ? { ...state, readOnlyObservedAt: state.observedAt, ...(useGeneration ? { readOnlyObservedGeneration: generation } : {}) }
+          : {}),
+        ...(result.adoptedHidden.includes(record.id) && !record.hiddenAt ? { hiddenAt: new Date().toISOString() } : {}),
+      }
+    }),
+  }
+}
 
 /** Metadata only. Failed reads abort writes; neither demotion nor failed sync
  * removes a local catalogue. Server flags win over any stale editor snapshot. */
@@ -34,7 +51,7 @@ export const syncDeviceGalleries = async (
   catalogue: LocalCatalogue,
   fetcher: typeof fetch = fetch,
 ): Promise<CatalogueSyncResult> => {
-  const result: CatalogueSyncResult = { observed: false, synced: 0, failed: 0, adoptedHidden: [], states: {} }
+  const result: CatalogueSyncResult = { observed: false, synced: 0, failed: 0, adoptedHidden: [], states: {}, syncGeneration: catalogue.syncGeneration ?? 0 }
   const remote = await fetcher(`${apiBase.replace(/\/+$/, '')}/api/device-galleries`, {
     headers: { Authorization: `Bearer ${token}` },
   }).then(async (response) => {

@@ -1,4 +1,4 @@
-import { deviceGalleryInput, visibleItemsFor, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
+import { deviceGalleryInput, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import { baseName } from './local-scan'
 import { fetchDeviceGalleries, refreshAccountGallery, requireCreationAccess } from './account'
 import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
@@ -64,13 +64,43 @@ export const dedupeUploadNames = (names: readonly string[]): string[] => {
   })
 }
 
+const collidedUploadName = (name: string, ordinal: number): string => {
+  if (ordinal === 0) return name
+  const dot = name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const ext = dot > 0 ? name.slice(dot) : ''
+  return `${stem} (${ordinal + 1})${ext}`
+}
+
+/** Assign collision suffixes from stable item ids, never display order. A
+ *  rearranged gallery therefore asks the repair lane for the same provider
+ *  names it originally uploaded, and hiding a sibling cannot rename the
+ *  survivors. */
+const stableUploadNames = (items: readonly { id: string; name: string }[]): string[] => {
+  const groups = new Map<string, { index: number; id: string }[]>()
+  items.forEach((item, index) => {
+    const name = sanitizeUploadName(item.name)
+    const group = groups.get(name) ?? []
+    group.push({ index, id: item.id })
+    groups.set(name, group)
+  })
+  const names = Array<string>(items.length)
+  for (const [name, group] of groups) {
+    group.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.index - b.index))
+    group.forEach((entry, ordinal) => { names[entry.index] = collidedUploadName(name, ordinal) })
+  }
+  return names
+}
+
 /** The album projection handed to the provider — basenames for the folder,
  *  paths only for the local `readFile`. Concealed items don't publish, the
  *  same way a cloud gallery's hidden photos stay out of its manifest. */
 export const uploadFilesFor = (record: LocalGalleryRecord): UploadFile[] => {
-  const visible = visibleItemsFor(record)
-  const names = dedupeUploadNames(visible.map((item) => sanitizeUploadName(item.name)))
-  return visible.map((item, index) => ({ name: names[index]!, path: item.path }))
+  const names = stableUploadNames(record.items)
+  const hidden = new Set(record.hidden ?? [])
+  return record.items.flatMap((item, index) => hidden.has(item.id)
+    ? []
+    : [{ name: names[index]!, path: item.path, sourceId: item.id }])
 }
 
 // --- The Worker wiring -------------------------------------------------------
@@ -179,9 +209,9 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
   if (!(await deps.confirm())) return { status: 'cancelled' }
   try {
     const latest = deps.catalogue.galleries.find((gallery) => gallery.id === deps.record.id) ?? deps.record
-    if (latest.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
     const mirrors = await fetchDeviceGalleries(deps.apiBase, deps.token, deps.fetcher ?? fetch)
-    if (mirrors.find((gallery) => gallery.id === latest.id)?.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    const mirror = mirrors.find((gallery) => gallery.id === latest.id)
+    if ((mirror?.readOnly ?? latest.readOnly) === true) throw new Error(GALLERY_READ_ONLY_MESSAGE)
     const album = { name: sanitizeUploadName(deps.record.title), id: deps.record.id, files: uploadFilesFor(deps.record) }
     const existingShareUrl = await deps.provider.existingShareUrl?.(album)
     let shareUrl: string

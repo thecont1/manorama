@@ -414,7 +414,7 @@ const PREBOOT = async (which: number) => {
     if (url.indexOf('/api/account/identities') !== -1) {
       return Promise.resolve(json({ identities: [{ provider: 'dropbox', displayName: seeded.ownerName }] }))
     }
-    if (url.indexOf('/api/account') !== -1) return Promise.resolve(json({ ownerSlug: seeded.ownerSlug, tier: requestTier ?? 'free', trialEndsAt: null, galleryCount: 2, galleryLimit: requestTier === 'free' ? 9 : 99 }))
+    if (url.indexOf('/api/account') !== -1) return Promise.resolve(json({ ownerSlug: seeded.ownerSlug, tier: ${JSON.stringify(requestTier ?? 'free')}, trialEndsAt: null, galleryCount: 2, galleryLimit: ${requestTier === 'pro' ? 99 : 9} }))
     // Session-gated, and answered empty: the switch is not suppressed.
     if (url.indexOf('/api/ads/suppressions') !== -1) return Promise.resolve(json({ suppressions: [] }))
     return real(input, init)

@@ -34,6 +34,9 @@ export type LocalGalleryRecord = {
   readOnly?: boolean
   /** Client observation time for readOnly; never sent to the Worker. */
   readOnlyObservedAt?: number
+  /** Monotonic catalogue generation that observed readOnly; unlike the
+   *  wall-clock stamp, this cannot move backwards across reloads. */
+  readOnlyObservedGeneration?: number
   createdAt?: string
   creationSource?: 'camera-roll'
   /** Absolute path of the picked root. Local-only by contract. */
@@ -155,6 +158,7 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
     title: record.title,
     ...(typeof record.readOnly === 'boolean' ? { readOnly: record.readOnly } : {}),
     ...(typeof record.readOnlyObservedAt === 'number' && Number.isSafeInteger(record.readOnlyObservedAt) && record.readOnlyObservedAt >= 0 ? { readOnlyObservedAt: record.readOnlyObservedAt } : {}),
+    ...(typeof record.readOnlyObservedGeneration === 'number' && Number.isSafeInteger(record.readOnlyObservedGeneration) && record.readOnlyObservedGeneration >= 0 ? { readOnlyObservedGeneration: record.readOnlyObservedGeneration } : {}),
     ...(typeof record.createdAt === 'string' ? { createdAt: record.createdAt } : {}),
     ...(record.creationSource === 'camera-roll' ? { creationSource: 'camera-roll' as const } : {}),
     rootPath: record.rootPath,

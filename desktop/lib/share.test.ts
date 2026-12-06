@@ -79,10 +79,19 @@ describe('uploadFilesFor', () => {
     expect(files[0]!.path).toBe('/Volumes/CARD/DCIM/one.jpg')
   })
 
-  test('concealed items do not publish — the record order carries through', () => {
+  test('concealed items do not publish or rename their visible collision siblings', () => {
     const files = uploadFilesFor(record({ hidden: ['one.jpg'] }))
-    expect(files.map((f) => f.name)).toEqual(['one.jpg'])
+    expect(files.map((f) => f.name)).toEqual(['one (2).jpg'])
     expect(files[0]!.path).toBe('/Volumes/CARD/DCIM/sub/one.jpg')
+    expect(files[0]!.sourceId).toBe('sub/one.jpg')
+  })
+
+  test('collision suffixes follow stable item identity rather than display order', () => {
+    const original = record()
+    const reordered = record({ items: [original.items[1]!, original.items[0]!] })
+    const namesFor = (files: ReturnType<typeof uploadFilesFor>) => Object.fromEntries(files.map((file) => [file.sourceId, file.name]))
+    expect(namesFor(uploadFilesFor(reordered))).toEqual(namesFor(uploadFilesFor(original)))
+    expect(namesFor(uploadFilesFor(reordered))).toEqual({ 'one.jpg': 'one.jpg', 'sub/one.jpg': 'one (2).jpg' })
   })
 })
 

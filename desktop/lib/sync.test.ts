@@ -42,7 +42,7 @@ describe('syncDeviceGalleries', () => {
         ? new Response(JSON.stringify({ galleries: [] }), { status: 200 })
         : new Response('{}', { status: 200 }))
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token-value', catalogue(galleries), fetcher)
-    expect(result).toEqual({ observed: true, synced: 2, failed: 0, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: true, synced: 2, failed: 0, adoptedHidden: [], states: {}, syncGeneration: 0 })
     // The mirror read lands first — the hidden reconcile needs it before
     // any PUT writes a stale flag.
     expect(calls[0]!.url).toBe('https://manorama.xyz/api/device-galleries')
@@ -80,7 +80,7 @@ describe('syncDeviceGalleries', () => {
       return new Response('{}', { status: 200 })
     })
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token', catalogue(galleries), fetcher)
-    expect(result).toEqual({ observed: true, synced: 1, failed: 2, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: true, synced: 1, failed: 2, adoptedHidden: [], states: {}, syncGeneration: 0 })
   })
 
   test('a remote-hidden mirror wins over a source record that never chose', async () => {
@@ -110,7 +110,7 @@ describe('syncDeviceGalleries', () => {
         ? new Response('{}', { status: 500 })
         : new Response('{}', { status: 200 }))
     const result = await syncDeviceGalleries('https://manorama.xyz', 'token', catalogue(galleries), fetcher)
-    expect(result).toEqual({ observed: false, synced: 0, failed: 2, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: false, synced: 0, failed: 2, adoptedHidden: [], states: {}, syncGeneration: 0 })
     // The read was the only request — no PUT went out blind.
     expect(calls.length).toBe(1)
   })
@@ -123,7 +123,7 @@ describe('syncDeviceGalleries', () => {
       'https://manorama.xyz', 'token',
       catalogue([record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')]), throwing,
     )
-    expect(result).toEqual({ observed: false, synced: 0, failed: 1, adoptedHidden: [], states: {} })
+    expect(result).toEqual({ observed: false, synced: 0, failed: 1, adoptedHidden: [], states: {}, syncGeneration: 0 })
   })
 
   test('a source record with its own hiddenAt stays authoritative', async () => {
@@ -167,21 +167,55 @@ test('a failed mirror read leaves generation and a successful lock observation u
   expect(next.galleries[0]?.readOnly).toBe(true)
 })
 
-test('mirror observation time prevents an older unlock from erasing a newer lock', () => {
+test('mirror observation generation cannot retreat when the wall clock moves backwards', () => {
   const locked = { ...record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A'), readOnly: true, readOnlyObservedAt: 20 }
   const current = { ...catalogue([locked]), syncGeneration: 4 }
-  const older = applyCatalogueSync(current, {
+  const unlocked = applyCatalogueSync(current, {
     observed: true, synced: 1, failed: 0, adoptedHidden: [],
     states: { [locked.id]: { readOnly: false, observedAt: 10 } },
   })
-  expect(older.galleries[0]?.readOnly).toBe(true)
-  expect(older.galleries[0]?.readOnlyObservedAt).toBe(20)
-  const newer = applyCatalogueSync(older, {
+  expect(unlocked.galleries[0]?.readOnly).toBe(false)
+  expect(unlocked.galleries[0]?.readOnlyObservedAt).toBe(10)
+  expect(unlocked.galleries[0]?.readOnlyObservedGeneration).toBe(5)
+  const relocked = applyCatalogueSync(unlocked, {
     observed: true, synced: 1, failed: 0, adoptedHidden: [],
-    states: { [locked.id]: { readOnly: true, observedAt: 30 } },
+    states: { [locked.id]: { readOnly: true, observedAt: 5 } },
   })
-  expect(newer.galleries[0]?.readOnly).toBe(true)
-  expect(newer.galleries[0]?.readOnlyObservedAt).toBe(30)
+  expect(relocked.galleries[0]?.readOnly).toBe(true)
+  expect(relocked.galleries[0]?.readOnlyObservedAt).toBe(5)
+  expect(relocked.galleries[0]?.readOnlyObservedGeneration).toBe(6)
+})
+
+test('a record from a newer generation ignores an older synthetic observation', () => {
+  const locked = {
+    ...record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A'),
+    readOnly: true, readOnlyObservedAt: 20, readOnlyObservedGeneration: 6,
+  }
+  const current = { ...catalogue([locked]), syncGeneration: 4 }
+  const older = applyCatalogueSync(current, {
+    observed: true, synced: 1, failed: 0, adoptedHidden: [],
+    states: { [locked.id]: { readOnly: false, observedAt: 30 } },
+  })
+  expect(older.galleries[0]?.readOnly).toBe(true)
+  expect(older.galleries[0]?.readOnlyObservedGeneration).toBe(6)
+})
+
+
+test('a gallery unhidden during a sync cannot be re-hidden by that stale answer', () => {
+  const gallery = record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')
+  const beforeUnhide = { ...catalogue([{ ...gallery, hiddenAt: '2026-01-01T00:00:00.000Z' }]), syncGeneration: 4 }
+  const afterUnhide = { ...beforeUnhide, galleries: [{ ...gallery }], syncGeneration: 5 }
+  const stale = applyCatalogueSync(afterUnhide, {
+    observed: true, synced: 1, failed: 0, syncGeneration: 4,
+    adoptedHidden: [gallery.id], states: {},
+  })
+  expect(stale).toBe(afterUnhide)
+  expect(stale.galleries[0]?.hiddenAt).toBeUndefined()
+  const fresh = applyCatalogueSync(afterUnhide, {
+    observed: true, synced: 1, failed: 0, syncGeneration: 5,
+    adoptedHidden: [gallery.id], states: {},
+  })
+  expect(fresh.galleries[0]?.hiddenAt).toBeDefined()
 })
 
 describe('removeDeviceGallery', () => {

@@ -20,7 +20,12 @@ export const uploadProviderLabel = (id: UploadProviderId): string =>
 /** One file to upload. `name` is the sanitized basename that lands in the
  *  provider folder; `path` is the local absolute path, which never leaves
  *  the device — it is only handed to `readFile`. */
-export type UploadFile = { name: string; path: string }
+export type UploadFile = {
+  name: string
+  path: string
+  /** Stable catalogue-item identity behind the deterministic upload name. */
+  sourceId?: string
+}
 
 /** `id` is the catalogue record's stable identifier — providers use it to
  * keep the same gallery in the same remote folder across retries and to

@@ -382,16 +382,18 @@ export const bridgePayload: BridgePayload = {
  *  catalogue's sync seam is answered locally instead. */
 export const blockProductionApi = async (page: Pick<Page, 'route'>): Promise<{ calls: () => number }> => {
   let calls = 0
+  await page.route('https://manorama.xyz/**', (route) => {
+    calls += 1
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
+  })
+  // Playwright consults the newest matching route first: the specific answer
+  // must be registered after the catch-all or the tiered profile never lands.
   await page.route('https://manorama.xyz/api/account', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ ownerSlug: 'thecontrarian', tier: 'pro', trialEndsAt: null, galleryCount: 2, galleryLimit: 99 }),
     }))
-  await page.route('https://manorama.xyz/**', (route) => {
-    calls += 1
-    return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
-  })
   // The app-freshness check would otherwise hit the live release feed and
   // insert the update banner mid-test — a real release once published
   // every Library fixture mid-flow.

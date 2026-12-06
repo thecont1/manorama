@@ -832,11 +832,12 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     catalogueWrites.current = run.then(() => undefined, () => undefined)
     return run
   }
-  const commitCatalogue = async (next: LocalCatalogue, reconcile = false): Promise<boolean> => {
+  const commitCatalogue = async (next: LocalCatalogue, reconcile = false, surfaceWriteError = false): Promise<boolean> => {
     if (!reconcile && catalogueRef.current) assertCatalogueMutation(catalogueRef.current, next)
     try {
       await writeCatalogueFile(serializeLocalCatalogue(next))
-    } catch {
+    } catch (error) {
+      if (surfaceWriteError) throw error
       return false
     }
     catalogueRef.current = next
@@ -1155,7 +1156,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         // The write lands before the state does — a failed save answers
         // null so the caller can stop before deleting a synced row or
         // announcing a change the disk never took.
-        if (!(await commitCatalogue(next))) {
+        if (!(await commitCatalogue(next, false, true))) {
           setNotice('The catalogue could not be saved locally')
           return null
         }
@@ -1202,15 +1203,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         setDeviceRows((current) => current.map((row) => (row.id === menu.gallery.id ? { ...row, hidden } : row)))
       } else {
         if (!catalogue) return
-        const next: LocalCatalogue = {
-          ...catalogue,
-          galleries: catalogue.galleries.map((gallery) =>
+        const next = await persistCatalogue((latest) => ({
+          ...latest,
+          syncGeneration: (latest.syncGeneration ?? 0) + 1,
+          galleries: latest.galleries.map((gallery) =>
             gallery.id === menu.record.id ? { ...gallery, hiddenAt: hiding } : gallery),
-        }
-        assertCatalogueMutation(catalogueRef.current ?? catalogue, next)
-        await writeCatalogueFile(serializeLocalCatalogue(next))
-        catalogueRef.current = next
-        setCatalogue(next)
+        }))
+        if (!next) throw new Error('The catalogue could not be saved locally')
         if (session) {
           // PATCH the mirror row directly so the account flag does not wait
           // on the full sync; a row that is not synced yet is carried by
@@ -1313,6 +1312,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         // The sync belongs to the account that started it — signing out or
         // into another account must not inherit its outcome.
         if (sessionRef.current?.token !== active.token) return false
+        let committed = true
         await enqueueCatalogueWrite(async () => {
           const current = catalogueRef.current ?? cat
           // The queue is part of the race: a mirror refresh can land after
@@ -1323,16 +1323,16 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
             if (active.tier === 'free') {
               const locks = Object.fromEntries(Object.entries(result.states).filter(([, state]) => state.readOnly))
               if (Object.keys(locks).length) {
-                await commitCatalogue(applyCatalogueSync(current, { ...result, states: locks, adoptedHidden: [] }), true)
+                committed = await commitCatalogue(applyCatalogueSync(current, { ...result, states: locks, adoptedHidden: [] }), true)
               }
             }
             setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
             return
           }
           setSyncState(result.failed === 0 ? 'synced' : result.synced === 0 ? 'failed' : 'partial')
-          await commitCatalogue(applyCatalogueSync(current, result), true)
+          committed = await commitCatalogue(applyCatalogueSync(current, result), true)
         })
-        return result.failed === 0
+        return committed && result.failed === 0
       } catch {
         if (sessionRef.current?.token !== active.token) return false
         if (((catalogueRef.current ?? cat).syncGeneration ?? 0) !== generation) { setSyncState('failed'); return false }
@@ -1780,6 +1780,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         items: scan.items,
         addedAt: now,
         lastSeenAt: now,
+        // The row's account policy survives the relink even if the next
+        // mirror read fails — the lock is already known on this client.
+        ...(ghost.readOnly ? { readOnly: true, readOnlyObservedAt: Date.now() } : {}),
         // The row was hidden account-wide — the relinked record must keep
         // that flag or the next sync PUTs it back visible.
         ...(ghost.hidden ? { hiddenAt: now } : {}),
@@ -2426,14 +2429,19 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       setAvailability((previous) => ({ ...previous, [record.id]: 'unavailable' }))
       throw reason instanceof Error ? reason : new Error('The source could not be read again')
     }
-    // Persist first, exactly like rename/remove: a failed private-store write
-    // keeps the prior record on screen instead of pretending the rescan stuck.
-    assertCatalogueMutation(catalogueRef.current ?? catalogue!, next)
-    await writeCatalogueFile(serializeLocalCatalogue(next))
-    catalogueRef.current = next
-    setCatalogue(next)
+    // Persist through the shared queue, exactly like rename/remove: the
+    // rescan merges into the catalogue as it stands when the write runs, so
+    // a concurrent mirror lock on another gallery cannot invalidate the save.
+    const saved = await persistCatalogue((latest) => {
+      const scanned = latest.galleries.find((gallery) => gallery.id === record.id)
+      if (!scanned) throw new Error('That gallery is no longer in the catalogue')
+      const mergedRecord = { ...scanned, items: updated.items, itemCount: updated.itemCount, lastSeenAt: updated.lastSeenAt }
+      return { ...latest, galleries: latest.galleries.map((gallery) => (gallery.id === record.id ? mergedRecord : gallery)) }
+    })
+    if (!saved) throw new Error('The catalogue could not be saved locally')
+    updated = saved.galleries.find((gallery) => gallery.id === record.id) ?? updated
     setNotice(updated.items.length ? `“${record.title}” refreshed` : 'That source has no photos Manorama can display')
-    void runSync(next, session)
+    void runSync(saved, session)
   }
 
   const refreshFromMenu = async (menu: Extract<CardMenu, { kind: 'account' | 'local' }>) => {
@@ -2681,16 +2689,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const title = value.trim()
     if (!title) throw new Error('Give this gallery a name')
     if (title === record.title) return
-    const next = {
-      ...catalogue,
-      galleries: catalogue.galleries.map(gallery => gallery.id === record.id ? { ...gallery, title } : gallery),
-    }
-    // Persist first: a failed private-store write keeps the old title on screen
-    // and inside the open edit sheet, rather than pretending the rename stuck.
-    assertCatalogueMutation(catalogueRef.current ?? catalogue!, next)
-    await writeCatalogueFile(serializeLocalCatalogue(next))
-    catalogueRef.current = next
-    setCatalogue(next)
+    const next = await persistCatalogue((latest) => ({
+      ...latest,
+      galleries: latest.galleries.map(gallery => gallery.id === record.id ? { ...gallery, title } : gallery),
+    }))
+    if (!next) throw new Error('The name could not be saved')
     void runSync(next, session)
   }
 
@@ -3272,22 +3275,21 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       },
       save: async (order: string[], hidden: string[]) => {
         requireLocalEdit(record.id)
-        const byId = new Map(record.items.map((item) => [item.id, item]))
-        const ordered = order.map((id) => byId.get(id)).filter((item): item is LocalGalleryItem => Boolean(item))
-        const inOrder = new Set(order)
-        const items = [...ordered, ...record.items.filter((item) => !inOrder.has(item.id))]
-        const next: LocalCatalogue = {
-          ...catalogue,
-          galleries: catalogue.galleries.map((gallery) =>
-            gallery.id === record.id ? { ...gallery, items, hidden: hidden.length ? hidden : undefined } : gallery
-          ),
-        }
-        // Persist first, like rename/rescan — a failed private-store write
-        // surfaces in the editor instead of pretending the order stuck.
-        assertCatalogueMutation(catalogueRef.current ?? catalogue, next)
-        await writeCatalogueFile(serializeLocalCatalogue(next))
-        catalogueRef.current = next
-        setCatalogue(next)
+        const next = await persistCatalogue((latest) => {
+          const currentRecord = latest.galleries.find((gallery) => gallery.id === record.id)
+          if (!currentRecord) throw new Error('That gallery is no longer in the catalogue')
+          const byId = new Map(currentRecord.items.map((item) => [item.id, item]))
+          const ordered = order.map((id) => byId.get(id)).filter((item): item is LocalGalleryItem => Boolean(item))
+          const inOrder = new Set(order)
+          const items = [...ordered, ...currentRecord.items.filter((item) => !inOrder.has(item.id))]
+          return {
+            ...latest,
+            galleries: latest.galleries.map((gallery) =>
+              gallery.id === record.id ? { ...gallery, items, hidden: hidden.length ? hidden : undefined } : gallery
+            ),
+          }
+        })
+        if (!next) throw new Error('The photograph order could not be saved')
       },
     }
     return { record, manifest, settings: defaultGallerySettings(manifest), localEditStore }
@@ -3675,7 +3677,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       : false
 
   const applySectionOrder = async (section: LibraryCardDrag['section'], keys: string[]) => {
-    if (keys.some((key) => key.startsWith('local:') ? localReadOnly(key.slice(6)) : accountGalleries?.find((gallery) => gallery.slug === key.slice(8))?.readOnly)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
+    const readOnlyKey = (key: string) => key.startsWith('local:')
+      ? localReadOnly(key.slice(6))
+      : accountGalleries?.find((gallery) => gallery.slug === key.slice(8))?.readOnly === true
     const accountPositions: Record<string, number> = {}
     const localPositions = new Map<string, number>()
     let rank = 0
@@ -3683,8 +3687,12 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       // Pinned cards keep their arrival slot at home — only their strip
       // section carries a manual rank, so they take no position here.
       if (section !== 'pinned' && isPinnedLayoutKey(key)) continue
-      if (key.startsWith('account:')) accountPositions[key.slice(8)] = rank
-      else if (key.startsWith('local:')) localPositions.set(key.slice(6), rank)
+      // Locked cards occupy their rank slot but are not written. Keeping
+      // the gap lets a fixed card retain its place between live neighbours.
+      if (!readOnlyKey(key)) {
+        if (key.startsWith('account:')) accountPositions[key.slice(8)] = rank
+        else if (key.startsWith('local:')) localPositions.set(key.slice(6), rank)
+      }
       rank += 1
     }
     const previousGalleries = accountGalleries
@@ -4037,8 +4045,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           {session ? (
             <p class="admin-library-sub">
               You are a manorama <strong>{accountTier === 'pro' ? 'Visionary' : 'Free User'}</strong> hosting{' '}
-              <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries
-              {galleries.length ? <> plus <strong>{galleries.length}</strong> Local {galleries.length === 1 ? 'gallery' : 'galleries'} on this device</> : null}.
+              <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries.
               {accountTier === 'free' ? <> <a class="admin-upgrade-link" href="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade">Upgrade to Visionary?</a></> : null}
             </p>
           ) : null}

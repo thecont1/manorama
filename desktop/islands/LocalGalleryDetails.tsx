@@ -80,6 +80,7 @@ export default function LocalGalleryDetails({
   const [editNote, setEditNote] = useState<string | null>(null)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const locked = busy !== null || record.readOnly === true
+  const dismissalLocked = busy !== null
 
   const startEdit = (field: EditField) => {
     if (locked) return
@@ -255,14 +256,14 @@ export default function LocalGalleryDetails({
         note={editNote}
         onValueChange={setDraft}
         onSubmit={(value) => void saveEdit(value)}
-        onClose={() => { if (!locked) setEditing(null) }}
+        onClose={() => { if (!dismissalLocked) setEditing(null) }}
       />
 
       <Sheet
         open={confirmingRemove}
-        onClose={() => { if (!locked) setConfirmingRemove(false) }}
+        onClose={() => { if (!dismissalLocked) setConfirmingRemove(false) }}
         title={`Remove “${record.title}”?`}
-        dismissible={!locked}
+        dismissible={!dismissalLocked}
       >
         <p>This removes only the catalogue entry for “{record.title}”. The original files on the memory card or folder are untouched.</p>
         {note ? <p class="m-note" role="alert">{note}</p> : null}
@@ -270,7 +271,7 @@ export default function LocalGalleryDetails({
           <Button variant="destructive" disabled={locked} onClick={() => void remove()}>
             {busy === 'remove' ? 'Removing…' : 'Remove from Library'}
           </Button>
-          <Button variant="secondary" disabled={locked} onClick={() => setConfirmingRemove(false)}>Cancel</Button>
+          <Button variant="secondary" disabled={dismissalLocked} onClick={() => setConfirmingRemove(false)}>Cancel</Button>
         </div>
       </Sheet>
     </div>
