@@ -998,6 +998,48 @@ describe('signed-in account area', () => {
     expect(section.querySelectorAll('.lib-device-card')).toHaveLength(0)
   })
 
+  test('an editable mirror tile menu removes the row — a read-only one disables it', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({
+      deviceGalleries: json({
+        galleries: [
+          deviceGallery(),
+          deviceGallery({ id: 'abcdefab-1234-1234-1234-1234567890ab', title: 'Field card', itemCount: 9, readOnly: true }),
+        ],
+      }),
+      devices: json({ devices: [] }),
+    })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+
+    const section = container.querySelector('[data-local-galleries]') as HTMLElement
+    const menuButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
+
+    // The read-only row offers the action but keeps it disabled — the
+    // read-only note beside it names the device-forget way out.
+    ;(section.querySelector('[aria-label="Field card actions"]') as HTMLButtonElement).click()
+    await settle()
+    expect(menuButton('Remove gallery…')!.disabled).toBe(true)
+    expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+    expect(menuButton('Forget that device…')).toBeDefined()
+    ;(container.querySelector('.m-sheet [aria-label="Close"]') as HTMLButtonElement).click()
+    await settle()
+    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
+    await settle()
+    expect(menuButton('Remove gallery…')!.disabled).toBe(false)
+    menuButton('Remove gallery…')!.click()
+    await settle()
+    expect(container.textContent).toContain('The folder on that device is untouched.')
+    menuButton('Remove gallery')!.click()
+    await settle()
+    const removal = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/device-galleries/'))
+    expect(removal?.url).toContain('/api/device-galleries/12345678-1234-1234-1234-1234567890ab')
+    // Only the removed row leaves; the read-only mirror stays.
+    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(1)
+  })
+
   test('a Free account sees Local galleries in its shared allowance', async () => {
     installLocalStorage()
     signInStorage()

@@ -310,6 +310,21 @@ export const forgetDevice = async (apiBase: string, id: string): Promise<void> =
   }
 }
 
+/** Removes one synced mirror row. The server refuses read-only rows — they
+ *  leave only with the device that published them — and the folder on the
+ *  owning device is never touched. A 404 means it was already gone. */
+export const deleteDeviceGallery = async (apiBase: string, id: string): Promise<void> => {
+  const response = await fetch(`${normalizeApiBase(apiBase)}/api/device-galleries/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: await bearerHeaders(),
+  })
+  if (response.status === 404) return
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as { error?: string }
+    throw new NativeGalleryHttpError(response.status, payload.error || 'That gallery could not be removed')
+  }
+}
+
 /** Deletes the signed-in account and every Manorama row it owns. `confirm`
  *  must repeat the account's URL name — the same gate the web dashboard
  *  shows — so the app sends the slug it already holds rather than asking

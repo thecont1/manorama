@@ -22,7 +22,7 @@ import { Sheet } from '../../app/components/ui/Sheet'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import { BundledSource } from '../../app/lib/imagesource'
 import type { AdFrame } from '../../app/lib/adframe'
-import { adoptGallery, createGalleryFromQuickAdd, createGalleryFromSource, deleteAccount, fetchAccountGalleries, fetchAccountIdentities, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, fetchGallery, forgetDevice, normalizeApiBase, probeAccountGallery, refreshGallery, refreshGalleryWithManifest, registerDevice, renameOwnerSlug, scanSourceUrl, setGalleryHidden, unlinkAccountIdentity, type AccountIdentity } from '../lib/api'
+import { adoptGallery, createGalleryFromQuickAdd, createGalleryFromSource, deleteAccount, fetchAccountGalleries, fetchAccountIdentities, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, fetchGallery, deleteDeviceGallery, forgetDevice, normalizeApiBase, probeAccountGallery, refreshGallery, refreshGalleryWithManifest, registerDevice, renameOwnerSlug, scanSourceUrl, setGalleryHidden, unlinkAccountIdentity, type AccountIdentity } from '../lib/api'
 import { nativeDeviceId, nativeDeviceKindFor } from '../lib/device-identity'
 import { hasIosGlass, installIosShellBridge, iosPost, publishIosChrome } from '../lib/ios-shell'
 import { isEncryptedSourceUrl, manifestIsEncryptedSource, galleryHashForSource } from '../../packages/core/encrypted-source'
@@ -418,6 +418,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [localMenuRecord, setLocalMenuRecord] = useState<LocalGalleryRecord | null>(null)
   const [mirrorMenuGallery, setMirrorMenuGallery] = useState<DeviceGallery | null>(null)
   const [forgetMirrorGallery, setForgetMirrorGallery] = useState<DeviceGallery | null>(null)
+  const [removeMirrorGallery, setRemoveMirrorGallery] = useState<DeviceGallery | null>(null)
+  const [removeMirrorBusy, setRemoveMirrorBusy] = useState(false)
   const [removeLocalRecord, setRemoveLocalRecord] = useState<LocalGalleryRecord | null>(null)
   // The account's device list — anonymous ids, kinds, numbers and pill
   // colours. This phone's own row is the one whose id the secure store holds.
@@ -1882,6 +1884,27 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     }
   }
 
+  /** Remove one editable mirror row. Read-only rows never reach here — the
+   *  menu disables the action and points at the device forget instead, which
+   *  is the one way a read-only mirror leaves. The owning device's folder is
+   *  untouched; if that device is alive its next sync may publish the row
+   *  again, which is the owner-visible truth of where the gallery lives. */
+  const removeMirrorConfirmed = async (gallery: DeviceGallery) => {
+    if (removeMirrorBusy) return
+    if (gallery.readOnly) { setError(GALLERY_READ_ONLY_MESSAGE); return }
+    setRemoveMirrorBusy(true)
+    try {
+      await deleteDeviceGallery(base, gallery.id)
+      setDeviceGalleries((current) => current ? current.filter((row) => row.id !== gallery.id) : current)
+      setRemoveMirrorGallery(null)
+      setGalleryActionNote('Gallery removed — the folder on that device is untouched.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'That gallery could not be removed.')
+    } finally {
+      setRemoveMirrorBusy(false)
+    }
+  }
+
   const unlinkIdentity = async (provider: string) => {
     if (identityBusy) return
     if (accountIdentities && accountIdentities.length <= 1) {
@@ -2986,6 +3009,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           {mirrorMenuGallery.readOnly ? (
             <p class="m-note" role="status">Read-only while the account is over its gallery limit. Forget the device that published it to free its galleries, or <button type="button" onClick={() => { setMirrorMenuGallery(null); dispatchNav({ type: 'open-visionary', from: 'library' }) }}>Go Visionary</button></p>
           ) : null}
+          <button type="button" class="lib-menu-danger" disabled={mirrorMenuGallery.readOnly === true} onClick={() => {
+            const gallery = mirrorMenuGallery
+            setMirrorMenuGallery(null)
+            setRemoveMirrorGallery(gallery)
+          }}>Remove gallery…</button>
           <button type="button" class="lib-menu-danger" onClick={() => {
             const gallery = mirrorMenuGallery
             setMirrorMenuGallery(null)
@@ -3010,6 +3038,17 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       </Sheet>
       )
     })() : null}
+    {removeMirrorGallery ? (
+      <Sheet open onClose={() => { if (!removeMirrorBusy) setRemoveMirrorGallery(null) }} title={`Remove “${removeMirrorGallery.title}” from manorama?`} dismissible={!removeMirrorBusy}>
+        <p>The folder on that device is untouched. If that device is still in use, its next sync may publish the gallery again.</p>
+        <div class="m-form-inline">
+          <button type="button" class="m-btn m-btn--destructive" disabled={removeMirrorBusy} onClick={() => void removeMirrorConfirmed(removeMirrorGallery)}>
+            {removeMirrorBusy ? 'Removing…' : 'Remove gallery'}
+          </button>
+          <button type="button" class="m-btn m-btn--secondary" disabled={removeMirrorBusy} onClick={() => setRemoveMirrorGallery(null)}>Cancel</button>
+        </div>
+      </Sheet>
+    ) : null}
     {shareFallback}
     {cachedMenuGallery ? (
       <Sheet open onClose={() => setCachedMenuGallery(null)} title={cachedMenuGallery.title}>
