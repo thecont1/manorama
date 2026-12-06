@@ -37,6 +37,9 @@ export type LocalGalleryRecord = {
   /** Monotonic catalogue generation that observed readOnly; unlike the
    *  wall-clock stamp, this cannot move backwards across reloads. */
   readOnlyObservedGeneration?: number
+  /** Catalogue generation of the last local hide/unhide write — the
+   *  per-record invalidation stamp for stale hidden adoption. */
+  hiddenEditGeneration?: number
   createdAt?: string
   creationSource?: 'camera-roll'
   /** Absolute path of the picked root. Local-only by contract. */
@@ -159,6 +162,7 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
     ...(typeof record.readOnly === 'boolean' ? { readOnly: record.readOnly } : {}),
     ...(typeof record.readOnlyObservedAt === 'number' && Number.isSafeInteger(record.readOnlyObservedAt) && record.readOnlyObservedAt >= 0 ? { readOnlyObservedAt: record.readOnlyObservedAt } : {}),
     ...(typeof record.readOnlyObservedGeneration === 'number' && Number.isSafeInteger(record.readOnlyObservedGeneration) && record.readOnlyObservedGeneration >= 0 ? { readOnlyObservedGeneration: record.readOnlyObservedGeneration } : {}),
+    ...(typeof record.hiddenEditGeneration === 'number' && Number.isSafeInteger(record.hiddenEditGeneration) && record.hiddenEditGeneration >= 0 ? { hiddenEditGeneration: record.hiddenEditGeneration } : {}),
     ...(typeof record.createdAt === 'string' ? { createdAt: record.createdAt } : {}),
     ...(record.creationSource === 'camera-roll' ? { creationSource: 'camera-roll' as const } : {}),
     rootPath: record.rootPath,

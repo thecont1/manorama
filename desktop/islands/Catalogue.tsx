@@ -1204,12 +1204,15 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         setDeviceRows((current) => current.map((row) => (row.id === menu.gallery.id ? { ...row, hidden } : row)))
       } else {
         if (!catalogue) return
-        const next = await persistCatalogue((latest) => ({
-          ...latest,
-          syncGeneration: (latest.syncGeneration ?? 0) + 1,
-          galleries: latest.galleries.map((gallery) =>
-            gallery.id === menu.record.id ? { ...gallery, hiddenAt: hiding } : gallery),
-        }))
+        const next = await persistCatalogue((latest) => {
+          const generation = (latest.syncGeneration ?? 0) + 1
+          return {
+            ...latest,
+            syncGeneration: generation,
+            galleries: latest.galleries.map((gallery) =>
+              gallery.id === menu.record.id ? { ...gallery, hiddenAt: hiding, hiddenEditGeneration: generation } : gallery),
+          }
+        })
         if (!next) throw new Error('The catalogue could not be saved locally')
         if (session) {
           // PATCH the mirror row directly so the account flag does not wait
@@ -3728,11 +3731,14 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
     let localSaved = true
     if (catalogue && localPositions.size) {
+      // persistCatalogue surfaces write failures as a rejection, not just a
+      // null — either way the order was never saved, so route both through
+      // the same rollback-and-notice path.
       const saved = await persistCatalogue((latest) => ({
         ...latest,
         galleries: latest.galleries.map((record) =>
           localPositions.has(record.id) ? { ...record, position: localPositions.get(record.id)! } : record),
-      }))
+      })).catch(() => null)
       if (saved) setCatalogue(saved)
       else localSaved = false
     }

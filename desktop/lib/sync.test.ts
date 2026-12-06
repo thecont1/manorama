@@ -204,18 +204,37 @@ test('a record from a newer generation ignores an older synthetic observation', 
 test('a gallery unhidden during a sync cannot be re-hidden by that stale answer', () => {
   const gallery = record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')
   const beforeUnhide = { ...catalogue([{ ...gallery, hiddenAt: '2026-01-01T00:00:00.000Z' }]), syncGeneration: 4 }
-  const afterUnhide = { ...beforeUnhide, galleries: [{ ...gallery }], syncGeneration: 5 }
+  const afterUnhide = { ...beforeUnhide, galleries: [{ ...gallery, hiddenEditGeneration: 5 }], syncGeneration: 5 }
   const stale = applyCatalogueSync(afterUnhide, {
     observed: true, synced: 1, failed: 0, syncGeneration: 4,
     adoptedHidden: [gallery.id], states: {},
   })
-  expect(stale).toBe(afterUnhide)
+  // The pass that started before the unhide must not re-hide this record —
+  // but it still applies, because nothing else about it is stale.
+  expect(stale).not.toBe(afterUnhide)
   expect(stale.galleries[0]?.hiddenAt).toBeUndefined()
   const fresh = applyCatalogueSync(afterUnhide, {
     observed: true, synced: 1, failed: 0, syncGeneration: 5,
     adoptedHidden: [gallery.id], states: {},
   })
   expect(fresh.galleries[0]?.hiddenAt).toBeDefined()
+})
+
+test('a local edit to one gallery never costs another gallery its observation', () => {
+  const base = record('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'CARD_A')
+  const edited = { ...base, hiddenEditGeneration: 5 }
+  const bystander = { ...base, id: 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee' }
+  const catalogue = { syncGeneration: 5, galleries: [edited, bystander] } as unknown as Parameters<typeof applyCatalogueSync>[0]
+  const applied = applyCatalogueSync(catalogue, {
+    observed: true, synced: 2, failed: 0, syncGeneration: 4,
+    adoptedHidden: [edited.id, bystander.id],
+    states: { [bystander.id]: { readOnly: true, observedAt: Date.now() } },
+  })
+  // The edited record refuses only the stale hidden adoption…
+  expect(applied.galleries[0]?.hiddenAt).toBeUndefined()
+  // …while the bystander adopts hidden AND accepts its read-only state.
+  expect(applied.galleries[1]?.hiddenAt).toBeDefined()
+  expect(applied.galleries[1]?.readOnly).toBe(true)
 })
 
 describe('removeDeviceGallery', () => {

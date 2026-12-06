@@ -14,10 +14,6 @@ export type CatalogueSyncResult = {
 }
 
 export const applyCatalogueSync = (catalogue: LocalCatalogue, result: CatalogueSyncResult): LocalCatalogue => {
-  // A pass that started before a local edit belongs to the old catalogue.
-  // Dropping it whole is deliberate: even a partial hidden/read-only adoption
-  // would re-impose the state the owner has just changed.
-  if (result.observed && result.syncGeneration !== undefined && result.syncGeneration < (catalogue.syncGeneration ?? 0)) return catalogue
   const generation = (catalogue.syncGeneration ?? 0) + (result.observed ? 1 : 0)
   return {
     ...catalogue,
@@ -28,16 +24,26 @@ export const applyCatalogueSync = (catalogue: LocalCatalogue, result: CatalogueS
       // which cannot retreat when the clock does. Records written before
       // that field existed have no generation and accept their first new
       // observation; pre-generation synthetic results keep wall-clock order.
+      // Read-only state is server-authoritative and never editable locally,
+      // so an unrelated edit elsewhere in the catalogue is no reason to
+      // refuse it.
       const useGeneration = result.observed
       const accept = state && (useGeneration
         ? generation >= (record.readOnlyObservedGeneration ?? 0)
         : state.observedAt >= (record.readOnlyObservedAt ?? 0))
+      // Hidden adoption is the one hazardous write: it must not re-hide a
+      // gallery the owner unhid after this pass started. That guard is
+      // per record — a hide/unhide stamps hiddenEditGeneration — so an edit
+      // to one gallery never costs the others their observations.
+      const staleForRecord = result.observed && result.syncGeneration !== undefined
+        && result.syncGeneration < (record.hiddenEditGeneration ?? 0)
+      const adoptHidden = result.adoptedHidden.includes(record.id) && !record.hiddenAt && !staleForRecord
       return {
         ...record,
         ...(accept
           ? { ...state, readOnlyObservedAt: state.observedAt, ...(useGeneration ? { readOnlyObservedGeneration: generation } : {}) }
           : {}),
-        ...(result.adoptedHidden.includes(record.id) && !record.hiddenAt ? { hiddenAt: new Date().toISOString() } : {}),
+        ...(adoptHidden ? { hiddenAt: new Date().toISOString() } : {}),
       }
     }),
   }
