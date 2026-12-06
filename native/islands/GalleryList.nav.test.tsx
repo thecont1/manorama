@@ -118,8 +118,12 @@ const rejections: unknown[] = []
  *
  *  The deadline keeps the wait honest: when the condition never
  *  arrives, the caller's own assertion is what reports the failure.
+ *  Ten seconds, not two: the render-and-effect chain is wall-clock
+ *  sensitive, and a loaded CI machine can stretch each macrotask turn
+ *  well past its nominal zero — the 2s cap intermittently expired
+ *  before a correct chain had even finished rendering.
  */
-const waitUntil = async (condition: () => boolean, timeout = 2000) => {
+const waitUntil = async (condition: () => boolean, timeout = 10_000) => {
   const deadline = Date.now() + timeout
   while (!condition()) {
     if (Date.now() > deadline) return false
