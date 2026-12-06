@@ -959,23 +959,21 @@ export const createManoramaApi = () => {
     const session = c.get('manoramaSession')
     // Body `slug` is intentionally not read: the URL slug is the resource
     // identity; a rename arrives only as `newSlug`.
-    const payload = await c.req.json<{ title?: string; caption?: string; order?: string[]; hidden?: string[]; newSlug?: string; pinned?: boolean }>().catch((): { title?: string; caption?: string; order?: string[]; hidden?: string[]; newSlug?: string; pinned?: boolean } => ({}))
+    // `pinned` is deliberately not read here: a pin is display, never an
+    // edit, so it lives only on the dedicated /pin route — the one path
+    // whose answer cannot depend on the gallery's read-only state.
+    const payload = await c.req.json<{ title?: string; caption?: string; order?: string[]; hidden?: string[]; newSlug?: string }>().catch((): { title?: string; caption?: string; order?: string[]; hidden?: string[]; newSlug?: string } => ({}))
     const title = typeof payload.title === 'string' ? smartQuotes(payload.title.trim().slice(0, 120)) : undefined
     const caption = typeof payload.caption === 'string' ? smartQuotes(payload.caption.trim().slice(0, 500)) : undefined
     const order = Array.isArray(payload.order) ? payload.order.filter((item): item is string => typeof item === 'string').slice(0, MAX_GALLERY_ITEMS) : undefined
     const hidden = Array.isArray(payload.hidden) ? payload.hidden.filter((item): item is string => typeof item === 'string').slice(0, MAX_GALLERY_ITEMS) : undefined
     const nextSlug = typeof payload.newSlug === 'string' ? payload.newSlug.trim().toLowerCase() : undefined
-    const pinned = typeof payload.pinned === 'boolean' ? payload.pinned : undefined
     if (title !== undefined && !title) return c.json({ error: 'A gallery title cannot be empty' }, 400)
     if (nextSlug !== undefined && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(nextSlug)) return c.json({ error: 'Use lowercase letters, numbers, and single hyphens for the gallery URL' }, 400)
-    if (title === undefined && caption === undefined && !order && !hidden && nextSlug === undefined && pinned === undefined) return c.json({ error: 'Provide a gallery URL, metadata, or an image order to update' }, 400)
+    if (title === undefined && caption === undefined && !order && !hidden && nextSlug === undefined) return c.json({ error: 'Provide a gallery URL, metadata, or an image order to update' }, 400)
     try {
       let gallery = nextSlug !== undefined ? await updateGallerySlug(session.accountId, c.req.param('slug'), nextSlug, dbEnv(c)) : await getGallery(session.accountId, c.req.param('slug'), dbEnv(c))
       if (!gallery) return c.json({ error: 'That gallery was not found' }, 404)
-      if (pinned !== undefined) {
-        gallery = await applyGalleryPin(session.accountId, gallery, pinned, dbEnv(c))
-        if (!gallery) return c.json({ error: 'That gallery was not found' }, 404)
-      }
       if (order) gallery = await updateGalleryOrder(session.accountId, gallery.slug, order, dbEnv(c))
       if (!gallery) return c.json({ error: 'That gallery was not found' }, 404)
       if (hidden) gallery = await updateGalleryHidden(session.accountId, gallery.slug, hidden, dbEnv(c))

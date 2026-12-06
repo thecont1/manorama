@@ -960,11 +960,23 @@ describe('pinning and the lean library', () => {
     expect(after.gallery?.readOnly).toBe(false)
   })
 
-  test('the metadata PATCH honors pinned for a writable gallery through the same policy', async () => {
+  test('the metadata PATCH no longer carries pinned — pin-only is a 400, and /pin answers regardless of read-only', async () => {
     const { setUserTier } = await import('./lib/user-repository')
     await setUserTier(TEST_OWNER.accountId, 'pro')
-    const response = await patch('pin-many-0', { pinned: true })
-    expect(response.status).toBe(200)
+    // A pin-only body is no longer an edit at all, so it fails the
+    // provide-something validation rather than silently doing nothing.
+    expect((await patch('pin-many-0', { pinned: true })).status).toBe(400)
+    // A locked row refuses the edit route wholesale — yet the same pin
+    // through /pin still succeeds, which is the one contract now.
+    const { resetGalleryStore, getStoredGallery } = await import('./lib/gallery-repository')
+    resetGalleryStore()
+    for (let index = 0; index < 9; index += 1) await seed(`meta-keep-${index}`, index + 10)
+    await seed('meta-locked', 0)
+    await setUserTier(TEST_OWNER.accountId, 'free')
+    expect((await patch('meta-locked', { pinned: true })).status).toBe(403)
+    expect((await patchPin('meta-locked', true)).status).toBe(200)
+    expect((await getStoredGallery(TEST_OWNER.accountId, 'meta-locked'))?.pinnedAt).toBeTruthy()
+    await setUserTier(TEST_OWNER.accountId, 'pro')
   })
 
   test('the pin is layout-only — it never changes editability or creation order', async () => {
