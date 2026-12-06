@@ -68,6 +68,29 @@ Create the product in App Store Connect too (#17), with a price and **at least o
 localization**, or it will not return in sandbox even with the agreement active
 ([Apple TN3186](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox)).
 
+### macOS billing (App Review, 1.0 build 34 — Guideline 2.1(b))
+
+The macOS shell purchases through the same project, entitlement and product —
+a subscription bought on either platform credits the same account through the
+one webhook.
+
+- [ ] macOS app added to the **same** RevenueCat project, as an App Store app whose
+      bundle id is `in.thecontrarian.manorama.desktop` — the id `scripts/build-macos.sh`
+      writes into the pkg
+- [ ] The **same** `will_pay` entitlement and the same annual product attached — do not
+      create a second product or entitlement, or one platform's buyers strand on the other
+- [ ] macOS app's public SDK key copied to **`VITE_REVENUECAT_MACOS_API_KEY`** for desktop
+      builds (separate from the iOS `VITE_REVENUECAT_API_KEY` — RevenueCat keys are per app)
+- [ ] App Store Connect: the Visionary Annual subscription carries an **App Review
+      screenshot** (it is `MISSING_METADATA` without one — the exact thing Apple's
+      2.1(b) rejection names) and is added to the submission **as an item alongside the
+      app version**, or review cannot see it
+
+Sandbox verification on macOS: sign the desktop build in with a sandbox Apple Account
+(System Settings → Apple Account → Sandbox), click Upgrade in the Library — the store
+sheet must quote the catalog price, complete, and the account line must flip to
+Visionary within a minute of the sheet closing.
+
 ---
 
 ## Gate 3 — AdMob (~15 min, and read the warning)

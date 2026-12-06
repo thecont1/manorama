@@ -1,4 +1,5 @@
 import { useState } from 'hono/jsx'
+import UpgradeLink from './UpgradeLink'
 import GalleryEditSheet from '../../app/components/GalleryEditSheet'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import { Button } from '../../app/components/ui/Button'
@@ -33,6 +34,10 @@ type Props = {
   /** Rescans the source — the same command the card menu's Refresh
    *  gallery runs. */
   onRefresh?: () => void | Promise<void>
+  /** The upgrade path for the read-only note — the shell's billing
+  surface when there is one, the mailto when there is not. Absent in
+  contexts without an account session, where the note keeps its old shape. */
+  upgrade?: { apiBase: string; sessionToken: string; onUpgraded?: () => void }
 }
 
 /** The source is named by kind — the path itself is local-only and never
@@ -71,6 +76,7 @@ export default function LocalGalleryDetails({
   onPublish,
   onReorder,
   onRefresh,
+  upgrade,
 }: Props) {
   const unavailable = availability === 'unavailable'
   const [editing, setEditing] = useState<EditField | null>(null)
@@ -149,7 +155,7 @@ export default function LocalGalleryDetails({
           {record.itemCount} {record.itemCount === 1 ? 'photograph' : 'photographs'} · {sourceLabel(record)}
         </p>
         {record.caption ? <p class="m-owner-panel-cap">{record.caption}</p> : null}
-        {record.readOnly ? <p class="m-note" role="status">This gallery is read-only. <a href="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade">Upgrade to Visionary</a> to manage it.</p> : null}
+        {record.readOnly ? <p class="m-note" role="status">This gallery is read-only. {upgrade ? <UpgradeLink apiBase={upgrade.apiBase} sessionToken={upgrade.sessionToken} onUpgraded={upgrade.onUpgraded}>Upgrade to Visionary</UpgradeLink> : <a href="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade">Upgrade to Visionary</a>} to manage it.</p> : null}
         {unavailable ? (
           <p class="m-note" role="status" data-availability={availability}>
             Unavailable — reconnect the source, then rescan.
