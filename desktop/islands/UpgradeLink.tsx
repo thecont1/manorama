@@ -15,7 +15,8 @@
  * so the library repaints exactly once, with the truth.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'hono/jsx'
+import type { Child } from 'hono/jsx'
 import { configureBilling, billingOffering, billingPurchase } from '../lib/billing'
 import { hasMacosShell } from '../lib/shell'
 import { fetchAccountProfile } from '../lib/account'
@@ -43,7 +44,7 @@ export default function UpgradeLink({
   sessionToken: string
   onUpgraded?: () => void
   className?: string
-  children?: React.ReactNode
+  children?: Child
 }) {
   const [phase, setPhase] = useState<Phase>({ kind: 'probing' })
   const busyRef = useRef(false)

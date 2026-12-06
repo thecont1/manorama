@@ -10,13 +10,22 @@ export CLANG_MODULE_CACHE_PATH="$SCRATCH/modules"
 export TMPDIR="$SCRATCH/"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
 
+# The bridge references the shell's Billing type, so the RevenueCat module
+# must be visible here exactly as it is in the app build — same shim
+# package, same cached object. The compile below links it in rather than
+# dropping coverage of the commands the bridge now answers.
+BILLING_OUT="$ROOT/macos/Billing/.build/release"
+if [ ! -f "$BILLING_OUT/RevenueCat.o" ]; then
+  (cd "$ROOT/macos/Billing" && swift build -c release)
+fi
+
 APP="$ROOT/macos/ManoramaMac"
 CORE="$ROOT/native/EventClustering/Sources/ManoramaEventClustering"
 SWIFTC="$(xcrun --sdk macosx --find swiftc)"
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 
 SWIFT_SOURCES=(
-  "$APP"/{LocalGallery,FolderStore,LocalSchemeHandler,Trace,OAuthLoopback,AppleSignIn,NativeBridge,InvokeReply,FolderDumpScanner,RawDumpEvents}.swift
+  "$APP"/{LocalGallery,FolderStore,LocalSchemeHandler,Trace,OAuthLoopback,AppleSignIn,NativeBridge,InvokeReply,FolderDumpScanner,RawDumpEvents,Billing}.swift
   "$CORE"/*.swift
 )
 
@@ -27,13 +36,16 @@ for suite in BoundaryTests ManoramaMacTests; do
   "$SWIFTC" -O \
     -sdk "$SDK_PATH" \
     -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    -I "$BILLING_OUT" \
     "${SWIFT_SOURCES[@]}" \
     "$ROOT/macos/$suite"/*.swift \
+    "$BILLING_OUT/RevenueCat.o" \
     -framework AppKit \
     -framework WebKit \
     -framework Security \
     -framework Vision \
     -framework CoreServices \
+    -framework StoreKit \
     -o "$SCRATCH/$suite"
 
   "$SCRATCH/$suite"
