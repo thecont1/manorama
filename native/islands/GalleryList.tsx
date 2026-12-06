@@ -455,6 +455,16 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   vaultGalleriesRef.current = vaultGalleries
   const accountGalleriesRef = useRef(accountGalleries)
   accountGalleriesRef.current = accountGalleries
+  const lastKnownAccountReadOnly = useRef<Record<string, boolean>>({})
+  useEffect(() => {
+    if (!accountGalleries) return
+    for (const gallery of accountGalleries) lastKnownAccountReadOnly.current[gallery.slug] = gallery.readOnly === true
+  }, [accountGalleries])
+  const editorReadOnlyFor = (slug: string) =>
+    accountGalleries?.find((gallery) => gallery.slug === slug)?.readOnly
+      ?? lastKnownAccountReadOnly.current[slug]
+      // Before the first account answer the safe default is locked, never editable.
+      ?? true
   /** The last tier this session actually answered — a stalled or missing
    *  plan response never hides it. A session change clears the memory. */
   const answeredTierRef = useRef<{ token: string; tier: AccountTier } | null>(null)
@@ -471,6 +481,15 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // reaches the account. The billing-change effect below re-fetches the
   // account immediately so the two sources converge within a roundtrip.
   const isPro = accountTier === 'pro' || billingState?.isPro === true
+  const [, setCameraRollTrialTick] = useState(0)
+  useEffect(() => {
+    const deadline = accountProfile?.tier === 'pro' ? null : accountProfile?.trialEndsAt
+    if (!deadline) return
+    const remaining = Date.parse(deadline) - Date.now()
+    if (!Number.isFinite(remaining) || remaining <= 0) return
+    const timer = setTimeout(() => setCameraRollTrialTick((tick) => tick + 1), Math.min(remaining, 2_147_483_647))
+    return () => clearTimeout(timer)
+  }, [accountProfile?.tier, accountProfile?.trialEndsAt])
   const cameraRollAllowed = accountProfile !== null && canUseCameraRoll(accountProfile.tier ?? 'free', accountProfile.trialEndsAt)
   useEffect(() => {
     if (!cameraRollAllowed) setCameraRollOpen(false)
@@ -1954,7 +1973,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {suspendedViewer && nav.screen.kind === 'details' ? detailsView : null}
         {suspendedViewer && nav.screen.kind === 'reorder' && editorGallery ? (
           <GalleryEditor
-            readOnly={accountGalleries?.find((gallery) => gallery.slug === editorGallery.slug)?.readOnly}
+            readOnly={editorReadOnlyFor(editorGallery.slug)}
             owner={editorGallery.owner}
             slug={editorGallery.slug}
             title={editorGallery.title}
@@ -2695,7 +2714,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                 <path d="M9 6l6 6-6 6" />
               </svg>
             </button>
-            {!isPro && allAccountGalleries.length >= galleryLimit ? (
+            {!isPro && galleryCount >= galleryLimit ? (
               <button type="button" class="m-btn m-btn--quiet" onClick={() => dispatchNav({ type: 'open-visionary', from: 'library' })}>Go Visionary</button>
             ) : null}
           </footer>
@@ -2990,7 +3009,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     ) : null}
     {nav.screen.kind === 'reorder' && editorGallery ? (
       <GalleryEditor
-        readOnly={accountGalleries?.find((gallery) => gallery.slug === editorGallery.slug)?.readOnly}
+        readOnly={editorReadOnlyFor(editorGallery.slug)}
         owner={editorGallery.owner}
         slug={editorGallery.slug}
         title={editorGallery.title}

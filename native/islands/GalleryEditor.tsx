@@ -448,7 +448,8 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
             </Button>
           }
         />
-        <p class="native-editor-note" role="status" aria-live="polite">{readOnly ? GALLERY_READ_ONLY_MESSAGE : note ?? hint}</p>
+        {readOnly ? <p class="native-editor-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p> : null}
+        <p class="native-editor-note" role="status" aria-live="polite">{note ?? (readOnly ? null : hint)}</p>
         <div
           class="native-editor-scroll"
           ref={scrollRef}

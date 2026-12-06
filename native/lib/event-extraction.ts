@@ -4,6 +4,7 @@ import type { LocalGalleryItem } from '../../desktop/lib/local-scan'
 import { MAX_GALLERY_TITLE_LENGTH } from '../../packages/core/device-gallery'
 import { applyCatalogueSync, syncDeviceGalleries } from '../../desktop/lib/sync'
 import { requireCreationAccess } from './api'
+import { galleryOperations } from './gallery-operations'
 import { eventClusteringClient, type EventClusteringClient } from './event-clustering'
 import {
   commitCatalogueOperation,
@@ -91,16 +92,24 @@ export const addExtractedEventGallery = async (
   })
   const token = await getSessionToken()
   if (token) {
-    const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
-    await commitCatalogueOperation(async () => {
-      const latest = await loadLocalCatalogueStrict(deps.store)
-      const ownResult = {
-        ...result,
-        adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
-        states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
-      }
-      await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), deps.store)
-    })
+    try {
+      await galleryOperations.enqueue(record.id, async () => {
+        const result = await syncDeviceGalleries(apiBase, token, { ...catalogue, galleries: [record] }, deps.fetcher)
+        await commitCatalogueOperation(async () => {
+          const latest = await loadLocalCatalogueStrict(deps.store)
+          const ownResult = {
+            ...result,
+            adoptedHidden: result.adoptedHidden.filter((id) => id === record.id),
+            states: result.states[record.id] ? { [record.id]: result.states[record.id] } : {},
+          }
+          await saveLocalCatalogue(applyCatalogueSync(latest, ownResult), deps.store)
+        })
+      })
+    } catch {
+      // The gallery is already committed locally. A mirror failure must not
+      // masquerade as a creation failure — the caller would keep a completed
+      // gallery hidden and invite a duplicate retry.
+    }
   }
   return { kind: 'added', record, failed }
 }

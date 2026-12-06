@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { createGalleryFromManifest, createGalleryFromQuickAdd, createGalleryFromSource, fetchAccountGalleries, fetchAccountProfile, fetchDeviceGalleries, fetchGallery, NativeGalleryHttpError, refreshGalleryWithManifest, unlinkAccountIdentity } from './api'
+import { createGalleryFromManifest, createGalleryFromQuickAdd, createGalleryFromSource, fetchAccountGalleries, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchGallery, NativeGalleryHttpError, refreshGalleryWithManifest, unlinkAccountIdentity } from './api'
 
 const originalFetch = globalThis.fetch
 const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -338,6 +338,18 @@ describe('unlinkAccountIdentity', () => {
 
     await expect(unlinking).rejects.toBeInstanceOf(NativeGalleryHttpError)
     await expect(unlinking).rejects.toMatchObject({ status: 400, message: 'That sign-in method could not be removed' })
+  })
+})
+
+
+describe('fetchAccountOwnerSlug', () => {
+  test('uses only the explicitly marked account-recovery 503 payload', async () => {
+    installLocalStorage().set(TOKEN_KEY, 'session-token-1')
+    fetchSpy(() => json({ ownerSlug: 'recovered-name', accountRecovery: true, error: 'count unavailable' }, 503))
+    await expect(fetchAccountOwnerSlug('https://manorama.xyz')).resolves.toBe('recovered-name')
+
+    fetchSpy(() => json({ ownerSlug: 'not-safe' }, 503))
+    await expect(fetchAccountOwnerSlug('https://manorama.xyz')).resolves.toBeUndefined()
   })
 })
 

@@ -192,7 +192,6 @@ export const adoptGallery = async (
   slug: string,
   fetcher: typeof fetch = fetch,
 ): Promise<{ owner: string; slug: string }> => {
-  await requireCreationAccess(apiBase, false, fetcher)
   const response = await fetcher(`${normalizeApiBase(apiBase)}/api/galleries/adopt`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await bearerHeaders()) },
@@ -492,8 +491,9 @@ export const fetchAccountOwnerSlug = async (apiBase: string): Promise<string | u
   const response = await fetch(`${normalizeApiBase(apiBase)}/api/account`, {
     headers: await bearerHeaders(),
   })
-  const payload = await response.json().catch(() => ({})) as { ownerSlug?: unknown }
-  const slug = response.ok && typeof payload.ownerSlug === 'string' ? payload.ownerSlug.trim() : ''
+  const payload = await response.json().catch(() => ({})) as { ownerSlug?: unknown; accountRecovery?: unknown }
+  const recovery = response.status === 503 && payload.accountRecovery === true
+  const slug = (response.ok || recovery) && typeof payload.ownerSlug === 'string' ? payload.ownerSlug.trim() : ''
   return slug || undefined
 }
 

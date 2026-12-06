@@ -133,7 +133,7 @@ export default function Settings(props: Props) {
             role="progressbar"
             aria-valuemin={0}
             aria-valuemax={galleryLimit}
-            aria-valuenow={galleryCount}
+            aria-valuenow={Math.min(galleryCount, galleryLimit)}
             aria-label={`${galleryCount} of ${galleryLimit} galleries in use`}
           ><i class="m-meter-fill" style={{ width: `${Math.min(100, (galleryCount / Math.max(1, galleryLimit)) * 100)}%` }} /></span>
           <p class="m-note">Visionary keeps up to 99 galleries and gives more room on {nativeDeviceLabel()}.</p>

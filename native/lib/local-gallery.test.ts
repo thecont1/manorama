@@ -154,6 +154,22 @@ describe('the on-device local catalogue', () => {
     expect(record.items[0].width).toBe(4032)
   })
 
+
+  test('a post-commit mirror sync failure still reports the local add as successful', async () => {
+    storage.set(DEVICE_ID_KEY, DEVICE_ID)
+    const held = memoryStore()
+    const result = await addLocalGallery('https://api.test', {
+      store: held.store,
+      bridge: bridgeStub(imported()),
+      fetcher: async (url) => {
+        if (String(url).endsWith('/api/galleries/creation-access')) return new Response('{"ok":true}')
+        throw new Error('offline')
+      },
+    })
+    expect(result.kind).toBe('added')
+    expect(deserializeLocalCatalogue(held.written())?.galleries).toHaveLength(1)
+  })
+
   test('the sync payload carries no path or filename — only the mirror fields', async () => {
     storage.set(TOKEN_KEY, 'session-token')
     storage.set(DEVICE_ID_KEY, DEVICE_ID)
