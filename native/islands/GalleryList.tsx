@@ -28,7 +28,7 @@ import { hasIosGlass, installIosShellBridge, iosPost, publishIosChrome } from '.
 import { isEncryptedSourceUrl, manifestIsEncryptedSource, galleryHashForSource } from '../../packages/core/encrypted-source'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
-import type { Device } from '../../packages/core/devices'
+import { deviceShortName, findDevice, type Device } from '../../packages/core/devices'
 import { DeviceGalleriesGrid, deviceTileCard } from '../../app/components/library/DeviceGalleriesSection'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { syncQuietFade } from '../../app/components/library/quiet'
@@ -416,6 +416,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [addChooserOpen, setAddChooserOpen] = useState(false)
   const [localAddBusy, setLocalAddBusy] = useState(false)
   const [localMenuRecord, setLocalMenuRecord] = useState<LocalGalleryRecord | null>(null)
+  const [mirrorMenuGallery, setMirrorMenuGallery] = useState<DeviceGallery | null>(null)
+  const [forgetMirrorGallery, setForgetMirrorGallery] = useState<DeviceGallery | null>(null)
   const [removeLocalRecord, setRemoveLocalRecord] = useState<LocalGalleryRecord | null>(null)
   // The account's device list — anonymous ids, kinds, numbers and pill
   // colours. This phone's own row is the one whose id the secure store holds.
@@ -1847,6 +1849,27 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     }
   }
 
+  /** Forget the device a mirror belongs to — even one the device list no
+   *  longer knows. The mirror row itself carries the device id, so this is
+   *  the one path that still reaches a device whose row expired or was swept:
+   *  the server deletes every mirror that device published, read-only rows
+   *  included, because the device and its presence are one record. */
+  const forgetMirrorDeviceConfirmed = async (gallery: DeviceGallery) => {
+    if (forgetDeviceBusy) return
+    setForgetDeviceBusy(true)
+    try {
+      await forgetDevice(base, gallery.deviceId)
+      setDevices((current) => current.filter((row) => row.id !== gallery.deviceId))
+      setDeviceGalleries((current) => current ? current.filter((row) => row.deviceId !== gallery.deviceId) : current)
+      setForgetMirrorGallery(null)
+      setGalleryActionNote('Forgot that device — its Local galleries are off the list.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'That device could not be forgotten.')
+    } finally {
+      setForgetDeviceBusy(false)
+    }
+  }
+
   const unlinkIdentity = async (provider: string) => {
     if (identityBusy) return
     if (accountIdentities && accountIdentities.length <= 1) {
@@ -2824,6 +2847,15 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             <DeviceGalleriesGrid
               galleries={standaloneDeviceGalleries}
               devices={devices}
+              action={(gallery) => gallery.deviceId === localCatalogue?.deviceId ? null : (
+                <button
+                  type="button"
+                  class="lib-card-menu"
+                  aria-label={`${gallery.title} actions`}
+                  aria-haspopup="dialog"
+                  onClick={() => setMirrorMenuGallery(gallery)}
+                >···</button>
+              )}
               onOpen={(gallery) => {
                 if (gallery.publicGallerySlug && ownerSlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
               }}
@@ -2925,6 +2957,46 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         </div>
       </Sheet>
     ) : null}
+    {mirrorMenuGallery ? (
+      <Sheet open onClose={() => setMirrorMenuGallery(null)} title={mirrorMenuGallery.title}>
+        <div class="lib-menu">
+          {mirrorMenuGallery.publicGallerySlug && ownerSlug ? (
+            <button type="button" onClick={() => {
+              const gallery = mirrorMenuGallery
+              setMirrorMenuGallery(null)
+              if (gallery.publicGallerySlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
+            }}>Open gallery</button>
+          ) : null}
+          {/* Read-only mirrors cannot be deleted one at a time — but the
+              device-level forget is the documented exception, so the note
+              names the way out instead of leaving a dead end. */}
+          {mirrorMenuGallery.readOnly ? (
+            <p class="m-note" role="status">Read-only while the account is over its gallery limit. Forget the device that published it to free its galleries, or <button type="button" onClick={() => { setMirrorMenuGallery(null); dispatchNav({ type: 'open-visionary', from: 'library' }) }}>Go Visionary</button></p>
+          ) : null}
+          <button type="button" class="lib-menu-danger" onClick={() => {
+            const gallery = mirrorMenuGallery
+            setMirrorMenuGallery(null)
+            setForgetMirrorGallery(gallery)
+          }}>Forget that device…</button>
+        </div>
+      </Sheet>
+    ) : null}
+    {forgetMirrorGallery ? (() => {
+      const device = findDevice(devices, forgetMirrorGallery.deviceId)
+      const name = device ? deviceShortName(device, devices) : 'that device'
+      const count = (deviceGalleries ?? []).filter((row) => row.deviceId === forgetMirrorGallery.deviceId).length
+      return (
+      <Sheet open onClose={() => { if (!forgetDeviceBusy) setForgetMirrorGallery(null) }} title={`Forget ${name}?`} dismissible={!forgetDeviceBusy}>
+        <p>{count === 1 ? 'Its Local gallery' : `Its ${count} Local galleries`} — read-only or not — {count === 1 ? 'leaves' : 'leave'} this account. The originals on that device are untouched.</p>
+        <div class="m-form-inline">
+          <button type="button" class="m-btn m-btn--destructive" disabled={forgetDeviceBusy} onClick={() => void forgetMirrorDeviceConfirmed(forgetMirrorGallery)}>
+            {forgetDeviceBusy ? 'Forgetting…' : 'Forget device'}
+          </button>
+          <button type="button" class="m-btn m-btn--secondary" disabled={forgetDeviceBusy} onClick={() => setForgetMirrorGallery(null)}>Cancel</button>
+        </div>
+      </Sheet>
+      )
+    })() : null}
     {shareFallback}
     {cachedMenuGallery ? (
       <Sheet open onClose={() => setCachedMenuGallery(null)} title={cachedMenuGallery.title}>

@@ -2821,6 +2821,58 @@ describe('desktop device legend', () => {
       globals.fetch = defaultFetch
     }
   })
+
+  test('the mirror tile menu forgets the publishing device — every row it published leaves the list', async () => {
+    const secondRow = { ...remoteRow, id: 'dddddddd-2222-4222-8333-444444444444', title: 'second folder' }
+    const deleted: string[] = []
+    const defaultFetch = globals.fetch
+    globals.fetch = accountFetch({ devices: [selfDevice, otherDevice], mirrors: [remoteRow, secondRow], onDelete: (url) => deleted.push(url) })
+    try {
+      const container = await mount(true)
+      const tile = container.querySelector<HTMLElement>(`[data-gallery-card="device:${remoteRow.id}"]`)!
+      tile.querySelector<HTMLButtonElement>(`[aria-label="${remoteRow.title} actions"]`)!.click()
+      await settle()
+      menuItem(container, 'Forget that device…')!.click()
+      await settle()
+      // The confirmation names the device and counts everything it published.
+      expect(container.textContent).toContain('Forget Mac 2?')
+      expect(container.textContent).toContain('Its 2 Local galleries')
+      menuItem(container, 'Forget device')!.click()
+      await settle()
+      expect(deleted).toEqual([`https://manorama.xyz/api/devices/${otherDevice.id}`])
+      expect(container.querySelector(`[data-gallery-card="device:${remoteRow.id}"]`)).toBeNull()
+      expect(container.querySelector(`[data-gallery-card="device:${secondRow.id}"]`)).toBeNull()
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('a read-only mirror names the way out — and forget reaches a device already gone from the list', async () => {
+    // The orphan path: the publishing device expired or was swept, so the
+    // legend cannot offer Forget — the mirror row's own device id still can.
+    const orphanRow = { ...remoteRow, readOnly: true }
+    const deleted: string[] = []
+    const defaultFetch = globals.fetch
+    globals.fetch = accountFetch({ devices: [selfDevice], mirrors: [orphanRow], onDelete: (url) => deleted.push(url) })
+    try {
+      const container = await mount(true)
+      const tile = container.querySelector<HTMLElement>(`[data-gallery-card="device:${orphanRow.id}"]`)!
+      expect(tile.textContent).toContain('Read-only')
+      tile.querySelector<HTMLButtonElement>(`[aria-label="${orphanRow.title} actions"]`)!.click()
+      await settle()
+      expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+      expect((menuItem(container, 'Remove gallery') as HTMLButtonElement).disabled).toBe(true)
+      menuItem(container, 'Forget that device…')!.click()
+      await settle()
+      expect(container.textContent).toContain('Forget that device?')
+      menuItem(container, 'Forget device')!.click()
+      await settle()
+      expect(deleted).toEqual([`https://manorama.xyz/api/devices/${otherDevice.id}`])
+      expect(container.querySelector(`[data-gallery-card="device:${orphanRow.id}"]`)).toBeNull()
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
 })
 
 describe('the Library quiet view', () => {

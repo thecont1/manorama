@@ -64,7 +64,7 @@ import { cloudPhotoReader, localPhotoReader, localPostPhotos, type PostPhotoRead
 import PostToX from './PostToX'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
-import { DEVICE_KIND_NAME, UNKNOWN_DEVICE_LABEL, findDevice, isDeviceKind, type Device, type DeviceKind } from '../../packages/core/devices'
+import { DEVICE_KIND_NAME, UNKNOWN_DEVICE_LABEL, deviceShortName, findDevice, isDeviceKind, type Device, type DeviceKind } from '../../packages/core/devices'
 import { DeviceLegend } from '../../app/components/library/DeviceLegend'
 import { DevicePill } from '../../app/components/library/DevicePill'
 import { DeviceGalleriesGrid } from '../../app/components/library/DeviceGalleriesSection'
@@ -748,6 +748,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // The card menu's own confirmations and sub-surfaces — the web keeps
   // the same range: pin, share, settings, reorder, source, rescan, remove.
   const [menuRemove, setMenuRemove] = useState(false)
+  const [menuForget, setMenuForget] = useState(false)
   const [galSettingsSlug, setGalSettingsSlug] = useState<string | null>(null)
   // "Post to X" — the picker's target. The decryption session for an
   // encrypted source is held in the ref so closing the picker can dispose
@@ -2312,6 +2313,28 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       setNotice('Gallery removed')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'That gallery could not be removed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Forget the device a mirror belongs to — even one the device list no
+   *  longer knows. The mirror row itself carries the device id, so this is
+   *  the one path that still reaches a device whose row expired or was swept:
+   *  the server deletes every mirror that device published, read-only rows
+   *  included, because the device and its presence are one record. */
+  const forgetMirrorDeviceConfirmed = async (gallery: DeviceGallery) => {
+    if (!session) return
+    setBusy(true)
+    try {
+      await forgetDevice(base, session.token, gallery.deviceId)
+      setDevices((current) => current.filter((row) => row.id !== gallery.deviceId))
+      setDeviceRows((current) => current.filter((row) => row.deviceId !== gallery.deviceId))
+      setCardMenu(null)
+      setMenuForget(false)
+      setNotice('Forgot that device — its Local galleries are off the list')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'That device could not be forgotten')
     } finally {
       setBusy(false)
     }
@@ -4531,10 +4554,21 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       ) : null}
       {shareHost}
       {cardMenu ? (
-        <Sheet key="gallery-actions" open returnFocus={cardMenuTrigger.current} onClose={() => { setCardMenu(null); setMenuRemove(false) }} title={cardMenu.kind === 'account' ? cardMenu.gallery.title || cardMenu.gallery.slug : cardMenu.kind === 'local' ? cardMenu.record.title : cardMenu.gallery.title}>
+        <Sheet key="gallery-actions" open returnFocus={cardMenuTrigger.current} onClose={() => { setCardMenu(null); setMenuRemove(false); setMenuForget(false) }} title={cardMenu.kind === 'account' ? cardMenu.gallery.title || cardMenu.gallery.slug : cardMenu.kind === 'local' ? cardMenu.record.title : cardMenu.gallery.title}>
           {/* Only synced-device cards still confirm removal inline —
               account and local removes live inside Gallery settings. */}
-          {menuRemove && cardMenu.kind === 'device' ? (
+          {menuForget && cardMenu.kind === 'device' ? (() => {
+            const device = findDevice(devices, cardMenu.gallery.deviceId)
+            const name = device ? deviceShortName(device, devices) : 'that device'
+            const count = deviceRows.filter((row) => row.deviceId === cardMenu.gallery.deviceId).length
+            return (
+            <div class="lib-menu">
+              <p>Forget {name}? {count === 1 ? 'Its Local gallery' : `Its ${count} Local galleries`} — read-only or not — {count === 1 ? 'leaves' : 'leave'} this account. The originals on that device are untouched.</p>
+              <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => void forgetMirrorDeviceConfirmed(cardMenu.gallery)}>Forget device</button>
+              <button type="button" disabled={busy} onClick={() => setMenuForget(false)}>Cancel</button>
+            </div>
+            )
+          })() : menuRemove && cardMenu.kind === 'device' ? (
             <div class="lib-menu">
               <p>Remove “{cardMenu.gallery.title}” from manorama? The folder on that device is untouched.</p>
               <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => void removeDeviceGalleryConfirmed(cardMenu.gallery)}>Remove gallery</button>
@@ -4568,12 +4602,21 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               <button type="button" disabled={busy || accountReadOnly(cardMenu.gallery)} onClick={() => { void openPostToXAccount(cardMenu.gallery) }}>Post to X</button>
               <button type="button" disabled={busy} onClick={() => { setGalSettingsSlug(cardMenu.gallery.slug); setCardMenu(null) }}>More settings…</button>
             </>) : cardMenu.kind === 'device' ? (<>
+              {/* Read-only mirrors cannot be deleted one at a time — but the
+                  device-level forget is the documented exception, so the note
+                  names the way out instead of leaving a dead button. */}
+              {cardMenu.gallery.readOnly ? (
+                <p>Read-only while the account is over its gallery limit. Forget the device that published it to free its galleries — or upgrade to Visionary.</p>
+              ) : null}
               {session ? (
                 <button type="button" disabled={busy || cardMenu.gallery.readOnly} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.gallery.hidden) }}>
                   {cardMenu.gallery.hidden ? 'Unhide gallery' : 'Hide this gallery'}
                 </button>
               ) : null}
               <button type="button" class="lib-menu-danger" disabled={busy || cardMenu.gallery.readOnly} onClick={() => setMenuRemove(true)}>Remove gallery</button>
+              {session && cardMenu.gallery.deviceId !== catalogue?.deviceId ? (
+                <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => setMenuForget(true)}>Forget that device…</button>
+              ) : null}
             </>) : (<>
               <button type="button" disabled={busy} onClick={() => { void toggleLocalPin(cardMenu.record) }}>{cardMenu.record.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
               {session ? (

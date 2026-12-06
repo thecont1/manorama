@@ -961,6 +961,43 @@ describe('signed-in account area', () => {
     expect(section!.textContent).not.toContain('87654321')
   })
 
+  test('a mirror tile menu forgets the publishing device — even one already gone from the list', async () => {
+    installLocalStorage()
+    signInStorage()
+    // The device list answers empty: the publishing device expired or was
+    // swept. The mirror row's own device id is the only way left to forget
+    // it — the orphan path the Settings legend cannot reach.
+    stubFetch({
+      deviceGalleries: json({
+        galleries: [
+          deviceGallery({ readOnly: true }),
+          deviceGallery({ id: 'abcdefab-1234-1234-1234-1234567890ab', title: 'Field card', itemCount: 9 }),
+        ],
+      }),
+      devices: json({ devices: [] }),
+    })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+
+    const section = container.querySelector('[data-local-galleries]') as HTMLElement
+    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(2)
+    const menuButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
+    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
+    await settle()
+    // The read-only note names the way out rather than leaving a dead end.
+    expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+    menuButton('Forget that device…')!.click()
+    await settle()
+    expect(container.textContent).toContain('Forget that device?')
+    expect(container.textContent).toContain('Its 2 Local galleries')
+    menuButton('Forget device')!.click()
+    await settle()
+    const forget = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/devices/'))
+    expect(forget?.url).toContain('/api/devices/87654321-4321-4321-4321-ba0987654321')
+    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(0)
+  })
+
   test('a Free account sees Local galleries in its shared allowance', async () => {
     installLocalStorage()
     signInStorage()
