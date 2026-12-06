@@ -220,7 +220,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'An owner’s account and gallery details remain until deleted; galleries never expire. Free includes 9 galleries and Visionary includes 99, counting Cloud galleries and each Local device mirror together. On downgrade, galleries beyond the oldest 9 become read-only, remain publicly viewable, and return to full control on upgrade. You can delete an editable gallery from your dashboard; that removes its Manorama record, not the source files.',
+              'An owner’s account and gallery details remain until deleted; galleries never expire. Free includes 9 galleries and Visionary includes 99, counting Cloud galleries and each Local device mirror together. On downgrade, galleries beyond the oldest 9 become read-only, remain publicly viewable, and return to full control on upgrade. You can delete an editable Cloud gallery from your dashboard; an editable Local mirror is deleted in the desktop app. Either removal deletes only its Manorama record, never the source files.',
             ),
           ],
         },

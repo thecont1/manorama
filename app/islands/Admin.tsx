@@ -4,7 +4,7 @@ import type { GallerySummary } from '../lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { Device } from '../../packages/core/devices'
 import { friendlySourceError } from '../lib/source-errors'
-import { canCreateGallery, galleryLimit, galleryLimitMessage, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+import { galleryLimit, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import type { AuthProvider } from '../lib/identity-repository'
 import { encodeStripeAccountRef } from '../lib/stripe-account-ref'
 import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../../native/lib/fold'
@@ -458,9 +458,9 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
       document.documentElement.dataset.detailsConsumed = slug
       setGalSettingsSlug(slug)
     } else if (params.get('settings') === '1') {
-      // Settings is session chrome, not a destination — a reload lands on
-      // the Library. Rewriting the entry drops the param so a stale Forward
-      // can't reopen the pane either; popstate still owns Back/Forward.
+      // A settings deep-link opens the pane once, then the param is consumed
+      // so a stale Forward cannot reopen it. Popstate still owns Back/Forward.
+      setSettingsOpen(true)
       params.delete('settings')
       rewriteGalleryHistory(window, 'replace', null, `${window.location.pathname}${params.size ? `?${params}` : ''}`)
     }
@@ -712,10 +712,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   }
 
   const openAddGallery = () => {
-    if (!canCreateGallery(tier, galleries.length + deviceGalleries.length)) {
-      announce(galleryLimitMessage(tier))
-      return
-    }
     setAddError(null)
     setAddOpen(true)
   }
@@ -723,10 +719,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   const addGallerySubmit = async (input: { url: string; name: string; caption: string }) => {
     const url = input.url.trim()
     if (!url) return
-    if (!canCreateGallery(tier, galleries.length + deviceGalleries.length)) {
-      setAddError(galleryLimitMessage(tier))
-      return
-    }
     setAddError(null)
     setBusy(true)
     announce('Adding gallery…', true)
