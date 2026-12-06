@@ -269,4 +269,39 @@ describe('uploadAlbum', () => {
     expect(inits).toHaveLength(1)
     expect(JSON.parse(String(inits[0]!.init?.body)).name).toBe('two.jpg')
   })
+
+  test('a same-name file stands in only when its recorded identity matches the item', async () => {
+    const album: UploadAlbum = {
+      name: 'Trip',
+      id: 'gallery-1',
+      files: [
+        { name: 'one.jpg', path: '/local/root/one.jpg', sourceId: 'item-a' },
+        { name: 'two.jpg', path: '/local/root/two.jpg', sourceId: 'item-b' },
+      ],
+    }
+    const { calls, fetcher } = captureFetch((url) => {
+      if (url.includes('q=')) {
+        const q = new URL(url).searchParams.get('q') ?? ''
+        if (q.includes('in parents')) {
+          // one.jpg is the same item already uploaded; two.jpg is a different
+          // photograph that took the name after the original two.jpg left.
+          return new Response(JSON.stringify({ files: [
+            { id: 'f1', name: 'one.jpg', properties: { manoramaSourceId: 'item-a' } },
+            { id: 'f2', name: 'two.jpg', properties: { manoramaSourceId: 'item-x' } },
+          ] }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ files: [{ id: 'root' }] }), { status: 200 })
+      }
+      if (url.includes('uploadType=resumable')) return new Response('{}', { status: 200, headers: { Location: 'https://upload.example.com/rerun' } })
+      return new Response('{}', { status: 200 })
+    })
+    const provider = createDriveUploadProvider({ fetcher, getToken: async () => 'access-token' })
+    await provider.uploadAlbum(album, async () => new Uint8Array([1]), undefined, 'https://drive.google.com/drive/folders/folder-2')
+    const inits = calls.filter((call) => call.url.includes('uploadType=resumable'))
+    // The identity-matching one.jpg is skipped; the mismatched two.jpg uploads.
+    expect(inits).toHaveLength(1)
+    const body = JSON.parse(String(inits[0]!.init?.body))
+    expect(body.name).toBe('two.jpg')
+    expect(body.properties).toEqual({ manoramaSourceId: 'item-b' })
+  })
 })

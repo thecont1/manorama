@@ -106,7 +106,7 @@ export const driveListFolderFilesRequest = (
 ): { url: string; init: RequestInit } => {
   const url = new URL(`${API_BASE}/files`)
   url.searchParams.set('q', `'${folderId}' in parents and trashed = false`)
-  url.searchParams.set('fields', 'files(id,name)')
+  url.searchParams.set('fields', 'files(id,name,properties)')
   url.searchParams.set('pageSize', '1000')
   return { url: url.toString(), init: { headers: { Authorization: `Bearer ${token}` } } }
 }
@@ -125,7 +125,7 @@ export const driveFolderPermissionsRequest = (
 
 export const driveResumableInitRequest = (
   token: string,
-  file: { name: string; parents: string[] },
+  file: { name: string; parents: string[]; sourceId?: string },
 ): { url: string; init: RequestInit } => ({
   url: `${UPLOAD_BASE}?uploadType=resumable`,
   init: {
@@ -134,7 +134,13 @@ export const driveResumableInitRequest = (
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json; charset=UTF-8',
     },
-    body: JSON.stringify({ name: file.name, parents: file.parents }),
+    // The item identity rides in custom properties — it survives the
+    // collision suffixes and renames the display name cannot.
+    body: JSON.stringify({
+      name: file.name,
+      parents: file.parents,
+      ...(file.sourceId ? { properties: { manoramaSourceId: file.sourceId } } : {}),
+    }),
   },
 })
 
@@ -240,22 +246,33 @@ export const createDriveUploadProvider = (deps?: {
     // names are the match rule because every upload lands under its sanitized
     // basename, so whatever is already there is byte-identical intent.
     const present = new Set<string>()
+    const presentIds = new Map<string, string>()
     if (sharedAlbum) {
       const list = driveListFolderFilesRequest(token, albumId)
       const listed = await fetcher(list.url, list.init)
       if (!listed.ok) throw await driveError(listed, 'The existing files in the Drive folder could not be listed.')
-      const listing = (await listed.json().catch(() => ({}))) as { files?: { name?: string }[] }
-      for (const entry of listing.files ?? []) if (entry.name) present.add(entry.name)
+      const listing = (await listed.json().catch(() => ({}))) as { files?: { name?: string; properties?: { manoramaSourceId?: string } }[] }
+      for (const entry of listing.files ?? []) {
+        if (!entry.name) continue
+        present.add(entry.name)
+        if (entry.properties?.manoramaSourceId) presentIds.set(entry.name, entry.properties.manoramaSourceId)
+      }
     }
     for (let index = 0; index < album.files.length; index += 1) {
       const file = album.files[index]!
-      if (present.has(file.name)) {
+      // A same-name file stands in for the item only when it IS the item:
+      // where the upload recorded an identity, a mismatch means a different
+      // photograph later took the name — its bytes must upload, not skip.
+      // Files from before identity recording keep the name-only rule.
+      const recorded = presentIds.get(file.name)
+      const standsIn = present.has(file.name) && (recorded === undefined || !file.sourceId || recorded === file.sourceId)
+      if (standsIn) {
         onProgress?.({ index: index + 1, total: album.files.length, fileName: file.name, bytesSent: 1, bytesTotal: 1 })
         continue
       }
       const bytes = await readFile(file.path)
       onProgress?.({ index: index + 1, total: album.files.length, fileName: file.name, bytesSent: 0, bytesTotal: bytes.byteLength })
-      const init = driveResumableInitRequest(token, { name: file.name, parents: [albumId] })
+      const init = driveResumableInitRequest(token, { name: file.name, parents: [albumId], ...(file.sourceId ? { sourceId: file.sourceId } : {}) })
       const session = await fetcher(init.url, init.init)
       const sessionUri = session.headers.get('Location') ?? session.headers.get('location')
       if (!session.ok || !sessionUri) throw await driveError(session, `The upload session for ${file.name} could not be started.`)
