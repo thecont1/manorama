@@ -278,6 +278,10 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   // mirror, deliberately carrying no paths. The web lists them compact and
   // thumbnail-less; writes stay bound to the devices that own the folders.
   const [deviceGalleries, setDeviceGalleries] = useState<DeviceGallery[]>([])
+  // When the mirror feed fails, an empty array is not a count — the
+  // server-computed account count stands in rather than undercounting.
+  const [deviceCountFailed, setDeviceCountFailed] = useState(false)
+  const [accountGalleryCount, setAccountGalleryCount] = useState<number | null>(null)
   // The account's device list. The web reads it so the owner can always see
   // which device a pill means — and never writes it: a browser is not a
   // device, so a web sign-in records nothing.
@@ -286,17 +290,23 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     let active = true
     void (async () => {
       try {
-        const [galleriesResponse, devicesResponse] = await Promise.all([
+        const [galleriesResponse, devicesResponse, accountResponse] = await Promise.all([
           fetch('/api/device-galleries'),
           fetch('/api/devices'),
+          fetch('/api/account'),
         ])
         const payload = await galleriesResponse.json() as { galleries?: DeviceGallery[] }
         const devicePayload = await devicesResponse.json() as { devices?: Device[] }
+        const accountPayload = await accountResponse.json().catch(() => ({})) as { galleryCount?: number }
         if (!active) return
         if (galleriesResponse.ok && payload.galleries) setDeviceGalleries(payload.galleries)
+        else setDeviceCountFailed(true)
         if (devicesResponse.ok && devicePayload.devices) setDevices(devicePayload.devices)
+        if (accountResponse.ok && typeof accountPayload.galleryCount === 'number') setAccountGalleryCount(accountPayload.galleryCount)
       } catch {
-        // A failed read leaves the section hidden.
+        // A failed read leaves the section hidden — and the count falls back
+        // to whatever the account endpoint answered.
+        setDeviceCountFailed(true)
       }
     })()
     return () => { active = false }
@@ -919,7 +929,9 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
 
   // Count stored galleries, not rendered cards: hidden rows and every Local
   // mirror count, including mirrors whose published card is deduplicated.
-  const galleryCount = galleries.length + deviceGalleries.length
+  const galleryCount = deviceCountFailed && accountGalleryCount !== null
+    ? accountGalleryCount
+    : galleries.length + deviceGalleries.length
   const accountGalleryLimit = galleryLimit(tier)
   const menuGallery = menuSlug ? liveGalleries.find((gallery) => gallery.slug === menuSlug) ?? null : null
   const galSettingsGallery = galSettingsSlug ? liveGalleries.find((gallery) => gallery.slug === galSettingsSlug) ?? null : null

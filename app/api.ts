@@ -776,7 +776,8 @@ export const createManoramaApi = () => {
       let scanInput = sourceInput
       if (!submitted && extractGPhotosShare(sourceInput)?.kind === 'short') {
         try {
-          const resolved = await resolveGPhotosShare(sourceInput)
+          const resolved = await resolveGPhotosShare(sourceInput, (input, init) =>
+            fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(20_000) }))
           scanInput = canonicalGPhotosUrl(resolved.albumId, resolved.key)
           const resolvedMatch = galleries
             .find((item) => item.sourceUrl && canonicalSourceMatches(item.sourceUrl, scanInput))
