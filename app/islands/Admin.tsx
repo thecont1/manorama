@@ -286,6 +286,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   // which device a pill means — and never writes it: a browser is not a
   // device, so a web sign-in records nothing.
   const [devices, setDevices] = useState<Device[]>([])
+  const [forgetDeviceBusy, setForgetDeviceBusy] = useState(false)
   useEffect(() => {
     let active = true
     void (async () => {
@@ -311,6 +312,28 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
     })()
     return () => { active = false }
   }, [])
+
+  /** Forget a device: the account drops it, and the Local gallery rows it
+   *  published go with it — they are the same fact. The web is never itself
+   *  a device, so every row in the legend is a valid target here. */
+  const forgetDeviceRow = async (device: Device) => {
+    if (forgetDeviceBusy) return
+    setForgetDeviceBusy(true)
+    try {
+      const response = await fetch(`/api/devices/${device.id}`, { method: 'DELETE' })
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({})) as { error?: string }
+        throw new Error(payload.error || 'That device could not be forgotten')
+      }
+      setDevices((current) => current.filter((row) => row.id !== device.id))
+      setDeviceGalleries((current) => current.filter((row) => row.deviceId !== device.id))
+      announce(`Forgot that device — its Local galleries are off the list.`)
+    } catch (error) {
+      announce(error instanceof Error ? error.message : 'That device could not be forgotten')
+    } finally {
+      setForgetDeviceBusy(false)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -1017,7 +1040,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             </div>
           </aside>
         ) : null}
-        <DeviceLegend devices={devices} />
+        <DeviceLegend devices={devices} onForget={(device) => void forgetDeviceRow(device)} onForgetPending={forgetDeviceBusy} />
         <p class="admin-copyright">© 2026 Mahesh Shantaram / <a href="https://thecontrarian.in" target="_blank" rel="noopener">thecontrarian.in</a><br />Photographs in galleries belong to their respective owners.</p>
       </aside>
       <section class={quiet ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>

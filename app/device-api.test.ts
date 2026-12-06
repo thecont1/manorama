@@ -109,14 +109,22 @@ describe('the device list session gate', () => {
     expect(await devicesOf(read)).toEqual([])
   })
 
-  test('registering and forgetting are device-token only — a web session records no device', async () => {
+  test('registering is device-token only — a web session records no device', async () => {
     const owner = await seedOwner()
     const id = uuid()
     const cookiePut = await registerAs({ Cookie: owner.cookie }, id, { kind: 'mac' })
     expect(cookiePut.status).toBe(401)
+    // Nothing was written by the attempt.
+    expect(await devicesOf(await listAs({ Cookie: owner.cookie }))).toEqual([])
+  })
+
+  test('a web session may forget — removal is owner-level account management', async () => {
+    const owner = await seedOwner()
+    const id = uuid()
+    await registerAs({ Authorization: owner.bearer }, id, { kind: 'mac' })
+    expect(await devicesOf(await listAs({ Cookie: owner.cookie }))).toHaveLength(1)
     const cookieDelete = await forgetAs({ Cookie: owner.cookie }, id)
-    expect(cookieDelete.status).toBe(401)
-    // Nothing was written by either attempt.
+    expect(cookieDelete.status).toBe(200)
     expect(await devicesOf(await listAs({ Cookie: owner.cookie }))).toEqual([])
   })
 

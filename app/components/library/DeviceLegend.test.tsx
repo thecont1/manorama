@@ -50,6 +50,15 @@ describe('the device legend', () => {
     expect(readOnly).not.toContain('lib-devices-legend-forget')
   })
 
+  test('without a self device — the web, which is never a device — Forget is offered for every row', () => {
+    const html = String(DeviceLegend({
+      devices: [device(), device({ id: OTHER, ordinal: 2, colour: 1 })],
+      onForget: () => {},
+    }))
+    expect(html.match(/lib-devices-legend-forget/g)?.length).toBe(2)
+    expect(html).not.toContain('this Mac')
+  })
+
   test('an empty list renders nothing at all', () => {
     expect(DeviceLegend({ devices: [] })).toBeNull()
   })
