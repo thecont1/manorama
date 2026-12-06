@@ -44,6 +44,9 @@ type Props = {
   slug: string
   title: string
   readOnly?: boolean
+  /** False while the account answer is still out — editing stays locked,
+   *  but the read-only banner would be a guess, so a neutral note stands in. */
+  readOnlyKnown?: boolean
   apiBase: string
   onClose: () => void
   onSaved?: () => void
@@ -88,12 +91,21 @@ const editorRowHeight = () => Math.max(72, Math.min(160, Math.round((typeof wind
 /** Reset holds this beat before closing so the settle reads as deliberate. */
 const SETTLE_MS = 240
 
-export default function GalleryEditor({ owner, slug, title, apiBase, onClose, onSaved, readOnly = false }: Props) {
+export default function GalleryEditor({ owner, slug, title, apiBase, onClose, onSaved, readOnly = false, readOnlyKnown = true }: Props) {
   const readOnlyRef = useRef(readOnly)
   readOnlyRef.current = readOnly
   const [session, setSession] = useState<ReorderState<EditorPhoto> | null>(null)
   const [movedIds, setMovedIds] = useState<ReadonlySet<string>>(new Set())
   const [note, setNote] = useState<string | null>(null)
+  const wasReadOnly = useRef(readOnly)
+  useEffect(() => {
+    if (readOnly && !wasReadOnly.current) {
+      // Interaction instructions — never load or save errors — are stale the
+      // moment editing locks: a hand still "picked up" can go nowhere.
+      setNote((current) => current && (current.startsWith('Picked up') || current === 'Nothing is in hand now.') ? null : current)
+    }
+    wasReadOnly.current = readOnly
+  }, [readOnly])
   const [busy, setBusy] = useState(false)
   const [settling, setSettling] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -448,7 +460,8 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
             </Button>
           }
         />
-        {readOnly ? <p class="native-editor-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p> : null}
+        {readOnly && readOnlyKnown ? <p class="native-editor-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p> : null}
+        {readOnly && !readOnlyKnown ? <p class="native-editor-note" role="status">Confirming whether this gallery can be edited…</p> : null}
         <p class="native-editor-note" role="status" aria-live="polite">{note ?? (readOnly ? null : hint)}</p>
         <div
           class="native-editor-scroll"

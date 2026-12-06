@@ -467,6 +467,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       ?? lastKnownAccountReadOnly.current[slug]
       // Before the first account answer the safe default is locked, never editable.
       ?? true
+  const editorReadOnlyKnownFor = (slug: string) =>
+    accountGalleries !== null || lastKnownAccountReadOnly.current[slug] !== undefined
   /** The last tier this session actually answered — a stalled or missing
    *  plan response never hides it. A session change clears the memory. */
   const answeredTierRef = useRef<{ token: string; tier: AccountTier } | null>(null)
@@ -487,10 +489,20 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   useEffect(() => {
     const deadline = accountProfile?.tier === 'pro' ? null : accountProfile?.trialEndsAt
     if (!deadline) return
-    const remaining = Date.parse(deadline) - Date.now()
-    if (!Number.isFinite(remaining) || remaining <= 0) return
-    const timer = setTimeout(() => setCameraRollTrialTick((tick) => tick + 1), Math.min(remaining, 2_147_483_647))
-    return () => clearTimeout(timer)
+    // setTimeout cannot hold more than ~24.8 days, and a fresh trial ends
+    // beyond that — a capped wait must re-arm itself, because the tick it
+    // eventually fires does not change this effect's dependencies.
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      if (cancelled) return
+      const remaining = Date.parse(deadline) - Date.now()
+      if (!Number.isFinite(remaining)) return
+      if (remaining <= 0) { setCameraRollTrialTick((tick) => tick + 1); return }
+      timer = setTimeout(arm, Math.min(remaining, 2_147_483_647))
+    }
+    arm()
+    return () => { cancelled = true; if (timer !== undefined) clearTimeout(timer) }
   }, [accountProfile?.tier, accountProfile?.trialEndsAt])
   const cameraRollAllowed = accountProfile !== null && canUseCameraRoll(accountProfile.tier ?? 'free', accountProfile.trialEndsAt)
   useEffect(() => {
@@ -1997,6 +2009,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {suspendedViewer && nav.screen.kind === 'reorder' && editorGallery ? (
           <GalleryEditor
             readOnly={editorReadOnlyFor(editorGallery.slug)}
+            readOnlyKnown={editorReadOnlyKnownFor(editorGallery.slug)}
             owner={editorGallery.owner}
             slug={editorGallery.slug}
             title={editorGallery.title}
