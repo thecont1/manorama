@@ -37,7 +37,17 @@ CORE="native/EventClustering/Sources/ManoramaEventClustering"
 # CFBundleIdentifier, since AX probes and `tell application id` resolve
 # the bundle's own id, not a launch argument.
 BUILD_DIR="${MANORAMA_MACOS_BUILD_DIR:-$APP/build}"
-BUNDLE_ID="${MANORAMA_MACOS_BUNDLE_ID:-in.thecontrarian.manorama.desktop}"
+# The bundle id matches the iOS app exactly: the macOS app shares the iOS
+# app's App Store Connect record as a universal purchase, and Apple only
+# vends the record's in-app purchases to the registered bundle id — a
+# distinct .desktop id fetched zero products (proven by direct StoreKit
+# probe) regardless of RevenueCat or metadata state.
+BUNDLE_ID="${MANORAMA_MACOS_BUNDLE_ID:-in.thecontrarian.manorama}"
+# The deep-link scheme is a public contract independent of the bundle id:
+# the server (app/lib/desktop-auth.ts) redirects OAuth callbacks to it and
+# the desktop web bundle embeds it, so it keeps its historical value even
+# though the bundle id no longer carries the .desktop suffix.
+URL_SCHEME="in.thecontrarian.manorama.desktop"
 
 echo "==> building the Library bundle"
 # Avoid bundling the config through a worktree's shared node_modules symlink.
@@ -173,10 +183,10 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
-      <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
+      <key>CFBundleURLName</key><string>$URL_SCHEME</string>
       <key>CFBundleURLSchemes</key>
       <array>
-        <string>$BUNDLE_ID</string>
+        <string>$URL_SCHEME</string>
       </array>
     </dict>
   </array>
