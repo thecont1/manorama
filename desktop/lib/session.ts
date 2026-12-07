@@ -2,7 +2,8 @@ import { pkceChallenge } from '../../app/lib/auth-flows'
 import type { AuthProvider } from '../../app/lib/identity-repository'
 
 /**
- * Desktop sign-in: PKCE in the webview, OAuth in the SYSTEM browser, and a
+ * Desktop sign-in: PKCE in the webview, OAuth in the shell's auth surface
+ * (the system browser under Tauri, the embedded sheet on macOS), and a
  * one-minute deep-link handoff exchanged at /api/auth/desktop/exchange.
  *
  * The Tauri seams (opener, deep-link events, the private store) are all
@@ -48,6 +49,10 @@ type PendingSignIn = { verifier: string; provider: AuthProvider; startedAt: numb
  *  replayed after the app quits — a cold-start callback lands on the
  *  paste-the-link fallback with a fresh attempt. */
 let pendingSignIn: PendingSignIn | null = null
+/** Set while the native shell is scrubbing the auth sheet after sign-out;
+ *  the next sign-in waits for that scrub rather than racing a remembered
+ *  provider identity. */
+let providerSessionWipe: Promise<void> | null = null
 
 export const normalizeApiBase = (value: string): string => value.replace(/\/+$/, '')
 
@@ -149,6 +154,13 @@ export const exchangeDesktopHandoff = async (
 const invoke = async <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
   (await import('@tauri-apps/api/core')).invoke<T>(command, args)
 
+const forgetProviderSession = (): void => {
+  providerSessionWipe = invoke('auth_forget_provider_session').then(
+    () => undefined,
+    () => undefined,
+  )
+}
+
 export const getSession = async (): Promise<DesktopSession | null> => {
   try {
     const contents = await invoke<string | null>('read_private_file', { name: SESSION_FILE })
@@ -168,6 +180,9 @@ export const storeSession = async (session: DesktopSession): Promise<void> =>
   invoke('write_private_file', { name: SESSION_FILE, contents: JSON.stringify(session) })
 
 export const clearSession = async (): Promise<void> => {
+  // Only the macOS shell has the embedded auth sheet; where the command is
+  // absent its rejection resolves the same cleanup promise.
+  forgetProviderSession()
   try {
     await invoke('delete_private_file', { name: SESSION_FILE })
   } catch {
@@ -181,6 +196,7 @@ export const clearSession = async (): Promise<void> => {
  * app never sees provider credentials.
  */
 export const beginDesktopSignIn = async (provider: AuthProvider, apiBase: string): Promise<void> => {
+  if (providerSessionWipe) await providerSessionWipe
   const verifier = generateCodeVerifier()
   const challenge = await pkceChallenge(verifier)
   pendingSignIn = { verifier, provider, startedAt: Date.now() }

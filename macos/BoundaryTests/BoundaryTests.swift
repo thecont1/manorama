@@ -467,7 +467,11 @@ final class BoundaryTests {
         var grantedCount = 0
         var grantedContainsMissing = true
         MainActor.assumeIsolated {
-            let bridge = NativeBridge(folderStore: bridgeStore, grantedRoots: bridgeGranted, configDir: testConfigDir)
+            let authDataStore = WKWebsiteDataStore.nonPersistent()
+            let legacyDataStore = WKWebsiteDataStore.nonPersistent()
+            let bridge = NativeBridge(folderStore: bridgeStore, grantedRoots: bridgeGranted, configDir: testConfigDir,
+                                      authWebsiteDataStore: authDataStore,
+                                      legacyWebsiteDataStore: legacyDataStore)
             try? bridge.registerSavedGalleryRoots()
             adoptedCount = bridgeStore.entries.count
             let urls = bridgeGranted.all().map { $0.standardizedFileURL.path }
@@ -508,6 +512,65 @@ final class BoundaryTests {
                 check("lifecycle command \(id) replies successfully", page.replies[id]?["ok"] as? Bool == true)
                 return page.replies[id]?["value"]
             }
+
+            check("auth data scope takes the provider root", AuthWebsiteData.isSignInRecord("dropbox.com"))
+            check("auth data scope takes provider subdomains", AuthWebsiteData.isSignInRecord("accounts.google.com")
+                  && AuthWebsiteData.isSignInRecord("idmsa.apple.com"))
+            check("auth data scope takes manorama auth cookies", AuthWebsiteData.isSignInRecord("signin.manorama.xyz"))
+            check("auth data scope refuses suffix lookalikes", !AuthWebsiteData.isSignInRecord("evil-dropbox.com")
+                  && !AuthWebsiteData.isSignInRecord("dropbox.com.evil"))
+            check("auth data scope leaves the Library origin alone", !AuthWebsiteData.isSignInRecord("localhost")
+                  && !AuthWebsiteData.isSignInRecord("example.com"))
+
+            let cookieFixtures: [(domain: String, name: String)] = [
+                ("dropbox.com", "dropbox-session"),
+                ("accounts.google.com", "google-session"),
+                ("idmsa.apple.com", "apple-session"),
+                ("signin.manorama.xyz", "manorama-session"),
+                ("example.com", "unrelated"),
+                ("localhost", "library-state"),
+            ]
+            var cookieWrites = 0
+            for fixture in cookieFixtures {
+                let cookie = HTTPCookie(properties: [
+                    .name: fixture.name,
+                    .value: "remembered",
+                    .domain: fixture.domain,
+                    .path: "/",
+                ])!
+                authDataStore.httpCookieStore.setCookie(cookie) { cookieWrites += 1 }
+                legacyDataStore.httpCookieStore.setCookie(cookie) { cookieWrites += 1 }
+            }
+            let expectedCookieWrites = cookieFixtures.count * 2
+            var cookieWriteWait = 0.0
+            while cookieWrites < expectedCookieWrites && cookieWriteWait < 2 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                cookieWriteWait += 0.01
+            }
+            check("auth-cookie fixtures enter both stores", cookieWrites == expectedCookieWrites,
+                  "writes=\(cookieWrites)/\(expectedCookieWrites)")
+            _ = invoke("auth_forget_provider_session")
+
+            var sheetCookieDomains: [String]?
+            var legacyCookieDomains: [String]?
+            authDataStore.httpCookieStore.getAllCookies { cookies in
+                sheetCookieDomains = cookies.map(\.domain).sorted()
+            }
+            legacyDataStore.httpCookieStore.getAllCookies { cookies in
+                legacyCookieDomains = cookies.map(\.domain).sorted()
+            }
+            var cookieReadWait = 0.0
+            while (sheetCookieDomains == nil || legacyCookieDomains == nil) && cookieReadWait < 2 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                cookieReadWait += 0.01
+            }
+            check("sign-out empties the dedicated auth-sheet store",
+                  sheetCookieDomains == [],
+                  "remaining=\(String(describing: sheetCookieDomains))")
+            check("sign-out scrubs legacy provider cookies without touching unrelated records",
+                  legacyCookieDomains == ["example.com", "localhost"],
+                  "remaining=\(String(describing: legacyCookieDomains))")
+
             let early = "in.thecontrarian.manorama.desktop://auth/callback?handoff=early"
             let between = "in.thecontrarian.manorama.desktop://auth/callback?handoff=between"
             let live = "in.thecontrarian.manorama.desktop://auth/callback?handoff=live"

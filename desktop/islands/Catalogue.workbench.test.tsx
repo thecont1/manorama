@@ -1797,6 +1797,67 @@ describe('desktop catalogue workbench', () => {
     expect(container.querySelector('.gallery-list')!.hasAttribute('hidden')).toBe(false)
   })
 
+  test('the next sign-in after sign-out waits for the native auth-sheet wipe', async () => {
+    const container = await mount(true)
+    const internals = (dom as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args?: Record<string, unknown> | Uint8Array, options?: { headers?: Record<string, string> }) => Promise<unknown>
+      }
+    }).__TAURI_INTERNALS__
+    const originalInvoke = internals.invoke
+    let releaseWipe: () => void = () => {}
+    internals.invoke = (command, args, options) => {
+      if (command === 'auth_forget_provider_session') {
+        return new Promise((resolve) => { releaseWipe = () => resolve(null) })
+      }
+      return originalInvoke(command, args, options)
+    }
+
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+    invokeCalls = []
+    byText(container, 'Sign out')!.click()
+    await settle()
+    expect(files['session.json']).toBeUndefined()
+    expect(container.querySelector('.desktop-welcome')).not.toBeNull()
+
+    const authUrls = () => invokeCalls
+      .filter((call) => call.command === 'plugin:opener|open_url')
+      .map((call) => String(call.args?.url))
+    container.querySelector<HTMLButtonElement>('button[aria-label="Continue with Dropbox"]')!.click()
+    await settle()
+    expect(authUrls()).toEqual([])
+    releaseWipe()
+    await settle()
+    expect(authUrls().some((url) => url.includes('/auth/dropbox'))).toBe(true)
+  })
+
+  test('sign out still completes where the shell has no auth-sheet wipe command', async () => {
+    const container = await mount(true)
+    const internals = (dom as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args?: Record<string, unknown> | Uint8Array, options?: { headers?: Record<string, string> }) => Promise<unknown>
+      }
+    }).__TAURI_INTERNALS__
+    const originalInvoke = internals.invoke
+    let attempted = false
+    internals.invoke = (command, args, options) => {
+      if (command === 'auth_forget_provider_session') {
+        attempted = true
+        return Promise.reject(new Error('command not found'))
+      }
+      return originalInvoke(command, args, options)
+    }
+
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+    byText(container, 'Sign out')!.click()
+    await settle()
+    expect(attempted).toBe(true)
+    expect(files['session.json']).toBeUndefined()
+    expect(container.querySelector('.desktop-welcome')).not.toBeNull()
+  })
+
   test('an encrypted cloud gallery opens in-app — never on a locked browser page', async () => {
     const locked = {
       id: 'gallery-0000-0000-0000-000000000001',

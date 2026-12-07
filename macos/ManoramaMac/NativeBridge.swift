@@ -153,6 +153,12 @@ final class NativeBridge {
     /// the same path an OS deep link takes.
     private var authSheet: AuthSheetController?
 
+    /// The auth sheet's own persistent store. Earlier builds ran the sheet
+    /// in the default store, so sign-out has two duties: empty this store,
+    /// and domain-scrub the auth records the legacy shared store still holds.
+    private let authWebsiteDataStore: WKWebsiteDataStore
+    private let legacyWebsiteDataStore: WKWebsiteDataStore
+
     /// The in-flight native Sign in with Apple — Apple's own system
     /// sheet, preferred over the web sheet whenever the provider is
     /// apple. The system does not retain the controller; the bridge
@@ -200,7 +206,9 @@ final class NativeBridge {
         grantedRoots: GrantedRoots,
         configDir: URL? = nil,
         seededFolder: String? = nil,
-        seededRawDumpPath: String? = nil
+        seededRawDumpPath: String? = nil,
+        authWebsiteDataStore: WKWebsiteDataStore? = nil,
+        legacyWebsiteDataStore: WKWebsiteDataStore? = nil
     ) {
         self.folderStore = folderStore
         self.grantedRoots = grantedRoots
@@ -209,6 +217,8 @@ final class NativeBridge {
         self.vaultRoot = resolved.appendingPathComponent(Self.vaultDirName, isDirectory: true)
         self.deviceLabel = Self.resolveDeviceLabel()
         self.rawDumpStore = RawDumpEventStore(configDir: resolved)
+        self.authWebsiteDataStore = authWebsiteDataStore ?? AuthWebsiteData.persistentStore()
+        self.legacyWebsiteDataStore = legacyWebsiteDataStore ?? WKWebsiteDataStore.default()
 
         // `--seed-raw-dump <path>` answers the dump picker the way
         // `--seed-folder` answers the gallery picker. Assigned here, before
@@ -417,7 +427,7 @@ final class NativeBridge {
             sheet.load(url)
             return true
         }
-        authSheet = AuthSheetController(url: url, parent: parent, title: Self.authSheetTitle(for: url)) { [weak self] callback in
+        authSheet = AuthSheetController(url: url, parent: parent, title: Self.authSheetTitle(for: url), websiteDataStore: authWebsiteDataStore) { [weak self] callback in
             guard let self else { return }
             self.authSheet = nil
             if let callback {
@@ -436,6 +446,16 @@ final class NativeBridge {
         let parts = url.path.split(separator: "/")
         guard parts.count == 2 else { return "Sign in" }
         return "Sign in with \(String(parts[1]).capitalized)"
+    }
+
+    /// Sign-out is account-wide in the page, so the sheet's remembered
+    /// provider identities must die with it. The dedicated store can be
+    /// emptied outright; the legacy shared store gets only the auth domains.
+    private func forgetProviderAuthSession() async {
+        authSheet?.cancel()
+        authSheet = nil
+        await AuthWebsiteData.removeAllData(from: authWebsiteDataStore)
+        await AuthWebsiteData.removeSignInData(from: legacyWebsiteDataStore)
     }
 
     // MARK: - Native Sign in with Apple
@@ -610,6 +630,10 @@ final class NativeBridge {
             return try await copyEventAssets(args)
         case "rotate_event_asset":
             return try await rotateEventAsset(args)
+
+        case "auth_forget_provider_session":
+            await forgetProviderAuthSession()
+            return nil
 
         case "plugin:opener|open_url":
             guard let raw = args["url"] as? String,
@@ -2351,6 +2375,58 @@ final class NativeBridge {
     }
 }
 
+/// The website-data scope an account-auth flow may leave behind.
+///
+/// The sheet's dedicated store keeps provider state out of the Library's
+/// default store. Builds before that separation shared the default store,
+/// so sign-out still carries a domain allowlist for the legacy records:
+/// Dropbox, Google and Apple own the remembered provider identity, while
+/// manorama's own auth cookies bind the OAuth callback and the session the
+/// sheet was signing in.
+enum AuthWebsiteData {
+    private static let storeIdentifier = UUID(uuidString: "6C3A1C27-7D48-4D54-8D50-0C7E6A62D0C3")!
+    private static let signInDomains = ["apple.com", "dropbox.com", "google.com", "manorama.xyz"]
+
+    @MainActor
+    static func persistentStore() -> WKWebsiteDataStore {
+        WKWebsiteDataStore(forIdentifier: storeIdentifier)
+    }
+
+    /// Data records are grouped by their public-suffix domain, so a cookie
+    /// written for `accounts.google.com` can surface as `google.com`.
+    /// Accept exact or child records only — `evil-dropbox.com` and
+    /// `dropbox.com.evil` are both outside the scope.
+    nonisolated static func isSignInRecord(_ displayName: String) -> Bool {
+        let host = displayName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !host.isEmpty else { return false }
+        return signInDomains.contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
+
+    /// The dedicated store exists only for account-auth sheets, so every
+    /// record in it is remembered auth state. This is deliberately broader
+    /// than the provider list: a future auth-flow domain must not survive
+    /// sign-out merely because the allowlist has not heard of it yet.
+    @MainActor
+    static func removeAllData(from store: WKWebsiteDataStore) async {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        guard !records.isEmpty else { return }
+        await store.removeData(ofTypes: types, for: records)
+    }
+
+    @MainActor
+    static func removeSignInData(from store: WKWebsiteDataStore) async {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        let stale = records.filter { isSignInRecord($0.displayName) }
+        guard !stale.isEmpty else { return }
+        await store.removeData(ofTypes: types, for: stale)
+    }
+}
+
 /// The in-app window account auth runs in.
 ///
 /// App Review 4.0.0 (macOS) keeps sign-in inside the app, and
@@ -2378,7 +2454,7 @@ private final class AuthSheetController: NSObject, WKNavigationDelegate, WKUIDel
     private var onFinish: (@MainActor (URL?) -> Void)?
     private var finished = false
 
-    init(url: URL, parent: NSWindow, title: String, onFinish: @escaping @MainActor (URL?) -> Void) {
+    init(url: URL, parent: NSWindow, title: String, websiteDataStore: WKWebsiteDataStore, onFinish: @escaping @MainActor (URL?) -> Void) {
         self.onFinish = onFinish
         let size = NSSize(width: 980, height: 720)
         window = NSWindow(
@@ -2407,8 +2483,10 @@ private final class AuthSheetController: NSObject, WKNavigationDelegate, WKUIDel
         header.addSubview(reloadButton)
         window.contentView?.addSubview(header)
 
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = websiteDataStore
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: size.width, height: size.height - 34),
-                            configuration: WKWebViewConfiguration())
+                            configuration: configuration)
         webView.autoresizingMask = [.width, .height]
         window.contentView?.addSubview(webView)
 
@@ -2441,6 +2519,13 @@ private final class AuthSheetController: NSObject, WKNavigationDelegate, WKUIDel
     }
 
     var isFinished: Bool { finished }
+
+    /// Account sign-out owns every auth surface, including one the user
+    /// left open beside the Library. Closing through finish keeps the
+    /// completion single-fire exactly like the window's own close button.
+    func cancel() {
+        finish(with: nil)
+    }
 
     private static func navButton(_ symbol: String, action: Selector) -> NSButton {
         let button = NSButton(
