@@ -74,12 +74,12 @@ The macOS shell purchases through the same project, entitlement and product —
 a subscription bought on either platform credits the same account through the
 one webhook.
 
-- [ ] macOS app added to the **same** RevenueCat project, as an App Store app whose
+- [x] macOS app added to the **same** RevenueCat project, as an App Store app whose
       bundle id is `in.thecontrarian.manorama.desktop` — the id `scripts/build-macos.sh`
       writes into the pkg
-- [ ] The **same** `will_pay` entitlement and the same annual product attached — do not
+- [x] The **same** `will_pay` entitlement and the same annual product attached — do not
       create a second product or entitlement, or one platform's buyers strand on the other
-- [ ] macOS app's public SDK key copied to **`VITE_REVENUECAT_MACOS_API_KEY`** for desktop
+- [x] macOS app's public SDK key copied to **`VITE_REVENUECAT_MACOS_API_KEY`** for desktop
       builds (separate from the iOS `VITE_REVENUECAT_API_KEY` — RevenueCat keys are per app)
 - [ ] App Store Connect: the Visionary Annual subscription carries an **App Review
       screenshot** (it is `MISSING_METADATA` without one — the exact thing Apple's
