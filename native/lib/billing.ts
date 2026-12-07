@@ -1,7 +1,7 @@
 import { Purchases, type CustomerInfo, type PurchasesCallbackId, type PurchasesOffering, type PurchasesPackage, type PurchasesPlugin } from '@revenuecat/purchases-capacitor'
 import { PaywallPresentationConfiguration, RevenueCatUI, type RevenueCatUIPlugin } from '@revenuecat/purchases-capacitor-ui'
 
-export const PRO_ENTITLEMENT = 'will_pay'
+export const PRO_ENTITLEMENT = 'is_visionary'
 export const YEARLY_PRODUCT_ID = 'in.thecontrarian.manorama.visionary.annual'
 export type NativeTier = 'free' | 'pro'
 export type BillingState = { tier: NativeTier; isPro: boolean; customerInfo: CustomerInfo }

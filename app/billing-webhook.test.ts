@@ -50,7 +50,7 @@ const rcBody = (extra: Record<string, unknown> = {}) => JSON.stringify({
     id: 'evt_synth',
     type: 'INITIAL_PURCHASE',
     app_user_id: VICTIM,
-    entitlement_ids: ['will_pay'],
+    entitlement_ids: ['is_visionary'],
     event_timestamp_ms: Date.now(),
     ...extra,
   },
@@ -158,7 +158,7 @@ describe('webhook body limits', () => {
   const oversizedRc = () => JSON.stringify({
     api_version: '1.0',
     filler: filler(),
-    event: { id: 'evt_big', type: 'INITIAL_PURCHASE', app_user_id: VICTIM, entitlement_ids: ['will_pay'] },
+    event: { id: 'evt_big', type: 'INITIAL_PURCHASE', app_user_id: VICTIM, entitlement_ids: ['is_visionary'] },
   })
   const oversizedStripe = () => JSON.stringify({
     id: 'evt_big', type: 'checkout.session.completed', created: now(), filler: filler(), data: { object: {} },

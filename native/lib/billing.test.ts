@@ -56,20 +56,20 @@ const fakePurchases = (info: CustomerInfo): FakePurchases => {
 
 describe('RevenueCat entitlement mapping', () => {
   test('maps an active pro entitlement to the pro tier', () => {
-    const info = customerInfo({ will_pay: { isActive: true } })
+    const info = customerInfo({ is_visionary: { isActive: true } })
     expect(tierFromCustomerInfo(info)).toBe('pro')
     expect(billingStateFromCustomerInfo(info).isPro).toBe(true)
   })
 
   test('maps missing or inactive pro entitlements to the free tier', () => {
     expect(tierFromCustomerInfo(customerInfo())).toBe('free')
-    expect(tierFromCustomerInfo(customerInfo({ will_pay: { isActive: false } }))).toBe('free')
+    expect(tierFromCustomerInfo(customerInfo({ is_visionary: { isActive: false } }))).toBe('free')
   })
 })
 
 describe('RevenueCatBilling', () => {
   test('configures, refreshes, and notifies from customer info', async () => {
-    const info = customerInfo({ will_pay: { isActive: true } })
+    const info = customerInfo({ is_visionary: { isActive: true } })
     const fake = fakePurchases(info)
     const seen: string[] = []
     const billing = new RevenueCatBilling(fake, (state) => seen.push(state.tier))
@@ -90,7 +90,7 @@ describe('RevenueCatBilling', () => {
   })
 
   test('refreshes after purchase and restores', async () => {
-    const info = customerInfo({ will_pay: { isActive: true } })
+    const info = customerInfo({ is_visionary: { isActive: true } })
     const fake = fakePurchases(info)
     const billing = new RevenueCatBilling(fake)
     await billing.configure({ apiKey: 'key', appUserId: 'account' })
@@ -99,8 +99,8 @@ describe('RevenueCatBilling', () => {
     expect((await billing.restore()).tier).toBe('pro')
   })
 
-  test('presents the hosted paywall for will_pay and opens Customer Center', async () => {
-    const fake = fakePurchases(customerInfo({ will_pay: { isActive: true } }))
+  test('presents the hosted paywall for is_visionary and opens Customer Center', async () => {
+    const fake = fakePurchases(customerInfo({ is_visionary: { isActive: true } }))
     let paywallOptions: unknown
     let customerCenterOpened = false
     const ui = {
@@ -118,7 +118,7 @@ describe('RevenueCatBilling', () => {
     await billing.presentCustomerCenter()
 
     expect(paywallOptions).toMatchObject({
-      requiredEntitlementIdentifier: 'will_pay',
+      requiredEntitlementIdentifier: 'is_visionary',
     })
     expect(customerCenterOpened).toBe(true)
   })
@@ -135,7 +135,7 @@ describe('RevenueCatBilling', () => {
   })
 
   test('clears state immediately and ignores queued updates during pending logout', async () => {
-    const info = customerInfo({ will_pay: { isActive: true } })
+    const info = customerInfo({ is_visionary: { isActive: true } })
     const fake = fakePurchases(info)
     let finishLogout!: () => void
     fake.logOut = async () => {
@@ -161,7 +161,7 @@ describe('RevenueCatBilling', () => {
   })
 
   test('ignores a delayed purchase result after the account changes', async () => {
-    const paidInfo = customerInfo({ will_pay: { isActive: true } })
+    const paidInfo = customerInfo({ is_visionary: { isActive: true } })
     const freeInfo = customerInfo()
     const fake = fakePurchases(paidInfo)
     let finishPurchase!: () => void
@@ -192,7 +192,7 @@ describe('RevenueCatBilling', () => {
   })
 
   test('ignores a delayed restore result after the account changes', async () => {
-    const paidInfo = customerInfo({ will_pay: { isActive: true } })
+    const paidInfo = customerInfo({ is_visionary: { isActive: true } })
     const freeInfo = customerInfo()
     const fake = fakePurchases(paidInfo)
     let finishRestore!: () => void

@@ -6,7 +6,7 @@ import RevenueCat
 /// without a purchasable product behind them; this is that product.
 ///
 /// The shape mirrors the iOS integration exactly, because the account
-/// depends on it: the same RevenueCat project, the same `will_pay`
+/// depends on it: the same RevenueCat project, the same `is_visionary`
 /// entitlement, the same account id as appUserID. A purchase here lands
 /// in the same webhook the iOS build already credits, so the server side
 /// of a macOS subscription is already deployed and proven. Nothing in
@@ -40,7 +40,7 @@ final class Billing {
     /// The entitlement the RevenueCat project issues for Visionary. The
     /// name is the contract the iOS build and the server webhook already
     /// share — changing it here would buy nothing and split the account.
-    nonisolated static let proEntitlement = "will_pay"
+    nonisolated static let proEntitlement = "is_visionary"
     /// The one product the macOS app sells. The store catalog is the
     /// source of truth for pricing; this is only the lookup key.
     nonisolated static let annualProductId = "in.thecontrarian.manorama.visionary.annual"
