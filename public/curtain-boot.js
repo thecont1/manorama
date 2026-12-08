@@ -1,33 +1,41 @@
 /* The gallery curtain's dismissal listeners live in the viewer island, so a
- * tap or upward swipe landing before hydration used to die silently and leave
- * the veil stuck on stage. Registered at parse time, this arms a short replay
- * for each real tap — and for an upward swipe, which browsers do not report
- * as a click: every retry re-dispatches a click until the island's own
- * dismissal takes it (the veil gains `fading` or `hidden`).
+ * tap or upward swipe landing before hydration used to die silently — or sit
+ * invisible in a replay queue — while the veil looked dead on stage. Registered
+ * at parse time, this is the pre-hydration half of the gesture: a real tap or
+ * upward swipe starts the same dissolve immediately.
  *
- * There is no clock-based arm window: once hydrated, the island's own click
- * handler runs in the target phase before this document listener and marks
- * the veil `fading` synchronously, so replay never starts on a live island
- * and never double-fires. The pointer bookkeeping mirrors the island's own
- * suppression rule — a click released after a >12px drag is not a tap, so it
- * never arms replay either. The 30s bound only covers an island that never
- * hydrates at all. script-src 'self' forbids inline script, so this loads
- * from /public. */
+ * Once hydrated, the island's own handlers run on the curtain in the target
+ * phase before these document-level bubble listeners and mark the veil `fading`
+ * synchronously, so the boot path never double-fires. The pointer bookkeeping
+ * mirrors the island's own suppression rule — a click released after a >12px
+ * drag is not a tap. If the island arrives mid-dissolve its remount path treats
+ * the fading veil as entry; the timer here hides it even when the island never
+ * arrives. script-src 'self' forbids inline script, so this loads from /public. */
 (function () {
-  var pending = 0
   var pointerStart = null
   var suppressClick = false
-  var replay = function (curtain) {
-    if (pending) return
-    var armedAt = Date.now()
-    pending = window.setInterval(function () {
-      if (curtain.classList.contains('fading') || curtain.hidden || Date.now() - armedAt > 30000) {
-        window.clearInterval(pending)
-        pending = 0
-        return
-      }
-      curtain.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    }, 150)
+  var dismiss = function (curtain) {
+    if (!curtain || curtain.hidden || curtain.classList.contains('fading')) return
+    if (document.activeElement === curtain) curtain.blur()
+    curtain.setAttribute('aria-hidden', 'true')
+    curtain.classList.add('fading')
+    var finished = false
+    var finish = function () {
+      if (finished) return
+      finished = true
+      window.clearTimeout(finishTimer)
+      curtain.removeEventListener('transitionend', onFadeEnd)
+      curtain.classList.remove('fading')
+      curtain.hidden = true
+      document.body.classList.add('gallery-entered')
+    }
+    var onFadeEnd = function (event) {
+      if (event.target === curtain && event.propertyName === 'opacity') finish()
+    }
+    curtain.addEventListener('transitionend', onFadeEnd)
+    // The dissolve is 1.1s — the timer is only a backstop for engines that
+    // drop transitionend on an interrupted backdrop-filter.
+    var finishTimer = window.setTimeout(finish, 1400)
   }
   document.addEventListener('pointerdown', function (event) {
     var target = event.target
@@ -35,7 +43,7 @@
     if (curtain) {
       pointerStart = { x: event.clientX, y: event.clientY, id: event.pointerId, curtain: curtain }
     }
-  }, true)
+  })
   document.addEventListener('pointerup', function (event) {
     if (!pointerStart || pointerStart.id !== event.pointerId) return
     var horizontal = Math.abs(event.clientX - pointerStart.x)
@@ -43,21 +51,28 @@
     suppressClick = horizontal > 12 || Math.abs(upward) > 12
     var curtain = pointerStart.curtain
     pointerStart = null
-    // The island's own rule: a ≥48px upward swipe dismisses — replay it as a
-    // tap when the island is not listening yet. The drag still suppresses the
-    // click it would otherwise arm.
-    if (upward >= 48 && upward > horizontal * 1.25 && !curtain.classList.contains('fading')) replay(curtain)
-  }, true)
+    // The island's own rule: a ≥48px upward swipe dismisses. The drag still
+    // suppresses the click it would otherwise produce.
+    if (upward >= 48 && upward > horizontal * 1.25) dismiss(curtain)
+  })
   document.addEventListener('click', function (event) {
-    if (!event.isTrusted) return
     if (suppressClick) { suppressClick = false; return }
     var target = event.target
     var curtain = target && target.closest ? target.closest('[data-curtain]') : null
-    if (!curtain || curtain.classList.contains('fading')) return
-    replay(curtain)
+    if (!curtain) return
+    dismiss(curtain)
   })
-  // The island dismisses on a ≥48px upward swipe; the same intent replays as a
-  // tap when it lands before hydration.
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    var target = event.target
+    var curtain = target && target.closest ? target.closest('[data-curtain]') : null
+    if (!curtain) return
+    event.preventDefault()
+    dismiss(curtain)
+  })
+  // Older touch engines do not pair a swipe with pointer events; the same
+  // intent dismisses there too. A qualifying pointer swipe has already put the
+  // veil in `fading`, so this second path is inert where both exist.
   var touchStart = null
   document.addEventListener('touchstart', function (event) {
     var target = event.target
@@ -70,7 +85,7 @@
     var start = touchStart
     touchStart = null
     var touch = event.changedTouches && event.changedTouches[0]
-    if (!touch || start.curtain.classList.contains('fading')) return
-    if (start.y - touch.clientY >= 48) replay(start.curtain)
+    if (!touch) return
+    if (start.y - touch.clientY >= 48) dismiss(start.curtain)
   }, { passive: true })
 })()

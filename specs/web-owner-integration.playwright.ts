@@ -42,7 +42,7 @@ const openDashboard = async (browser: Browser, prepare?: (page: Page) => Promise
   return { context, page, card, slug, title }
 }
 
-/** Dismiss the viewer curtain; re-click because a pre-hydration click is lost. */
+/** Dismiss the viewer curtain; retry rather than making unrelated integration assertions depend on one gesture. */
 const dismissCurtain = async (page: Page) => {
   const curtain = page.locator('[data-curtain]')
   if (!(await curtain.isVisible().catch(() => false))) return

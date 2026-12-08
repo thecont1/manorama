@@ -171,4 +171,23 @@ describe('the curtain Library pill', () => {
     await settle()
     expect(root.querySelector('[data-veil-chrome]')).toBeNull()
   })
+
+  test('a curtain hidden before hydration counts as gallery entry', async () => {
+    // curtain-boot finishes a pre-hydration tap before the island exists;
+    // the mounting viewer must adopt that entry rather than reviving the veil.
+    const curtain = curtainEl()
+    curtain.hidden = true
+    const root = mountViewer({ onReturnToGalleries: () => {} })
+    await settle()
+    expect(root.querySelector('[data-veil-chrome]')).toBeNull()
+  })
+
+  test('a curtain fading before hydration finishes as gallery entry', async () => {
+    const curtain = curtainEl()
+    curtain.classList.add('fading')
+    const root = mountViewer({ onReturnToGalleries: () => {} })
+    await settle()
+    expect(curtain.hidden).toBe(true)
+    expect(root.querySelector('[data-veil-chrome]')).toBeNull()
+  })
 })
