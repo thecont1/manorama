@@ -6,16 +6,28 @@
  *
  * Once hydrated, the island's own handlers run on the curtain in the target
  * phase before these document-level bubble listeners and mark the veil `fading`
- * synchronously, so the boot path never double-fires. The pointer bookkeeping
- * mirrors the island's own suppression rule — a click released after a >12px
- * drag is not a tap. If the island arrives mid-dissolve its remount path treats
- * the fading veil as entry; the timer here hides it even when the island never
- * arrives. script-src 'self' forbids inline script, so this loads from /public. */
+ * synchronously, so the boot path never double-fires. A swipe can also straddle
+ * hydration — start before it, end after — which the island's own tracking
+ * misses entirely; the dismissal is then handed over through the synchronous
+ * `manorama:curtain-dismiss` event so the island's entry state never drifts
+ * from the veil. The pointer bookkeeping mirrors the island's own suppression
+ * rule — a click released after a >12px drag is not a tap. If the island
+ * arrives mid-dissolve its remount path treats the fading veil as entry; the
+ * timer here hides it even when the island never arrives. script-src 'self'
+ * forbids inline script, so this loads from /public. */
 (function () {
   var pointerStart = null
   var suppressClick = false
   var dismiss = function (curtain) {
     if (!curtain || curtain.hidden || curtain.classList.contains('fading')) return
+    // A mounted island owns both the dissolve and the gallery-entry state.
+    // dispatchEvent is synchronous: when the island is live, its listener
+    // has already run the island dismissal — `fading` is set — by the time
+    // this call returns, and the direct path below no-ops. When nothing
+    // hears the event the island has not mounted, and boot runs the
+    // dissolve itself.
+    curtain.dispatchEvent(new CustomEvent('manorama:curtain-dismiss'))
+    if (curtain.classList.contains('fading')) return
     if (document.activeElement === curtain) curtain.blur()
     curtain.setAttribute('aria-hidden', 'true')
     curtain.classList.add('fading')

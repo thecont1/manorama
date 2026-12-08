@@ -54,6 +54,50 @@ test('a quick-add landing lifts the curtain on the first tap while the viewer is
   }
 })
 
+test('a swipe starting before hydration and ending after it still enters the gallery', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 375, height: 812 },
+    hasTouch: true,
+    isMobile: true,
+  })
+  try {
+    await signIn(context)
+    const page = await context.newPage()
+
+    // Hold the client entry back until the gesture has started: the swipe
+    // below begins against a cold island and ends against a live one. The
+    // island never sees the pointerdown, so its own gesture tracking misses
+    // the swipe entirely — entry must arrive through the boot's handoff.
+    let releaseClient!: () => void
+    const clientGate = new Promise<void>((resolve) => { releaseClient = resolve })
+    await page.route(/\/app\/client\.ts/, async (route) => {
+      await clientGate
+      return route.continue()
+    })
+
+    await page.goto(gallery, { waitUntil: 'domcontentloaded' })
+    const curtain = page.locator('[data-curtain]')
+    await expect(curtain).toBeVisible()
+
+    await page.mouse.move(190, 650)
+    await page.mouse.down()
+    releaseClient()
+    await expect(page.locator('[component-name="/app/islands/Viewer.tsx"]')).toHaveAttribute('data-hono-live', '', { timeout: 45_000 })
+    await page.mouse.move(190, 420, { steps: 5 })
+    await page.mouse.up()
+
+    await expect(curtain).toBeHidden({ timeout: 5_000 })
+    // A hidden veil alone would still be the bug: entry is viewer state.
+    // The veil chrome must unmount and the first reveal must raise the
+    // real controls — proof the boot handed the dismissal to the island
+    // rather than hiding the curtain behind its back.
+    await expect(page.locator('[data-veil-chrome]')).toHaveCount(0)
+    await expect(page.locator('[data-chrome-bottom]')).toHaveClass(/is-visible/)
+  } finally {
+    await context.close()
+  }
+})
+
 test('a live upward swipe still lets the viewer own gallery entry', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
   try {
