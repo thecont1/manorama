@@ -1969,6 +1969,10 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
   text-underline-offset: 4px;
   transition: color 160ms ease, text-decoration-color 160ms ease;
 }
+:is(a, button).admin-upgrade-link {
+  display: inline-block;
+  max-width: 100%;
+}
 :is(a, button).admin-upgrade-link::before {
   content: "";
   position: absolute;
@@ -1980,7 +1984,6 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 button.admin-upgrade-link {
   -webkit-appearance: none;
   appearance: none;
-  display: inline;
   margin: 0;
   padding: 0;
   border: 0;
