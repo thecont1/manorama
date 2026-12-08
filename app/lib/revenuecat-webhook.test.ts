@@ -18,7 +18,7 @@ const payloadFor = (event: Record<string, unknown>) => JSON.stringify({
     id: 'event-1',
     type: 'INITIAL_PURCHASE',
     app_user_id: TEST_OWNER.accountId,
-    entitlement_ids: ['will_pay'],
+    entitlement_ids: ['is_visionary'],
     event_timestamp_ms: Date.now(),
     ...event,
   },
@@ -83,7 +83,7 @@ describe('RevenueCat webhook tier sync', () => {
     const request = await signedRequest(payloadFor({
       id: 'event-2',
       type: 'EXPIRATION',
-      entitlement_ids: ['will_pay'],
+      entitlement_ids: ['is_visionary'],
       expiration_at_ms: Date.now() - 1,
     }))
     const result = await processRevenueCatWebhook(request, env)
@@ -182,7 +182,7 @@ describe('RevenueCat webhook tier sync', () => {
     const older = await signedRequest(payloadFor({
       id: 'event-older',
       type: 'EXPIRATION',
-      entitlement_ids: ['will_pay'],
+      entitlement_ids: ['is_visionary'],
       expiration_at_ms: Date.now() - 1,
       event_timestamp_ms: Date.now() - 60_000,
     }))
@@ -196,7 +196,7 @@ describe('RevenueCat webhook tier sync', () => {
     expect((await getUserByAccountId(account))?.tier).toBe('pro')
   })
 
-  test('does not demote an account for an event without will_pay state', async () => {
+  test('does not demote an account for an event without is_visionary state', async () => {
     await setUserTier(TEST_OWNER.accountId, 'pro')
     const request = await signedRequest(payloadFor({
       id: 'event-unrelated',

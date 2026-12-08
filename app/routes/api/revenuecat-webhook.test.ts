@@ -19,7 +19,7 @@ const body = JSON.stringify({
     id: 'route-event-1',
     type: 'INITIAL_PURCHASE',
     app_user_id: TEST_OWNER.accountId,
-    entitlement_ids: ['will_pay'],
+    entitlement_ids: ['is_visionary'],
     event_timestamp_ms: Date.now(),
   },
 })
