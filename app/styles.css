@@ -1978,8 +1978,8 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
   position: absolute;
   top: calc((100% - var(--m-touch)) / 2);
   bottom: calc((100% - var(--m-touch)) / 2);
-  left: -6px;
-  right: -6px;
+  left: 0;
+  right: 0;
 }
 button.admin-upgrade-link {
   -webkit-appearance: none;
