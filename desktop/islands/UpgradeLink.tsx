@@ -133,7 +133,7 @@ export default function UpgradeLink({
       <span className={className} role="status">
         The purchase did not complete ({phase.reason}).{' '}
         <button type="button" className="admin-upgrade-link" onClick={() => { busyRef.current = false; setPhase({ kind: 'ready', priceString: '' }) }}>
-          Try again
+          <span className="admin-upgrade-label">Try again</span>
         </button>
       </span>
     )
@@ -145,7 +145,8 @@ export default function UpgradeLink({
       className={className}
       onClick={() => { void purchase() }}
     >
-      {label}{phase.priceString ? ` — ${phase.priceString}/year` : ''}
+      <span className="admin-upgrade-label">{label}</span>
+      {phase.priceString ? <> <span className="admin-upgrade-price">{phase.priceString}/year</span></> : null}
     </button>
   )
 }
