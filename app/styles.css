@@ -1976,8 +1976,8 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 :is(a, button).admin-upgrade-link::before {
   content: "";
   position: absolute;
-  top: calc((100% - var(--m-touch)) / 2);
-  bottom: calc((100% - var(--m-touch)) / 2);
+  top: 0;
+  bottom: calc(100% - var(--m-touch));
   left: 0;
   right: 0;
 }
@@ -1993,6 +1993,7 @@ button.admin-upgrade-link {
   cursor: pointer;
   font-weight: 560;
 }
+:is(a, button).admin-upgrade-link { padding-block-end: 5px; }
 button.admin-upgrade-link .admin-upgrade-label {
   text-decoration: underline;
   text-decoration-color: rgba(var(--ink), .3);
