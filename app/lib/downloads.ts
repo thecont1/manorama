@@ -54,6 +54,34 @@ const MANIFEST_PATHS = new Set(['latest.json', 'history.json'])
 
 export const isDownloadHost = (hostname: string) => hostname === DOWNLOAD_HOST
 
+/** The device probe behind the lit download button. It ships inline in the
+ *  page serialized from this very function — `detectDownloadPlatform.toString()`
+ *  in the script below — so the tested logic is the served logic. Keep it
+ *  self-contained: no closure references, nothing the browsers we support
+ *  cannot parse.
+ *
+ *  `mobile` only disambiguates the iPad-in-desktop-mode case, where iPadOS
+ *  claims macOS. Every other mobile browser is a phone or tablet of its own
+ *  platform — an Android phone reports mobile=true as well, and reading
+ *  `mobile` first collapses it into ios, which is exactly the bug this
+ *  ordering avoids. */
+export function detectDownloadPlatform(
+  ua: string,
+  data: { platform?: string; mobile?: boolean } | null | undefined,
+): string | null {
+  if (data && data.platform) {
+    const p = String(data.platform).toLowerCase()
+    if (p === 'macos') return data.mobile ? 'ios' : 'mac'
+    return p
+  }
+  if (/iPad|iPhone|iPod/.test(ua)) return 'ios'
+  if (/Windows/.test(ua)) return 'windows'
+  if (/Android/.test(ua)) return 'android'
+  if (/Mac/.test(ua)) return 'mac'
+  if (/Linux/.test(ua)) return 'linux'
+  return null
+}
+
 const latestManifest = async (env: DownloadsEnv): Promise<LatestManifest | null> => {
   if (!env.DOWNLOADS) return null
   const object = await env.DOWNLOADS.get('latest.json')
@@ -282,14 +310,13 @@ document.addEventListener('keydown',function(event){
 }catch(e){}
 </script>
 <script>
-/* One primary button, not three: userAgentData is the modern platform
-   signal; the UA string covers the rest. iPadOS reports platform=macOS
-   with mobile=true, so mobile is read first — an iPad never gets the
-   Mac button. */
+/* One primary button, not five: userAgentData is the modern platform
+   signal; the UA string covers the rest. The probe is serialized from
+   detectDownloadPlatform in app/lib/downloads.ts, so the logic the unit
+   suite exercises is the logic the visitor runs. */
 try{
-var ua=navigator.userAgent||'',d=navigator.userAgentData,plat=null;
-if(d&&d.platform){var p=String(d.platform).toLowerCase();plat=d.mobile?'ios':(p==='macos'?'mac':p)}
-else{plat=/iPad|iPhone|iPod/.test(ua)?'ios':/Windows/.test(ua)?'windows':/Android/.test(ua)?'android':/Mac/.test(ua)?'mac':/Linux/.test(ua)?'linux':null}
+var ua=navigator.userAgent||'',d=navigator.userAgentData;
+var plat=(${detectDownloadPlatform.toString()})(ua,d);
 var btn=plat&&document.querySelector('.dl-platforms a[data-platform="'+plat+'"]');
 if(btn)btn.classList.add('dl-recommended')
 }catch(e){}
