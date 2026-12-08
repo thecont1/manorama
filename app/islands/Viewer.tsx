@@ -1986,6 +1986,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     curtain.addEventListener('pointerup', onPointerUp)
     curtain.addEventListener('pointercancel', onPointerCancel)
     curtain.addEventListener('touchmove', onTouchMove, { passive: true })
+    // curtain-boot.js measures gestures from page load, so it can complete a
+    // swipe this island's tracking never saw — one that started before
+    // hydration and ends after it. The boot hands such a dismissal over
+    // synchronously through this event; the island runs its own dismiss so
+    // the veil and the entry state can never drift apart.
+    const onBootDismiss = () => dismiss()
+    curtain.addEventListener('manorama:curtain-dismiss', onBootDismiss)
     return () => {
       curtain.removeEventListener('click', onClick)
       curtain.removeEventListener('keydown', onKey)
@@ -1993,6 +2000,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       curtain.removeEventListener('pointerup', onPointerUp)
       curtain.removeEventListener('pointercancel', onPointerCancel)
       curtain.removeEventListener('touchmove', onTouchMove)
+      curtain.removeEventListener('manorama:curtain-dismiss', onBootDismiss)
       if (finishTimer) window.clearTimeout(finishTimer)
       if (dismissCurtainRef.current === dismiss) dismissCurtainRef.current = null
     }

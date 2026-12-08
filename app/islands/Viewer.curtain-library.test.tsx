@@ -171,4 +171,46 @@ describe('the curtain Library pill', () => {
     await settle()
     expect(root.querySelector('[data-veil-chrome]')).toBeNull()
   })
+
+  test('a curtain hidden before hydration counts as gallery entry', async () => {
+    // curtain-boot finishes a pre-hydration tap before the island exists;
+    // the mounting viewer must adopt that entry rather than reviving the veil.
+    const curtain = curtainEl()
+    curtain.hidden = true
+    const root = mountViewer({ onReturnToGalleries: () => {} })
+    await settle()
+    expect(root.querySelector('[data-veil-chrome]')).toBeNull()
+  })
+
+  test('a curtain fading before hydration finishes as gallery entry', async () => {
+    const curtain = curtainEl()
+    curtain.classList.add('fading')
+    const root = mountViewer({ onReturnToGalleries: () => {} })
+    await settle()
+    expect(curtain.hidden).toBe(true)
+    expect(root.querySelector('[data-veil-chrome]')).toBeNull()
+  })
+
+  test('a boot-handed dismissal enters the gallery instead of stranding the veil', async () => {
+    // The swipe that straddles hydration: boot completes it and hands the
+    // dismissal over through manorama:curtain-dismiss. The island must run
+    // its own entry — without it the veil hides while the viewer state
+    // never enters, and the curtain chrome hangs around forever.
+    const curtain = curtainEl()
+    const root = mountViewer({ onReturnToGalleries: () => {} })
+    pointermove()
+    await settle()
+    expect(root.querySelector('[data-veil-chrome]')).not.toBeNull()
+
+    curtain.dispatchEvent(new dom.window.CustomEvent('manorama:curtain-dismiss'))
+    await settle()
+    expect(curtain.classList.contains('fading')).toBe(true)
+
+    const fadeEnd = new dom.window.Event('transitionend')
+    Object.defineProperty(fadeEnd, 'propertyName', { value: 'opacity' })
+    curtain.dispatchEvent(fadeEnd)
+    await settle()
+    expect(curtain.hidden).toBe(true)
+    expect(root.querySelector('[data-veil-chrome]')).toBeNull()
+  })
 })

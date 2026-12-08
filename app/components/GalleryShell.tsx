@@ -74,8 +74,8 @@ export default function GalleryShell({ settings, status, viewerRole, libraryHref
       {entered ? null : (
         <>
           {/* Parses before the curtain so a tap before island hydration still
-              dismisses — the replay in curtain-boot.js re-taps until the island's
-              own listeners take over. */}
+              dismisses — curtain-boot.js starts the same dissolve itself instead
+              of leaving the first tap queued behind the island download. */}
           <script src="/curtain-boot.js"></script>
           <GalleryCurtain settings={settings} status={status} mediaCount={mediaCount} />
         </>

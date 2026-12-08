@@ -206,6 +206,11 @@ jobs:
           KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
           echo "$APPLE_CERTIFICATE" | base64 --decode > signing.p12
           security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          # RevenueCat made the compile longer than the temporary keychain's
+          # five-minute auto-lock grace period; when it re-locks, codesign
+          # waits forever for a password prompt CI cannot show. Two hours
+          # covers the build step's own one-hour ceiling with margin.
+          security set-keychain-settings -t 7200 -u build.keychain
           security default-keychain -d user -s build.keychain
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
           if ! security import signing.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security 2>import.err; then

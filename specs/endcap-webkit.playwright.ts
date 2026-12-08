@@ -206,8 +206,8 @@ test.describe("strip endcap bounds on WebKit", () => {
 
     await page.goto(`${BASE}/${SEED_OWNER}/${slug}`, { waitUntil: "domcontentloaded" });
     const curtain = page.locator("[data-curtain]");
-    // The curtain's pre-hydration replay can eat an early trusted tap, so
-    // tap until it actually hides rather than asserting on the first try.
+    // Tap until the veil actually hides rather than making the endcap
+    // assertions depend on one gesture.
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const curtainBox = await curtain.boundingBox();
       if (!curtainBox) break;

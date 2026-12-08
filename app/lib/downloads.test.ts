@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { handleDownloads, isDownloadHost, type DownloadsEnv } from './downloads'
+import { detectDownloadPlatform, handleDownloads, isDownloadHost, type DownloadsEnv } from './downloads'
 
 const MANIFEST = {
   version: '0.3.0',
@@ -78,6 +78,38 @@ describe('isDownloadHost', () => {
     expect(isDownloadHost('downloads.manorama.xyz')).toBe(true)
     expect(isDownloadHost('manorama.xyz')).toBe(false)
     expect(isDownloadHost('downloads.manorama.xyz.evil.com')).toBe(false)
+  })
+})
+
+describe('detectDownloadPlatform', () => {
+  // The shapes real browsers report for navigator.userAgentData. Chromium on
+  // Android is a mobile browser, so mobile=true — the probe must read the
+  // platform, not the form factor.
+  test('Android Chromium resolves android even though mobile is true', () => {
+    expect(detectDownloadPlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8)', { platform: 'Android', mobile: true })).toBe('android')
+    expect(detectDownloadPlatform('Mozilla/5.0 (Linux; Android 14; SM-X710)', { platform: 'Android', mobile: false })).toBe('android')
+  })
+
+  test('desktop Chromium platforms resolve their own buttons', () => {
+    expect(detectDownloadPlatform('', { platform: 'macOS', mobile: false })).toBe('mac')
+    expect(detectDownloadPlatform('', { platform: 'Windows', mobile: false })).toBe('windows')
+    expect(detectDownloadPlatform('', { platform: 'Linux', mobile: false })).toBe('linux')
+  })
+
+  test('an iPad masquerading as macOS still resolves ios', () => {
+    // iPadOS in desktop mode claims macOS; mobile=true is the tell. That is
+    // the only form-factor override — never a platform override.
+    expect(detectDownloadPlatform('', { platform: 'macOS', mobile: true })).toBe('ios')
+    expect(detectDownloadPlatform('', { platform: 'iOS', mobile: true })).toBe('ios')
+  })
+
+  test('the UA-string fallback covers browsers without userAgentData', () => {
+    expect(detectDownloadPlatform('Mozilla/5.0 (Android 14; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0', undefined)).toBe('android')
+    expect(detectDownloadPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15', undefined)).toBe('ios')
+    expect(detectDownloadPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', null)).toBe('mac')
+    expect(detectDownloadPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0', null)).toBe('windows')
+    expect(detectDownloadPlatform('Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0', null)).toBe('linux')
+    expect(detectDownloadPlatform('Mozilla/5.0 (unknown)', null)).toBeNull()
   })
 })
 
@@ -234,8 +266,10 @@ describe('handleDownloads', () => {
     expect(body).toContain('data-platform="windows" href="/windows"')
     expect(body).toContain('data-platform="linux" href="/linux"')
     // No platform is pre-highlighted in the markup — the device script
-    // promotes exactly one via .dl-recommended.
+    // promotes exactly one via .dl-recommended. The served probe is the
+    // tested function itself, serialized — never a copy that can drift.
     expect(body).toContain("classList.add('dl-recommended')")
+    expect(body).toContain(detectDownloadPlatform.toString())
     expect(body).not.toContain('Shortcuts:')
   })
 
