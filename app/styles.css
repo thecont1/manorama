@@ -1961,12 +1961,21 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 .admin-rail .account-ad { width: 100%; margin: 0 0 32px; padding: 14px; gap: 12px; }
 .admin-rail .account-ad-media { width: 100%; }
 .admin-upgrade-link {
+  position: relative;
   color: rgba(var(--ink), .84);
   font-weight: 560;
   text-decoration-color: rgba(var(--ink), .3);
   text-decoration-thickness: 1px;
   text-underline-offset: 4px;
   transition: color 160ms ease, text-decoration-color 160ms ease;
+}
+:is(a, button).admin-upgrade-link::before {
+  content: "";
+  position: absolute;
+  top: calc((100% - var(--m-touch)) / 2);
+  bottom: calc((100% - var(--m-touch)) / 2);
+  left: -6px;
+  right: -6px;
 }
 button.admin-upgrade-link {
   -webkit-appearance: none;
@@ -1980,8 +1989,6 @@ button.admin-upgrade-link {
   text-align: left;
   cursor: pointer;
   font-weight: 560;
-  padding-block: 4px;
-  margin-block: -4px;
 }
 button.admin-upgrade-link .admin-upgrade-label {
   text-decoration: underline;
