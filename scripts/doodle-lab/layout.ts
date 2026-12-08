@@ -128,9 +128,13 @@ export function definitions() {
   return motifs.map(motif => `<g id="doodle-${motif.id}">${motif.paths.map(d => `<path d="${d}"/>`).join('')}</g>`).join('')
 }
 
-export function placementSvg(placement: Placement, dx = 0, dy = 0) {
+export function placementTransform(placement: Placement, dx = 0, dy = 0) {
   const motif = motifs.find(item => item.id === placement.motifId)!
-  return `<use href="#doodle-${motif.id}" transform="translate(${placement.x + dx} ${placement.y + dy}) rotate(${placement.angle}) scale(${placement.scale}) translate(${-motif.width / 2} ${-motif.height / 2})" stroke-width="${(1.25 / placement.scale).toFixed(4)}"/>`
+  return `translate(${placement.x + dx} ${placement.y + dy}) rotate(${placement.angle}) scale(${placement.scale}) translate(${-motif.width / 2} ${-motif.height / 2})`
+}
+
+export function placementSvg(placement: Placement, dx = 0, dy = 0) {
+  return `<use href="#doodle-${placement.motifId}" transform="${placementTransform(placement, dx, dy)}" stroke-width="${(1.25 / placement.scale).toFixed(4)}"/>`
 }
 
 export function tileSvg(layout: Layout, palette: Palette) {

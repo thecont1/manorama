@@ -1498,8 +1498,8 @@ body.magnifier-paused * { cursor: auto !important; }
   height: 100%;
   pointer-events: none;
   user-select: none;
-  /* The approved 1024-unit vector tile repeats at the owner's chosen 256px:
-     3-unit strokes become 0.75px. Viewport changes never repack or rescale it. */
+  /* The approved 1024-unit vector tile repeats at its own 1024px size:
+     every line paints at 1.25px. Viewport changes never repack or rescale it. */
   color: var(--doodle-ink, #484848);
   contain: strict;
   /* Only the one-time fade animates; gallery travel never repacks the field. */

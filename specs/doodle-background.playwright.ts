@@ -4,13 +4,14 @@ import { readFileSync } from 'node:fs'
 import { SignJWT } from 'jose'
 
 /**
- * End-to-end proof for the approved optical-marginalia gallery ground. Dark
+ * End-to-end proof for the owner-selected woven gallery ground. Dark
  * is the gallery default — the Blank canvas was retired by the owner, so
- * every gallery paints the fixed 256px pattern behind the photo margins,
+ * every gallery paints the fixed 1024px pattern behind the photo margins,
  * and strip neighbours sit a gutter apart over the artwork. Light selects
  * the same field in the warm-paper pairing. The old URL-seeded, viewport-rebuilt
- * sprite contract is intentionally not tested: it was superseded by one
- * baked 80-placement artwork, uniformly quarter-scaled at the owner's request.
+ * sprite contract is intentionally not tested: it was superseded by baked
+ * artwork, first the 80-placement optical marginalia and now the 700-placement
+ * woven field the owner selected on 8 December 2026.
  *
  * Run with: bunx playwright test doodle-background.playwright.ts
  * Set DOODLE_BASE_URL if the dev server is not on :5173.
@@ -123,13 +124,14 @@ const layerSignature = async (page: Page) => {
   await expect(svg).toHaveCount(1)
   return svg.evaluate((el) => {
     const pattern = el.querySelector('pattern')
-    const groups = Array.from(el.querySelectorAll<SVGGElement>('[data-gallery-ground-motif]'))
+    const groups = Array.from(el.querySelectorAll<SVGUseElement>('[data-gallery-ground-motif]'))
       .map((group) => ({
         motifId: group.getAttribute('data-gallery-ground-motif'),
         placementId: group.getAttribute('data-gallery-ground-placement'),
-        paths: Array.from(group.querySelectorAll('path')).map((path) => path.getAttribute('d')),
+        transform: group.getAttribute('transform'),
+        strokeWidth: Number(group.getAttribute('stroke-width')),
       }))
-      .sort((a, b) => `${a.placementId}:${a.motifId}`.localeCompare(`${b.placementId}:${b.motifId}`))
+      .sort((a, b) => `${a.placementId}:${a.motifId}:${a.transform}`.localeCompare(`${b.placementId}:${b.motifId}:${b.transform}`))
     const box = el.getBoundingClientRect()
     return {
       seed: el.getAttribute('data-doodle-seed'),
@@ -139,7 +141,6 @@ const layerSignature = async (page: Page) => {
       patternWidth: pattern?.getAttribute('width'),
       patternHeight: pattern?.getAttribute('height'),
       patternUnits: pattern?.getAttribute('patternUnits'),
-      artworkScale: pattern?.querySelector('[data-gallery-ground-scale]')?.getAttribute('transform'),
       geometry: groups,
       width: el.getAttribute('width'),
       height: el.getAttribute('height'),
@@ -192,17 +193,16 @@ test('Canvas offers Dark/Light only — Dark is default, the field paints and st
   const dark = await layerSignature(page)
   await expect(page.locator('.viewer-stage.bg-dark')).toHaveCount(1)
   await expect(page.locator('[data-doodle-bg]')).toHaveCount(1)
-  expect(dark.seed).toBe('1843')
-  expect(dark.count).toBe('80')
-  expect(dark.artwork).toBe('optical-marginalia-v1')
+  expect(dark.seed).toBe('81226')
+  expect(dark.count).toBe('700')
+  expect(dark.artwork).toBe('woven-photographic-field-v1')
   expect(dark.viewBox).toBeNull()
-  expect(dark.patternWidth).toBe('256')
-  expect(dark.patternHeight).toBe('256')
+  expect(dark.patternWidth).toBe('1024')
+  expect(dark.patternHeight).toBe('1024')
   expect(dark.patternUnits).toBe('userSpaceOnUse')
-  expect(dark.artworkScale).toBe('scale(0.25)')
-  expect(dark.geometry).toHaveLength(92)
-  expect(new Set(dark.geometry.map((record) => record.placementId)).size).toBe(80)
-  expect(new Set(dark.geometry.map((record) => record.motifId)).size).toBe(24)
+  expect(dark.geometry).toHaveLength(763)
+  expect(new Set(dark.geometry.map((record) => record.placementId)).size).toBe(700)
+  expect(new Set(dark.geometry.map((record) => record.motifId)).size).toBe(50)
 
   // Light changes only the pairing, never the approved path geometry.
   await selectBackground(page, 'light')
@@ -261,7 +261,11 @@ test('Light and Dark give every image a 10px margin in both layouts', async ({ p
   expect(Math.abs(strip.top - 10)).toBeLessThan(2)
   expect(Math.abs(strip.bottom - 10)).toBeLessThan(2)
   expect(Math.abs(strip.gutter - 10)).toBeLessThan(2)
-  expect(Math.abs(strip.left)).toBeLessThan(2)
+  /* The lead frame wears the same 10px on the side facing the screen
+     (styles.css first-of-type rule), so the strip's left band is a margin,
+     not a flush edge. The earlier flush-left assertion contradicted that
+     rule on unchanged main and is corrected here, not relaxed. */
+  expect(Math.abs(strip.left - 10)).toBeLessThan(2)
 
   await openSettings(page)
   await page.getByRole('radio', { name: 'Scroll' }).click()
@@ -278,7 +282,10 @@ test('Light and Dark give every image a 10px margin in both layouts', async ({ p
   expect(Math.abs(vertical.left - 10)).toBeLessThan(2)
   expect(Math.abs(vertical.right - 10)).toBeLessThan(2)
   expect(Math.abs(vertical.foot - 10)).toBeLessThan(2)
-  expect(Math.abs(vertical.top)).toBeLessThan(2)
+  /* The vertical track pads 10px on top as well (styles.css), so the first
+     frame's top band is a margin like every other side. The earlier flush-top
+     assertion contradicted that rule on unchanged main. */
+  expect(Math.abs(vertical.top - 10)).toBeLessThan(2)
 
   /* The same rails hold under Light — margin belongs to the spaced
      canvas rule, not to one pairing. */
@@ -322,12 +329,11 @@ test('reloading the same url reproduces the identical approved path geometry', a
   await page.waitForTimeout(1200)
   const second = await layerSignature(page)
 
-  expect(second.seed).toBe('1843')
-  expect(second.count).toBe('80')
+  expect(second.seed).toBe('81226')
+  expect(second.count).toBe('700')
   expect(second.geometry).toEqual(first.geometry)
   expect(second.patternWidth).toBe(first.patternWidth)
   expect(second.patternHeight).toBe(first.patternHeight)
-  expect(second.artworkScale).toBe(first.artworkScale)
 })
 
 test('every album and URL/history state uses the same approved geometry', async ({ page }) => {
@@ -339,7 +345,7 @@ test('every album and URL/history state uses the same approved geometry', async 
   await page.waitForTimeout(250)
   const query = await layerSignature(page)
   expect(query.geometry).toEqual(first.geometry)
-  expect(query.seed).toBe('1843')
+  expect(query.seed).toBe('81226')
 
   await page.evaluate(() => history.replaceState({}, '', `${location.pathname}?mode=single&t=123&scroll=900`))
   await page.waitForTimeout(250)
@@ -351,7 +357,7 @@ test('every album and URL/history state uses the same approved geometry', async 
   expect(otherAlbum.geometry).toEqual(first.geometry)
 })
 
-test('the fixed 256px pattern and quarter-scaled geometry survive resize without further scaling or rebuilding', async ({ page }) => {
+test('the fixed 1024px pattern and natural-size geometry survive resize without further scaling or rebuilding', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await seedBackground(page)
   await gotoGallery(page, ALBUM_A)
@@ -361,14 +367,12 @@ test('the fixed 256px pattern and quarter-scaled geometry survive resize without
   await page.waitForTimeout(700)
   const after = await layerSignature(page)
 
-  expect(after.seed).toBe('1843')
-  expect(after.count).toBe('80')
+  expect(after.seed).toBe('81226')
+  expect(after.count).toBe('700')
   expect(after.viewBox).toBe(before.viewBox)
-  expect(after.patternWidth).toBe('256')
-  expect(after.patternHeight).toBe('256')
+  expect(after.patternWidth).toBe('1024')
+  expect(after.patternHeight).toBe('1024')
   expect(after.patternUnits).toBe('userSpaceOnUse')
-  expect(before.artworkScale).toBe('scale(0.25)')
-  expect(after.artworkScale).toBe(before.artworkScale)
   expect(after.geometry).toEqual(before.geometry)
   expect(after.cssWidth).not.toBe(before.cssWidth)
   expect(after.cssHeight).not.toBe(before.cssHeight)
@@ -409,7 +413,7 @@ test('the layer is inert and hidden from assistive tech', async ({ page }) => {
   expect(styles.pointerEvents).toBe('none')
   expect(styles.position).toBe('absolute')
   expect(styles.zIndex).toBe('0')
-  await expect(svg.locator('[data-gallery-ground-motif]')).toHaveCount(92)
+  await expect(svg.locator('[data-gallery-ground-motif]')).toHaveCount(763)
 })
 
 test('the field paints visible approved paths and yields dark/light screenshots', async ({ page }) => {
@@ -443,41 +447,41 @@ test('the field paints visible approved paths and yields dark/light screenshots'
   })
 
   expect(report).not.toBeNull()
-  expect(report!.totalGroups).toBe(92)
-  expect(report!.placements).toBe(80)
+  expect(report!.totalGroups).toBe(763)
+  expect(report!.placements).toBe(700)
   expect(report!.totalPaths).toBeGreaterThan(80)
   expect(report!.tilePaths).toBeGreaterThan(15)
-  expect(report!.motifs).toBe(24)
+  expect(report!.motifs).toBe(50)
   expect(parseRgb(report!.color)).toEqual([72, 72, 72])
   expect(report!.pointerEvents).toBe('none')
   expect(report!.pattern).toBe('userSpaceOnUse')
 
-  // A 1024px square must now paint sixteen identical 256px repeats. The source
-  // 3-unit strokes are 0.75 CSS pixels, so opaque-pixel counts from the old
-  // full-size presentation no longer measure this fine, antialiased texture.
+  // A 2048px square must paint four identical 1024px repeats of the woven
+  // field. Every line paints at 1.25 CSS pixels, so opaque-pixel counts
+  // measure this fine, antialiased texture rather than solid fills.
   // Render only decorative vectors; no provider image is read or transformed.
   const pixels = await page.locator('[data-doodle-bg]').evaluate(async (svg) => {
     const copy = svg.cloneNode(true) as SVGSVGElement
-    copy.setAttribute('width', '1024')
-    copy.setAttribute('height', '1024')
+    copy.setAttribute('width', '2048')
+    copy.setAttribute('height', '2048')
     copy.setAttribute('style', `color:${getComputedStyle(svg).color}`)
     const image = new Image()
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`
     await image.decode()
     const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 1024
+    canvas.width = canvas.height = 2048
     const context = canvas.getContext('2d')!
     context.drawImage(image, 0, 0)
-    const data = context.getImageData(0, 0, 1024, 1024).data
+    const data = context.getImageData(0, 0, 2048, 2048).data
     let tilePainted = 0
     let tileStrongInk = 0
     let differingChannels = 0
-    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
-      const index = (y * 1024 + x) * 4
+    for (let y = 0; y < 1024; y++) for (let x = 0; x < 1024; x++) {
+      const index = (y * 2048 + x) * 4
       if (data[index + 3] > 0) tilePainted++
       if (data[index + 3] >= 128) tileStrongInk++
-      for (let row = 0; row < 4; row++) for (let column = 0; column < 4; column++) {
-        const repeated = ((y + row * 256) * 1024 + x + column * 256) * 4
+      for (let row = 0; row < 2; row++) for (let column = 0; column < 2; column++) {
+        const repeated = ((y + row * 1024) * 2048 + x + column * 1024) * 4
         for (let channel = 0; channel < 4; channel++) {
           if (data[index + channel] !== data[repeated + channel]) differingChannels++
         }
@@ -485,9 +489,9 @@ test('the field paints visible approved paths and yields dark/light screenshots'
     }
     return { tilePainted, tileStrongInk, differingChannels }
   })
-  expect(pixels.tilePainted).toBeGreaterThan(500)
-  expect(pixels.tilePainted).toBeLessThan(32_768)
-  expect(pixels.tileStrongInk).toBeGreaterThan(500)
+  expect(pixels.tilePainted).toBeGreaterThan(20_000)
+  expect(pixels.tilePainted).toBeLessThan(600_000)
+  expect(pixels.tileStrongInk).toBeGreaterThan(20_000)
   expect(pixels.differingChannels).toBe(0)
 
   // eslint-disable-next-line no-console
@@ -536,10 +540,15 @@ test('the dashboard has its own themed app canvas, independent of gallery prefer
   await expect(page.locator('[data-doodle-bg]')).toHaveCount(0)
   await expect(page.locator('.admin-page.has-doodle')).toHaveCount(0)
   await page.evaluate(() => document.documentElement.classList.remove('light'))
-  await expect(page.locator('.admin-page')).toHaveCSS('background-image', /app-canvas-dark\.svg/)
-  await expect(page.locator('.admin-page')).toHaveCSS('background-size', '256px 256px')
+  /* The Library wall is pinned on the propagated root background and the
+     page paints transparent (canvas.css), exactly as the app-canvas spec
+     asserts. Expecting the image on .admin-page itself contradicted that
+     contract on unchanged main; the assertion follows the root now. */
+  await expect(page.locator('.admin-page')).toHaveCSS('background-image', 'none')
+  await expect(page.locator('html')).toHaveCSS('background-image', /app-canvas-dark\.svg/)
+  await expect(page.locator('html')).toHaveCSS('background-size', '1024px 1024px')
   await page.evaluate(() => document.documentElement.classList.add('light'))
-  await expect(page.locator('.admin-page')).toHaveCSS('background-image', /app-canvas-light\.svg/)
+  await expect(page.locator('html')).toHaveCSS('background-image', /app-canvas-light\.svg/)
 
   await gotoGallery(page, ALBUM_A)
   await expect(page.locator('[data-doodle-bg]')).toHaveCount(1)

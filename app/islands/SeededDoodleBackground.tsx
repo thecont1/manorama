@@ -1,17 +1,18 @@
 import { useId } from 'hono/jsx'
 import ground from '../assets/gallery-ground'
 
-/* The approved photographic field is baked once, not repacked on the device.
-   The owner chose a fine 256px repeat of the unchanged 1024-unit artwork.
-   Only this decorative vector field scales; photographs and their boxes do not.
-   The generator, project parser and model SDK stay out of every app bundle. */
-const tileSize = 256
-const artworkScale = tileSize / ground.width
+/* The owner-selected woven field is baked once, not repacked on the device.
+   Motif contours live in per-instance defs; placements are wrapped copies
+   referencing them, so the tile ships compact and paints at its natural
+   1024-unit size. Only this decorative vector field scales; photographs and
+   their boxes do not. The generator and project parser stay out of every
+   app bundle. */
 type Props = { enabled?: boolean }
 
 export default function SeededDoodleBackground({ enabled = true }: Props) {
   /* Multiple mounted viewers may use different palettes. A local paint-server
-     id keeps one SVG from resolving another viewer's currentColor pattern. */
+     id keeps one SVG from resolving another viewer's currentColor pattern,
+     and namespaced motif ids keep one viewer's defs out of another's uses. */
   const patternId = `gallery-ground-${useId().replace(/[^a-zA-Z0-9_-]/g, '-')}`
   if (!enabled) return null
 
@@ -31,35 +32,44 @@ export default function SeededDoodleBackground({ enabled = true }: Props) {
       xmlns="http://www.w3.org/2000/svg"
     >
       <defs>
-        {/* The repeat is fixed in CSS pixels, not fitted to the viewport.
-            One uniform transform scales paths, strokes and packing gaps alike. */}
+        {ground.motifs.map(motif => (
+          <g key={motif.id} id={`${patternId}-${motif.id}`}>
+            {motif.paths.map((path, index) => (
+              <path
+                key={index}
+                d={path}
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            ))}
+          </g>
+        ))}
+        {/* The repeat is fixed in CSS pixels at the artwork's own size, not
+            fitted to the viewport. Each placement carries its own transform
+            and a stroke width that cancels its scale, so every line paints
+            at the same 1.25 CSS pixels. */}
         <pattern
           id={patternId}
           x="0"
           y="0"
-          width={tileSize}
-          height={ground.height * artworkScale}
+          width={ground.width}
+          height={ground.height}
           patternUnits="userSpaceOnUse"
           patternContentUnits="userSpaceOnUse"
           overflow="hidden"
         >
-          <g data-gallery-ground-scale={String(artworkScale)} transform={`scale(${artworkScale})`}>
-            {ground.groups.map((group, copy) => (
-              <g key={copy} data-gallery-ground-motif={group.motifId} data-gallery-ground-placement={group.placementId}>
-                {group.paths.map((path, index) => (
-                  <path
-                    key={index}
-                    d={path}
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width={ground.strokeWidth}
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                ))}
-              </g>
-            ))}
-          </g>
+          {ground.groups.map((group, index) => (
+            <use
+              key={index}
+              href={`#${patternId}-${group.motifId}`}
+              data-gallery-ground-motif={group.motifId}
+              data-gallery-ground-placement={group.placementId}
+              transform={group.transform}
+              stroke-width={group.strokeWidth}
+            />
+          ))}
         </pattern>
       </defs>
       <rect x="0" y="0" width="100%" height="100%" fill={`url(#${patternId})`} />

@@ -9,24 +9,26 @@ const css = read('../styles/canvas.css')
 
 describe('approved app canvas', () => {
   for (const palette of Object.keys(APP_CANVAS_INKS) as AppCanvasPalette[]) {
-    test(`${palette} public tile is the deterministic 256px export of every approved path`, () => {
+    test(`${palette} public tile is the deterministic 1024px export of every approved placement`, () => {
       const svg = appCanvasSvg(palette)
       expect(read(`../../public/app-canvas-${palette}.svg`)).toBe(svg)
       const window = new Window()
       const doc = new window.DOMParser().parseFromString(svg, 'image/svg+xml')
-      expect(doc.documentElement.getAttribute('width')).toBe('256')
-      expect(doc.documentElement.getAttribute('height')).toBe('256')
+      expect(doc.documentElement.getAttribute('width')).toBe('1024')
+      expect(doc.documentElement.getAttribute('height')).toBe('1024')
       expect(doc.documentElement.getAttribute('color')).toBe(APP_CANVAS_INKS[palette])
       expect(doc.querySelector('pattern')?.getAttribute('patternUnits')).toBe('userSpaceOnUse')
-      expect(doc.querySelector('[data-gallery-ground-scale]')?.getAttribute('transform')).toBe('scale(0.25)')
+      expect(doc.querySelector('pattern')?.getAttribute('width')).toBe('1024')
       const groups = Array.from(doc.querySelectorAll('[data-gallery-ground-motif]'))
       expect(groups.map(group => ({
         motifId: group.getAttribute('data-gallery-ground-motif'),
         placementId: group.getAttribute('data-gallery-ground-placement'),
-        paths: Array.from(group.querySelectorAll('path')).map(path => path.getAttribute('d')),
+        transform: group.getAttribute('transform'),
+        strokeWidth: Number(group.getAttribute('stroke-width')),
       }))).toEqual(ground.groups)
+      expect(doc.querySelectorAll('defs > g')).toHaveLength(ground.motifCount)
       for (const path of doc.querySelectorAll('path')) {
-        expect(path.getAttribute('stroke-width')).toBe('3')
+        expect(path.getAttribute('stroke-width')).toBeNull()
         expect(path.getAttribute('stroke')).toBe('currentColor')
       }
       expect(doc.querySelectorAll('image, filter, foreignObject, script')).toHaveLength(0)
@@ -39,7 +41,7 @@ describe('approved app canvas', () => {
     const galleryCss = read('../styles.css')
     expect(galleryCss).toContain(`--doodle-ink: ${APP_CANVAS_INKS.dark}`)
     expect(galleryCss).toContain(`--doodle-ink: ${APP_CANVAS_INKS.light}`)
-    expect(css).toContain('background-size: 256px 256px')
+    expect(css).toContain('background-size: 1024px 1024px')
   })
 
   test('canvas selectors cover app screens but never photograph boxes, buttons or ad plates', () => {
@@ -93,7 +95,7 @@ describe('approved app canvas', () => {
        overscroll flashes the html canvas colour. The wall must live on the
        propagated root background — composited once and tiled over the whole
        canvas — with the layers above it transparent. */
-    expect(css).toContain('):has(.admin-page) {\n  background: #111312 var(--app-canvas-image) 0 0 / 256px 256px repeat fixed;')
+    expect(css).toContain('):has(.admin-page) {\n  background: #111312 var(--app-canvas-image) 0 0 / 1024px 1024px repeat fixed;')
     expect(css).toContain('html.light:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop)):has(.admin-page) {\n  background-color: #e9e5dc;')
     expect(css).toContain(':is(body:has(.admin-page), .admin-page) {\n  background: transparent;')
     /* Element-level fixed attachment is the janky mechanism being replaced —

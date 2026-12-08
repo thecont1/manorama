@@ -44,12 +44,12 @@ for (const shell of ['native', 'desktop'] as const) {
           await expect(wall).toHaveCSS('background-image', 'none')
           const root = page.locator('html')
           await expect(root).toHaveCSS('background-image', new RegExp(`app-canvas-${palette}\\.svg`))
-          await expect(root).toHaveCSS('background-size', '256px 256px')
+          await expect(root).toHaveCSS('background-size', '1024px 1024px')
           await expect(root).toHaveCSS('background-attachment', 'fixed')
           continue
         }
         await expect(wall).toHaveCSS('background-image', new RegExp(`app-canvas-${palette}\\.svg`))
-        await expect(wall).toHaveCSS('background-size', '256px 256px')
+        await expect(wall).toHaveCSS('background-size', '1024px 1024px')
       }
       /* Floating surfaces stay flat: a sheet or popover overlays content,
          so the artwork never competes with the controls it frames. */
