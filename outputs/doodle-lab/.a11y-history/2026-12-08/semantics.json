@@ -1,0 +1,18 @@
+{
+  "skill": "alt-text-headings",
+  "scope": ["scripts/doodle-lab/preview.html", "scripts/doodle-lab/export.ts"],
+  "findings": [],
+  "passed": [
+    "Descriptive page title, English language declaration, and one H1 with no skipped heading levels.",
+    "Native header, main, and footer landmarks; skip link targets the focusable main element.",
+    "Comparison description updates with the selected direction, palette, and original-left comparison state.",
+    "Decorative pattern layers and SVG definitions are hidden from assistive technology.",
+    "Generated atlas figures retain visible figcaptions while redundant SVG drawings are hidden and nonfocusable.",
+    "Download links have descriptive text; this standalone preview does not require an additional navigation landmark."
+  ],
+  "notes": [
+    "Read-only source review. No confirmed defects in the inspected markup.",
+    "Rendered artwork, motif-caption accuracy, and browser/screen-reader behavior were not checked by this specialist.",
+    "Optional: add a figure caption describing differences in arrangement, spacing and density for richer nonvisual comparison."
+  ]
+}
