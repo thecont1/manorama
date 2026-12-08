@@ -1997,8 +1997,8 @@ button.admin-upgrade-link .admin-upgrade-price {
   font-weight: 500;
   white-space: nowrap;
 }
-.admin-upgrade-link:hover,
-.admin-upgrade-link:focus-visible,
+a.admin-upgrade-link:hover,
+a.admin-upgrade-link:focus-visible,
 button.admin-upgrade-link:hover .admin-upgrade-label,
 button.admin-upgrade-link:focus-visible .admin-upgrade-label {
   color: rgb(var(--ink));
@@ -2007,9 +2007,9 @@ button.admin-upgrade-link:focus-visible .admin-upgrade-label {
 button.admin-upgrade-link:hover .admin-upgrade-price,
 button.admin-upgrade-link:focus-visible .admin-upgrade-price { color: rgba(var(--ink), .78); }
 a.admin-upgrade-link { text-decoration-line: underline; }
-.admin-upgrade-link:active,
+a.admin-upgrade-link:active,
 button.admin-upgrade-link:active .admin-upgrade-label { color: rgba(var(--ink), .72); text-decoration-color: rgba(var(--ink), .5); }
-.admin-upgrade-link:focus-visible { outline: 1.5px solid rgba(var(--ink), .72); outline-offset: 4px; border-radius: 3px; }
+:is(a, button).admin-upgrade-link:focus-visible { outline: 1.5px solid rgba(var(--ink), .72); outline-offset: 4px; border-radius: 3px; }
 @media (prefers-reduced-motion: reduce) {
   .admin-upgrade-link, button.admin-upgrade-link .admin-upgrade-label { transition: none; }
 }
