@@ -1,0 +1,20 @@
+{
+  "skill": "keyboard-navigator",
+  "scope": ["scripts/doodle-lab/preview.html"],
+  "findings": [],
+  "passed": [
+    "Skip link is first in the tab sequence, becomes visible, and transfers focus to main; subsequent Tab reaches the footer downloads.",
+    "Native radio group supports arrow-key selection, wrapping, Tab exit, and Shift+Tab return to the selected option.",
+    "Selects and checkboxes have associated native labels; Space toggles both checkboxes without moving focus.",
+    "Keyboard focus indicators are visible, including the replacement outline around visually hidden radios.",
+    "Control text contrast exceeds 4.5:1; header focus outlines measure 9.52:1 and select borders exceed 3:1.",
+    "At 589×877, controls fit without horizontal overflow; radio and checkbox labels are 44px high and selects are 40px high, satisfying AA target sizing.",
+    "Footer links follow DOM order, and the native disclosure responds to Space."
+  ],
+  "notes": [
+    "Source review and browser smoke test used the template before generation; complete generated-preview behavior was not validated.",
+    "Native select option commits, 320px reflow, zoom, forced colors, and other browsers were not verified by this specialist.",
+    "Intentionally decorative line art was excluded from contrast requirements. Radio borders are not the sole means of identifying the text-labelled controls.",
+    "Modern Web Guidance forms, accessibility, and form-factor-adaptation references were consulted; no implementation changes were made."
+  ]
+}
