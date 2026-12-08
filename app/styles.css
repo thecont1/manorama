@@ -1960,7 +1960,59 @@ body:has(.ops-page) { overflow: auto; overflow-x: clip; background: #111312; }
 .admin-rail .admin-library-sub { margin-bottom: 24px; }
 .admin-rail .account-ad { width: 100%; margin: 0 0 32px; padding: 14px; gap: 12px; }
 .admin-rail .account-ad-media { width: 100%; }
-.admin-upgrade-link { color: rgb(var(--ink)); text-underline-offset: 3px; }
+.admin-upgrade-link {
+  color: rgba(var(--ink), .84);
+  font-weight: 560;
+  text-decoration-color: rgba(var(--ink), .3);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: color 160ms ease, text-decoration-color 160ms ease;
+}
+button.admin-upgrade-link {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-weight: 560;
+  padding-block: 4px;
+  margin-block: -4px;
+}
+button.admin-upgrade-link .admin-upgrade-label {
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--ink), .3);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: inherit;
+}
+button.admin-upgrade-link .admin-upgrade-price {
+  margin-left: .45em;
+  color: rgba(var(--ink), .62);
+  font-size: .92em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.admin-upgrade-link:hover,
+.admin-upgrade-link:focus-visible,
+button.admin-upgrade-link:hover .admin-upgrade-label,
+button.admin-upgrade-link:focus-visible .admin-upgrade-label {
+  color: rgb(var(--ink));
+  text-decoration-color: rgba(var(--ink), .72);
+}
+button.admin-upgrade-link:hover .admin-upgrade-price,
+button.admin-upgrade-link:focus-visible .admin-upgrade-price { color: rgba(var(--ink), .78); }
+a.admin-upgrade-link { text-decoration-line: underline; }
+.admin-upgrade-link:active,
+button.admin-upgrade-link:active .admin-upgrade-label { color: rgba(var(--ink), .72); text-decoration-color: rgba(var(--ink), .5); }
+.admin-upgrade-link:focus-visible { outline: 1.5px solid rgba(var(--ink), .72); outline-offset: 4px; border-radius: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .admin-upgrade-link, button.admin-upgrade-link .admin-upgrade-label { transition: none; }
+}
 .admin-add-pill { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 999px; padding: 9px 18px; margin: 0; min-height: var(--m-touch); font-family: var(--m-font); font-size: 15px; font-weight: 650; }
 .admin-settings-pill { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; border-color: rgba(var(--ink), .38); color: rgba(var(--ink), .85); }
 .lib-quiet-toggle { border-radius: 999px; width: var(--m-touch); height: var(--m-touch); padding: 0; margin: 0; display: inline-flex; align-items: center; justify-content: center; border-color: rgba(var(--ink), .38); color: rgba(var(--ink), .85); }
