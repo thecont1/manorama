@@ -108,6 +108,10 @@ describe('release workflow credential gates', () => {
     // Same old-tag hazard as Android: the helper resolves from the
     // workflow's commit, not the checked-out tag.
     expect(desktopWorkflow).toContain('github.workflow_sha')
+    // The default five-minute keychain auto-lock is shorter than the
+    // RevenueCat-era compile; without an explicit timeout, codesign waits
+    // forever for a password prompt CI cannot show.
+    expect(desktopWorkflow).toContain('security set-keychain-settings -t 7200 -u build.keychain')
     expect(desktopWorkflow).toContain('xcrun stapler validate')
     // The notarytool submit must not sit inside an `if [ -n … ]` credential
     // guard — walk back from the submit line to its `run: |` block.
