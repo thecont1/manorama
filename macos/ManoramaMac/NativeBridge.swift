@@ -140,6 +140,10 @@ final class NativeBridge {
     /// Ephemeral loopback HTTP server for Google Drive installed-app OAuth.
     private let oauthLoopback = OAuthLoopbackServer()
 
+    /// In-app purchase — Visionary Annual through the RevenueCat project
+    /// the iOS build already uses. See Billing.swift.
+    private let billing = Billing()
+
     /// The account-auth sheet — App Review's macOS design rule keeps
     /// authentication inside the app. ASWebAuthenticationSession does not
     /// qualify on macOS: it hands the page to the default browser, the
@@ -681,6 +685,23 @@ final class NativeBridge {
                 window.performDrag(with: event)
             }
             return nil
+
+        case "billing_configure":
+            return billing.configure(
+                apiKey: args["apiKey"] as? String ?? "",
+                appUserId: args["appUserId"] as? String ?? ""
+            )
+        case "billing_unconfigure":
+            billing.unconfigure()
+            return nil
+        case "billing_offering":
+            return try await billing.annualOffering()
+        case "billing_purchase":
+            return try await billing.purchaseAnnual()
+        case "billing_restore":
+            return try await billing.restore()
+        case "billing_status":
+            return try await billing.status()
 
         case "oauth_loopback_begin":
             return Int(try oauthLoopback.begin())

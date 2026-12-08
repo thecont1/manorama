@@ -59,6 +59,7 @@ import { requireCreationAccess, type AccountProfile, AccountApiError, createAcco
 import { previewSrcFor, sourceLabelFor, LibraryMediaLoader, mimeTypeForItem, coverSourceIdentity } from '../../native/lib/library-media'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { AccountCellImg } from './LibraryCoverCell'
+import UpgradeLink from './UpgradeLink'
 import { postToXPhotos, type PostToXPhoto } from '../../native/lib/post-to-x'
 import { cloudPhotoReader, localPhotoReader, localPostPhotos, type PostPhotoReader } from '../lib/post-to-x'
 import PostToX from './PostToX'
@@ -4075,7 +4076,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
             <p class="admin-library-sub">
               You are a manorama <strong>{accountTier === 'pro' ? 'Visionary' : 'Free User'}</strong> hosting{' '}
               <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries.
-              {accountTier === 'free' ? <> <a class="admin-upgrade-link" href="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade">Upgrade to Visionary?</a></> : null}
+              {accountTier === 'free' ? <> <UpgradeLink apiBase={base} sessionToken={session.token} className="admin-upgrade-link" onUpgraded={() => setAccountRevision((revision) => revision + 1)} /></> : null}
             </p>
           ) : null}
           {/* The rail's one photograph gets the visual beat right after
@@ -4554,6 +4555,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               onRefresh={isReferencedRecord(detailsRecord) ? undefined : () => rescan(detailsRecord)}
               onRemove={() => remove(detailsRecord)}
               onRevealFolder={isReferencedRecord(detailsRecord) ? undefined : () => { void revealFolder(detailsRecord) }}
+              upgrade={session ? { apiBase: base, sessionToken: session.token, onUpgraded: () => setAccountRevision((revision) => revision + 1) } : undefined}
             />
           </div>
         </Sheet>

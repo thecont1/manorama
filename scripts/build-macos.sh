@@ -81,6 +81,21 @@ echo "macOS SDK: $SDK_VERSION ($SDK_PATH)"
 # app as built against macOS 15 and deny it the new system appearance.
 export SDKROOT="$SDK_PATH"
 mkdir -p "$BUILD_DIR"
+
+echo "==> building RevenueCat (cached unless the pin or SDK changes)"
+# The billing SDK is a SwiftPM package, but this shell is a hand-assembled
+# .app with no Xcode project — so a shim package in macos/Billing exists
+# purely to make SwiftPM fetch and compile purchases-ios, and its output
+# is linked into the swiftc invocation below as one object file plus one
+# module. Rebuilt only when the pin, the package layout or the toolchain
+# output is missing; `swift build` itself is incremental on top of that.
+BILLING_PKG="macos/Billing"
+BILLING_OUT="$BILLING_PKG/.build/release"
+if [ ! -f "$BILLING_OUT/RevenueCat.o" ] || [ "$BILLING_PKG/Package.swift" -nt "$BILLING_OUT/RevenueCat.o" ]; then
+  (cd "$BILLING_PKG" && swift build -c release)
+fi
+[ -f "$BILLING_OUT/RevenueCat.o" ] || { echo "FATAL: RevenueCat build produced no object file" >&2; exit 1; }
+
 "$SWIFTC" \
   $OPTIMISATION \
   -sdk "$SDK_PATH" \
@@ -90,7 +105,10 @@ mkdir -p "$BUILD_DIR"
   -framework WebKit \
   -framework Security \
   -framework Vision \
+  -framework StoreKit \
+  -I "macos/Billing/.build/release" \
   -o "$BUILD_DIR/manorama" \
+  "macos/Billing/.build/release/RevenueCat.o" \
   "$APP"/*.swift "$CORE"/*.swift
 
 # The Mach-O headers are the truth about what the compiler emitted: the
@@ -115,6 +133,13 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/manorama" "$APP_BUNDLE/Contents/MacOS/manorama"
 cp -R "$APP/Resources/ViewerBundle" "$APP_BUNDLE/Contents/Resources/ViewerBundle"
+# RevenueCat's resource bundle (the privacy manifest and any lookup tables
+# the SDK resolves through Bundle.module). Static linking still compiles the
+# SPM-generated accessor into the object, and it searches the main bundle's
+# Resources — shipping it here keeps that accessor truthful.
+if [ -d "macos/Billing/.build/release/RevenueCat_RevenueCat.bundle" ]; then
+  cp -R "macos/Billing/.build/release/RevenueCat_RevenueCat.bundle" "$APP_BUNDLE/Contents/Resources/RevenueCat_RevenueCat.bundle"
+fi
 if [ -f "src-tauri/icons/icon.icns" ]; then
   cp "src-tauri/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
 fi

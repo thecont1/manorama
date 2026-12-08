@@ -148,22 +148,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // Only the Library window counts — `NSApp.windows.first` could be
         // the Settings window, and ordering it would leave the real window
-        // hidden and break the reopen contract.
-        if let window = model?.window {
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
-            }
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            // The weak reference is gone — the Library window was closed
-            // (or never mounted). With the Settings scene still on screen
-            // hasVisibleWindows is true, so the default reopen path would
-            // order nothing at all: a Dock click would land on a window-
-            // less app. Restore the Library through the scene's own
-            // opener instead.
-            model?.bridge.resetDeepLinkReadiness()
-            model?.openLibraryWindow?()
-        }
+        // hidden and break the reopen contract. With the Settings scene
+        // still on screen hasVisibleWindows is true, so the default reopen
+        // path would order nothing at all: a Dock click would land on a
+        // window-less app. The shared restore handles both the live-window
+        // and the re-mint cases.
+        model?.reopenLibrary()
         return true
     }
 
@@ -246,6 +236,18 @@ struct NativeCommands: Commands {
                 model.webViewRef?.evaluateJavaScript("window.__manoramaAddFolder && window.__manoramaAddFolder();")
             }
             .keyboardShortcut("o", modifiers: .command)
+        }
+
+        // App Review, Guideline 4: a single-window app whose window closes
+        // away to nothing must still offer a way back from the menu bar.
+        // The system Window menu lists only open windows, so a closed
+        // Library left no menu path at all. This item lives in the Window
+        // menu's single-window list permanently — open or closed — and
+        // shares the Dock reopen path rather than inventing a second one.
+        CommandGroup(after: .singleWindowList) {
+            Button("manorama") {
+                model.reopenLibrary()
+            }
         }
 
         CommandGroup(replacing: .help) {
