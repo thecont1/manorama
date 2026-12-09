@@ -144,7 +144,13 @@ html,body{margin:0;padding:0}
 .home-header{position:sticky;top:0;z-index:20;background:var(--home-bg)}
 .home-header-inner{display:flex;align-items:center;gap:16px;min-height:var(--home-header-h);width:100%;max-width:1440px;margin-inline:auto;padding-inline:var(--home-wrap-pad)}
 .home-wordmark{display:flex;align-items:center;flex:none;margin-right:auto}
-.home-wordmark img{width:198px;height:auto;translate:-6.4% 0}
+/* The wordmark asset carries wide baked margins — the artwork is the middle
+   ~330px of a 688px-tall frame — so the box is cropped to a 400px band
+   around it with object-fit instead of shipping the padding: enough slack
+   that no tapering stroke clips, little enough that the hero tightens.
+   aspect-ratio tracks the band, not the asset, at every width the
+   responsive rules set. */
+.home-wordmark img{width:198px;height:auto;aspect-ratio:2027/400;object-fit:cover;object-position:50% 48.6%;translate:-6.4% 0}
 .home .home-logo-light{display:none}
 html.light .home .home-logo-dark{display:none}
 html.light .home .home-logo-light{display:block}
@@ -203,7 +209,7 @@ html.light .home-account-panel{background:#fff}
   .home-wordmark img{width:162px}
 }
 /* ── the downloads page itself ── */
-.dl-main{padding-block:clamp(48px,5.5vw,80px) clamp(64px,8vw,120px)}
+.dl-main{padding-block:clamp(6px,1.2vw,16px) clamp(64px,8vw,120px)}
 .dl-eyebrow{font-family:'DM Mono',ui-monospace,monospace;font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--home-ink-muted);margin:0 0 12px}
 .dl-title{font-family:'Bricolage Grotesque','Manrope',ui-sans-serif,system-ui,sans-serif;font-weight:700;font-size:clamp(40px,6vw,72px);line-height:1.02;letter-spacing:-.02em;margin:0 0 20px}
 .dl-lede{max-width:62ch;color:var(--home-ink-soft);font-size:19px;margin:0 0 clamp(36px,4.5vw,56px)}
@@ -510,7 +516,7 @@ const releaseHtml = (release: ReleaseView) => {
 const indexPage = async (env: DownloadsEnv, manifest: LatestManifest | null): Promise<Response> => {
   const releases = await combinedReleases(env, manifest)
   const hero = `<section class="dl-hero">
-<h1 class="dl-title">${manifest?.version ? `manorama v${escapeHtml(manifest.version)}` : 'manorama downloads'}</h1>
+<h1 class="dl-title">${manifest?.version ? `v${escapeHtml(manifest.version)}` : 'manorama downloads'}</h1>
 <p class="dl-lede">Native apps for macOS, Windows and Linux — the same gallery, on your desk. Every release stays here, with its notes.</p>
 <p class="dl-eyebrow">desktop downloads</p>
 <div class="dl-platforms">
