@@ -4,6 +4,7 @@ import { RevenueCatBilling } from '../lib/billing'
 import { FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT } from '../../packages/core/account'
 import { FREE_VAULT_CAP_BYTES } from '../lib/vault-settings'
 import { nativeDeviceLabel } from '../lib/device-label'
+import { nativeStoreLabel, nativeStorePriceLabel, nativeTermsUrl } from '../lib/platform-copy'
 import { Button } from '../../app/components/ui/Button'
 import { ActionRow } from '../../app/components/ui/ActionRow'
 import { Sheet } from '../../app/components/ui/Sheet'
@@ -16,7 +17,7 @@ type Props = {
 
 /** Visionary is an introduction first — a sheet, one tap from the store. The
  *  numbers are stated as before-and-after, never a price: that comes from the
- *  App Store sheet opened by the explicit CTA. Restore, customer center and
+ *  store sheet opened by the explicit CTA. Restore, customer center and
  *  legal links stay available alongside it. */
 export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
   const [busy, setBusy] = useState(false)
@@ -78,7 +79,7 @@ export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
         onClose={onClose}
         footer={
           <Button variant="primary" block onClick={() => void present()} disabled={busy}>
-            {busy ? 'Opening…' : isPro ? 'Review subscription options' : 'See price in the App Store'}
+            {busy ? 'Opening…' : isPro ? 'Review subscription options' : nativeStorePriceLabel()}
           </Button>
         }
       >
@@ -89,12 +90,12 @@ export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
             <dt>Encrypted vault on {nativeDeviceLabel()}</dt><dd>{Math.round(FREE_VAULT_CAP_BYTES / (1024 * 1024))} MB → any size you choose, up to unlimited</dd>
             <dt>Camera Roll</dt><dd>Visionary, with a one-month free trial from sign-up</dd>
           </dl>
-          <p class="native-visionary-note">An annual subscription, billed by the App Store. Your galleries and photographs are the same on either plan.</p>
+          <p class="native-visionary-note">An annual subscription, billed by {nativeStoreLabel()}. Your galleries and photographs are the same on either plan.</p>
           {message ? <p class="m-note" role="status">{message}</p> : null}
           <div class="m-panel native-visionary-more">
             <ActionRow label="Restore purchases" onClick={() => void restore()} disabled={busy} />
             <ActionRow label="Manage subscription" onClick={() => void customerCenter()} disabled={busy} />
-            <ActionRow label="Terms of Use" onClick={() => void Browser.open({ url: 'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/' })} />
+            <ActionRow label="Terms of Use" onClick={() => void Browser.open({ url: nativeTermsUrl() })} />
             <ActionRow label="Privacy Policy" onClick={onOpenPrivacy ?? (() => void Browser.open({ url: 'https://manorama.xyz/privacy' }))} />
           </div>
         </div>

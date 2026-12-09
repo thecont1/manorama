@@ -892,7 +892,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-lib-foot-open .m-actionrow-chevron { flex: none; width: 16px; height: 16px; color: rgba(var(--ink), .35); }
 .native-lib-foot-open:hover .native-lib-foot-line:first-child { text-decoration: underline; }
 .native-lib-foot-open:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 2px; }
-.native-lib-foot > .m-btn--quiet { flex: none; }
+.native-lib-foot > .admin-upgrade-link { flex: none; }
 
 /* Library top scrim (A2): fixed gradient owning the status-bar inset zone so
    scrolled content fades under the clock instead of sliding through it.

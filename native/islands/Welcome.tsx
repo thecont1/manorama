@@ -1,6 +1,7 @@
 import type { Child } from 'hono/jsx'
 import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import type { AuthProvider } from '../lib/session'
+import { nativeFirstSignInProvider } from '../lib/platform-copy'
 
 type Props = {
   signedIn: boolean | null
@@ -13,7 +14,8 @@ type Props = {
 }
 
 /** The native door: one sentence, one truthful explanation, and full-width
- * provider actions with Apple at equal first prominence. */
+ *  provider actions — Apple first on iOS, Google first on Android, where an
+ *  Apple button leading the list reads as someone else's app. */
 export default function Welcome({ signedIn, onSignIn, authError, pendingQuickAdd, accountAdAside, onPrivacy, onAuthor }: Props) {
   return (
     <main class="m-owner native-welcome" aria-live="polite">
@@ -27,7 +29,10 @@ export default function Welcome({ signedIn, onSignIn, authError, pendingQuickAdd
       {accountAdAside}
       {signedIn === false && onSignIn ? <div class="native-welcome-providers">
         {[...SIGN_IN_PROVIDERS]
-          .sort((a, b) => (a.id === 'apple' ? -1 : b.id === 'apple' ? 1 : 0))
+          .sort((a, b) => {
+            const first = nativeFirstSignInProvider()
+            return a.id === first ? -1 : b.id === first ? 1 : 0
+          })
           .map(({ id, label, Glyph }) => (
             <button key={id} type="button" class={`native-welcome-provider native-welcome-provider--${id}`} onClick={() => onSignIn(id)}>
               <Glyph />

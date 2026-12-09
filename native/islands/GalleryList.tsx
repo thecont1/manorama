@@ -3,6 +3,7 @@ import { canGoBack, initialOwnerNav, ownerNavReducer, type OwnerNavAction, type 
 import { closeTopOverlay, overlayDepth } from '../../app/lib/overlay-stack'
 import { decideBack } from '../lib/back-decision'
 import { nativeDeviceLabel } from '../lib/device-label'
+import { nativeSubscriptionCancelPath } from '../lib/platform-copy'
 import { formatBytes } from './VaultSettings'
 import type { GalleryManifest, GalleryMediaItem, VideoItem } from '../../app/lib/imagesource'
 import { formatMediaCount, isVideoItem, mediaCountOf, summaryMediaCount } from '../../app/lib/imagesource'
@@ -2197,7 +2198,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         // The account is already gone, but the subscription obligation may
         // live on — say so and let the owner retry the cleanup instead of
         // reloading as though it finished.
-        setDeleteError('Your account is deleted, but billing sign-out did not finish — cancel any subscription (App Store: Settings › Subscriptions; web: your Stripe receipt) and try again.')
+        setDeleteError(`Your account is deleted, but billing sign-out did not finish — cancel any subscription (${nativeSubscriptionCancelPath()}; web: your Stripe receipt) and try again.`)
         setDeleting(false)
         return
       }
@@ -2790,8 +2791,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                 <path d="M9 6l6 6-6 6" />
               </svg>
             </button>
-            {!isPro && galleryCount >= galleryLimit ? (
-              <button type="button" class="m-btn m-btn--quiet" onClick={() => dispatchNav({ type: 'open-visionary', from: 'library' })}>Go Visionary</button>
+            {!isPro ? (
+              /* Desktop parity (C3): the quiet underlined link, not a pill —
+                 shown to every free owner, at the limit or not. The shared
+                 .admin-upgrade-link treatment lives in app/styles.css,
+                 which native/styles.css imports. */
+              <button type="button" class="admin-upgrade-link" onClick={() => dispatchNav({ type: 'open-visionary', from: 'library' })}><span class="admin-upgrade-label">Upgrade to Visionary?</span></button>
             ) : null}
           </footer>
         ) : null}
