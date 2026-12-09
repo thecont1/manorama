@@ -311,4 +311,22 @@ describe('glass gate — backdrop-filter spelling order (Android parity B1)', ()
     }
     expect(bad).toEqual([])
   })
+
+  // B2: the shell frost card behind "The End." (and the ad plate wearing
+  // .viewer-endcap) is retired — no fill, no blur, no rim in any arm.
+  // Legibility on light canvases comes from the base stylesheet's --ink,
+  // which bg-light forces dark against the canvas.
+  test('shell .viewer-endcap carries no fill, blur or rim in any arm', () => {
+    const bad = allRules
+      .filter((r) => hasFrostAttr(r) && r.selector.includes('.viewer-endcap'))
+      .flatMap((r) => {
+        const found: string[] = []
+        if (/blur\(/.test(r.body)) found.push('blur')
+        if (/color-mix|var\(--glass-(rim|shadow|fill)/.test(r.body)) found.push('glass fill/rim')
+        const bg = /background\s*:\s*([^;]+);/.exec(r.body)?.[1]?.trim()
+        if (bg !== undefined && bg !== 'transparent') found.push(`background:${bg}`)
+        return found.map((f) => `${r.file} ${r.selector} — ${f}`)
+      })
+    expect(bad).toEqual([])
+  })
 })

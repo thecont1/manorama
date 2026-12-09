@@ -362,12 +362,11 @@ backdrop-filter: none;
 
 /* ── G2c — canvas-adjacent frost (#229). Chrome that rides the
    photograph itself: the picker's two bars float as glass over the
-   matrix, the diptych/system-side arrows become pills, the "The End."
-   card takes the frost recipe — the plate element carries the same
-   .viewer-endcap class, so it inherits the card's glass while the ten
-   plate rules (cadence, dressing, tap-to-arm) stay enforced elsewhere.
-   The named dims are untouched: .native-global-view, .filmstrip-scrim,
-   .curtain and the .viewer-filmstrip surface keep their own filters. */
+   matrix, the diptych/system-side arrows become pills. The "The End."
+   card (and the plate wearing its class) deliberately takes NO frost —
+   see the B2 note at its rule below. The named dims are untouched:
+   .native-global-view, .filmstrip-scrim, .curtain and the
+   .viewer-filmstrip surface keep their own filters. */
 
 /* Picker top bar and bottom bar — the mode name and the sizer/actions
    row. Both are children of .viewer-filmstrip, which stays exempt; the
@@ -409,23 +408,27 @@ backdrop-filter: blur(16px) saturate(1.4);
 }
 
 /* "The End." — every variant: the strip card, the feed footer and the
-   single-mode overlay (its base background is the opaque canvas, so the
-   gated fill wins on specificity). The plate wears the same class, so
-   the ad card frosts with it. The fill tints from --gallery-canvas
-   rather than a fixed token: --ink is chosen to contrast the canvas,
-   so a canvas-tinted card stays legible under bg-light where a dark
-   fill would put dark text on dark glass. */
+   single-mode overlay. The plate wears the same class, so it shares this
+   treatment exactly (invariant 3: dressed like the endcard).
+   B2 (Android parity, 2026-12-10): the shell frost card is retired. The
+   60%-canvas fill + rim read as a dark slab hiding the doodle wall behind
+   the strip; the base rule never had a background — the signature sits
+   directly on --gallery-canvas. Legibility was the original worry, and it
+   is already answered in the base stylesheet: --ink is chosen against the
+   canvas (bg-light forces a dark ink), so transparent here keeps dark text
+   on a light canvas and light text on a dark one, with no fill to fight. */
 :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])
   .gallery-shell .viewer-endcap {
-  background: color-mix(in srgb, var(--gallery-canvas) 60%, transparent);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-backdrop-filter: blur(24px) saturate(1.4);
-  box-shadow: var(--glass-rim), var(--glass-shadow);
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 /* Tier 0 for the canvas lane — chrome surfaces go --glass-solid; the
-   endcap goes solid canvas, which is exactly its pre-glass look (the
-   card was transparent over --gallery-canvas). The lens never blurred,
+   endcap stays transparent in every arm (B2: no fill, no rim, even under
+   reduced transparency — a solid slab there would resurrect the card).
+   The lens never blurred,
    so it still swaps its tinted backing for the solid surface. Under
    html.light the solid fill is light but the arrow glyph's --ink still
    answers the canvas — on a dark canvas that is light-on-light — so
@@ -450,10 +453,10 @@ backdrop-filter: none;
   }
   :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])
     .gallery-shell .viewer-endcap {
-    background: var(--gallery-canvas);
+    background: transparent;
     -webkit-backdrop-filter: none;
-backdrop-filter: none;
-    box-shadow: inset 0 0 0 1px var(--glass-edge);
+    backdrop-filter: none;
+    box-shadow: none;
   }
 }
 :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])[data-reduced-transparency]
@@ -475,10 +478,10 @@ backdrop-filter: none;
 }
 :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])[data-reduced-transparency]
   .gallery-shell .viewer-endcap {
-  background: var(--gallery-canvas);
+  background: transparent;
   -webkit-backdrop-filter: none;
-backdrop-filter: none;
-  box-shadow: inset 0 0 0 1px var(--glass-edge);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])
@@ -498,7 +501,7 @@ backdrop-filter: none;
   }
   :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])
     .gallery-shell .viewer-endcap {
-    background: var(--gallery-canvas);
-    box-shadow: inset 0 0 0 1px var(--glass-edge);
+    background: transparent;
+    box-shadow: none;
   }
 }
