@@ -1925,6 +1925,21 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       // waits for finish() — it is what reveals the chrome and mounts
       // ambient media, and those belong to the photograph being clear.
       if (!embedded) document.body.classList.add('gallery-entered')
+      // A lifted curtain is the gallery-open gesture, and the only one a
+      // mobile visitor makes before the first photograph — so it is the
+      // one moment the browser will accept an element fullscreen request
+      // without a second prompt. Touch devices open straight into the
+      // immersive stage; fine pointers keep the manual chrome toggle,
+      // and platforms without element fullscreen (iPhone Safari) no-op
+      // through the capability check. A refusal — the browser or the
+      // user remembering a denial — must never cost the entry itself.
+      if (!embedded && coarsePointer() && document.fullscreenEnabled && !document.fullscreenElement) {
+        try {
+          void stageRef.current?.requestFullscreen()?.catch(() => {})
+        } catch {
+          // A void-returning implementation must never cost the entry.
+        }
+      }
       const focusTarget = nextArrowRef.current && !nextArrowRef.current.disabled ? nextArrowRef.current : displayButtonRef.current
       if (!embedded) focusTarget?.focus({ preventScroll: true })
       const finish = () => {
