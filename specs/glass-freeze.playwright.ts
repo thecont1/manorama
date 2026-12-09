@@ -81,6 +81,8 @@ const dismissCurtain = async (page: import("@playwright/test").Page) => {
   await expect(curtain).toBeVisible();
   await curtain.click();
   await expect(curtain).toBeHidden();
+  // See qa.playwright.ts — coarse-pointer entry can land in fullscreen.
+  await page.evaluate(() => document.fullscreenElement?.ownerDocument.exitFullscreen());
 };
 
 test("no shell attribute leaks into a web document", async ({ page }) => {

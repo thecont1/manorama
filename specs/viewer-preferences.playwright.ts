@@ -49,6 +49,9 @@ const dismissCurtain = async (page: Page) => {
     await curtain.click({ timeout: 2_000 }).catch(() => {})
     return curtain.isHidden().catch(() => true)
   }, { timeout: 40_000, intervals: [500] }).toBe(true)
+  // See qa.playwright.ts — entry can land in element fullscreen on coarse
+  // pointers; step back out so the spec inherits a windowed stage.
+  await page.evaluate(() => document.fullscreenElement?.ownerDocument.exitFullscreen())
 }
 
 /**

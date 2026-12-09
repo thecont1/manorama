@@ -490,12 +490,37 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const heicUrlsRef = useRef(new Map<string, string>())
   const unmountedRef = useRef(false)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  // Fullscreen must cover the whole viewer surface — the chrome, the
+  // picker and the sheets render outside the stage — so requests target
+  // this wrapper, which carries no layout rules of its own.
+  const fullscreenRootRef = useRef<HTMLDivElement | null>(null)
+  // Vertical frame geometry must not breathe with the browser chrome:
+  // the staging measurement reads this svh-sized sentinel inside the
+  // stage instead of the stage's own live box.
+  const svhProbeRef = useRef<HTMLDivElement | null>(null)
+  // The curtain effect closes over its mount-time props; the ref keeps
+  // the dismissal-time guard honest when a host toggles the capability.
+  const allowFullscreenRef = useRef(allowFullscreen)
   const trackRef = useRef<HTMLDivElement | null>(null)
   const demoPausedRef = useRef(false)
   const dismissCurtainRef = useRef<((onComplete?: () => void) => void) | null>(null)
-  const curtainElement = () => embedded
-    ? stageRef.current?.parentElement?.parentElement?.querySelector<HTMLElement>('[data-curtain]') ?? null
-    : document.querySelector<HTMLElement>('[data-curtain]')
+  // Embedded demos ship their own curtain beside the island, and several
+  // demos can share one document — so the lookup climbs from the stage and
+  // takes the nearest ancestor holding a curtain. Structure-neutral by
+  // design: nesting wrappers inside the viewer never move the answer, and
+  // every demo carries its own curtain in its own container, so the
+  // nearest hit is always its own. Ordinary galleries keep the
+  // document-scoped lookup.
+  const curtainElement = () => {
+    if (!embedded) return document.querySelector<HTMLElement>('[data-curtain]')
+    let node: HTMLElement | null = stageRef.current?.parentElement ?? null
+    while (node) {
+      const curtain = node.querySelector<HTMLElement>('[data-curtain]')
+      if (curtain) return curtain
+      node = node.parentElement
+    }
+    return null
+  }
   const modalRef = useRef<HTMLDivElement | null>(null)
   const infoModalRef = useRef<HTMLDivElement | null>(null)
   const gridModalRef = useRef<HTMLDivElement | null>(null)
@@ -1111,9 +1136,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   }, [embedded])
 
   useEffect(() => {
+    allowFullscreenRef.current = allowFullscreen
+  })
+
+  useEffect(() => {
     if (embedded) return
     const updateFullscreenState = () => {
-      setFullscreenAvailable(allowFullscreen && Boolean(document.fullscreenEnabled && stageRef.current?.requestFullscreen))
+      setFullscreenAvailable(allowFullscreen && Boolean(document.fullscreenEnabled && fullscreenRootRef.current?.requestFullscreen))
       setFullscreenActive(Boolean(document.fullscreenElement))
       // A sheet can't show over the fullscreen stage, and its overlay's
       // inert would freeze the strip — closing it releases the input.
@@ -1912,6 +1941,24 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let finishTimer: number | undefined
     let pointerStart: { x: number; y: number; id: number } | null = null
     let ignoreClick = false
+    // A lifted curtain is the gallery-open gesture, and the only one a
+    // mobile visitor makes before the first photograph — so it is the
+    // one moment the browser will accept an element fullscreen request
+    // without a second prompt. Touch devices open straight into the
+    // immersive stage; fine pointers keep the manual chrome toggle,
+    // and platforms without element fullscreen (iPhone Safari) no-op
+    // through the capability check. Hosts that disable fullscreen —
+    // the native GalleryList and the desktop Catalogue — never reach
+    // the request. A refusal — the browser or the user remembering a
+    // denial — must never cost the entry itself.
+    const requestAutoFullscreen = () => {
+      if (embedded || !allowFullscreenRef.current || !coarsePointer() || !document.fullscreenEnabled || document.fullscreenElement) return
+      try {
+        void fullscreenRootRef.current?.requestFullscreen()?.catch(() => {})
+      } catch {
+        // A void-returning implementation must never cost the entry.
+      }
+    }
     const dismiss = (onComplete?: () => void) => {
       if (curtain.hidden || curtain.classList.contains('fading')) { onComplete?.(); return }
       // Drop focus before aria-hidden so a focused node never sits inside
@@ -1925,6 +1972,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       // waits for finish() — it is what reveals the chrome and mounts
       // ambient media, and those belong to the photograph being clear.
       if (!embedded) document.body.classList.add('gallery-entered')
+      requestAutoFullscreen()
       const focusTarget = nextArrowRef.current && !nextArrowRef.current.disabled ? nextArrowRef.current : displayButtonRef.current
       if (!embedded) focusTarget?.focus({ preventScroll: true })
       const finish = () => {
@@ -1967,6 +2015,15 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       ignoreClick = horizontal > 12 || Math.abs(upward) > 12
       pointerStart = null
       if (upward >= 48 && upward > horizontal * 1.25) dismiss()
+      // A swipe dissolution often starts in touchmove — which carries no
+      // user activation — so by the release dismiss() has nothing left to
+      // do and its own request never runs. The release is the gesture's
+      // trusted-activation moment: any upward-ended swipe that leaves the
+      // curtain dissolving requests fullscreen here, whether or not the
+      // dismiss above was the one that started it.
+      if (upward > 12 && upward > horizontal && (curtain.hidden || curtain.classList.contains('fading'))) {
+        requestAutoFullscreen()
+      }
     }
     const onPointerCancel = (event: PointerEvent) => {
       if (pointerStart?.id === event.pointerId) pointerStart = null
@@ -2066,6 +2123,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     if (!stage) return
     if (spreadActive) return
     boundsDirtyRef.current = true
+    // The vertical basis is the stable probe, the others the stage's own
+    // box — a mode switch flips the measurement source, and no resize
+    // observer fires for it.
+    applyStageMetrics()
     const target = effectiveMode === 'strip' ? -imageStart(index) : 0
     renderX(target, false)
     if (effectiveMode === 'vertical') requestAnimationFrame(() => {
@@ -2084,7 +2145,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     const displayScale = embedded ? Math.max(0.01, demoDisplayScaleRef?.current ?? 1) : 1
     // Embedded: real backing scale × displayScale (HomeDemo caps at 2); the web cap would double-cap and upscale.
     const dprBasis = embedded ? deviceImageDpr(window.devicePixelRatio) : reportedDpr()
-    const measured = { width: stage.clientWidth, height: stage.clientHeight, dpr: dprBasis * displayScale }
+    // Vertical frames stage against the small-viewport height, never the
+    // live one: the probe inside the stage carries the same svh-and-arrows
+    // arithmetic the frame CSS caps by, so a browser-chrome slide mid-scroll
+    // cannot re-stage the photographs out from under the gesture. The stage
+    // window itself stays dynamic — only content geometry is stabilized.
+    const probedHeight = !embedded && modeRef.current === 'vertical' ? svhProbeRef.current?.clientHeight ?? 0 : 0
+    const measured = { width: stage.clientWidth, height: probedHeight > 0 ? probedHeight : stage.clientHeight, dpr: dprBasis * displayScale }
     // Observers may repeat the same box after a decoded image commits. That
     // is not an orientation change and must not cancel an active glide.
     const previous = stageMeasurementsRef.current
@@ -3296,7 +3363,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const toggleFullscreen = async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen()
-      else await stageRef.current?.requestFullscreen()
+      else await fullscreenRootRef.current?.requestFullscreen()
     } catch {
       // Some mobile browsers intentionally do not allow element fullscreen.
     }
@@ -3360,342 +3427,354 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // selectors are unchanged.
   return (
     <div style="display:contents" inert={suspended || undefined} aria-hidden={suspended ? 'true' : undefined}>
-      {/* The approved photographic field sits inside the isolated stage,
-          behind the moving track, and stays put as photographs travel. */}
-      <div
-        ref={stageRef}
-        class={`viewer-stage mode-${effectiveMode} bg-${background}${arrowsVisible ? ' has-arrow-bar' : ''}${chromeVisible && !suspended ? ' chrome-on' : ''}`}
-        data-stage
-        aria-label={`${slug} photograph viewer`}
-        tabIndex={-1}
-      >
-        {/* A single decorative layer beneath the gallery content. Inside
-            the stage's isolated stacking context at z-index 0, it shows
-            through only the transparent gaps between tiles and the
-            exposed canvas — never over photographs or UI. */}
-        {embedded ? null : <SeededDoodleBackground enabled={background !== 'none'} />}
-        {spreadActive && foldRenderer ? foldRenderer({
-          frames: spreadFrames,
-          activeIndex: spreadActiveIndex,
-          segments: spreadRenderSegments,
-          dpr: stageSize.dpr,
-          onImageLoad: (id, src, width, height) => setSpreadDims((previous) => {
-            const current = previous[id]
-            return current?.src === src && current.width === width && current.height === height
-              ? previous : { ...previous, [id]: { src, width, height } }
-          }),
-          renderVideo: (video, { width, height, active }) => isVideoSlideActive(index) && video.src ? (
-            <VideoSlide
-              item={video}
-              isActive={active}
-              soundOn={soundOn}
-              initiallyPaused={pausedVideosRef.current.has(video.id)}
-              onExplicitPause={(paused) => { if (paused) pausedVideosRef.current.add(video.id); else pausedVideosRef.current.delete(video.id) }}
-              prefersReducedMotion={reducedMotion}
-              suspended={suspended}
-              onToggleSound={setSoundOn}
-              boxStyle={{ width: `${width}px`, height: `${height}px` }}
-              onActivity={pauseChrome}
-              onIdle={scheduleChromeHide}
-            />
-          ) : (
-            <img
-              src={video.poster.src}
-              alt={video.alt}
-              width={video.width}
-              height={video.height}
-              style={{ width: `${width}px`, height: `${height}px`, objectFit: 'contain' }}
-              decoding="async"
-            />
-          ),
-        }) : <div
-          ref={trackRef}
-          class={`viewer-track ${effectiveMode === 'vertical' ? 'viewer-track--vertical' : ''} ${effectiveMode === 'single' ? 'viewer-track--single' : ''}`}
-          data-track
-          data-demo-strip={embedded ? '' : undefined}
+      <div ref={fullscreenRootRef} class="viewer-fullscreen-root">
+        {/* The approved photographic field sits inside the isolated stage,
+            behind the moving track, and stays put as photographs travel. */}
+        <div
+          ref={stageRef}
+          class={`viewer-stage mode-${effectiveMode} bg-${background}${arrowsVisible ? ' has-arrow-bar' : ''}${chromeVisible && !suspended ? ' chrome-on' : ''}`}
+          data-stage
+          aria-label={`${slug} photograph viewer`}
+          tabIndex={-1}
         >
-          {images.map((image, imageIndex) => {
-            const isActive = isFrameActive(imageIndex)
-            // Single mode also keeps the outgoing frame's media mounted
-            // through the whole fade, and pre-mounts the immediate
-            // neighbours so a step starts from decoded pixels, not a fetch.
-            const mountsMedia = isActive || (effectiveMode === 'single' && (imageIndex === singleFade?.from || Math.abs(imageIndex - index) <= 1))
-            const healed = healedDims[image.id]
-            const frameW = healed?.w ?? image.width
-            const frameH = healed?.h ?? image.height
-            const isPortrait = frameH > frameW
-            const video = isVideoItem(image) ? image : null
-            const staged = video ? null : imageStageSize({
-              mode: effectiveMode === 'spread' ? 'single' : effectiveMode,
-              naturalWidthPx: frameW,
-              naturalHeightPx: frameH,
-              stageWidthCssPx: stagingWidth,
-              stageHeightCssPx: stagingHeight,
-              dpr: stageSize.dpr,
-              trustDeviceDpr: deviceReportedDpr,
-            })
-            // Desktop restrains video: 70% of stage height in the strip,
-            // 60% of stage width in vertical scroll. `capped: false` means
-            // the rule does not apply (mobile, single mode, unmeasured
-            // stage) and the frame keeps its previous full-bleed sizing.
-            const stagedVideo = video ? videoStageSize({
-              mode: effectiveMode === 'spread' ? 'single' : effectiveMode,
-              naturalWidthPx: frameW,
-              naturalHeightPx: frameH,
-              stageWidthCssPx: stagingWidth,
-              stageHeightCssPx: stagingHeight,
-              isDesktop,
-            }) : null
-            const stagedStyle = staged && staged.width > 0 && staged.height > 0 ? { width: `${staged.width}px`, height: `${staged.height}px` } : undefined
-            // A photograph whose own pixels cannot fill the stage is still
-            // shown at its honest size — `imageStageSize` decides that from the
-            // source's dimensions against this screen's format and density, and
-            // nothing here second-guesses it. What the *frame* does with the
-            // room left over is a presentation question, and the answer is not
-            // a shorter frame: the strip is one continuous canvas, so a short
-            // frame punches a hole in the run and the hole reads as a rendering
-            // fault rather than as a print hung on a wall. The frame keeps the
-            // stage's full height, the photograph stays centred inside it at
-            // its honest size, and `.viewer-frame--short` marks the plate so the
-            // canvas around it can read as a mount.
-            const plateShort = staged !== null && effectiveMode === 'strip' && stagingHeight > 0 && staged.height > 0 && staged.height < stagingHeight - 1
-            // A capped video gets an explicit box. Strip frames are laid
-            // out edge-to-edge, so the frame keeps full stage height and
-            // only the media inside it shrinks — that is what centres the
-            // clip vertically instead of leaving it top-aligned above a
-            // gap. Vertical frames are full-width rows, so the row height
-            // follows the capped media height.
-            const cappedVideo = stagedVideo?.capped && stagedVideo.width > 0 && stagedVideo.height > 0 ? stagedVideo : null
-            const frameStyle = effectiveMode === 'strip'
-              ? cappedVideo
-                ? { width: `${cappedVideo.width}px`, height: stagingHeight > 0 ? `${stagingHeight}px` : '100%' }
-                : staged && staged.width > 0 && staged.height > 0
-                  ? { width: `${staged.width}px`, height: `${plateShort ? stagingHeight : staged.height}px` }
-                  : video && stagingHeight > 0 && frameW > 0 && frameH > 0
-                    ? { width: `${(stagingHeight * frameW) / frameH}px`, aspectRatio: `${frameW} / ${frameH}` }
-                    : { aspectRatio: `${frameW} / ${frameH}` }
-              : effectiveMode === 'vertical'
-                ? video
-                  ? cappedVideo
-                    ? { width: '100%', height: `${cappedVideo.height}px` }
-                    : undefined
-                  : staged && staged.height > 0
-                    ? { width: '100%', height: `${staged.height}px` }
-                    : { width: '100%', aspectRatio: `${frameW} / ${frameH}` }
-                : undefined
-            // The media box inside a capped frame.
-            const cappedMediaStyle = cappedVideo ? { width: `${cappedVideo.width}px`, height: `${cappedVideo.height}px` } : undefined
-            const photoFrame = (
-              <figure
-                class={`viewer-frame ${isPortrait ? 'viewer-frame--portrait' : 'viewer-frame--landscape'} ${effectiveMode === 'single' ? (singleFade?.phase === 'out' && imageIndex === singleFade.from ? 'viewer-frame--leaving' : singleFade?.phase === 'in' && imageIndex === singleFade.to ? 'viewer-frame--entering' : imageIndex === index ? '' : 'viewer-frame--hidden') : ''} ${video ? 'viewer-frame--video' : ''} ${cappedVideo ? 'viewer-frame--video-capped' : ''} ${plateShort ? 'viewer-frame--short' : ''}`}
-                data-image-id={image.id}
-                data-photo-id={embedded ? image.id : undefined}
-                data-index={imageIndex + 1}
-                data-orientation={isPortrait ? 'portrait' : 'landscape'}
-                data-media-type={video ? 'video' : 'image'}
-                aria-current={imageIndex === index ? 'true' : undefined}
-                aria-hidden={effectiveMode === 'single' && imageIndex !== index ? 'true' : undefined}
-                style={frameStyle}
-              >
-                {video ? (
-                  <>
-                    {/* The poster holds the frame's aspect-ratio canvas and
-                        stays the accessible still for every frame whose
-                        video is not mounted — including neighbours that
-                        ARE mounted but silently looping behind the active
-                        clip. An active slide whose video is unmounted
-                        (reduced motion, slow connection, blocked by a
-                        modal) keeps its poster exposed with video.alt so
-                        the slide is never left without a name. */}
-                    {(() => {
-                    // A vaulted clip mounts only once the MP4 is material —
-                    // src='' resolves to the page URL and errors before the
-                    // resolver lands, so the poster carries the frame until
-                    // then.
-                    const videoMounted = isVideoSlideActive(imageIndex) && Boolean(video.src)
-                    return <>
-                    <img
-                      class="frame-ph"
-                      src={video.poster.src}
-                      alt={videoMounted && imageIndex === index ? '' : video.alt}
-                      aria-hidden={videoMounted && imageIndex === index ? 'true' : undefined}
-                      width={frameW}
-                      height={frameH}
-                      decoding="async"
-                      loading={isActive ? 'eager' : 'lazy'}
-                      style={cappedMediaStyle}
-                    />
-                    {videoMounted ? (
-                      <VideoSlide
-                        item={video}
-                        isActive={imageIndex === index}
-                        soundOn={soundOn}
-                        initiallyPaused={pausedVideosRef.current.has(video.id)}
-                        onExplicitPause={(paused) => { if (paused) pausedVideosRef.current.add(video.id); else pausedVideosRef.current.delete(video.id) }}
-                        prefersReducedMotion={reducedMotion}
-                        suspended={suspended}
-                        onToggleSound={setSoundOn}
-                        boxStyle={cappedMediaStyle}
-                        onActivity={pauseChrome}
-                        onIdle={scheduleChromeHide}
+          {/* A single decorative layer beneath the gallery content. Inside
+              the stage's isolated stacking context at z-index 0, it shows
+              through only the transparent gaps between tiles and the
+              exposed canvas — never over photographs or UI. */}
+          {embedded ? null : <SeededDoodleBackground enabled={background !== 'none'} />}
+          <div ref={svhProbeRef} class="viewer-svh-probe" aria-hidden="true" />
+          {spreadActive && foldRenderer ? foldRenderer({
+            frames: spreadFrames,
+            activeIndex: spreadActiveIndex,
+            segments: spreadRenderSegments,
+            dpr: stageSize.dpr,
+            onImageLoad: (id, src, width, height) => setSpreadDims((previous) => {
+              const current = previous[id]
+              return current?.src === src && current.width === width && current.height === height
+                ? previous : { ...previous, [id]: { src, width, height } }
+            }),
+            renderVideo: (video, { width, height, active }) => isVideoSlideActive(index) && video.src ? (
+              <VideoSlide
+                item={video}
+                isActive={active}
+                soundOn={soundOn}
+                initiallyPaused={pausedVideosRef.current.has(video.id)}
+                onExplicitPause={(paused) => { if (paused) pausedVideosRef.current.add(video.id); else pausedVideosRef.current.delete(video.id) }}
+                prefersReducedMotion={reducedMotion}
+                suspended={suspended}
+                onToggleSound={setSoundOn}
+                boxStyle={{ width: `${width}px`, height: `${height}px` }}
+                onActivity={pauseChrome}
+                onIdle={scheduleChromeHide}
+              />
+            ) : (
+              <img
+                src={video.poster.src}
+                alt={video.alt}
+                width={video.width}
+                height={video.height}
+                style={{ width: `${width}px`, height: `${height}px`, objectFit: 'contain' }}
+                decoding="async"
+              />
+            ),
+          }) : <div
+            ref={trackRef}
+            class={`viewer-track ${effectiveMode === 'vertical' ? 'viewer-track--vertical' : ''} ${effectiveMode === 'single' ? 'viewer-track--single' : ''}`}
+            data-track
+            data-demo-strip={embedded ? '' : undefined}
+          >
+            {images.map((image, imageIndex) => {
+              const isActive = isFrameActive(imageIndex)
+              // Single mode also keeps the outgoing frame's media mounted
+              // through the whole fade, and pre-mounts the immediate
+              // neighbours so a step starts from decoded pixels, not a fetch.
+              const mountsMedia = isActive || (effectiveMode === 'single' && (imageIndex === singleFade?.from || Math.abs(imageIndex - index) <= 1))
+              const healed = healedDims[image.id]
+              const frameW = healed?.w ?? image.width
+              const frameH = healed?.h ?? image.height
+              const isPortrait = frameH > frameW
+              const video = isVideoItem(image) ? image : null
+              const staged = video ? null : imageStageSize({
+                mode: effectiveMode === 'spread' ? 'single' : effectiveMode,
+                naturalWidthPx: frameW,
+                naturalHeightPx: frameH,
+                stageWidthCssPx: stagingWidth,
+                stageHeightCssPx: stagingHeight,
+                dpr: stageSize.dpr,
+                trustDeviceDpr: deviceReportedDpr,
+              })
+              // Desktop restrains video: 70% of stage height in the strip,
+              // 60% of stage width in vertical scroll. `capped: false` means
+              // the rule does not apply (mobile, single mode, unmeasured
+              // stage) and the frame keeps its previous full-bleed sizing.
+              const stagedVideo = video ? videoStageSize({
+                mode: effectiveMode === 'spread' ? 'single' : effectiveMode,
+                naturalWidthPx: frameW,
+                naturalHeightPx: frameH,
+                stageWidthCssPx: stagingWidth,
+                stageHeightCssPx: stagingHeight,
+                isDesktop,
+              }) : null
+              const stagedStyle = staged && staged.width > 0 && staged.height > 0 ? { width: `${staged.width}px`, height: `${staged.height}px` } : undefined
+              // A photograph whose own pixels cannot fill the stage is still
+              // shown at its honest size — `imageStageSize` decides that from the
+              // source's dimensions against this screen's format and density, and
+              // nothing here second-guesses it. What the *frame* does with the
+              // room left over is a presentation question, and the answer is not
+              // a shorter frame: the strip is one continuous canvas, so a short
+              // frame punches a hole in the run and the hole reads as a rendering
+              // fault rather than as a print hung on a wall. The frame keeps the
+              // stage's full height, the photograph stays centred inside it at
+              // its honest size, and `.viewer-frame--short` marks the plate so the
+              // canvas around it can read as a mount.
+              const plateShort = staged !== null && effectiveMode === 'strip' && stagingHeight > 0 && staged.height > 0 && staged.height < stagingHeight - 1
+              // A capped video gets an explicit box. Strip frames are laid
+              // out edge-to-edge, so the frame keeps full stage height and
+              // only the media inside it shrinks — that is what centres the
+              // clip vertically instead of leaving it top-aligned above a
+              // gap. Vertical frames are full-width rows, so the row height
+              // follows the capped media height.
+              const cappedVideo = stagedVideo?.capped && stagedVideo.width > 0 && stagedVideo.height > 0 ? stagedVideo : null
+              const frameStyle = effectiveMode === 'strip'
+                ? cappedVideo
+                  ? { width: `${cappedVideo.width}px`, height: stagingHeight > 0 ? `${stagingHeight}px` : '100%' }
+                  : staged && staged.width > 0 && staged.height > 0
+                    ? { width: `${staged.width}px`, height: `${plateShort ? stagingHeight : staged.height}px` }
+                    : video && stagingHeight > 0 && frameW > 0 && frameH > 0
+                      ? { width: `${(stagingHeight * frameW) / frameH}px`, aspectRatio: `${frameW} / ${frameH}` }
+                      : { aspectRatio: `${frameW} / ${frameH}` }
+                : effectiveMode === 'vertical'
+                  ? video
+                    ? cappedVideo
+                      ? { width: '100%', height: `${cappedVideo.height}px` }
+                      : undefined
+                    : staged && staged.height > 0
+                      ? { width: '100%', height: `${staged.height}px` }
+                      : { width: '100%', aspectRatio: `${frameW} / ${frameH}` }
+                  : undefined
+              // The media box inside a capped frame.
+              const cappedMediaStyle = cappedVideo ? { width: `${cappedVideo.width}px`, height: `${cappedVideo.height}px` } : undefined
+              const photoFrame = (
+                <figure
+                  class={`viewer-frame ${isPortrait ? 'viewer-frame--portrait' : 'viewer-frame--landscape'} ${effectiveMode === 'single' ? (singleFade?.phase === 'out' && imageIndex === singleFade.from ? 'viewer-frame--leaving' : singleFade?.phase === 'in' && imageIndex === singleFade.to ? 'viewer-frame--entering' : imageIndex === index ? '' : 'viewer-frame--hidden') : ''} ${video ? 'viewer-frame--video' : ''} ${cappedVideo ? 'viewer-frame--video-capped' : ''} ${plateShort ? 'viewer-frame--short' : ''}`}
+                  data-image-id={image.id}
+                  data-photo-id={embedded ? image.id : undefined}
+                  data-index={imageIndex + 1}
+                  data-orientation={isPortrait ? 'portrait' : 'landscape'}
+                  data-media-type={video ? 'video' : 'image'}
+                  aria-current={imageIndex === index ? 'true' : undefined}
+                  aria-hidden={effectiveMode === 'single' && imageIndex !== index ? 'true' : undefined}
+                  style={frameStyle}
+                >
+                  {video ? (
+                    <>
+                      {/* The poster holds the frame's aspect-ratio canvas and
+                          stays the accessible still for every frame whose
+                          video is not mounted — including neighbours that
+                          ARE mounted but silently looping behind the active
+                          clip. An active slide whose video is unmounted
+                          (reduced motion, slow connection, blocked by a
+                          modal) keeps its poster exposed with video.alt so
+                          the slide is never left without a name. */}
+                      {(() => {
+                      // A vaulted clip mounts only once the MP4 is material —
+                      // src='' resolves to the page URL and errors before the
+                      // resolver lands, so the poster carries the frame until
+                      // then.
+                      const videoMounted = isVideoSlideActive(imageIndex) && Boolean(video.src)
+                      return <>
+                      <img
+                        class="frame-ph"
+                        src={video.poster.src}
+                        alt={videoMounted && imageIndex === index ? '' : video.alt}
+                        aria-hidden={videoMounted && imageIndex === index ? 'true' : undefined}
+                        width={frameW}
+                        height={frameH}
+                        decoding="async"
+                        loading={isActive ? 'eager' : 'lazy'}
+                        style={cappedMediaStyle}
                       />
-                    ) : null}
+                      {videoMounted ? (
+                        <VideoSlide
+                          item={video}
+                          isActive={imageIndex === index}
+                          soundOn={soundOn}
+                          initiallyPaused={pausedVideosRef.current.has(video.id)}
+                          onExplicitPause={(paused) => { if (paused) pausedVideosRef.current.add(video.id); else pausedVideosRef.current.delete(video.id) }}
+                          prefersReducedMotion={reducedMotion}
+                          suspended={suspended}
+                          onToggleSound={setSoundOn}
+                          boxStyle={cappedMediaStyle}
+                          onActivity={pauseChrome}
+                          onIdle={scheduleChromeHide}
+                        />
+                      ) : null}
+                      </>
+                      })()}
                     </>
-                    })()}
-                  </>
-                ) : (
-                <>
-                {/* The preview layer occupies the same honest staged box
-                    as the full image — the frame-ph 100%/100% CSS would
-                    otherwise stretch a small source's thumbnail across the
-                    whole frame, painting pixels it does not have. */}
-                <img
-                  class="frame-ph"
-                  src={image.variants?.[0]?.src || image.placeholder}
-                  alt=""
-                  aria-hidden="true"
-                  width={frameW}
-                  height={frameH}
-                  style={stagedStyle}
-                  decoding="async"
-                  loading={isActive ? 'eager' : 'lazy'}
-                />
-                {mountsMedia && (isHeic(image) ? heicSrc[image.id] : image.src) ? (
+                  ) : (
+                  <>
+                  {/* The preview layer occupies the same honest staged box
+                      as the full image — the frame-ph 100%/100% CSS would
+                      otherwise stretch a small source's thumbnail across the
+                      whole frame, painting pixels it does not have. */}
                   <img
-                    class="frame-img"
-                    src={isHeic(image) ? heicSrc[image.id] : image.src}
-                    data-full-src={image.src}
-                    data-active={isActive ? 'true' : undefined}
-                    alt={image.alt}
+                    class="frame-ph"
+                    src={image.variants?.[0]?.src || image.placeholder}
+                    alt=""
+                    aria-hidden="true"
                     width={frameW}
                     height={frameH}
                     style={stagedStyle}
                     decoding="async"
-                    loading="eager"
-                    onError={(event: Event) => {
-                      // A hard failure is already "stuck" — flag it so
-                      // the watchdog re-requests on its next pass rather
-                      // than waiting out the full stall window.
-                      watchdogSeenRef.current.set(event.currentTarget as HTMLImageElement, 0)
-                      if (!isHeic(image)) return
-                      // The browser couldn't decode the fallback HEIC bytes
-                      // either — swap to the JPEG preview so the frame still
-                      // shows a full-size image, not just the stretched thumb.
-                      const preview = image.variants?.[0]?.src ?? image.placeholder
-                      if (preview && heicSrc[image.id] !== preview) storeHeicSrc(image.id, preview)
-                    }}
-                    onLoad={(event: Event) => {
-                      const img = event.currentTarget as HTMLImageElement
-                      img.classList.add('is-loaded')
-                      // Records can carry guessed dims (4:3 fallback, stale
-                      // scans): once the real pixels decode, reshape the
-                      // frame so geometry always matches the photograph.
-                      if (img.naturalWidth && img.naturalHeight && (img.naturalWidth !== frameW || img.naturalHeight !== frameH)) {
-                        const frame = img.closest<HTMLElement>('.viewer-frame')
-                        if (frame) {
-                          const healed = { w: img.naturalWidth, h: img.naturalHeight }
-                          setHealedDims((previous) => previous[image.id]?.w === healed.w && previous[image.id]?.h === healed.h ? previous : { ...previous, [image.id]: healed })
-                          if (effectiveMode === 'strip') {
-                            const oldWidth = frame.offsetWidth
-                            // The strip frame hugs the staged image, so the
-                            // heal must land the new dims now — before the
-                            // rAF delta measures the track shift.
-                            const restaged = imageStageSize({
-                              mode: 'strip',
-                              naturalWidthPx: img.naturalWidth,
-                              naturalHeightPx: img.naturalHeight,
-                              stageWidthCssPx: stagingWidth,
-                              stageHeightCssPx: stagingHeight,
-                              dpr: stageSize.dpr,
-                              trustDeviceDpr: deviceReportedDpr,
-                            })
-                            if (restaged.width > 0) {
-                              // The frame keeps the stage's height whenever the
-                              // healed source still cannot fill it — see
-                              // `plateShort` above. Without this a heal would
-                              // shrink the plate back and punch the hole again.
-                              const stillShort = stagingHeight > 0 && restaged.height > 0 && restaged.height < stagingHeight - 1
-                              frame.style.width = `${restaged.width}px`
-                              frame.style.height = `${stillShort ? stagingHeight : restaged.height}px`
-                              frame.classList.toggle('viewer-frame--short', stillShort)
-                            }
-                            // A corrected frame changes track geometry —
-                            // drop the cached bounds, then once layout
-                            // settles either carry an in-flight nav across
-                            // the shift or dock on the frame holding the
-                            // stage's left edge.
-                            boundsDirtyRef.current = true
-                            requestAnimationFrame(() => {
-                              // A decode width change is the reflow the entry
-                              // anchor follows. Re-dock before any shift-carry
-                              // that assumes the heuristic has already retired.
-                              if (pendingEntryRef.current !== null) {
-                                settleTo(-imageStart(pendingEntryRef.current), true)
-                                return
-                              }
-                              const delta = frame.offsetWidth - oldWidth
-                              if (delta !== 0 && momentumRef.current !== null && navDestXRef.current !== null && frame.offsetLeft < -navDestXRef.current) {
-                                navDestXRef.current -= delta
-                              }
-                              // An in-flight navigation chases navDestX
-                              // live, so the shift is already absorbed.
-                              if (momentumRef.current !== null && navDestXRef.current !== null) return
-                              navDestXRef.current = null
-                              // The healed frame sat left of the stage
-                              // edge — its growth shoved the held pixels
-                              // right. Pull the transform back by the same
-                              // delta so the strip stays pixel-stable:
-                              // no docking, no snap — idle, dragged, or
-                              // gliding alike. A frame still ahead of the
-                              // edge shifts nothing held.
-                              if (delta === 0 || frame.offsetLeft >= -currentXRef.current) return
-                              renderX(currentXRef.current - delta)
-                              if (draggingRef.current) dragTargetXRef.current -= delta
-                            })
-                          }
-                          frame.classList.toggle('viewer-frame--portrait', img.naturalHeight > img.naturalWidth)
-                          frame.classList.toggle('viewer-frame--landscape', img.naturalHeight <= img.naturalWidth)
-                        }
-                      }
-                    }}
+                    loading={isActive ? 'eager' : 'lazy'}
                   />
-                ) : null}
-                {/* Any still whose img has no `is-loaded` yet is in flight —
-                    provider fetch, decrypt+materialize, or HEIC decode alike.
-                    The bar is indeterminate on purpose: no honest endpoint
-                    exists to fill toward, so a percentage would lie. The
-                    sibling rule retires it the moment pixels arrive. */}
-                {mountsMedia ? <span class="viewer-frame-progress" aria-hidden="true" /> : null}
-                </>
-                )}
-              </figure>
-            )
-            // A plate is a borderless faux frame in the track — same language
-            // as the "The End." card, set in the wordmark's display face with
-            // the disclosure label kept small above the headline.
-            if (plate && effectiveMode === 'strip' && platePositions.includes(imageIndex)) {
-              return <>
-                <div
-                  class="viewer-endcap viewer-ad-frame"
-                  data-ad-frame
-                  data-ad-position={imageIndex}
-                  aria-label={`${plate.badge}: ${plate.advertiser}`}
-                >
-                  <span class="ad-plate-badge">{plate.badge}</span>
-                  {plate.image ? (
-                    <span class="ad-plate-figure">
-                      {plate.cta ? (
-                        <a
-                          class="ad-plate-link"
-                          href={plate.cta.url}
-                          target="_blank"
-                          rel="noopener"
-                          aria-label={plate.cta.label}
-                          tabIndex={armedPlatePos === imageIndex ? 0 : -1}
-                          onPointerDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                          onClick={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                          onKeyDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                        >
+                  {mountsMedia && (isHeic(image) ? heicSrc[image.id] : image.src) ? (
+                    <img
+                      class="frame-img"
+                      src={isHeic(image) ? heicSrc[image.id] : image.src}
+                      data-full-src={image.src}
+                      data-active={isActive ? 'true' : undefined}
+                      alt={image.alt}
+                      width={frameW}
+                      height={frameH}
+                      style={stagedStyle}
+                      decoding="async"
+                      loading="eager"
+                      onError={(event: Event) => {
+                        // A hard failure is already "stuck" — flag it so
+                        // the watchdog re-requests on its next pass rather
+                        // than waiting out the full stall window.
+                        watchdogSeenRef.current.set(event.currentTarget as HTMLImageElement, 0)
+                        if (!isHeic(image)) return
+                        // The browser couldn't decode the fallback HEIC bytes
+                        // either — swap to the JPEG preview so the frame still
+                        // shows a full-size image, not just the stretched thumb.
+                        const preview = image.variants?.[0]?.src ?? image.placeholder
+                        if (preview && heicSrc[image.id] !== preview) storeHeicSrc(image.id, preview)
+                      }}
+                      onLoad={(event: Event) => {
+                        const img = event.currentTarget as HTMLImageElement
+                        img.classList.add('is-loaded')
+                        // Records can carry guessed dims (4:3 fallback, stale
+                        // scans): once the real pixels decode, reshape the
+                        // frame so geometry always matches the photograph.
+                        if (img.naturalWidth && img.naturalHeight && (img.naturalWidth !== frameW || img.naturalHeight !== frameH)) {
+                          const frame = img.closest<HTMLElement>('.viewer-frame')
+                          if (frame) {
+                            const healed = { w: img.naturalWidth, h: img.naturalHeight }
+                            setHealedDims((previous) => previous[image.id]?.w === healed.w && previous[image.id]?.h === healed.h ? previous : { ...previous, [image.id]: healed })
+                            if (effectiveMode === 'strip') {
+                              const oldWidth = frame.offsetWidth
+                              // The strip frame hugs the staged image, so the
+                              // heal must land the new dims now — before the
+                              // rAF delta measures the track shift.
+                              const restaged = imageStageSize({
+                                mode: 'strip',
+                                naturalWidthPx: img.naturalWidth,
+                                naturalHeightPx: img.naturalHeight,
+                                stageWidthCssPx: stagingWidth,
+                                stageHeightCssPx: stagingHeight,
+                                dpr: stageSize.dpr,
+                                trustDeviceDpr: deviceReportedDpr,
+                              })
+                              if (restaged.width > 0) {
+                                // The frame keeps the stage's height whenever the
+                                // healed source still cannot fill it — see
+                                // `plateShort` above. Without this a heal would
+                                // shrink the plate back and punch the hole again.
+                                const stillShort = stagingHeight > 0 && restaged.height > 0 && restaged.height < stagingHeight - 1
+                                frame.style.width = `${restaged.width}px`
+                                frame.style.height = `${stillShort ? stagingHeight : restaged.height}px`
+                                frame.classList.toggle('viewer-frame--short', stillShort)
+                              }
+                              // A corrected frame changes track geometry —
+                              // drop the cached bounds, then once layout
+                              // settles either carry an in-flight nav across
+                              // the shift or dock on the frame holding the
+                              // stage's left edge.
+                              boundsDirtyRef.current = true
+                              requestAnimationFrame(() => {
+                                // A decode width change is the reflow the entry
+                                // anchor follows. Re-dock before any shift-carry
+                                // that assumes the heuristic has already retired.
+                                if (pendingEntryRef.current !== null) {
+                                  settleTo(-imageStart(pendingEntryRef.current), true)
+                                  return
+                                }
+                                const delta = frame.offsetWidth - oldWidth
+                                if (delta !== 0 && momentumRef.current !== null && navDestXRef.current !== null && frame.offsetLeft < -navDestXRef.current) {
+                                  navDestXRef.current -= delta
+                                }
+                                // An in-flight navigation chases navDestX
+                                // live, so the shift is already absorbed.
+                                if (momentumRef.current !== null && navDestXRef.current !== null) return
+                                navDestXRef.current = null
+                                // The healed frame sat left of the stage
+                                // edge — its growth shoved the held pixels
+                                // right. Pull the transform back by the same
+                                // delta so the strip stays pixel-stable:
+                                // no docking, no snap — idle, dragged, or
+                                // gliding alike. A frame still ahead of the
+                                // edge shifts nothing held.
+                                if (delta === 0 || frame.offsetLeft >= -currentXRef.current) return
+                                renderX(currentXRef.current - delta)
+                                if (draggingRef.current) dragTargetXRef.current -= delta
+                              })
+                            }
+                            frame.classList.toggle('viewer-frame--portrait', img.naturalHeight > img.naturalWidth)
+                            frame.classList.toggle('viewer-frame--landscape', img.naturalHeight <= img.naturalWidth)
+                          }
+                        }
+                      }}
+                    />
+                  ) : null}
+                  {/* Any still whose img has no `is-loaded` yet is in flight —
+                      provider fetch, decrypt+materialize, or HEIC decode alike.
+                      The bar is indeterminate on purpose: no honest endpoint
+                      exists to fill toward, so a percentage would lie. The
+                      sibling rule retires it the moment pixels arrive. */}
+                  {mountsMedia ? <span class="viewer-frame-progress" aria-hidden="true" /> : null}
+                  </>
+                  )}
+                </figure>
+              )
+              // A plate is a borderless faux frame in the track — same language
+              // as the "The End." card, set in the wordmark's display face with
+              // the disclosure label kept small above the headline.
+              if (plate && effectiveMode === 'strip' && platePositions.includes(imageIndex)) {
+                return <>
+                  <div
+                    class="viewer-endcap viewer-ad-frame"
+                    data-ad-frame
+                    data-ad-position={imageIndex}
+                    aria-label={`${plate.badge}: ${plate.advertiser}`}
+                  >
+                    <span class="ad-plate-badge">{plate.badge}</span>
+                    {plate.image ? (
+                      <span class="ad-plate-figure">
+                        {plate.cta ? (
+                          <a
+                            class="ad-plate-link"
+                            href={plate.cta.url}
+                            target="_blank"
+                            rel="noopener"
+                            aria-label={plate.cta.label}
+                            tabIndex={armedPlatePos === imageIndex ? 0 : -1}
+                            onPointerDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
+                            onClick={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
+                            onKeyDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
+                          >
+                            <img
+                              class="ad-plate-image"
+                              src={plate.image.src}
+                              width={plate.image.width}
+                              height={plate.image.height}
+                              alt=""
+                              draggable={false}
+                            />
+                          </a>
+                        ) : (
                           <img
                             class="ad-plate-image"
                             src={plate.image.src}
@@ -3704,317 +3783,308 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                             alt=""
                             draggable={false}
                           />
-                        </a>
-                      ) : (
-                        <img
-                          class="ad-plate-image"
-                          src={plate.image.src}
-                          width={plate.image.width}
-                          height={plate.image.height}
-                          alt=""
-                          draggable={false}
-                        />
-                      )}
-                    </span>
-                  ) : null}
-                  <span class="ad-plate-headline">{plate.headline ?? plate.advertiser}</span>
-                  {plate.cta ? (
-                    <a
-                      class="endcap-reset ad-plate-cta"
-                      href={plate.cta.url}
-                      target="_blank"
-                      rel="noopener"
-                      tabIndex={armedPlatePos === imageIndex ? 0 : -1}
-                      onPointerDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                      onClick={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                      onKeyDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                    >{plate.cta.label}</a>
-                  ) : null}
+                        )}
+                      </span>
+                    ) : null}
+                    <span class="ad-plate-headline">{plate.headline ?? plate.advertiser}</span>
+                    {plate.cta ? (
+                      <a
+                        class="endcap-reset ad-plate-cta"
+                        href={plate.cta.url}
+                        target="_blank"
+                        rel="noopener"
+                        tabIndex={armedPlatePos === imageIndex ? 0 : -1}
+                        onPointerDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
+                        onClick={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
+                        onKeyDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
+                      >{plate.cta.label}</a>
+                    ) : null}
+                  </div>
+                  {photoFrame}
+                </>
+              }
+              return photoFrame
+            })}
+            {/* The end of the strip: a borderless, full-height faux frame
+                that slides in behind the last photograph, so reaching the
+                end reads as an ending instead of a jarring wrap to the
+                start. `inert` until revealed — it sits past the pan bound
+                before then, so its links must not take focus or announce. */}
+            {effectiveMode === 'strip' ? (
+              <div class="viewer-endcap" data-endcard data-demo-endcard={embedded ? '' : undefined} inert={!endcapRevealed} style={foldStripEndcapStyle}>
+                <span class="endcap-line">The End.</span>
+                <div class="endcap-actions">
+                  <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
                 </div>
-                {photoFrame}
+              </div>
+            ) : null}
+            {/* The same card ends the vertical feed — a footer frame in the
+                scroll, always revealed, since the feed has no pan bound to
+                keep it out of. */}
+            {effectiveMode === 'vertical' ? (
+              <div class="viewer-endcap viewer-endcap--feed" data-endcard style={foldFeedEndcapStyle}>
+                <span class="endcap-line">The End.</span>
+                <div class="endcap-actions">
+                  <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+                </div>
+              </div>
+            ) : null}
+          </div>}
+          {/* One-by-one: the same card fades in over the last photograph —
+              no pan range exists to hold it, so it mounts as a stage overlay. */}
+          {effectiveMode === 'single' || spreadActive ? (
+            <div class={`viewer-endcap viewer-endcap--single${singleEndcap ? ' is-open' : ''}`} data-endcard inert={!singleEndcap} style={foldPanelStyle}>
+              <span class="endcap-line">The End.</span>
+              <div class="endcap-actions">
+                <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+              </div>
+            </div>
+          ) : null}
+          {/* data-magnifier-ignore: the lens mirrors photographs, not the
+              page's own controls. The container always renders so the
+              sequence bubble keeps its dock when arrows are opted out. */}
+          <div class={`stage-arrows ${effectiveMode === 'vertical' ? 'stage-arrows--vertical' : ''} ${verticalSystemBars ? `stage-arrows--system-side stage-arrows--system-${verticalBarEdge}` : ''} ${arrowsVisible ? '' : 'stage-arrows--bare'}`} style={foldArrowStyle} data-magnifier-ignore role="group" aria-label="Image navigation">
+            {arrowsVisible ? (
+              <>
+                <button class="stage-nav-arrow stage-nav-arrow--previous" data-nav-arrow aria-label="Previous photograph" onClick={() => advanceStripByViewport(-1)} disabled={effectiveMode === 'single' && index === 0 && !singleEndcap}>{effectiveMode === 'vertical' ? '↑' : '←'}</button>
+                <button class="stage-nav-arrow stage-nav-arrow--next" ref={nextArrowRef} data-nav-arrow aria-label="Next photograph" onClick={() => advanceStripByViewport(1)} disabled={effectiveMode === 'single' && singleEndcap}>{effectiveMode === 'vertical' ? '↓' : '→'}</button>
               </>
-            }
-            return photoFrame
-          })}
-          {/* The end of the strip: a borderless, full-height faux frame
-              that slides in behind the last photograph, so reaching the
-              end reads as an ending instead of a jarring wrap to the
-              start. `inert` until revealed — it sits past the pan bound
-              before then, so its links must not take focus or announce. */}
-          {effectiveMode === 'strip' ? (
-            <div class="viewer-endcap" data-endcard data-demo-endcard={embedded ? '' : undefined} inert={!endcapRevealed} style={foldStripEndcapStyle}>
-              <span class="endcap-line">The End.</span>
-              <div class="endcap-actions">
-                <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
-              </div>
-            </div>
-          ) : null}
-          {/* The same card ends the vertical feed — a footer frame in the
-              scroll, always revealed, since the feed has no pan bound to
-              keep it out of. */}
-          {effectiveMode === 'vertical' ? (
-            <div class="viewer-endcap viewer-endcap--feed" data-endcard style={foldFeedEndcapStyle}>
-              <span class="endcap-line">The End.</span>
-              <div class="endcap-actions">
-                <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
-              </div>
-            </div>
-          ) : null}
-        </div>}
-        {/* One-by-one: the same card fades in over the last photograph —
-            no pan range exists to hold it, so it mounts as a stage overlay. */}
-        {effectiveMode === 'single' || spreadActive ? (
-          <div class={`viewer-endcap viewer-endcap--single${singleEndcap ? ' is-open' : ''}`} data-endcard inert={!singleEndcap} style={foldPanelStyle}>
-            <span class="endcap-line">The End.</span>
-            <div class="endcap-actions">
-              <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
-            </div>
+            ) : null}
           </div>
-        ) : null}
-        {/* data-magnifier-ignore: the lens mirrors photographs, not the
-            page's own controls. The container always renders so the
-            sequence bubble keeps its dock when arrows are opted out. */}
-        <div class={`stage-arrows ${effectiveMode === 'vertical' ? 'stage-arrows--vertical' : ''} ${verticalSystemBars ? `stage-arrows--system-side stage-arrows--system-${verticalBarEdge}` : ''} ${arrowsVisible ? '' : 'stage-arrows--bare'}`} style={foldArrowStyle} data-magnifier-ignore role="group" aria-label="Image navigation">
-          {arrowsVisible ? (
-            <>
-              <button class="stage-nav-arrow stage-nav-arrow--previous" data-nav-arrow aria-label="Previous photograph" onClick={() => advanceStripByViewport(-1)} disabled={effectiveMode === 'single' && index === 0 && !singleEndcap}>{effectiveMode === 'vertical' ? '↑' : '←'}</button>
-              <button class="stage-nav-arrow stage-nav-arrow--next" ref={nextArrowRef} data-nav-arrow aria-label="Next photograph" onClick={() => advanceStripByViewport(1)} disabled={effectiveMode === 'single' && singleEndcap}>{effectiveMode === 'vertical' ? '↓' : '→'}</button>
-            </>
-          ) : null}
         </div>
-      </div>
 
-      {/* The curtain's own Library exit — identical chrome chrome, awake
-          while the veil is down and unmounted the moment it lifts. The
-          bar stays pointer-transparent; only the pill is clickable. */}
-      {!galleryEntered && hasCurtainLibrary ? (
-        <header
-          class={`m-chrome ${verticalSystemBars ? `m-chrome--side m-chrome--side-${verticalBarEdge}` : 'm-chrome--top'} ${curtainLibraryShown && !suspended ? 'is-visible' : ''}`}
-          inert={curtainLibraryShown && !suspended ? undefined : true}
-          aria-hidden={curtainLibraryShown && !suspended ? undefined : 'true'}
-          style={verticalSystemBars ? verticalChromeStyle : demoFoldTopStyle}
-          data-veil-chrome
-        >
-          {curtainLibraryHref ? (
-            <a class="m-chrome-pill" href={curtainLibraryHref} aria-label="Library" title="Library" data-chrome-library onClick={(event) => event.stopPropagation()}>
-              {curtainLibraryContents}
-            </a>
-          ) : (
-            <button type="button" class="m-chrome-pill" aria-label="Library" title="Library" data-chrome-library onClick={(event) => { event.stopPropagation(); onReturnToGalleries?.() }}>
-              {curtainLibraryContents}
-            </button>
-          )}
-        </header>
-      ) : null}
-
-      <ViewerChrome
-        visible={chromeVisible && !suspended}
-        demo={embedded}
-        position={{ index, total: images.length }}
-        positionLabel={spreadActive
-          ? spreadFrames.length === 1
-            ? `${spreadStartIndex + 1} of ${images.length}`
-            : `${spreadStartIndex + 1}–${currentSpread.end} of ${images.length}`
-          : undefined}
-        onReturnToGalleries={onReturnToGalleries}
-        libraryHref={viewerRole && viewerRole !== 'visitor' ? libraryHref : undefined}
-        onOpenSettings={openSettings}
-        onOpenInfo={openImageProvenance}
-        onOpenPicker={openGrid}
-        pickerAriaLabel={`Photograph ${index + 1} of ${images.length} — open ${displayTitle || slug}`}
-        onRequestShow={requestShowChrome}
-        onActivity={pauseChrome}
-        onIdle={scheduleChromeHide}
-        settingsRef={(el) => { displayButtonRef.current = el }}
-        positionRef={(el) => { positionPillRef.current = el }}
-        verticalBarEdge={verticalBarEdge}
-        topStyle={demoFoldTopStyle}
-        bottomStyle={demoFoldBottomStyle}
-        verticalStyle={verticalChromeStyle}
-      />
-
-      {gridOpen ? <>
-        <div class={`filmstrip-scrim ${gridClosing ? 'is-closing' : ''}`} aria-hidden="true" onPointerDown={() => { if (pickerActionsRef.current) pickerActionsRef.current.cancel(); else requestCloseModals() }} />
-        <div ref={gridModalRef} class={`viewer-filmstrip ${gridClosing ? 'is-closing' : ''}`} style={{ '--picker-item-h': `${pickerItemH}dvh`, ...foldPanelStyle }} role="dialog" aria-modal="true" aria-label={`${displayTitle || slug} photographs`} onKeyDown={(event) => {
-          if (pickerActionsRef.current?.onKey(event)) return
-          if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
-            event.preventDefault()
-            stepGridSel(event.key)
-            return
-          }
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            commitGridSel()
-            return
-          }
-          onModalKeyDown(event)
-        }}>
-          {pickerEdit && editItems ? (
-            <PickerEditor
-              slug={slug}
-              displayTitle={displayTitle}
-              galleryId={galleryId}
-              apiBase={apiBase}
-              token={authToken}
-              items={editItems}
-              selIndex={gridSel}
-              frameRef={filmstripFrameRef}
-              pan={{ onPointerDown: startFilmstripPan, onPointerMove: moveFilmstripPan, onPointerUp: endFilmstripPan, onPointerCancel: endFilmstripPan, onWheel: wheelFilmstrip }}
-              suppressClickRef={gridSuppressClickRef}
-              actionsRef={pickerActionsRef}
-              itemHeight={pickerItemH}
-              onItemHeight={setPickerItemH}
-              currentPhotoId={() => images[indexRef.current]?.id ?? ''}
-              onExit={exitEdit}
-              onDone={pickerDoneHref ? () => window.location.assign(pickerDoneHref) : requestCloseModals}
-              doneHref={pickerDoneHref}
-              onSaved={editStore || onEditSaved ? (photoId) => {
-                // A store-backed save does not reload the page the way the
-                // API flow does — the cached edit list must invalidate or
-                // the next Reorder opens on the pre-save order, unchanged
-                // viewer key notwithstanding. A host with an onEditSaved
-                // continuation takes the callback too — without it the
-                // API path falls through to PickerEditor's own reload,
-                // which inside a shell abandons the mounted viewer. The
-                // plain web keeps that reload fallback, which is also
-                // what closes the picker after Save.
-                setEditItems(null)
-                onEditSaved?.(photoId)
-              } : undefined}
-              onSaveOrder={editStore?.save}
-            />
-          ) : (
-          <>
-          {/* The top bar names the mode; the controls — sizer, mode
-              switch, and the mode's own action — live in the bottom
-              bar's right side. While the owner summary is still in
-              flight the picker's cells stay on screen and the
-              description says the mode change is coming. */}
-          <div class="viewer-picker-top">
-            <div class="viewer-picker-title">
-              <strong class="viewer-picker-mode">{pickerEdit ? 'Reorder Photos' : 'Photo Picker'}</strong>
-              <p class="viewer-picker-desc">{pickerEdit ? 'Loading the gallery…' : BROWSE_HINT}</p>
-            </div>
-          </div>
-          <div ref={filmstripFrameRef} class="viewer-filmstrip-frame" onPointerDown={startFilmstripPan} onPointerMove={moveFilmstripPan} onPointerUp={endFilmstripPan} onPointerCancel={endFilmstripPan} onWheel={wheelFilmstrip}>
-            <div class="viewer-filmstrip-track">
-              {images.map((image, imageIndex) => {
-                const video = isVideoItem(image)
-                // Items without rendition variants render their own
-                // bytes — the rail's rule; the placeholder box is the
-                // last resort, not the default. Videos never put their
-                // file in an <img>, so they keep the poster/placeholder.
-                const thumb = image.variants?.[0]?.src ?? (!video && image.src ? image.src : image.placeholder)
-                // A HEIC with no rendition at all decodes through
-                // HeicImg's libheif path — an encrypted ref uses the same
-                // component via `media`.
-                const heicNoRendition = !video && !image.media && !image.variants?.length && isHeicFilename(image.filename)
-                return <button
-                  type="button"
-                  class={`viewer-filmstrip-item ${imageIndex === gridSel ? 'is-active' : ''}`}
-                  data-grid-item
-                  data-grid-active={imageIndex === gridSel ? 'true' : undefined}
-                  data-image-id={image.id}
-                  aria-current={imageIndex === gridSel ? 'true' : undefined}
-                  aria-label={`${video ? 'Video' : 'Photograph'} ${imageIndex + 1} of ${images.length}`}
-                  onPointerMove={() => {
-                    if (filmstripPanRef.current || imageIndex === gridSel) return
-                    setGridSel(imageIndex)
-                  }}
-                  onClick={() => selectFilmstripImage(imageIndex)}
-                >
-                  {!video && (image.media || heicNoRendition)
-                    ? <HeicImg src={image.src} preview={heicNoRendition ? null : thumb} media={image.media} previewMedia={image.variants?.[0]?.media} encryptedResolver={encryptedResolver} galleryId={galleryId} filename={image.filename} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />
-                    : <img src={thumb} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />}
-                  {video ? <span class="viewer-filmstrip-badge">▶{formatDuration(image.durationSeconds) ? ` ${formatDuration(image.durationSeconds)}` : ''}</span> : null}
-                </button>
-              })}
-            </div>
-          </div>
-          </>
-          )}
-          {/* The bottom bar is the same in both modes — the gallery title
-              and its media count bottom-left, like the picker's always
-              had, with the controls clustered bottom-right. In reorder
-              mode the editor renders its own copy of this bar (its
-              count covers the working set and its actions differ), so
-              the shared one stands down while it is mounted. */}
-          {pickerEdit && editItems ? null : (
-          <header class="viewer-picker-header">
-            <strong>
-              <span>{displayTitle || slug}</span>
-              <span class="viewer-picker-meta">
-                {pickerEdit && editItems
-                  ? formatMediaCount({
-                      stills: editItems.filter((item) => !item.video && !item.hidden).length,
-                      videos: editItems.filter((item) => item.video && !item.hidden).length,
-                      hidden: editItems.filter((item) => item.hidden).length,
-                    })
-                  : formatMediaCount(mediaCountOf(images))}
-              </span>
-              {editNote ? <span class="viewer-picker-alert" role="alert">{editNote}</span> : null}
-            </strong>
-            <div class="viewer-picker-actions">
-              <PickerSizer value={pickerItemH} onChange={setPickerItemH} />
-              {ownerInline || Boolean(editStore) ? (
-                <PickerEditButton readOnly={ownerGallery?.readOnly} loading={editLoading} onBegin={beginEdit} />
-              ) : null}
-              <button type="button" class="viewer-picker-end" onClick={pickerDoneHref ? () => window.location.assign(pickerDoneHref) : requestCloseModals} aria-label={`Close ${displayTitle || slug}`}>Close</button>
-            </div>
+        {/* The curtain's own Library exit — identical chrome chrome, awake
+            while the veil is down and unmounted the moment it lifts. The
+            bar stays pointer-transparent; only the pill is clickable. */}
+        {!galleryEntered && hasCurtainLibrary ? (
+          <header
+            class={`m-chrome ${verticalSystemBars ? `m-chrome--side m-chrome--side-${verticalBarEdge}` : 'm-chrome--top'} ${curtainLibraryShown && !suspended ? 'is-visible' : ''}`}
+            inert={curtainLibraryShown && !suspended ? undefined : true}
+            aria-hidden={curtainLibraryShown && !suspended ? undefined : 'true'}
+            style={verticalSystemBars ? verticalChromeStyle : demoFoldTopStyle}
+            data-veil-chrome
+          >
+            {curtainLibraryHref ? (
+              <a class="m-chrome-pill" href={curtainLibraryHref} aria-label="Library" title="Library" data-chrome-library onClick={(event) => event.stopPropagation()}>
+                {curtainLibraryContents}
+              </a>
+            ) : (
+              <button type="button" class="m-chrome-pill" aria-label="Library" title="Library" data-chrome-library onClick={(event) => { event.stopPropagation(); onReturnToGalleries?.() }}>
+                {curtainLibraryContents}
+              </button>
+            )}
           </header>
-          )}
+        ) : null}
+
+        <ViewerChrome
+          visible={chromeVisible && !suspended}
+          demo={embedded}
+          position={{ index, total: images.length }}
+          positionLabel={spreadActive
+            ? spreadFrames.length === 1
+              ? `${spreadStartIndex + 1} of ${images.length}`
+              : `${spreadStartIndex + 1}–${currentSpread.end} of ${images.length}`
+            : undefined}
+          onReturnToGalleries={onReturnToGalleries}
+          libraryHref={viewerRole && viewerRole !== 'visitor' ? libraryHref : undefined}
+          onOpenSettings={openSettings}
+          onOpenInfo={openImageProvenance}
+          onOpenPicker={openGrid}
+          pickerAriaLabel={`Photograph ${index + 1} of ${images.length} — open ${displayTitle || slug}`}
+          onRequestShow={requestShowChrome}
+          onActivity={pauseChrome}
+          onIdle={scheduleChromeHide}
+          settingsRef={(el) => { displayButtonRef.current = el }}
+          positionRef={(el) => { positionPillRef.current = el }}
+          verticalBarEdge={verticalBarEdge}
+          topStyle={demoFoldTopStyle}
+          bottomStyle={demoFoldBottomStyle}
+          verticalStyle={verticalChromeStyle}
+        />
+
+        {gridOpen ? <>
+          <div class={`filmstrip-scrim ${gridClosing ? 'is-closing' : ''}`} aria-hidden="true" onPointerDown={() => { if (pickerActionsRef.current) pickerActionsRef.current.cancel(); else requestCloseModals() }} />
+          <div ref={gridModalRef} class={`viewer-filmstrip ${gridClosing ? 'is-closing' : ''}`} style={{ '--picker-item-h': `${pickerItemH}dvh`, ...foldPanelStyle }} role="dialog" aria-modal="true" aria-label={`${displayTitle || slug} photographs`} onKeyDown={(event) => {
+            if (pickerActionsRef.current?.onKey(event)) return
+            if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+              event.preventDefault()
+              stepGridSel(event.key)
+              return
+            }
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              commitGridSel()
+              return
+            }
+            onModalKeyDown(event)
+          }}>
+            {pickerEdit && editItems ? (
+              <PickerEditor
+                slug={slug}
+                displayTitle={displayTitle}
+                galleryId={galleryId}
+                apiBase={apiBase}
+                token={authToken}
+                items={editItems}
+                selIndex={gridSel}
+                frameRef={filmstripFrameRef}
+                pan={{ onPointerDown: startFilmstripPan, onPointerMove: moveFilmstripPan, onPointerUp: endFilmstripPan, onPointerCancel: endFilmstripPan, onWheel: wheelFilmstrip }}
+                suppressClickRef={gridSuppressClickRef}
+                actionsRef={pickerActionsRef}
+                itemHeight={pickerItemH}
+                onItemHeight={setPickerItemH}
+                currentPhotoId={() => images[indexRef.current]?.id ?? ''}
+                onExit={exitEdit}
+                onDone={pickerDoneHref ? () => window.location.assign(pickerDoneHref) : requestCloseModals}
+                doneHref={pickerDoneHref}
+                onSaved={editStore || onEditSaved ? (photoId) => {
+                  // A store-backed save does not reload the page the way the
+                  // API flow does — the cached edit list must invalidate or
+                  // the next Reorder opens on the pre-save order, unchanged
+                  // viewer key notwithstanding. A host with an onEditSaved
+                  // continuation takes the callback too — without it the
+                  // API path falls through to PickerEditor's own reload,
+                  // which inside a shell abandons the mounted viewer. The
+                  // plain web keeps that reload fallback, which is also
+                  // what closes the picker after Save.
+                  setEditItems(null)
+                  onEditSaved?.(photoId)
+                } : undefined}
+                onSaveOrder={editStore?.save}
+              />
+            ) : (
+            <>
+            {/* The top bar names the mode; the controls — sizer, mode
+                switch, and the mode's own action — live in the bottom
+                bar's right side. While the owner summary is still in
+                flight the picker's cells stay on screen and the
+                description says the mode change is coming. */}
+            <div class="viewer-picker-top">
+              <div class="viewer-picker-title">
+                <strong class="viewer-picker-mode">{pickerEdit ? 'Reorder Photos' : 'Photo Picker'}</strong>
+                <p class="viewer-picker-desc">{pickerEdit ? 'Loading the gallery…' : BROWSE_HINT}</p>
+              </div>
+            </div>
+            <div ref={filmstripFrameRef} class="viewer-filmstrip-frame" onPointerDown={startFilmstripPan} onPointerMove={moveFilmstripPan} onPointerUp={endFilmstripPan} onPointerCancel={endFilmstripPan} onWheel={wheelFilmstrip}>
+              <div class="viewer-filmstrip-track">
+                {images.map((image, imageIndex) => {
+                  const video = isVideoItem(image)
+                  // Items without rendition variants render their own
+                  // bytes — the rail's rule; the placeholder box is the
+                  // last resort, not the default. Videos never put their
+                  // file in an <img>, so they keep the poster/placeholder.
+                  const thumb = image.variants?.[0]?.src ?? (!video && image.src ? image.src : image.placeholder)
+                  // A HEIC with no rendition at all decodes through
+                  // HeicImg's libheif path — an encrypted ref uses the same
+                  // component via `media`.
+                  const heicNoRendition = !video && !image.media && !image.variants?.length && isHeicFilename(image.filename)
+                  return <button
+                    type="button"
+                    class={`viewer-filmstrip-item ${imageIndex === gridSel ? 'is-active' : ''}`}
+                    data-grid-item
+                    data-grid-active={imageIndex === gridSel ? 'true' : undefined}
+                    data-image-id={image.id}
+                    aria-current={imageIndex === gridSel ? 'true' : undefined}
+                    aria-label={`${video ? 'Video' : 'Photograph'} ${imageIndex + 1} of ${images.length}`}
+                    onPointerMove={() => {
+                      if (filmstripPanRef.current || imageIndex === gridSel) return
+                      setGridSel(imageIndex)
+                    }}
+                    onClick={() => selectFilmstripImage(imageIndex)}
+                  >
+                    {!video && (image.media || heicNoRendition)
+                      ? <HeicImg src={image.src} preview={heicNoRendition ? null : thumb} media={image.media} previewMedia={image.variants?.[0]?.media} encryptedResolver={encryptedResolver} galleryId={galleryId} filename={image.filename} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />
+                      : <img src={thumb} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />}
+                    {video ? <span class="viewer-filmstrip-badge">▶{formatDuration(image.durationSeconds) ? ` ${formatDuration(image.durationSeconds)}` : ''}</span> : null}
+                  </button>
+                })}
+              </div>
+            </div>
+            </>
+            )}
+            {/* The bottom bar is the same in both modes — the gallery title
+                and its media count bottom-left, like the picker's always
+                had, with the controls clustered bottom-right. In reorder
+                mode the editor renders its own copy of this bar (its
+                count covers the working set and its actions differ), so
+                the shared one stands down while it is mounted. */}
+            {pickerEdit && editItems ? null : (
+            <header class="viewer-picker-header">
+              <strong>
+                <span>{displayTitle || slug}</span>
+                <span class="viewer-picker-meta">
+                  {pickerEdit && editItems
+                    ? formatMediaCount({
+                        stills: editItems.filter((item) => !item.video && !item.hidden).length,
+                        videos: editItems.filter((item) => item.video && !item.hidden).length,
+                        hidden: editItems.filter((item) => item.hidden).length,
+                      })
+                    : formatMediaCount(mediaCountOf(images))}
+                </span>
+                {editNote ? <span class="viewer-picker-alert" role="alert">{editNote}</span> : null}
+              </strong>
+              <div class="viewer-picker-actions">
+                <PickerSizer value={pickerItemH} onChange={setPickerItemH} />
+                {ownerInline || Boolean(editStore) ? (
+                  <PickerEditButton readOnly={ownerGallery?.readOnly} loading={editLoading} onBegin={beginEdit} />
+                ) : null}
+                <button type="button" class="viewer-picker-end" onClick={pickerDoneHref ? () => window.location.assign(pickerDoneHref) : requestCloseModals} aria-label={`Close ${displayTitle || slug}`}>Close</button>
+              </div>
+            </header>
+            )}
+          </div>
+        </> : null}
+
+        <div ref={modalRef}>
+          <SettingsSheet
+            open={modalOpen}
+            onClose={requestCloseModals}
+            mode={effectiveMode}
+            onMode={setMode}
+            spreadAvailable={spreadAvailable}
+            /* The sheet only ever offers the two surviving pairings; the
+               transient SSR/embedded 'none' reads as the default there. */
+            background={background === 'none' ? DEFAULT_BACKGROUND : background}
+            onBackground={(next) => { setBackground(next); writeViewPrefs(slug, { background: next }) }}
+            arrowsOn={arrowsOn}
+            onArrows={(on) => { if (effectiveMode === 'vertical') setShowArrowsVertical(on); else setShowArrows(on) }}
+            fullscreenAvailable={fullscreenAvailable}
+            fullscreenActive={fullscreenActive}
+            onFullscreen={() => { void toggleFullscreen() }}
+            showShortcuts={magnifierAvailable}
+            actions={settingsActions}
+            quickPanel={quickPanel}
+            galleryPanel={galleryPanel}
+            galleryIntro={galleryIntro}
+            onOpenShortcuts={() => { setModalOpen(false); setShortcutsOpen(true) }}
+            panelStyle={{ ...popoverAnchor, ...foldSheetStyle }}
+          />
+          <ShortcutsSheet
+            open={shortcutsOpen}
+            onClose={() => { setShortcutsOpen(false); scheduleChromeHide() }}
+            magnifierAvailable={magnifierAvailable}
+            magnifierActive={magnifierActive}
+          />
         </div>
-      </> : null}
 
-      <div ref={modalRef}>
-        <SettingsSheet
-          open={modalOpen}
-          onClose={requestCloseModals}
-          mode={effectiveMode}
-          onMode={setMode}
-          spreadAvailable={spreadAvailable}
-          /* The sheet only ever offers the two surviving pairings; the
-             transient SSR/embedded 'none' reads as the default there. */
-          background={background === 'none' ? DEFAULT_BACKGROUND : background}
-          onBackground={(next) => { setBackground(next); writeViewPrefs(slug, { background: next }) }}
-          arrowsOn={arrowsOn}
-          onArrows={(on) => { if (effectiveMode === 'vertical') setShowArrowsVertical(on); else setShowArrows(on) }}
-          fullscreenAvailable={fullscreenAvailable}
-          fullscreenActive={fullscreenActive}
-          onFullscreen={() => { void toggleFullscreen() }}
-          showShortcuts={magnifierAvailable}
-          actions={settingsActions}
-          quickPanel={quickPanel}
-          galleryPanel={galleryPanel}
-          galleryIntro={galleryIntro}
-          onOpenShortcuts={() => { setModalOpen(false); setShortcutsOpen(true) }}
-          panelStyle={{ ...popoverAnchor, ...foldSheetStyle }}
-        />
-        <ShortcutsSheet
-          open={shortcutsOpen}
-          onClose={() => { setShortcutsOpen(false); scheduleChromeHide() }}
-          magnifierAvailable={magnifierAvailable}
-          magnifierActive={magnifierActive}
-        />
-      </div>
-
-      <div ref={infoModalRef}>
-        <InfoSheet
-          open={infoOpen}
-          onClose={requestCloseModals}
-          index={index}
-          total={images.length}
-          image={currentImage}
-          isVideo={currentIsVideo}
-          mimeType={currentVideo?.mimeType}
-          durationSeconds={currentVideo?.durationSeconds}
-          caption={currentImage?.caption}
-          exif={infoExif}
-          credentialState={currentImage ? credentialState[currentImage.id] : undefined}
-          credentialStore={currentImage ? credentialStores[currentImage.id] : undefined}
-          onRetryCredentials={openCredentials}
-          panelStyle={foldSheetStyle}
-        />
+        <div ref={infoModalRef}>
+          <InfoSheet
+            open={infoOpen}
+            onClose={requestCloseModals}
+            index={index}
+            total={images.length}
+            image={currentImage}
+            isVideo={currentIsVideo}
+            mimeType={currentVideo?.mimeType}
+            durationSeconds={currentVideo?.durationSeconds}
+            caption={currentImage?.caption}
+            exif={infoExif}
+            credentialState={currentImage ? credentialState[currentImage.id] : undefined}
+            credentialStore={currentImage ? credentialStores[currentImage.id] : undefined}
+            onRetryCredentials={openCredentials}
+            panelStyle={foldSheetStyle}
+          />
+        </div>
       </div>
     </div>
   )

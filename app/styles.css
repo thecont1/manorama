@@ -470,6 +470,23 @@ button { color: inherit; }
 /* When arrows are on, the stage cedes a real 64px bar beneath the
    photographs — the controls live in their own strip and never sit on
    an image. Every mode docks the same way, Scroll included. */
+/* The fullscreen target wraps the whole viewer surface — stage, chrome,
+   picker and sheets — so the controls stay reachable immersive. It is a
+   plain block box: the stage inside sizes itself against the viewport,
+   so windowed layout is unchanged, and the fullscreened box fills the
+   screen exactly where the stage already did. The height:100% keeps the
+   percentage chain alive for embedded hosts — a demo sizes its stage
+   against its own definite container through the display:contents
+   ancestry, and an auto-height link in the middle would sever it; in
+   ordinary galleries the chain is indefinite and the stage never
+   consults it, and fullscreen sizing overrides it regardless. */
+.viewer-fullscreen-root { height: 100%; }
+.viewer-fullscreen-root:fullscreen { background: var(--gallery-canvas); }
+/* The stable-height sentinel vertical staging measures: it replicates the
+   frame images' own svh-and-arrows arithmetic, so the inline geometry the
+   viewer computes agrees with the CSS cap exactly — and neither moves when
+   the browser chrome slides. Zero-width and out of the scroll flow. */
+.viewer-svh-probe { position: absolute; top: 0; left: 0; width: 0; height: calc(100vh - var(--viewer-arrows-bar, 0px)); height: calc(100svh - var(--viewer-arrows-bar, 0px)); visibility: hidden; pointer-events: none; }
 .viewer-stage { --viewer-arrows-bar: 0px; position: relative; isolation: isolate; width: 100%; height: 100vh; height: 100svh; height: 100dvh; height: calc(var(--viewer-stage-height, 100dvh) - var(--viewer-arrows-bar)); min-height: 0; overflow: hidden; overscroll-behavior: none; background: var(--gallery-canvas); outline: none; touch-action: none; cursor: grab; }
 .viewer-stage.mode-strip.has-arrow-bar, .viewer-stage.mode-single.has-arrow-bar, .viewer-stage.mode-vertical.has-arrow-bar { --viewer-arrows-bar: calc(64px + env(safe-area-inset-bottom, 0px)); }
 .viewer-stage.is-dragging { cursor: grabbing; }
@@ -522,11 +539,11 @@ button { color: inherit; }
 .viewer-frame--short .frame-img { outline: 1px solid rgba(var(--ink), .14); outline-offset: 0; }
 
 .viewer-track--vertical .viewer-frame { width: 100%; height: auto; overflow: visible; }
-.viewer-track--vertical .viewer-frame img { width: auto; height: auto; max-width: 100%; max-height: calc(var(--viewer-stage-height, 100dvh) - var(--viewer-arrows-bar, 0px)); margin: 0 auto; object-fit: contain; }
+.viewer-track--vertical .viewer-frame img { width: auto; height: auto; max-width: 100%; max-height: calc(100vh - var(--viewer-arrows-bar, 0px)); max-height: calc(100svh - var(--viewer-arrows-bar, 0px)); margin: 0 auto; object-fit: contain; }
 .viewer-track--vertical .viewer-frame:not(.viewer-frame--video) { place-items: center; }
 .viewer-track--vertical .viewer-frame .frame-ph { width: 100%; height: 100%; }
-.viewer-track--vertical .viewer-frame--video.viewer-frame--portrait { display: grid; place-items: center; height: calc(var(--viewer-stage-height, 100dvh) - var(--viewer-arrows-bar, 0px)); overflow: hidden; }
-.viewer-track--vertical .viewer-frame--video.viewer-frame--portrait img { width: auto; height: auto; max-width: 100%; max-height: calc(var(--viewer-stage-height, 100dvh) - var(--viewer-arrows-bar, 0px)); object-fit: contain; }
+.viewer-track--vertical .viewer-frame--video.viewer-frame--portrait { display: grid; place-items: center; height: calc(100vh - var(--viewer-arrows-bar, 0px)); height: calc(100svh - var(--viewer-arrows-bar, 0px)); overflow: hidden; }
+.viewer-track--vertical .viewer-frame--video.viewer-frame--portrait img { width: auto; height: auto; max-width: 100%; max-height: calc(100vh - var(--viewer-arrows-bar, 0px)); max-height: calc(100svh - var(--viewer-arrows-bar, 0px)); object-fit: contain; }
 .viewer-track--single .viewer-frame .frame-ph { width: 100%; height: 100%; }
 .viewer-track--single .viewer-frame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; place-items: center; opacity: 0; transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease; pointer-events: none; }
 .viewer-track--single .viewer-frame:not(.viewer-frame--hidden) { opacity: 1; pointer-events: auto; }
