@@ -78,6 +78,7 @@ import type { LocalCatalogue, LocalGalleryRecord } from '../../desktop/lib/catal
 import { galleryPolicyKey, loadGalleryStreamOnly, saveGalleryStreamOnly, DEFAULT_VAULT_LOAD_POLICY, createVaultSettingsController, type GalleryLoadOverride } from '../lib/vault-settings'
 import type { AdSuppression } from '../../app/lib/ads-visibility'
 import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../lib/fold'
+import { setAndroidImmersiveViewing } from '../lib/system-bars'
 import Paywall from './Paywall'
 import Privacy from './Privacy'
 import Settings from './Settings'
@@ -1078,6 +1079,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // gate drops the slot the instant Pro is known, and this cleanup marks any
   // resolution still in flight stale — including after an unmount.
   const galleryOpen = Boolean(manifest && settings)
+
+  // Immersive viewing on Android (A3): photographs fill the screen while a
+  // gallery is open; the system bars return with the Library. The helper is
+  // Android-gated and swallows native failures — iOS and web are untouched.
+  useEffect(() => {
+    void setAndroidImmersiveViewing(galleryOpen)
+  }, [galleryOpen])
   // Fail-open *and stable*. `fetchAdVisibility` always answers, so an
   // unresolved visibility is not a third state — treating it as `undefined`
   // made the answer landing (undefined -> true) look like a change of
@@ -2931,6 +2939,15 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       </section>
       {settingsView}
     </main>
+    {/* Top scrim (Android parity A2): Library content scrolls through the
+        scroll container's padding area, so without this the wordmark and
+        cards slide under the clock. A fixed gradient strip owns the inset
+        zone only — solid ground behind the status bar, fading out just
+        below it. Rendered only when the measured inset exists, never in
+        the divided (fold) layout and never over Settings. */}
+    {!dividedLibrary && nav.screen.kind !== 'settings' && (foldLayout?.safeAreaInsets.top ?? 0) > 0 ? (
+      <div class="native-library-top-scrim" aria-hidden="true" />
+    ) : null}
     {detailsView}
     {/* "Add Gallery" is a fork like the desktop's: a folder on this device
         goes through the local pick-copy flow; a shared cloud link opens the

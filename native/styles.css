@@ -382,12 +382,13 @@ body.manorama-native:not(.gallery-entered) .stage-arrows {
 
 /* The WebView paints under the status bar now, and the body reserves the notch
    as padding — so the strip above a surface is the *body's* own background.
-   That is `#0a0a0a`, the viewer's canvas, which is right while a gallery is on
-   screen and wrong everywhere else: the opening screen and the account screen
-   sit on `#111312`, and the mismatch read as a black bar across the top of
-   them. Paint the body to match whichever surface is mounted. */
+   That strip must match the mounted surface exactly or it reads as a bar
+   across the top: splash, StatusBar config and --m-ground are all #0a0a0a in
+   the dark theme, so the body paints var(--m-ground) too (A4 — the old
+   #111312 web-admin ground flashed against the #0a0a0a splash at cold
+   start). Paint the body to match whichever surface is mounted. */
 body.manorama-native:has(.native-welcome),
-body.manorama-native:has(.native-list-shell) { background: #111312; }
+body.manorama-native:has(.native-list-shell) { background: var(--m-ground); }
 html.light body.manorama-native:has(.native-welcome),
 html.light body.manorama-native:has(.native-list-shell) { background: var(--m-ground); }
 html.light body.manorama-native .native-list-shell,
@@ -441,7 +442,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   z-index: 70;
   display: flex;
   flex-direction: column;
-  background: var(--gallery-canvas, #111312);
+  background: var(--gallery-canvas, var(--m-ground));
   color: rgb(var(--ink));
   transition: opacity .24s ease-out;
 }
@@ -892,6 +893,21 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-lib-foot-open:hover .native-lib-foot-line:first-child { text-decoration: underline; }
 .native-lib-foot-open:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 2px; }
 .native-lib-foot > .m-btn--quiet { flex: none; }
+
+/* Library top scrim (A2): fixed gradient owning the status-bar inset zone so
+   scrolled content fades under the clock instead of sliding through it.
+   Below the sheet stack (z 90/91), above library content; pointer-events
+   none — it is paint, never a hit target. */
+.native-library-top-scrim {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--native-safe-top, 0px) + 22px);
+  z-index: 40;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--m-ground) calc(var(--native-safe-top, 0px) + 2px), transparent calc(var(--native-safe-top, 0px) + 22px));
+}
 
 .native-library-layout {
   position: fixed;
