@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { foldInputFromRuntime, __private__ } from './fold'
+import { foldInputFromRuntime, measureSafeAreaInsets, safeAreaInsetsFromProbeStyle, __private__ } from './fold'
 
 const values: Record<string, string> = {
   '--manorama-segment-left-0': '0px',
@@ -131,5 +131,48 @@ describe('fold runtime adapter', () => {
       width: 400,
       height: 800,
     })
+  })
+
+  // Regression (Android parity finding 1): --native-safe-top holds an
+  // unevaluated env() token, so reading the raw custom property parsed to 0
+  // and the Library sat under the status bar. Insets must come from a probe
+  // element whose computed padding the engine has resolved to pixels.
+  test('measures safe-area insets through a resolved-padding probe, not raw custom properties', () => {
+    expect(safeAreaInsetsFromProbeStyle({
+      paddingTop: '36px', paddingRight: '0px', paddingBottom: '24px', paddingLeft: '0px',
+    })).toEqual({ top: 36, right: 0, bottom: 24, left: 0 })
+    // The old failure mode, pinned: an unevaluated env() token parses to 0.
+    expect(safeAreaInsetsFromProbeStyle({
+      paddingTop: 'env(safe-area-inset-top, 0px)', paddingRight: '', paddingBottom: '', paddingLeft: '',
+    }).top).toBe(0)
+
+    let removed = false
+    let appended: unknown = null
+    const probe = {
+      style: { cssText: '' },
+      remove: () => { removed = true },
+    }
+    const stubDocument = {
+      documentElement: { appendChild: (node: unknown) => { appended = node } },
+      createElement: () => probe,
+      defaultView: null,
+    }
+
+    const insets = measureSafeAreaInsets(
+      stubDocument as unknown as Document,
+      () => ({ paddingTop: '36px', paddingRight: '0px', paddingBottom: '24px', paddingLeft: '0px' }),
+    )
+    expect(insets).toEqual({ top: 36, right: 0, bottom: 24, left: 0 })
+    expect(appended).toBe(probe)
+    expect(removed).toBe(true)
+    expect(probe.style.cssText).toContain('padding-top:var(--native-safe-top')
+    expect(probe.style.cssText).toContain('env(safe-area-inset-top')
+  })
+
+  test('readRuntimeFoldLayout never parses the raw --native-safe-* custom properties', () => {
+    const source = readFileSync(new URL('./fold.ts', import.meta.url), 'utf8')
+    const runtime = source.match(/export const readRuntimeFoldLayout[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(runtime).toContain('measureSafeAreaInsets()')
+    expect(runtime).not.toContain("cssValue('--native-safe-")
   })
 })

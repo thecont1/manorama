@@ -22,6 +22,63 @@ const readPixels = (value: string): number => {
   return Number.isFinite(pixels) && pixels >= 0 ? pixels : 0
 }
 
+/** Computed padding of the inset probe, already resolved to pixels by the
+ *  CSS engine. Kept separate so the parse rule is unit-testable without a
+ *  layout engine. */
+export type SafeAreaProbeStyle = {
+  paddingTop: string
+  paddingRight: string
+  paddingBottom: string
+  paddingLeft: string
+}
+
+export const safeAreaInsetsFromProbeStyle = (style: SafeAreaProbeStyle): FoldInsets => ({
+  top: readPixels(style.paddingTop),
+  right: readPixels(style.paddingRight),
+  bottom: readPixels(style.paddingBottom),
+  left: readPixels(style.paddingLeft),
+})
+
+/** Measure the safe-area insets at use time with a probe element.
+ *
+ *  Reading the raw `--native-safe-*` custom properties is a bug: their values
+ *  are `env(safe-area-inset-*)` tokens, and `getComputedStyle` returns the
+ *  custom property unevaluated, so `parseFloat` saw NaN and every inset read
+ *  as 0 — the fold layout then pinned the Library to the top of the screen
+ *  under the status bar on Android. A probe whose *padding* uses those same
+ *  properties computes to resolved pixels in every WebView.
+ *
+ *  The var-fallback to the raw `env(...)` keeps the probe honest on surfaces
+ *  that mount the native bundle without the stylesheet that defines the vars. */
+export const measureSafeAreaInsets = (
+  host?: Document,
+  computedStyle?: (element: HTMLElement) => SafeAreaProbeStyle,
+): FoldInsets => {
+  const fallback: FoldInsets = { top: 0, right: 0, bottom: 0, left: 0 }
+  const doc = host ?? (typeof document === 'undefined' ? undefined : document)
+  if (!doc?.documentElement) return fallback
+  const probe = doc.createElement('div')
+  probe.style.cssText = [
+    'position:fixed',
+    'top:0',
+    'left:0',
+    'visibility:hidden',
+    'pointer-events:none',
+    'padding-top:var(--native-safe-top, env(safe-area-inset-top, 0px))',
+    'padding-right:var(--native-safe-right, env(safe-area-inset-right, 0px))',
+    'padding-bottom:var(--native-safe-bottom, env(safe-area-inset-bottom, 0px))',
+    'padding-left:var(--native-safe-left, env(safe-area-inset-left, 0px))',
+  ].join(';')
+  doc.documentElement.appendChild(probe)
+  try {
+    const read = computedStyle ?? ((element: HTMLElement) =>
+      (doc.defaultView?.getComputedStyle(element) ?? getComputedStyle(element)) as SafeAreaProbeStyle)
+    return safeAreaInsetsFromProbeStyle(read(probe))
+  } finally {
+    probe.remove()
+  }
+}
+
 const segmentFromCss = (cssValue: (name: string) => string, index: number, viewport: { width: number; height: number }): FoldSegment => ({
   x: readPixels(cssValue(`--manorama-segment-left-${index}`)),
   y: readPixels(cssValue(`--manorama-segment-top-${index}`)),
@@ -75,12 +132,9 @@ export const readRuntimeFoldLayout = (): FoldLayout => {
     viewport: { width: window.innerWidth, height: window.innerHeight },
     chromiumMediaQueryMatches: horizontalSegments || verticalSegments,
     cssValue,
-    safeAreaInsets: {
-      top: readPixels(cssValue('--native-safe-top')),
-      right: readPixels(cssValue('--native-safe-right')),
-      bottom: readPixels(cssValue('--native-safe-bottom')),
-      left: readPixels(cssValue('--native-safe-left')),
-    },
+    // Insets come from the probe, never from the raw --native-safe-* custom
+    // properties: those hold unevaluated env() tokens (see measureSafeAreaInsets).
+    safeAreaInsets: measureSafeAreaInsets(),
     ios: window.__MANORAMA_IOS_LAYOUT__,
   }))
 }

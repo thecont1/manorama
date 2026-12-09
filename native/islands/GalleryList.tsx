@@ -2316,10 +2316,19 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     position: 'absolute', left: `${region.x}px`, top: `${region.y}px`,
     width: `${region.width}px`, height: `${region.height}px`,
   } : undefined
-  const librarySafeStyle = !dividedLibrary && galleryRegion && foldLayout ? {
-    paddingTop: `${galleryRegion.y}px`, paddingLeft: `${galleryRegion.x}px`,
-    paddingRight: `${Math.max(0, foldLayout.viewport.width - galleryRegion.x - galleryRegion.width)}px`,
-    paddingBottom: `${Math.max(0, foldLayout.viewport.height - galleryRegion.y - galleryRegion.height)}px`,
+  // Inline padding only when the fold layout actually adds something: a
+  // full-viewport control region would write padding: 0px and override the
+  // stylesheet's correct env(safe-area-inset-*) padding on .native-library-layout.
+  const libraryPadding = !dividedLibrary && galleryRegion && foldLayout ? {
+    top: galleryRegion.y,
+    left: galleryRegion.x,
+    right: Math.max(0, foldLayout.viewport.width - galleryRegion.x - galleryRegion.width),
+    bottom: Math.max(0, foldLayout.viewport.height - galleryRegion.y - galleryRegion.height),
+  } : null
+  const librarySafeStyle = libraryPadding && (libraryPadding.top > 0 || libraryPadding.left > 0 || libraryPadding.right > 0 || libraryPadding.bottom > 0) ? {
+    paddingTop: `${libraryPadding.top}px`, paddingLeft: `${libraryPadding.left}px`,
+    paddingRight: `${libraryPadding.right}px`,
+    paddingBottom: `${libraryPadding.bottom}px`,
   } : undefined
   const toggleGalleryPin = async (gallery: GallerySummary) => {
     if (galleryActionBusy) return
