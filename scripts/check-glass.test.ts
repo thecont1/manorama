@@ -266,3 +266,49 @@ describe('glass gate — images', () => {
     expect(bad).toEqual([])
   })
 })
+
+describe('glass gate — backdrop-filter spelling order (Android parity B1)', () => {
+  // Vite/LightningCSS dedupes a prefixed/unprefixed property pair by keeping
+  // the LAST spelling. With unprefixed first (the historical order here),
+  // bundles shipped only `-webkit-backdrop-filter` — and Android WebView
+  // understands only the unprefixed property, so every glass surface
+  // silently lost its blur on Android (proven on-device 2026-12-10).
+  // Therefore, in every rule body, the unprefixed declaration must come
+  // AFTER the prefixed one. Property names inside `transition` value lists
+  // are not declarations and are exempt.
+  const declarationProperties = (body: string): string[] => {
+    const properties: string[] = []
+    let depth = 0
+    let start = 0
+    const flush = (chunk: string) => {
+      const colon = chunk.indexOf(':')
+      if (colon === -1) return
+      const name = chunk.slice(0, colon).trim().toLowerCase()
+      if (/^-?[a-z][a-z-]*$/.test(name)) properties.push(name)
+    }
+    for (let i = 0; i < body.length; i++) {
+      const c = body[i]
+      if (c === '(') depth++
+      else if (c === ')') depth--
+      else if (c === ';' && depth === 0) {
+        flush(body.slice(start, i))
+        start = i + 1
+      }
+    }
+    flush(body.slice(start))
+    return properties
+  }
+
+  test('no rule declares backdrop-filter before -webkit-backdrop-filter', () => {
+    const bad: string[] = []
+    for (const r of allRules) {
+      const props = declarationProperties(r.body)
+      const unprefixed = props.lastIndexOf('backdrop-filter')
+      const prefixed = props.lastIndexOf('-webkit-backdrop-filter')
+      if (unprefixed !== -1 && prefixed !== -1 && prefixed > unprefixed) {
+        bad.push(`${r.file} ${r.selector}`)
+      }
+    }
+    expect(bad).toEqual([])
+  })
+})
