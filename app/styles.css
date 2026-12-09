@@ -470,6 +470,12 @@ button { color: inherit; }
 /* When arrows are on, the stage cedes a real 64px bar beneath the
    photographs — the controls live in their own strip and never sit on
    an image. Every mode docks the same way, Scroll included. */
+/* The fullscreen target wraps the whole viewer surface — stage, chrome,
+   picker and sheets — so the controls stay reachable immersive. It is a
+   plain block box: the stage inside sizes itself against the viewport,
+   so windowed layout is unchanged, and the fullscreened box fills the
+   screen exactly where the stage already did. */
+.viewer-fullscreen-root:fullscreen { background: var(--gallery-canvas); }
 .viewer-stage { --viewer-arrows-bar: 0px; position: relative; isolation: isolate; width: 100%; height: 100vh; height: 100svh; height: 100dvh; height: calc(var(--viewer-stage-height, 100dvh) - var(--viewer-arrows-bar)); min-height: 0; overflow: hidden; overscroll-behavior: none; background: var(--gallery-canvas); outline: none; touch-action: none; cursor: grab; }
 .viewer-stage.mode-strip.has-arrow-bar, .viewer-stage.mode-single.has-arrow-bar, .viewer-stage.mode-vertical.has-arrow-bar { --viewer-arrows-bar: calc(64px + env(safe-area-inset-bottom, 0px)); }
 .viewer-stage.is-dragging { cursor: grabbing; }

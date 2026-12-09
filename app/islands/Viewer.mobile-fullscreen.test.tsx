@@ -46,7 +46,7 @@ const curtainEl = () => {
   return curtain
 }
 
-const mountViewer = (): HTMLElement => {
+const mountViewer = ({ allowFullscreen = true } = {}): HTMLElement => {
   const root = dom.document.createElement('div')
   dom.document.body.appendChild(root)
   mounts.mount(
@@ -54,6 +54,7 @@ const mountViewer = (): HTMLElement => {
       slug={SLUG}
       galleryTitle="Fullscreen"
       images={images}
+      allowFullscreen={allowFullscreen}
       settings={defaultGallerySettings({ slug: SLUG, title: 'Fullscreen', caption: '', date: '', images })}
     />,
     root as unknown as HTMLElement,
@@ -61,7 +62,18 @@ const mountViewer = (): HTMLElement => {
   return root as unknown as HTMLElement
 }
 
+// The curtain handlers only read pointerId/clientX/clientY, so a
+// duck-typed Event stands in for the PointerEvent happy-dom lacks.
+const pointerEvent = (type: string, x: number, y: number): Event => {
+  const event = new dom.window.Event(type, { bubbles: true }) as unknown as Record<string, unknown>
+  event.pointerId = 1
+  event.clientX = x
+  event.clientY = y
+  return event as unknown as Event
+}
+
 let fullscreenCalls: number
+let fullscreenTargets: Element[]
 let coarse = true
 let capability = true
 
@@ -97,6 +109,7 @@ describe('mobile fullscreen entry', () => {
     dom.document.body.innerHTML = ''
     dom.document.body.classList.remove('gallery-entered')
     fullscreenCalls = 0
+    fullscreenTargets = []
     coarse = true
     capability = true
     ;(dom.window as unknown as { matchMedia: (q: string) => { matches: boolean } }).matchMedia =
@@ -106,11 +119,12 @@ describe('mobile fullscreen entry', () => {
     const proto = (dom.window as unknown as { HTMLElement: { prototype: Record<string, unknown> } }).HTMLElement.prototype
     proto.requestFullscreen = function requestFullscreen(this: Element) {
       fullscreenCalls += 1
+      fullscreenTargets.push(this)
       return Promise.resolve()
     }
   })
 
-  test('a coarse-pointer curtain lift requests fullscreen on the stage', async () => {
+  test('a coarse-pointer curtain lift requests fullscreen on the whole viewer surface', async () => {
     const curtain = curtainEl()
     mountViewer()
     await settle()
@@ -118,12 +132,43 @@ describe('mobile fullscreen entry', () => {
     await settle()
     expect(curtain.classList.contains('fading')).toBe(true)
     expect(fullscreenCalls).toBe(1)
+    // The target wraps stage, chrome, picker and sheets — never the
+    // bare stage, which would leave every control behind in windowed
+    // mode while the photographs go immersive.
+    const target = fullscreenTargets[0]
+    expect(target.classList.contains('viewer-fullscreen-root')).toBe(true)
+    expect(target.contains(dom.document.querySelector('[data-stage]') as unknown as Node)).toBe(true)
+    expect(target.contains(dom.document.querySelector('.m-chrome') as unknown as Node)).toBe(true)
   })
 
   test('a fine pointer keeps the manual toggle — no automatic request', async () => {
     coarse = false
     const curtain = curtainEl()
     mountViewer()
+    await settle()
+    curtain.click()
+    await settle()
+    expect(curtain.classList.contains('fading')).toBe(true)
+    expect(fullscreenCalls).toBe(0)
+  })
+
+  test('an upward swipe release requests fullscreen even when the curtain already fades', async () => {
+    const curtain = curtainEl()
+    mountViewer()
+    await settle()
+    // The boot script — or an early touchmove — can start the dissolve
+    // before the release lands; dismiss() then has nothing left to do.
+    curtain.classList.add('fading')
+    curtain.dispatchEvent(pointerEvent('pointerdown', 200, 300) as never)
+    curtain.dispatchEvent(pointerEvent('pointerup', 200, 240) as never)
+    await settle()
+    expect(fullscreenCalls).toBe(1)
+    expect(fullscreenTargets[0].classList.contains('viewer-fullscreen-root')).toBe(true)
+  })
+
+  test('a host with fullscreen disabled — native or desktop — never triggers a request', async () => {
+    const curtain = curtainEl()
+    mountViewer({ allowFullscreen: false })
     await settle()
     curtain.click()
     await settle()

@@ -89,6 +89,15 @@ async function dismissCurtain(
   ).toHaveAttribute("data-hono-live", "");
   await curtain.click();
   await expect(curtain).toBeHidden();
+  // Coarse-pointer entries now open straight into element fullscreen — the
+  // product behaviour the mobile-fullscreen spec pins. Every other assertion
+  // in this matrix measures geometry and interaction, states identical in
+  // and out of fullscreen, while CDP refuses viewport resizes inside it —
+  // so the helper steps back out rather than inheriting the window state.
+  await page.evaluate(() => document.fullscreenElement?.ownerDocument.exitFullscreen());
+  await expect
+    .poll(() => page.evaluate(() => document.fullscreenElement === null))
+    .toBe(true);
 }
 
 // The admin specs mutate the seeded in-memory repositories (slug edits,
