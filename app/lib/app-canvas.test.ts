@@ -41,7 +41,7 @@ describe('approved app canvas', () => {
     const galleryCss = read('../styles.css')
     expect(galleryCss).toContain(`--doodle-ink: ${APP_CANVAS_INKS.dark}`)
     expect(galleryCss).toContain(`--doodle-ink: ${APP_CANVAS_INKS.light}`)
-    expect(css).toContain('background-size: 1024px 1024px')
+    expect(css).toContain('background-size: 512px 512px')
   })
 
   test('canvas selectors cover app screens but never photograph boxes, buttons or ad plates', () => {
@@ -95,7 +95,7 @@ describe('approved app canvas', () => {
        overscroll flashes the html canvas colour. The wall must live on the
        propagated root background — composited once and tiled over the whole
        canvas — with the layers above it transparent. */
-    expect(css).toContain('):has(.admin-page) {\n  background: #111312 var(--app-canvas-image) 0 0 / 1024px 1024px repeat fixed;')
+    expect(css).toContain('):has(.admin-page) {\n  background: #111312 var(--app-canvas-image) 0 0 / 512px 512px repeat fixed;')
     expect(css).toContain('html.light:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop)):has(.admin-page) {\n  background-color: #e9e5dc;')
     expect(css).toContain(':is(body:has(.admin-page), .admin-page) {\n  background: transparent;')
     /* Element-level fixed attachment is the janky mechanism being replaced —
