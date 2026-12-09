@@ -61,12 +61,20 @@ exactly as before.
    as load-bearing.
 3. **Ads obey the ten plate rules** in `docs/native-launch-plan.md` §B and issue #19,
    enforced by the browser suite — house plates on a seeded ~25-image cadence that
-   re-rolls per gallery per UTC day, never first or last or adjacent, suppressed in
-   short galleries, never written into `imagesJson`, never counted in the position
-   readout, dressed like the "The End." card, never stretched or cropped, each CTA
-   tappable only while its own plate is centred and the strip is at rest, house-only
-   for pro, suppressed for everyone by the master per-day/per-region switch. The
-   click-safety rule is a policy and account-suspension risk, not polish.
+   re-rolls per gallery per UTC day, never first or last or adjacent, never written
+   into `imagesJson`, never counted in the position readout, dressed like the
+   "The End." card, never stretched or cropped, each CTA tappable only while its
+   own plate is centred and the strip is at rest, house-only for pro, suppressed
+   for everyone by the master per-day/per-region switch. **Interim house-creative
+   period (amended 2026-12-10):** plates appear in any gallery of **4+
+   photographs** — galleries under 4 carry none. Long galleries (at or past the
+   first cadence window, around the 21st photograph) follow the seeded ~25±4
+   cadence as specified; cadence always. Galleries too short for the cadence carry
+   exactly **one** plate, seeded per gallery per UTC day, placed after the first
+   third of the strip and never first or last: a seeded insertion index in
+   `[max(1, ceil(n/3)), n-2]` for `n` photographs (0-based, the plate sits before
+   the photograph at that index). The click-safety rule is a policy and
+   account-suspension risk, not polish.
 4. **No private Apple APIs.** Any WebKit `_features` frame-rate trick is an automatic App
    Store rejection. The supported lever is `CADisableMinimumFrameDurationOnPhone` in
    `Info.plist`.

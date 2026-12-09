@@ -122,8 +122,16 @@ frame in the same language as the "The End." card. Rules, all testable:
    first frame, never the last, never two adjacent.
 2. **The draw re-rolls per gallery per UTC day.** `platePositionsFor(count,
    slug:date)` is deterministic inside the day — a re-opened strip keeps the
-   morning's layout — and re-seeded tomorrow. Short galleries fall below the
-   first window (~21st image) and simply carry no plate.
+   morning's layout — and re-seeded tomorrow. **Interim house-creative period
+   (amended 2026-12-10, owner decision; see AGENTS.md invariant 3):** plates
+   appear in any gallery of 4+ photographs. Long galleries — at or past the
+   first cadence window, around the 21st photograph — follow the cadence in
+   rule 1; cadence always. Galleries too short for the cadence carry exactly
+   one plate, seeded per gallery per UTC day, placed after the first third of
+   the strip and never first or last: a seeded insertion index in
+   `[max(1, ceil(n/3)), n-2]` for `n` photographs (0-based, the plate sits
+   before the photograph at that index). Galleries under 4 photographs carry
+   no plate.
 3. **Runtime-only insertion.** Positions are composed into the runtime sequence;
    the plate is **never written into `imagesJson`**. The stored manifest stays the
    photographer's record, and a tier change needs no migration.
@@ -200,11 +208,11 @@ Three adapters, in order of arrival — the viewer only ever knows `AdFrame`:
 | B1 | `npm install @revenuecat/purchases-capacitor && npx cap sync`; configure API keys; wire the existing `tier` column to entitlement `will_pay` ([RevenueCat docs](https://www.revenuecat.com/docs/getting-started/installation/capacitor)) | `native/lib/billing.ts` | `customerInfo.entitlements.active.will_pay` gates vault size and ads |
 | B2 | App Store Connect annual subscription `in.thecontrarian.manorama.visionary.annual`; RevenueCat product attached to the current `$rc_annual` offering package | dashboard only | Product fetches on device |
 | B3 | Paywall: **Free** (3 galleries, small vault, house + network plates on the cadence, account slot), **Pro** (99 galleries, unlimited vault, house plates only — no third-party ad network — P2P host later). Pro is the annual `in.thecontrarian.manorama.visionary.annual` subscription only; the monthly and one-time **Forever** tiers were cut and exist nowhere in code or dashboards. Copy plain and unhurried; no countdown timers, no dark patterns | `native/islands/Paywall.tsx` | Purchase → entitlement → Pro creative is the house frame, verified end to end in sandbox |
-| B4 | `AdFrame` interface + `admob-banner` adapter + the seeded cadence composer. Implements rules 1–10 above | `packages/core/adframe.ts`, `native/lib/ads.ts` | Plates land on the seeded ~25-image cadence (deterministic per gallery-day), absent below ~22 items, house-only for pro |
+| B4 | `AdFrame` interface + `admob-banner` adapter + the seeded cadence composer. Implements rules 1–10 above | `packages/core/adframe.ts`, `native/lib/ads.ts` | Plates land on the seeded ~25-image cadence (deterministic per gallery-day) in long galleries; galleries too short for the cadence carry exactly one seeded plate after the first third (≥4 photographs; see rule 2), house-only for pro |
 | B5 | **Server seam.** RevenueCat webhook → Worker endpoint → `setUserTier` (the existing trusted seam that also promotes unexpired pipeline galleries). Never write the D1 `tier` column directly | `app/routes/api/revenuecat-webhook.ts` | Sandbox purchase promotes pipeline galleries in one idempotent batch |
 | B6 | Account page slot, native dashboard header top-right | `native/islands/GalleryList.tsx` | Renders for every resolved tier (house creative for pro), hidden while entitlement is unresolved |
 | B7 | **House fallback plate** — a designed manorama plate shown when no paid ad fills. Cheap, and it means the slot is never an empty void, including in front of an App Store reviewer whose test device may fill nothing | `native/lib/ads.ts` | Ad-fill failure shows the house plate, not a blank frame |
-| B8 | Playwright: seeded cadence + per-day re-roll, endcard styling, suppression in short galleries, exclusion from the position readout, inert-while-moving click safety, per-plate arming when several ride the strip, pro gets the house plate, manifest left unmodified | `native/ads.playwright.ts` | All assertions green |
+| B8 | Playwright: seeded cadence + per-day re-roll, endcard styling, exactly one seeded plate after the first third in short galleries (≥4 photographs), exclusion from the position readout, inert-while-moving click safety, per-plate arming when several ride the strip, pro gets the house plate, manifest left unmodified | `native/ads.playwright.ts` | All assertions green |
 
 `setUserTier` already handles tier + pipeline promotion atomically. B5 must call it and nothing
 else — a direct `tier` UPDATE would leave a pro account with locked galleries.
@@ -349,9 +357,10 @@ not proof of an accepted build.
    ICC/C2PA passthrough are load-bearing product values, not implementation details.
 3. **Ads obey the plate rules (B, rules 1–10) and are enforced by tests, not convention.** House
    plates on a seeded ~25-image cadence re-rolled per gallery per UTC day, never first or last
-   or adjacent, suppressed in short galleries, never in `imagesJson`, never counted in the
-   position readout, never stretched or cropped, each CTA tappable only while its own plate is
-   centred and the strip is at rest, house-only for pro.
+   or adjacent, in any gallery of 4+ photographs (interim period, amended 2026-12-10: one
+   seeded plate after the first third in galleries too short for the cadence), never in
+   `imagesJson`, never counted in the position readout, never stretched or cropped, each CTA
+   tappable only while its own plate is centred and the strip is at rest, house-only for pro.
 4. **No private Apple APIs.** Any frame-rate or WebView trick that touches `_features` is
    forbidden — it is an automatic Mac App Store rejection.
 5. **Tier changes go through `setUserTier`.** Never a bare `tier` UPDATE.
