@@ -33,7 +33,7 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
   .desktop-welcome
 ) {
   background-image: var(--app-canvas-image);
-  background-size: 1024px 1024px;
+  background-size: 512px 512px;
   background-repeat: repeat;
   background-position: 0 0;
 }
@@ -125,7 +125,7 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
    them — the canvas supplies the same --admin-surface colour under
    the tile. */
 html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop)):has(.admin-page) {
-  background: #111312 var(--app-canvas-image) 0 0 / 1024px 1024px repeat fixed;
+  background: #111312 var(--app-canvas-image) 0 0 / 512px 512px repeat fixed;
 }
 html.light:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop)):has(.admin-page) {
   background-color: #e9e5dc;
