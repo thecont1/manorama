@@ -980,10 +980,11 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       curtain.style.removeProperty('padding-bottom')
     }
   }, [embedded, foldControlRegion?.x, foldControlRegion?.y, foldControlRegion?.width, foldControlRegion?.height, foldLayout?.viewport.width, foldLayout?.viewport.height])
-  // The interim single-plate rule while dummy house creatives stand in for
-  // the rented network: exactly one seeded interior position per gallery,
-  // re-rolled per UTC day — a re-opened strip keeps the morning's layout
-  // instead of re-shuffling on every mount.
+  // Plate placement per amended invariant 3 (2026-12-10): one seeded plate
+  // after the first third in galleries too short for the cadence, the
+  // seeded ~25±4 cadence in long ones — re-rolled per gallery per UTC day,
+  // so a re-opened strip keeps the morning's layout instead of
+  // re-shuffling on every mount.
   const platePositions = useMemo(
     () => (plate && !spreadActive ? singlePlatePositionsFor(images.length, `${slug}:${new Date().toISOString().slice(0, 10)}`) : []),
     [plate, spreadActive, images.length, slug],

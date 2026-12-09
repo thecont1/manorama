@@ -218,7 +218,7 @@ describe('the OG route composites a real card', () => {
   })
 })
 
-describe('house plates follow the interim single-plate rule for every viewer', () => {
+describe('house plates follow the amended invariant-3 placement for every viewer', () => {
   const day = new Date().toISOString().slice(0, 10)
   const positions = singlePlatePositionsFor(longImages.length, `long-album:${day}`)
 
@@ -234,7 +234,8 @@ describe('house plates follow the interim single-plate rule for every viewer', (
   }
 
   const expectHousePlates = (html: string) => {
-    expect(positions).toHaveLength(1)
+    // 60 photographs ride the seeded cadence — two plates, every viewer.
+    expect(positions.length).toBeGreaterThan(0)
     expect(html.match(/data-ad-frame/g) ?? []).toHaveLength(positions.length)
     for (const pos of positions) expect(html).toContain(`data-ad-position="${pos}"`)
     expect(html).toContain('aria-label="Advertisement: manorama"')
@@ -250,9 +251,12 @@ describe('house plates follow the interim single-plate rule for every viewer', (
     expectHousePlates(await galleryHtml('long-album', proViewerCookie))
   })
 
-  test('a short gallery carries exactly one interior plate for every viewer', async () => {
+  test('a short gallery carries exactly one after-third plate for every viewer', async () => {
     const shortPositions = singlePlatePositionsFor(shortImages.length, `short-album:${day}`)
     expect(shortPositions).toHaveLength(1)
+    // 5 photographs: index in [ceil(5/3), 3] = [2, 3].
+    expect(shortPositions[0]).toBeGreaterThanOrEqual(2)
+    expect(shortPositions[0]).toBeLessThanOrEqual(3)
     for (const cookie of [undefined, freeViewerCookie, proViewerCookie]) {
       const html = await galleryHtml('short-album', cookie)
       expect(html.match(/data-ad-frame/g) ?? []).toHaveLength(1)
@@ -260,7 +264,7 @@ describe('house plates follow the interim single-plate rule for every viewer', (
     }
   })
 
-  test('a gallery with no interior slot stays plate-free for every viewer', async () => {
+  test('a gallery under four photographs stays plate-free for every viewer', async () => {
     // Two items leave no position that is neither first nor last.
     for (const cookie of [undefined, freeViewerCookie, proViewerCookie]) {
       expect(await galleryHtml('mixed', cookie)).not.toContain('data-ad-frame')

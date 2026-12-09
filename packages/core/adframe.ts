@@ -23,17 +23,38 @@ export const isAdFrame = (item: RuntimeGalleryItem): item is AdFrame =>
 export const PLATE_CADENCE = 25
 const PLATE_JITTER = 4
 
-/** Plates land around every 25th photograph, jittered ±4 positions so the
- *  placement does not read as a metronome. The jitter is seeded, so a given
- *  seed key resolves to the same layout every time — re-rolls are per key,
- *  not per render. */
+/** Plate placement policy (invariant 3 as amended 2026-12-10, interim
+ *  house-creative period):
+ *
+ *  - Under 4 photographs: no plate — there is no interior slot that is
+ *    neither first nor last (and after the first third).
+ *  - Too short for the cadence (below the first cadence window, around the
+ *    21st photograph): exactly **one** plate, seeded per gallery per UTC
+ *    day, at an insertion index in `[max(1, ceil(n/3)), n-2]` — after the
+ *    first third of the strip, never first, never last.
+ *  - Long galleries: the seeded ~25±4 cadence, always. The first draw is
+ *    clamped to `n-2` so the cadence yields at least one plate from the
+ *    21st photograph on; for large galleries the clamp never engages and
+ *    the draw is exactly the historical one.
+ *
+ *  Positions are 0-based insertion indexes (the plate sits before the
+ *  photograph at that index, per `composePlate`). The same seed key always
+ *  resolves to the same layout — re-rolls happen per key (gallery × UTC
+ *  day), not per render. */
 export const platePositionsFor = (photoCount: number, seedKey: string): readonly number[] => {
+  if (photoCount < 4) return []
   const random = mulberry32(hashSeedKey(seedKey))
+  const drawStep = () => PLATE_CADENCE - PLATE_JITTER + Math.floor(random() * (PLATE_JITTER * 2 + 1))
+  if (photoCount < PLATE_CADENCE - PLATE_JITTER) {
+    const lo = Math.max(1, Math.ceil(photoCount / 3))
+    const hi = photoCount - 2
+    return [lo + Math.floor(random() * (hi - lo + 1))]
+  }
   const positions: number[] = []
-  let pos = PLATE_CADENCE - PLATE_JITTER + Math.floor(random() * (PLATE_JITTER * 2 + 1))
+  let pos = Math.min(drawStep(), photoCount - 2)
   while (pos < photoCount - 1) {
     positions.push(pos)
-    pos += PLATE_CADENCE - PLATE_JITTER + Math.floor(random() * (PLATE_JITTER * 2 + 1))
+    pos += drawStep()
   }
   return positions
 }
@@ -78,18 +99,16 @@ const mulberry32 = (seed: number) => {
 export const AD_BANNER_WIDTH = 300
 export const AD_BANNER_HEIGHT = 250
 
-/** The interim single-plate placement while dummy house creatives stand in
- *  for AdMob: exactly one plate per gallery at a seeded interior position —
- *  never first, never last, and never the second slot either: that slot is
- *  inside the opening view, where the first photograph must own the frame.
- *  A gallery under four photographs has no interior slot left and stays
- *  clean. Returns a readonly array so callers can swap policies with one
- *  line. */
-export const singlePlatePositionsFor = (photoCount: number, seedKey: string): readonly number[] => {
-  if (photoCount < 4) return []
-  const random = mulberry32(hashSeedKey(seedKey))
-  return [2 + Math.floor(random() * (photoCount - 3))]
-}
+/** The Viewer's placement entry point. Historically the interim rule was
+ *  exactly one plate per gallery at a seeded interior position; under the
+ *  amended invariant 3 (2026-12-10) the policy is `platePositionsFor`:
+ *  one seeded plate after the first third in galleries too short for the
+ *  cadence, the seeded ~25±4 cadence in long ones, none under 4
+ *  photographs. The name is retained so the Viewer, the render tests and
+ *  the ads browser suite keep one seam — placement policy changes in this
+ *  one place. */
+export const singlePlatePositionsFor = (photoCount: number, seedKey: string): readonly number[] =>
+  platePositionsFor(photoCount, seedKey)
 
 export type AdCreative = { src: string; width: number; height: number }
 

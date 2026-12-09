@@ -14,12 +14,14 @@ import type { GalleryImage } from '../app/lib/imagesource'
  *    the tier pinned, because billingState cannot be injected into main.tsx
  *    without a test seam in production code.
  *
- * The current rules: house plates ride the strip for every tier (Pro is
- * house-only — the AdMob adapter is never called for it). While the dummy
- * creatives stand in for AdMob, each gallery carries exactly one plate at a
- * seeded interior position that re-rolls per gallery per UTC day — styled
- * like the "The End." card, inert while the strip moves, and actionable only
- * when the plate holding the CTA is dead-center and settled.
+ * The current rules (invariant 3 as amended 2026-12-10): house plates ride
+ * the strip for every tier (Pro is house-only — the AdMob adapter is never
+ * called for it). Galleries too short for the cadence carry exactly one
+ * seeded plate after the first third; long galleries follow the seeded
+ * ~25±4 cadence. Every placement re-rolls per gallery per UTC day —
+ * styled like the "The End." card, inert while the strip moves, and
+ * actionable only when the plate holding the CTA is dead-center and
+ * settled.
  *
  * Unlike the fold spec this suite must never pass quietly: without the
  * fixture server it fails outright, because "no plate observed" is only
@@ -180,15 +182,16 @@ const plateCta = (page: Page, nth = 0) => page.locator('[data-ad-frame] .ad-plat
 test.describe('native ad plate rules', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('seeds exactly one interior plate, styled like the endcard', async ({ page }) => {
+  test('seeds cadence plates, styled like the endcard', async ({ page }) => {
     await openApp(page, 60)
 
-    // The interim rule: one plate per gallery at a seeded interior position.
+    // Amended invariant 3: 60 photographs ride the seeded ~25±4 cadence —
+    // two plates for every seed (21–29, then +21–29 lands at 42–58).
     const expected = singlePlatePositionsFor(60, `ads-fixture:${todayKey()}`)
-    expect(expected).toHaveLength(1)
+    expect(expected).toHaveLength(2)
 
     const frames = page.locator('[data-ad-frame]')
-    await expect(frames).toHaveCount(1)
+    await expect(frames).toHaveCount(expected.length)
     const positions = await frames.evaluateAll((nodes) =>
       nodes.map((node) => Number((node as HTMLElement).dataset.adPosition)))
     expect(positions).toEqual([...expected])
@@ -226,20 +229,41 @@ test.describe('native ad plate rules', () => {
     expect(second).not.toEqual(first)
   })
 
-  test('seeds one interior plate even in short galleries', async ({ page }) => {
-    // The interim rule places a plate in every gallery that has an interior
-    // slot — a 5-photo strip carries one too, never first, never last.
+  test('seeds one after-third plate in short galleries, none under four', async ({ page }) => {
+    // Amended invariant 3: too short for the cadence means exactly one
+    // seeded plate in [max(1, ceil(n/3)), n-2] — never first, never last.
     await openApp(page, 5)
     await expect(page.locator('[data-track]')).toBeVisible()
     await expect(page.locator('[data-ad-frame]')).toHaveCount(1)
     const shortPos = Number(await page.locator('[data-ad-frame]').getAttribute('data-ad-position'))
     expect(shortPos).toBe(singlePlatePositionsFor(5, `ads-fixture:${todayKey()}`)[0])
-    expect(shortPos).toBeGreaterThan(1)
-    expect(shortPos).toBeLessThan(4)
+    expect(shortPos).toBeGreaterThanOrEqual(2)
+    expect(shortPos).toBeLessThanOrEqual(3)
 
+    // The smallest plated gallery: 4 photographs, the only slot is index 2.
+    await openApp(page, 4)
+    await expect(page.locator('[data-ad-frame]')).toHaveCount(1)
+    expect(await page.locator('[data-ad-frame]').getAttribute('data-ad-position')).toBe('2')
+
+    // 20 photographs still fall below the first cadence window (~21st):
+    // one plate in [7, 18], tracks still count photographs only.
+    await openApp(page, 20)
+    await expect(page.locator('[data-ad-frame]')).toHaveCount(1)
+    const twentyPos = Number(await page.locator('[data-ad-frame]').getAttribute('data-ad-position'))
+    expect(twentyPos).toBe(singlePlatePositionsFor(20, `ads-fixture:${todayKey()}`)[0])
+    expect(twentyPos).toBeGreaterThanOrEqual(7)
+    expect(twentyPos).toBeLessThanOrEqual(18)
+    await expect(page.locator('[data-track] [data-index]')).toHaveCount(20)
+
+    // At the cadence edge (22) the clamped cadence carries its one plate.
     await openApp(page, 22)
     await expect(page.locator('[data-ad-frame]')).toHaveCount(1)
     await expect(page.locator('[data-track] [data-index]')).toHaveCount(22)
+
+    // Under four photographs there is no honest slot: clean.
+    await openApp(page, 3)
+    await expect(page.locator('[data-track]')).toBeVisible()
+    await expect(page.locator('[data-ad-frame]')).toHaveCount(0)
   })
 
   test('keeps the position readout and item count photograph-only', async ({ page }) => {
@@ -339,12 +363,13 @@ test.describe('native ad plate rules', () => {
     expect(await openedUrls(opened)).toHaveLength(2)
   })
 
-  test('arms the single plate only after it is centered and settled', async ({ page }) => {
+  test('arms a cadence plate only after it is centered and settled', async ({ page }) => {
     await openApp(page, 60)
 
-    // Exactly one plate rides the strip under the interim rule; it starts
-    // inert and arms only once dragged dead-center.
-    await expect(page.locator('[data-ad-frame]')).toHaveCount(1)
+    // Two cadence plates ride the strip; the first starts inert and arms
+    // only once dragged dead-center.
+    const expected = singlePlatePositionsFor(60, `ads-fixture:${todayKey()}`)
+    await expect(page.locator('[data-ad-frame]')).toHaveCount(expected.length)
     const cta = plateCta(page, 0)
     await expect(cta).toHaveAttribute('tabindex', '-1')
 
@@ -416,13 +441,20 @@ for (const width of [375, 1440, 2560]) {
     await page.setViewportSize({ width, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openFixture(page, { photoCount: 60, tier: 'free' })
-    await expect(page.locator('[data-ad-frame]')).toHaveCount(1)
+    const expectedPlates = singlePlatePositionsFor(60, `ads-fixture:${todayKey()}`)
+    await expect(page.locator('[data-ad-frame]')).toHaveCount(expectedPlates.length)
     const position = () => page.locator('[data-track]').evaluate(element => new DOMMatrixReadOnly(getComputedStyle(element).transform).m41)
     const bounds = await page.evaluate(() => {
       const track = document.querySelector<HTMLElement>('[data-track]')!
       const stage = document.querySelector<HTMLElement>('[data-stage]')!
       const end = track.querySelector<HTMLElement>('[data-endcard]')!
       return { max: track.scrollWidth - stage.clientWidth - end.offsetWidth,
+        // The staging clamp itself: track-end flush with the stage edge.
+        // Stepping onto the endcard clamps here (was exactly bounds.max
+        // under the one-plate interim rule — a landing-spot coincidence,
+        // not an invariant; with cadence plates the last step overshoots
+        // max by the endcard width and settles on this clamp).
+        limit: track.scrollWidth - stage.clientWidth,
         plates: [...track.querySelectorAll<HTMLElement>('[data-ad-frame]')].map(e => e.offsetLeft) }
     })
     let current = await position()
@@ -435,8 +467,13 @@ for (const width of [375, 1440, 2560]) {
       current = await position()
       for (const offset of bounds.plates) if (-current > offset + 1) passed.add(offset)
     }
-    expect(passed.size).toBe(1)
-    expect(-current).toBeCloseTo(bounds.max, 0)
+    expect(passed.size).toBe(expectedPlates.length)
+    // Reached the end of the track: at or past the last-photograph bound,
+    // settled on (never beyond) the staging clamp. The chrome assertion
+    // below is the product invariant — the readout still speaks
+    // photographs only.
+    expect(-current).toBeGreaterThanOrEqual(bounds.max - 1)
+    expect(-current).toBeLessThanOrEqual(bounds.limit + 1)
     await expect(page.locator('[data-chrome-position]')).toHaveAttribute('aria-label', /Photograph 60 of 60/)
     // Backward traversal must cross the plates too, rather than becoming trapped.
     for (let step = 0; step < 160 && current < -1; step++) {

@@ -48,7 +48,7 @@ describe('seeded plate cadence', () => {
     expect(galleryTwo).not.toEqual(dayOne)
   })
 
-  test('never places first, last, or adjacent plates — and suppresses short galleries', () => {
+  test('never places first, last, or adjacent plates — and short galleries carry one plate (amended invariant 3)', () => {
     for (const seed of ['a:1', 'b:2', 'c:3', 'd:4', 'e:5']) {
       const positions = platePositionsFor(60, seed)
       expect(positions[0]).toBeGreaterThan(0)
@@ -58,7 +58,13 @@ describe('seeded plate cadence', () => {
         expect(pos - positions[index - 1]).toBeGreaterThan(1)
       })
     }
-    expect(platePositionsFor(20, 'anything')).toEqual([])
+    // Amended 2026-12-10: a 20-photograph gallery is too short for the
+    // cadence, so it carries exactly one seeded plate after the first
+    // third — in [max(1, ceil(20/3)), 18] = [7, 18] — not none.
+    const short = platePositionsFor(20, 'anything')
+    expect(short).toHaveLength(1)
+    expect(short[0]).toBeGreaterThanOrEqual(7)
+    expect(short[0]).toBeLessThanOrEqual(18)
   })
 
   test('composePlate inserts one frame at each seeded position without mutating input', () => {
@@ -83,22 +89,52 @@ describe('seeded plate cadence', () => {
     expect(composePlate(items, plate, [])).toBe(items)
   })
 
-  test('the interim single-plate rule picks one interior position per seed', () => {
-    // Exactly one placement per gallery — never first, never last, and
-    // never the second slot: it sits inside the opening view.
+  test('the amended policy: one after-third plate when short, cadence when long, none under four', () => {
+    // Short galleries (4..20): exactly one plate in
+    // [max(1, ceil(n/3)), n-2], seeded per gallery-day.
+    for (const seed of ['a:1', 'b:2', 'c:3', 'd:4', 'e:5']) {
+      for (let n = 4; n < 21; n++) {
+        const positions = singlePlatePositionsFor(n, seed)
+        expect(positions).toHaveLength(1)
+        expect(positions[0]).toBeGreaterThanOrEqual(Math.max(1, Math.ceil(n / 3)))
+        expect(positions[0]).toBeLessThanOrEqual(n - 2)
+        expect(positions).toEqual(platePositionsFor(n, seed))
+      }
+    }
+    // Long galleries follow the cadence through the same seam — the old
+    // exactly-one interim rule no longer caps them at one plate.
     for (const seed of ['a:1', 'b:2', 'c:3', 'd:4', 'e:5']) {
       const positions = singlePlatePositionsFor(60, seed)
-      expect(positions).toHaveLength(1)
+      expect(positions).toEqual(platePositionsFor(60, seed))
+      expect(positions.length).toBeGreaterThan(1)
       expect(positions[0]).toBeGreaterThan(1)
-      expect(positions[0]).toBeLessThan(59)
+      expect(positions.at(-1) ?? 0).toBeLessThan(59)
     }
+    // The cadence edge: from the 21st photograph the clamped first draw
+    // guarantees at least one plate, still never last ([19] at n=21).
+    expect(singlePlatePositionsFor(21, 'x:1')).toEqual([19])
     expect(singlePlatePositionsFor(60, 'x:1')).toEqual(singlePlatePositionsFor(60, 'x:1'))
-    // Under four photographs the only interior spot is that second slot,
-    // so there is no honest place a plate can sit — the gallery stays clean.
+    // Under four photographs there is no honest slot: clean.
     expect(singlePlatePositionsFor(3, 'x:1')).toEqual([])
     expect(singlePlatePositionsFor(4, 'x:1')).toEqual([2])
     expect(singlePlatePositionsFor(2, 'x:1')).toEqual([])
     expect(singlePlatePositionsFor(0, 'x:1')).toEqual([])
+  })
+
+  test('every gallery of 4+ photographs carries a plate, never first/last/adjacent (sweep)', () => {
+    for (let n = 0; n <= 300; n++) {
+      for (const seed of ['a:1', 'b:2', 'ads-fixture:2026-12-10']) {
+        const positions = platePositionsFor(n, seed)
+        if (n < 4) expect(positions).toEqual([])
+        else expect(positions.length).toBeGreaterThan(0)
+        if (n >= 4 && n < 21) expect(positions).toHaveLength(1)
+        positions.forEach((pos, index) => {
+          expect(pos).toBeGreaterThan(0)
+          expect(pos).toBeLessThan(n - 1)
+          if (index > 0) expect(pos - positions[index - 1]).toBeGreaterThan(1)
+        })
+      }
+    }
   })
 
   test('keeps the stored BundledSource sequence photo-only', () => {
