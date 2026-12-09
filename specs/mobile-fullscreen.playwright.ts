@@ -132,8 +132,14 @@ test('vertical portrait geometry holds while the dynamic viewport breathes', asy
     }
     const activatePortrait = async (): Promise<boolean> => {
       for (let step = 0; step < 24; step += 1) {
-        const orientation = await page.locator('[aria-current="true"]').getAttribute('data-orientation')
-        if (orientation === 'portrait') return true
+        // Portrait VIDEOS size by their own frame rule, not the image cap —
+        // only a still photograph exercises the geometry under test.
+        const current = page.locator('[aria-current="true"]')
+        const [orientation, mediaType] = await Promise.all([
+          current.getAttribute('data-orientation'),
+          current.getAttribute('data-media-type'),
+        ])
+        if (orientation === 'portrait' && mediaType === 'image') return true
         if (!(await advanceOneImage())) return false
       }
       return false
@@ -199,7 +205,16 @@ test('vertical portrait geometry holds while the dynamic viewport breathes', asy
       delete (viewport as unknown as { height?: number }).height
     })
     await page.setViewportSize({ width: 812, height: 275 })
-    await expect.poll(async () => (await measure())?.height ?? 0, { timeout: 4_000 }).not.toBe(baseline!.height)
+    // A missing measurement is a lab failure, never evidence of change —
+    // throwing inside the poll keeps sampling instead of laundering null
+    // into a zero that differs from any baseline.
+    await expect
+      .poll(async () => {
+        const sample = await measure()
+        if (!sample || sample.height <= 0) throw new Error('portrait measurement missing')
+        return sample.height
+      }, { timeout: 4_000 })
+      .not.toBe(baseline!.height)
   } finally {
     await context.close()
   }
