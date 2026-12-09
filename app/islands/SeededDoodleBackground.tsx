@@ -46,10 +46,11 @@ export default function SeededDoodleBackground({ enabled = true }: Props) {
             ))}
           </g>
         ))}
-        {/* The repeat is fixed in CSS pixels at the artwork's own size, not
+        {/* The repeat is fixed in CSS pixels at half the artwork's size —
+            the same 700 placements the walls show per 512px square, never
             fitted to the viewport. Each placement carries its own transform
             and a stroke width that cancels its scale, so every line paints
-            at the same 1.25 CSS pixels. */}
+            at a uniform width before the tile's own halving. */}
         <pattern
           id={patternId}
           x="0"
@@ -58,6 +59,7 @@ export default function SeededDoodleBackground({ enabled = true }: Props) {
           height={ground.height}
           patternUnits="userSpaceOnUse"
           patternContentUnits="userSpaceOnUse"
+          patternTransform="scale(0.5)"
           overflow="hidden"
         >
           {ground.groups.map((group, index) => (

@@ -66,7 +66,7 @@ describe('SeededDoodleBackground markup', () => {
     expect(svg.getAttribute('preserveAspectRatio')).toBeNull()
   })
 
-  test('uses a fixed 1024px pattern at the artwork\'s own size', () => {
+  test('repeats the artwork at half size, matching the 512px wall tile', () => {
     const { svg } = inspect(render())
     const pattern = svg.querySelector('pattern')
     expect(pattern).not.toBeNull()
@@ -74,6 +74,7 @@ describe('SeededDoodleBackground markup', () => {
     expect(pattern!.getAttribute('patternContentUnits')).toBe('userSpaceOnUse')
     expect(pattern!.getAttribute('width')).toBe('1024')
     expect(pattern!.getAttribute('height')).toBe('1024')
+    expect(pattern!.getAttribute('patternTransform')).toBe('scale(0.5)')
     expect(pattern!.getAttribute('viewBox')).toBeNull()
     expect(pattern!.querySelectorAll('[data-gallery-ground-motif]')).toHaveLength(approvedGround.groups.length)
     expect(svg.querySelector('[data-gallery-ground-scale]')).toBeNull()
