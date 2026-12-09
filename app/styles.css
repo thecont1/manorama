@@ -474,8 +474,19 @@ button { color: inherit; }
    picker and sheets — so the controls stay reachable immersive. It is a
    plain block box: the stage inside sizes itself against the viewport,
    so windowed layout is unchanged, and the fullscreened box fills the
-   screen exactly where the stage already did. */
+   screen exactly where the stage already did. The height:100% keeps the
+   percentage chain alive for embedded hosts — a demo sizes its stage
+   against its own definite container through the display:contents
+   ancestry, and an auto-height link in the middle would sever it; in
+   ordinary galleries the chain is indefinite and the stage never
+   consults it, and fullscreen sizing overrides it regardless. */
+.viewer-fullscreen-root { height: 100%; }
 .viewer-fullscreen-root:fullscreen { background: var(--gallery-canvas); }
+/* The stable-height sentinel vertical staging measures: it replicates the
+   frame images' own svh-and-arrows arithmetic, so the inline geometry the
+   viewer computes agrees with the CSS cap exactly — and neither moves when
+   the browser chrome slides. Zero-width and out of the scroll flow. */
+.viewer-svh-probe { position: absolute; top: 0; left: 0; width: 0; height: calc(100vh - var(--viewer-arrows-bar, 0px)); height: calc(100svh - var(--viewer-arrows-bar, 0px)); visibility: hidden; pointer-events: none; }
 .viewer-stage { --viewer-arrows-bar: 0px; position: relative; isolation: isolate; width: 100%; height: 100vh; height: 100svh; height: 100dvh; height: calc(var(--viewer-stage-height, 100dvh) - var(--viewer-arrows-bar)); min-height: 0; overflow: hidden; overscroll-behavior: none; background: var(--gallery-canvas); outline: none; touch-action: none; cursor: grab; }
 .viewer-stage.mode-strip.has-arrow-bar, .viewer-stage.mode-single.has-arrow-bar, .viewer-stage.mode-vertical.has-arrow-bar { --viewer-arrows-bar: calc(64px + env(safe-area-inset-bottom, 0px)); }
 .viewer-stage.is-dragging { cursor: grabbing; }

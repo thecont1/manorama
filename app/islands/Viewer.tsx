@@ -494,15 +494,33 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // picker and the sheets render outside the stage — so requests target
   // this wrapper, which carries no layout rules of its own.
   const fullscreenRootRef = useRef<HTMLDivElement | null>(null)
+  // Vertical frame geometry must not breathe with the browser chrome:
+  // the staging measurement reads this svh-sized sentinel inside the
+  // stage instead of the stage's own live box.
+  const svhProbeRef = useRef<HTMLDivElement | null>(null)
   // The curtain effect closes over its mount-time props; the ref keeps
   // the dismissal-time guard honest when a host toggles the capability.
   const allowFullscreenRef = useRef(allowFullscreen)
   const trackRef = useRef<HTMLDivElement | null>(null)
   const demoPausedRef = useRef(false)
   const dismissCurtainRef = useRef<((onComplete?: () => void) => void) | null>(null)
-  const curtainElement = () => embedded
-    ? stageRef.current?.parentElement?.parentElement?.querySelector<HTMLElement>('[data-curtain]') ?? null
-    : document.querySelector<HTMLElement>('[data-curtain]')
+  // Embedded demos ship their own curtain beside the island, and several
+  // demos can share one document — so the lookup climbs from the stage and
+  // takes the nearest ancestor holding a curtain. Structure-neutral by
+  // design: nesting wrappers inside the viewer never move the answer, and
+  // every demo carries its own curtain in its own container, so the
+  // nearest hit is always its own. Ordinary galleries keep the
+  // document-scoped lookup.
+  const curtainElement = () => {
+    if (!embedded) return document.querySelector<HTMLElement>('[data-curtain]')
+    let node: HTMLElement | null = stageRef.current?.parentElement ?? null
+    while (node) {
+      const curtain = node.querySelector<HTMLElement>('[data-curtain]')
+      if (curtain) return curtain
+      node = node.parentElement
+    }
+    return null
+  }
   const modalRef = useRef<HTMLDivElement | null>(null)
   const infoModalRef = useRef<HTMLDivElement | null>(null)
   const gridModalRef = useRef<HTMLDivElement | null>(null)
@@ -2105,6 +2123,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     if (!stage) return
     if (spreadActive) return
     boundsDirtyRef.current = true
+    // The vertical basis is the stable probe, the others the stage's own
+    // box — a mode switch flips the measurement source, and no resize
+    // observer fires for it.
+    applyStageMetrics()
     const target = effectiveMode === 'strip' ? -imageStart(index) : 0
     renderX(target, false)
     if (effectiveMode === 'vertical') requestAnimationFrame(() => {
@@ -2123,7 +2145,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     const displayScale = embedded ? Math.max(0.01, demoDisplayScaleRef?.current ?? 1) : 1
     // Embedded: real backing scale × displayScale (HomeDemo caps at 2); the web cap would double-cap and upscale.
     const dprBasis = embedded ? deviceImageDpr(window.devicePixelRatio) : reportedDpr()
-    const measured = { width: stage.clientWidth, height: stage.clientHeight, dpr: dprBasis * displayScale }
+    // Vertical frames stage against the small-viewport height, never the
+    // live one: the probe inside the stage carries the same svh-and-arrows
+    // arithmetic the frame CSS caps by, so a browser-chrome slide mid-scroll
+    // cannot re-stage the photographs out from under the gesture. The stage
+    // window itself stays dynamic — only content geometry is stabilized.
+    const probedHeight = !embedded && modeRef.current === 'vertical' ? svhProbeRef.current?.clientHeight ?? 0 : 0
+    const measured = { width: stage.clientWidth, height: probedHeight > 0 ? probedHeight : stage.clientHeight, dpr: dprBasis * displayScale }
     // Observers may repeat the same box after a decoded image commits. That
     // is not an orientation change and must not cancel an active glide.
     const previous = stageMeasurementsRef.current
@@ -3414,6 +3442,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
               through only the transparent gaps between tiles and the
               exposed canvas — never over photographs or UI. */}
           {embedded ? null : <SeededDoodleBackground enabled={background !== 'none'} />}
+          <div ref={svhProbeRef} class="viewer-svh-probe" aria-hidden="true" />
           {spreadActive && foldRenderer ? foldRenderer({
             frames: spreadFrames,
             activeIndex: spreadActiveIndex,
