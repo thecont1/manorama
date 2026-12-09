@@ -50,7 +50,8 @@
     "jimp": "^1.6.1",
     "jose": "^6.2.10",
     "libsodium-wrappers-sumo": "^0.8.4",
-    "markdown-it": "^15.0.3"
+    "markdown-it": "^15.0.3",
+    "openai": "7.68.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",
