@@ -95,7 +95,12 @@ export const recordAccountActivity = async (
     if (d1Configured(env)) {
       const write = env.DB.prepare(
         `INSERT OR IGNORE INTO account_activity_days (account_id, day, surface) VALUES (?, ?, ?)`,
-      ).bind(accountId, day, surface).run().catch(() => undefined)
+      ).bind(accountId, day, surface).run().catch(() => {
+        // Release the throttle key so the next request retries — a
+        // transient failure must not cost this account its activity day.
+        writeThrottle.delete(key)
+        return undefined
+      })
       // Opportunistic retention: once a day per isolate, drop rows past the
       // 400-day window. Fire-and-forget like the insert itself.
       const now = Date.now()
@@ -135,17 +140,37 @@ export const listActivityDaysSince = async (
   limit = 200000,
 ): Promise<ActivityDayRow[]> => {
   if (d1Configured(env)) {
-    const result = await env.DB.prepare(
-      'SELECT account_id, day, surface FROM account_activity_days WHERE day >= ? ORDER BY day ASC LIMIT ?',
-    ).bind(sinceDay, Math.max(1, Math.min(500000, limit))).all<{
-      account_id: string
-      day: string
-      surface: string
-    }>()
-    return (result.results ?? []).flatMap((row) =>
-      (ACTIVITY_SURFACES as readonly string[]).includes(row.surface)
-        ? [{ accountId: row.account_id, day: row.day, surface: row.surface as ActivitySurface }]
-        : [])
+    // Keyset pagination on (day, account_id): a bare LIMIT keeps the oldest
+    // rows and silently drops recent activity once the table outgrows it,
+    // which corrupts exactly the current-period metrics the console leads
+    // with. The cap is a runaway guard, never a truncation rule.
+    const rows: ActivityDayRow[] = []
+    const cap = Math.max(1, Math.min(500000, limit))
+    let lastDay = sinceDay
+    let lastAccount = ''
+    while (rows.length < cap) {
+      const chunk = await env.DB.prepare(
+        `SELECT account_id, day, surface FROM account_activity_days
+         WHERE day >= ? AND (day > ? OR (day = ? AND account_id > ?))
+         ORDER BY day ASC, account_id ASC LIMIT 5000`,
+      ).bind(sinceDay, lastDay, lastDay, lastAccount).all<{
+        account_id: string
+        day: string
+        surface: string
+      }>()
+      const batch = chunk.results ?? []
+      if (batch.length === 0) break
+      for (const row of batch) {
+        if ((ACTIVITY_SURFACES as readonly string[]).includes(row.surface)) {
+          rows.push({ accountId: row.account_id, day: row.day, surface: row.surface as ActivitySurface })
+        }
+      }
+      const tail = batch[batch.length - 1]
+      lastDay = tail.day
+      lastAccount = tail.account_id
+      if (batch.length < 5000) break
+    }
+    return rows.slice(0, cap)
   }
   const rows: ActivityDayRow[] = []
   for (const key of memoryDays) {
@@ -156,7 +181,7 @@ export const listActivityDaysSince = async (
     const surface = key.slice(sep + 12) as ActivitySurface
     rows.push({ accountId, day, surface })
   }
-  return rows.sort((a, b) => a.day.localeCompare(b.day)).slice(0, limit)
+  return rows.sort((a, b) => a.day.localeCompare(b.day))
 }
 
 /** Test/diagnostic seam: every stored day row, for assertions. */

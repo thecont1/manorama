@@ -208,18 +208,35 @@ export const listOwnerEventsSince = async (
   limit = 20000,
 ): Promise<OwnerEventRow[]> => {
   if (d1Configured(env)) {
-    const result = await env.DB.prepare(
-      'SELECT id, account_id, kind, provider, detail, at FROM owner_events WHERE at >= ? ORDER BY at ASC LIMIT ?',
-    ).bind(sinceIso, Math.max(1, Math.min(100000, limit))).all<OwnerEventDbRow>()
-    return (result.results ?? []).flatMap((row) => {
-      const event = rowToEvent(row)
-      return event ? [event] : []
-    })
+    // Keyset pagination on (at, id) — see listActivityDaysSince: a bare
+    // LIMIT truncates the newest events, and with them exactly the
+    // link_shared / scan-failure signals the console acts on.
+    const rows: OwnerEventRow[] = []
+    const cap = Math.max(1, Math.min(100000, limit))
+    let lastAt = sinceIso
+    let lastId = ''
+    while (rows.length < cap) {
+      const chunk = await env.DB.prepare(
+        `SELECT id, account_id, kind, provider, detail, at FROM owner_events
+         WHERE at >= ? AND (at > ? OR (at = ? AND id > ?))
+         ORDER BY at ASC, id ASC LIMIT 5000`,
+      ).bind(sinceIso, lastAt, lastAt, lastId).all<OwnerEventDbRow>()
+      const batch = chunk.results ?? []
+      if (batch.length === 0) break
+      for (const row of batch) {
+        const event = rowToEvent(row)
+        if (event) rows.push(event)
+      }
+      const tail = batch[batch.length - 1]
+      lastAt = tail.at
+      lastId = tail.id
+      if (batch.length < 5000) break
+    }
+    return rows.slice(0, cap)
   }
   return memoryEvents
     .filter((event) => event.at >= sinceIso)
     .sort((a, b) => a.at.localeCompare(b.at))
-    .slice(0, limit)
 }
 
 /** Test/diagnostic seam: every stored event, oldest first. */

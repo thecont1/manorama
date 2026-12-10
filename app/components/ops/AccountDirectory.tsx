@@ -59,12 +59,14 @@ const buildQuery = (f: Filters, drill: DirectoryDrill, cursor: string | null, in
   return p.toString()
 }
 
-export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, focusAccount, onChanged }: {
+export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, focusAccount, refreshKey, onChanged }: {
   drill: DirectoryDrill | null
   includeOperators: boolean
   selfAccountId: string
   /** Bumped by the shell to open a specific account's drawer (queue rows). */
   focusAccount?: { accountId: string; nonce: number } | null
+  /** Bumped by the shell after a mutation outside the drawer (queue actions). */
+  refreshKey?: number
   onChanged: () => void
 }) => {
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
@@ -77,6 +79,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
   const [openAccount, setOpenAccount] = useState<string | null>(null)
   const [drillOff, setDrillOff] = useState(false)
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const generation = useRef(0)
 
   // Drill-through from a metric tile: metric filter + reset paging. The
   // operator can dismiss the drill with Clear without losing the page.
@@ -101,20 +104,23 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
   )
 
   const load = async () => {
+    const gen = ++generation.current
     setLoading(true)
     try {
       const res = await fetch(`/api/admin/accounts?${queryString}`, { cache: 'no-store' })
       const payload = await res.json() as Page & { error?: string }
+      if (gen !== generation.current) return
       if (!res.ok) throw new Error(payload.error || 'The directory could not be loaded')
       setPage(payload)
       setError('')
     } catch (e) {
+      if (gen !== generation.current) return
       setError(e instanceof Error ? e.message : 'The directory could not be loaded')
     } finally {
-      setLoading(false)
+      if (gen === generation.current) setLoading(false)
     }
   }
-  useEffect(() => { void load() }, [queryString])
+  useEffect(() => { void load() }, [queryString, refreshKey])
 
   const onSearch = (value: string) => {
     setSearch(value)
@@ -178,7 +184,10 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
           </label>
           <label class="ops-filter-field">Country
             <input type="text" placeholder="e.g. DE or __none__" value={filters.country}
-              onInput={(e) => setFilter('country', (e.target as HTMLInputElement).value.toUpperCase())} />
+              onInput={(e) => {
+              const raw = (e.target as HTMLInputElement).value
+              setFilter('country', raw.trim().toLowerCase() === '__none__' ? '__none__' : raw.toUpperCase())
+            }} />
           </label>
           <label class="ops-filter-field">Device
             <select value={filters.device} onChange={(e) => setFilter('device', (e.target as HTMLSelectElement).value)}>
@@ -240,7 +249,8 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
                 <tr key={a.accountId} class={a.disabledAt ? 'ops-user-disabled' : undefined}
                   onClick={() => setOpenAccount(a.accountId)}>
                   <th scope="row">
-                    <span class="ops-user-name">{a.displayName || 'Unnamed account'}</span>
+                    <button type="button" class="ops-user-name ops-user-open"
+                      onClick={(e) => { e.stopPropagation(); setOpenAccount(a.accountId) }}>{a.displayName || 'Unnamed account'}</button>
                     <span class="ops-user-slug">/{a.ownerSlug}{a.isMaster ? ' · operator' : ''}</span>
                     {a.disabledAt ? <span class="ops-user-flag">sign-in disabled</span> : null}
                   </th>
@@ -268,6 +278,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
       </div>
       {openAccount ? (
         <OpsAccountDrawer
+          key={openAccount}
           accountId={openAccount}
           selfAccountId={selfAccountId}
           onClose={() => setOpenAccount(null)}

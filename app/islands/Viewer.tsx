@@ -2782,7 +2782,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let startX = 0
     let swiping = false
     const onPointerDown = (event: PointerEvent) => {
-      if ((event.target as HTMLElement).closest('button')) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href]')
+      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
       startX = event.clientX
       swiping = true
       stage.setPointerCapture(event.pointerId)
@@ -2813,7 +2815,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let startX = 0
     let pointerId: number | null = null
     const onPointerDown = (event: PointerEvent) => {
-      if ((event.target as HTMLElement).closest('button')) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href]')
+      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
       startX = event.clientX
       pointerId = event.pointerId
       stage.setPointerCapture?.(event.pointerId)
@@ -2907,8 +2911,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       stage.classList.add('is-dragging')
     }
     const onPointerDown = (event: PointerEvent) => {
-      if (effectiveMode !== 'strip' || spreadActiveRef.current || (event.target as HTMLElement).closest('button')) return
-      const adAnchor = (event.target as HTMLElement).closest('a[href]')
+      const stripTarget = event.target as HTMLElement
+      const nonAdAnchor = stripTarget.closest('a[href]')
+      if (effectiveMode !== 'strip' || spreadActiveRef.current || stripTarget.closest('button') || (nonAdAnchor && !nonAdAnchor.closest('[data-ad-frame]'))) return
+      const adAnchor = stripTarget.closest('a[href]')
       const adFrame = adAnchor?.closest('[data-ad-frame]')
       if (adAnchor && adFrame) {
         adPress = {
@@ -3009,7 +3015,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     }
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return
-      if ((event.target as HTMLElement).closest('button')) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href]')
+      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
       beginDrag(event)
     }
     const onPointerMove = (event: PointerEvent) => {

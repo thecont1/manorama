@@ -1,4 +1,5 @@
-import { useState } from 'hono/jsx'
+import { useEffect, useRef, useState } from 'hono/jsx'
+import { pushOverlay } from '../../lib/overlay-stack'
 
 /**
  * The typed-confirm sheet for destructive account actions. The operator
@@ -15,10 +16,29 @@ export const OpsConfirmSheet = ({ accountId, displayName, action, busy, onCancel
   onConfirm: (typed: string) => void
 }) => {
   const [typed, setTyped] = useState('')
+  const hostRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const onCancelRef = useRef(onCancel)
+  onCancelRef.current = onCancel
+  const activation = useRef<(() => void) | null>(null)
+  const focusedOnce = useRef(false)
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host || activation.current) return
+    activation.current = pushOverlay({ host, onEscape: () => onCancelRef.current() })
+    if (!focusedOnce.current) {
+      focusedOnce.current = true
+      inputRef.current?.focus()
+    }
+    return () => {
+      activation.current?.()
+      activation.current = null
+    }
+  }, [])
   const verb = action === 'delete' ? 'delete' : action === 'disable' ? 'disable' : action === 'master' ? 'change master access for' : 'change the plan of'
   const title = action === 'delete' ? 'Delete account' : action === 'disable' ? 'Disable sign-in' : action === 'master' ? 'Master access' : 'Change plan'
   return (
-    <div class="ops-sheet-backdrop" role="presentation" onClick={onCancel}>
+    <div class="ops-sheet-backdrop" role="presentation" onClick={onCancel} ref={hostRef}>
       <div class="ops-sheet" role="alertdialog" aria-modal="true" aria-label={`Confirm ${action}`}
         onClick={(e) => e.stopPropagation()}>
         <h3 class="ops-sheet-title">{title}</h3>
@@ -33,6 +53,7 @@ export const OpsConfirmSheet = ({ accountId, displayName, action, busy, onCancel
         </p>
         <code class="ops-sheet-id">{accountId}</code>
         <input
+          ref={inputRef}
           class="ops-sheet-input"
           type="text"
           autoComplete="off"

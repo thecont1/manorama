@@ -1603,7 +1603,14 @@ body.magnifier-paused * { cursor: auto !important; }
    type, styled like the viewer's other tertiary chrome. */
 .endcap-reset {
   margin-top: 18px;
-  padding: 6px 2px;
+  padding: 12px 8px;
+  margin-left: -8px;
+  margin-right: -8px;
+  margin-bottom: -6px;
+  min-height: 44px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
   border: 0;
   background: none;
   color: rgba(var(--ink), .5);
@@ -1620,7 +1627,7 @@ body.magnifier-paused * { cursor: auto !important; }
 .endcap-reset:hover { color: rgba(var(--ink), .9); }
 .endcap-reset:focus-visible { color: rgba(var(--ink), .9); outline: 1px solid rgba(var(--ink), .5); outline-offset: 3px; }
 /* Rewind + Library sit side by side beneath the display type. */
-.endcap-actions { display: flex; gap: 22px; align-items: baseline; }
+.endcap-actions { display: flex; gap: 22px; align-items: center; }
 /* In the vertical feed the card is a footer frame — full width, own
    height — since the feed has no pan bound to hide it behind. */
 .viewer-endcap--feed { width: 100%; min-height: 55svh; padding: 48px 40px; }

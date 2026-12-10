@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'hono/jsx'
+import { useEffect, useRef, useState } from 'hono/jsx'
+import { pushOverlay } from '../../lib/overlay-stack'
 import type { OpsAccount } from '../../lib/admin-metrics'
 import type { OwnerEventRow } from '../../lib/owner-events'
 import type { ActivityDayRow } from '../../lib/account-activity'
@@ -36,18 +37,46 @@ export const OpsAccountDrawer = ({ accountId, selfAccountId, onClose, onChanged 
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<'delete' | 'disable' | null>(null)
 
+  const generation = useRef(0)
   const load = async () => {
+    const gen = ++generation.current
     try {
       const res = await fetch(`/api/admin/accounts/${encodeURIComponent(accountId)}`, { cache: 'no-store' })
       const payload = await res.json() as Detail & { error?: string }
+      if (gen !== generation.current) return
       if (!res.ok) throw new Error(payload.error || 'The account could not be loaded')
       setDetail(payload)
       setError('')
     } catch (e) {
+      if (gen !== generation.current) return
       setError(e instanceof Error ? e.message : 'The account could not be loaded')
     }
   }
   useEffect(() => { void load() }, [accountId])
+
+  // Register with the shared overlay stack: background inert, Escape closes,
+  // focus moves into the drawer. Focus lands once per open — a re-invoked
+  // effect must never steal it back mid-typing.
+  const hostRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const activation = useRef<(() => void) | null>(null)
+  const focusedOnce = useRef(false)
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    if (!activation.current) {
+      activation.current = pushOverlay({ host, onEscape: () => closeRef.current() })
+      if (!focusedOnce.current) {
+        focusedOnce.current = true
+        host.querySelector<HTMLElement>('button')?.focus()
+      }
+    }
+    return () => {
+      activation.current?.()
+      activation.current = null
+    }
+  }, [])
 
   const act = async (path: string, method: string, body: unknown, okMessage: string): Promise<boolean> => {
     setBusy(true)
@@ -70,13 +99,14 @@ export const OpsAccountDrawer = ({ accountId, selfAccountId, onClose, onChanged 
     }
   }
 
-  const account = detail?.account ?? null
+  const loaded = detail?.account ?? null
+  const account = loaded && loaded.accountId === accountId ? loaded : null
   const total = account ? account.galleryCount + account.localGalleryCount : 0
   const activeDays = new Set(detail?.activityDays.map((d) => d.day) ?? [])
   const today = new Date().toISOString().slice(0, 10)
 
   return (
-    <div class="ops-drawer-backdrop" role="presentation" onClick={onClose}>
+    <div class="ops-drawer-backdrop" role="presentation" onClick={onClose} ref={hostRef}>
       <aside class="ops-drawer" role="dialog" aria-modal="true" aria-label="Account detail"
         onClick={(e) => e.stopPropagation()}>
         <div class="ops-drawer-head">

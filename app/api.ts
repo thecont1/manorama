@@ -534,7 +534,8 @@ export const createManoramaApi = () => {
     try {
       const accountId = c.req.param('accountId').trim()
       if (!accountId) return c.json({ error: 'That account was not found' }, 404)
-      const detail = await loadOpsAccountDetail(accountId, dbEnv(c))
+      const bootstrapAccountId = await configuredMasterAccountId(dbEnv(c))
+      const detail = await loadOpsAccountDetail(accountId, dbEnv(c), bootstrapAccountId ?? '')
       if (!detail.account) return c.json({ error: 'That account was not found' }, 404)
       return c.json(detail)
     } catch {

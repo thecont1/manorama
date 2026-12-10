@@ -1009,6 +1009,24 @@ export const loadOpsAccounts = async (env: OpsEnv | undefined, bootstrapAccountI
   return loadOpsAccountsMemory(env ?? {})
 }
 
+/** Attaches saved signup attribution (and the referrer's slug) to account
+ *  rows in place — shared by the metrics loader and the detail endpoint so
+ *  the drawer never contradicts the directory. */
+const attachAttributions = (accounts: OpsAccount[], attributions: SignupAttributionRow[]): void => {
+  const slugById = new Map(accounts.map((a) => [a.accountId, a.ownerSlug]))
+  const attrByAccount = new Map(attributions.map((a) => [a.accountId, a]))
+  for (const account of accounts) {
+    const attr = attrByAccount.get(account.accountId)
+    if (attr) {
+      account.attribution = {
+        via: attr.via,
+        campaign: attr.campaign,
+        referrerSlug: attr.referrerOwnerId ? slugById.get(attr.referrerOwnerId) ?? null : null,
+      }
+    }
+  }
+}
+
 /** Loads the full metrics bundle: accounts + the three history tables. */
 export const loadOpsMetrics = async (
   env: OpsEnv | undefined,
@@ -1024,19 +1042,7 @@ export const loadOpsMetrics = async (
     listOwnerEventsSince(sinceIso, env),
     listSignupAttributions(env),
   ])
-  // Attach attribution + referrer slug to each account row.
-  const slugById = new Map(accounts.map((a) => [a.accountId, a.ownerSlug]))
-  const attrByAccount = new Map(attributions.map((a) => [a.accountId, a]))
-  for (const account of accounts) {
-    const attr = attrByAccount.get(account.accountId)
-    if (attr) {
-      account.attribution = {
-        via: attr.via,
-        campaign: attr.campaign,
-        referrerSlug: attr.referrerOwnerId ? slugById.get(attr.referrerOwnerId) ?? null : null,
-      }
-    }
-  }
+  attachAttributions(accounts, attributions)
   return computeOpsMetrics({ accounts, activityDays, events, attributions }, {
     rangeDays, includeOperators: opts.includeOperators, now,
   })
@@ -1213,8 +1219,16 @@ export const listOpsAccounts = async (
 export const loadOpsAccountDetail = async (
   accountId: string,
   env: OpsEnv | undefined,
+  bootstrapAccountId = '',
 ): Promise<{ account: OpsAccount | null; events: OwnerEventRow[]; activityDays: ActivityDayRow[] }> => {
-  const accounts = await loadOpsAccounts(env, '')
+  // The bootstrap master carries no master_accounts row — passing its id
+  // through keeps the drawer consistent with the directory, which matters
+  // because the drawer's actions key off isMaster.
+  const [accounts, attributions] = await Promise.all([
+    loadOpsAccounts(env, bootstrapAccountId),
+    listSignupAttributions(env),
+  ])
+  attachAttributions(accounts, attributions)
   const account = accounts.find((a) => a.accountId === accountId) ?? null
   const sinceDay = opsDayString(Date.now() - 200 * DAY_MS)
   const [events, days] = await Promise.all([
