@@ -217,12 +217,13 @@ canary gate (`app/encrypted-privacy-canary.test.ts`, declared in `VERIFICATION.m
 Privacy canaries) — it is a privacy boundary check, not duplication to be tidied away.
 
 **Native/desktop visual evidence:** after every native or desktop presentation change, capture
-the current six-state matrix for iPhone, iPad landscape, and macOS builds under
-`demo-captures/{ios,ipad,macos}/`: opening screen, gallery curtain, first image with controls,
+the current six-state matrix for iPhone, iPad landscape, Android and macOS builds under
+`demo-captures/{ios,ipad,android,macos}/`: opening screen, gallery curtain, first image with controls,
 display-settings popover, signed-in account/admin surface, and Global View (or the desktop
 filmstrip selector where the Tauri shell does not mount the native encrypted-vault GlobalView
 island). The iPad evidence is horizontal **2752×2064**; iPhone and macOS use their documented
-submission dimensions. Captures must come from freshly built bundles, use authorized source
+submission dimensions. Android captures come from a physical device via
+`scripts/capture-android.sh` at the device's native resolution. Captures must come from freshly built bundles, use authorized source
 photographs without editing their pixels, and be reviewed before commit.
 
 **Photo Picker layout requirement:** the picker and Global View are a **matrix of loosely

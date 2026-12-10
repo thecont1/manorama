@@ -55,8 +55,9 @@ const FIRST_CAPTURE_BASE = `http://localhost:${PORT}`
 const FIRST_CAPTURE_URL = `http://localhost:${PORT}${FIRST_CAPTURE_PATH}`
 const OWNER_SLUG = process.env.CAPTURE_OWNER_SLUG ?? 'thecontrarian'
 const OWNER_NAME = process.env.CAPTURE_OWNER_NAME ?? 'Mahesh Shantaram'
-/** The label the owner's own iPhone registered with the account. */
-const DEVICE_LABEL = 'iPhone 17 Pro Max'
+/** The label the owner's own phone registered with the account. The capture
+ *  scripts override it per platform (Android device labels differ). */
+const DEVICE_LABEL = process.env.CAPTURE_DEVICE_LABEL ?? 'iPhone 17 Pro Max'
 
 type Json = Record<string, unknown>
 
