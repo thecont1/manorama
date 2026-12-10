@@ -67,6 +67,9 @@ beforeAll(async () => {
       VALUES ('legacy-pro', ?, 'folder', 'folder', 1, ?, '2020-01-01T00:00:00.000Z')`).bind(uuid(i), uuid(999)).run()
   }
   await applyMigration(db, '0027_account_tiers.sql')
+  await applyMigration(db, '0028_account_activity_days.sql')
+  await applyMigration(db, '0029_owner_events.sql')
+  await applyMigration(db, '0030_signup_attribution.sql')
   migrationCloud = (await db.prepare('SELECT read_only, retention, expires_at FROM galleries').all<typeof migrationCloud[number]>()).results
   migrationMirrors = (await db.prepare("SELECT read_only, created_at, updated_at FROM device_galleries WHERE owner_id = 'legacy-pro' ORDER BY id").all<typeof migrationMirrors[number]>()).results
 }, 30_000)

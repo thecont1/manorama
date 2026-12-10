@@ -137,6 +137,9 @@ beforeAll(async () => {
   await applyMigration(db, '0019_owner_slug_reservations.sql')
   await applyMigration(db, '0021_devices.sql')
   await applyMigration(db, '0027_account_tiers.sql')
+  await applyMigration(db, '0028_account_activity_days.sql')
+  await applyMigration(db, '0029_owner_events.sql')
+  await applyMigration(db, '0030_signup_attribution.sql')
 }, 15_000)
 
 afterAll(async () => {

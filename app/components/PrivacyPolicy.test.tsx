@@ -169,6 +169,23 @@ describe('the privacy route adopts the shared renderer', () => {
   })
 })
 
+describe('PrivacyPolicy owner-data disclosure', () => {
+  test('states the sign-in-day and account-event record in the owner section', () => {
+    const html = String(PrivacyPolicy({}))
+    expect(html).toContain('short record of the days you were signed in')
+    expect(html).toContain('kind of app you used')
+    expect(html).toContain('creating or deleting a gallery, copying or sharing a gallery')
+    expect(html).toContain('If you signed up from a link on someone')
+    expect(html).toContain('whose gallery it was')
+    expect(html).toContain('Sign-in days are kept for about 13 months')
+  })
+
+  test('keeps the viewer no-history promise word for word', () => {
+    const html = String(PrivacyPolicy({}))
+    expect(html).toContain('We do not keep a history of galleries you view or run page-view analytics')
+  })
+})
+
 describe('PrivacyPolicy external links', () => {
   test('renders semantic anchors with unchanged destinations by default', () => {
     const html = String(PrivacyPolicy({}))

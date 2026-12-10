@@ -54,6 +54,9 @@ beforeAll(async () => {
   await applyMigration(db, '0022_device_label_drop.sql')
   await applyMigration(db, '0024_gallery_position.sql')
   await applyMigration(db, '0027_account_tiers.sql')
+  await applyMigration(db, '0028_account_activity_days.sql')
+  await applyMigration(db, '0029_owner_events.sql')
+  await applyMigration(db, '0030_signup_attribution.sql')
 }, 15_000)
 
 afterAll(async () => {
