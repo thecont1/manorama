@@ -33,7 +33,7 @@ export const OpsFunnel = ({ funnel }: { funnel: OpsMetrics['funnel'] }) => {
     const priorShare = signups ? totals[i] / signups : null
     return { step: s.key, share, drop: share !== null && priorShare !== null ? priorShare - share : null }
   })
-  const biggest = outcomes.reduce((best, c, i) => (c.drop !== null && (best === -1 || c.drop! > outcomes[best].drop!) ? i : best), -1)
+  const biggest = outcomes.reduce((best, c, i) => (c.drop !== null && c.drop > 0 && (best === -1 || c.drop! > outcomes[best].drop!) ? i : best), -1)
 
   const splitTotals = (() => {
     const map = new Map<string, number>()

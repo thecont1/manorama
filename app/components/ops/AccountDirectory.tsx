@@ -99,6 +99,9 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
     if (focusAccount) setOpenAccount(focusAccount.accountId)
   }, [focusAccount?.nonce])
 
+  // A range change is a different question — page cursors from the old answer set are meaningless.
+  useEffect(() => { setCursorStack([null]) }, [rangeDays])
+
   const cursor = cursorStack[cursorStack.length - 1] ?? null
   const effectiveDrill = drill && !drillOff ? drill : null
   const queryString = useMemo(

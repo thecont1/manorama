@@ -208,18 +208,20 @@ export const listOwnerEventsSince = async (
   limit = 20000,
 ): Promise<OwnerEventRow[]> => {
   if (d1Configured(env)) {
-    // Keyset pagination on (at, id) — see listActivityDaysSince: a bare
-    // LIMIT truncates the newest events, and with them exactly the
-    // link_shared / scan-failure signals the console acts on.
+    // Keyset pagination on (at, id) walking newest-first: when the cap is
+    // hit the rows dropped are the oldest at the horizon edge — never the
+    // newest link_shared / scan-failure signals the console acts on. The
+    // rows are reversed before returning so callers still fold in
+    // chronological order.
     const rows: OwnerEventRow[] = []
     const cap = Math.max(1, Math.min(100000, limit))
-    let lastAt = sinceIso
-    let lastId = ''
+    let lastAt = '9999-12-31T23:59:59.999Z'
+    let lastId = '\uffff'
     while (rows.length < cap) {
       const chunk = await env.DB.prepare(
         `SELECT id, account_id, kind, provider, detail, at FROM owner_events
-         WHERE at >= ? AND (at > ? OR (at = ? AND id > ?))
-         ORDER BY at ASC, id ASC LIMIT 5000`,
+         WHERE at >= ? AND (at < ? OR (at = ? AND id < ?))
+         ORDER BY at DESC, id DESC LIMIT 5000`,
       ).bind(sinceIso, lastAt, lastAt, lastId).all<OwnerEventDbRow>()
       const batch = chunk.results ?? []
       if (batch.length === 0) break
@@ -232,11 +234,29 @@ export const listOwnerEventsSince = async (
       lastId = tail.id
       if (batch.length < 5000) break
     }
-    return rows.slice(0, cap)
+    return rows.slice(0, cap).reverse()
   }
   return memoryEvents
     .filter((event) => event.at >= sinceIso)
     .sort((a, b) => a.at.localeCompare(b.at))
+}
+
+/** The moment owner-event collection began in this deployment, recorded in
+ *  the database by the migration that created the table — the true
+ *  application time, not the migration's commit time. Null when the meta
+ *  row is absent (memory mode, or a database that predates the meta
+ *  migration); the caller decides the conservative fallback. */
+export const ownerEventsCollectionStartMs = async (env?: OwnerEventEnv): Promise<number | null> => {
+  if (!d1Configured(env)) return null
+  try {
+    const row = await env.DB.prepare(
+      "SELECT value FROM ops_meta WHERE key = 'events_collection_start'",
+    ).first<{ value: string }>()
+    const ms = row ? Date.parse(row.value) : NaN
+    return Number.isFinite(ms) ? ms : null
+  } catch {
+    return null
+  }
 }
 
 /** Test/diagnostic seam: every stored event, oldest first. */

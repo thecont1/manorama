@@ -2,7 +2,7 @@ import type { D1Database } from '@cloudflare/workers-types'
 import { detectSource } from './sources'
 import { summarizeAccountActivity, emptyAccountActivity, type AccountActivity } from './admin-account-stats'
 import { listActivityDaysSince, type ActivityDayRow } from './account-activity'
-import { listOwnerEventsSince, listOwnerEventsForAccount, type OwnerEventRow } from './owner-events'
+import { listOwnerEventsSince, listOwnerEventsForAccount, ownerEventsCollectionStartMs, type OwnerEventRow } from './owner-events'
 import { listSignupAttributions, type SignupAttributionRow } from './signup-attribution'
 import type { MasterAccountEnv } from './master-accounts'
 import { isDeviceExpired, isDeviceKind, DEVICE_KINDS, type DeviceKind } from '../../packages/core/devices'
@@ -222,7 +222,7 @@ export type OpsContext = {
   attributions: SignupAttributionRow[]
 }
 
-const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number; includeOperators: boolean }): OpsContext => {
+const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number; includeOperators: boolean; eventsCollectionStartMs?: number }): OpsContext => {
   const now = opts.now ?? Date.now()
   const today = opsDayString(now)
   const accounts = bundle.accounts.filter((a) => !a.disabledAt && (opts.includeOperators || !a.isMaster))
@@ -251,7 +251,7 @@ const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number
   // readable-history boundary. The read horizon alone is not evidence
   // collection existed throughout it; neither is the oldest visible event.
   const eventFloorMs = Math.max(
-    OPS_EVENTS_COLLECTION_START_MS,
+    opts.eventsCollectionStartMs ?? OPS_EVENTS_COLLECTION_START_MS,
     now - opsEventHistoryDays(opts.rangeDays) * DAY_MS,
   )
   const owners = accounts.map((account) =>
@@ -824,9 +824,9 @@ export type OpsMetrics = {
   }
 }
 
-export const computeOpsMetrics = (bundle: OpsBundle, opts: { rangeDays?: number; includeOperators?: boolean; now?: number } = {}): OpsMetrics => {
+export const computeOpsMetrics = (bundle: OpsBundle, opts: { rangeDays?: number; includeOperators?: boolean; now?: number; eventsCollectionStartMs?: number } = {}): OpsMetrics => {
   const rangeDays = opts.rangeDays ?? 28
-  const ctx = buildContext(bundle, { now: opts.now, rangeDays, includeOperators: opts.includeOperators ?? false })
+  const ctx = buildContext(bundle, { now: opts.now, rangeDays, includeOperators: opts.includeOperators ?? false, eventsCollectionStartMs: opts.eventsCollectionStartMs })
 
   const sourceMap = new Map<string, { galleries: number; owners: Set<string> }>()
   const countryMap = new Map<string, number>()
@@ -1039,8 +1039,11 @@ const loadOpsAccountsMemory = async (env: OpsEnv): Promise<OpsAccount[]> => {
  *  funnel's eight signup weeks plus the twelve-week sparklines. */
 export const OPS_ACTIVITY_HORIZON_DAYS = 200
 export const OPS_EVENTS_HORIZON_MIN_DAYS = 91
-/** owner_events begins with migration 0029. Readable history before that
- *  is impossible even when the query reaches further back. */
+/** owner_events begins with migration 0029. This is the migration's commit
+ *  time — only a lower bound, never the production collection start. The
+ *  production floor comes from the ops_meta row the collection-start
+ *  migration wrote when it actually ran; this constant remains only as the
+ *  pure-function default for tests and the memory backend. */
 export const OPS_EVENTS_COLLECTION_START_MS = Date.parse('2026-12-10T00:00:00Z')
 /** Event reads must cover the longest consumer: activation compares two
  *  ranges and then looks seven days before the earlier closer; funnel and
@@ -1071,6 +1074,17 @@ const attachAttributions = (accounts: OpsAccount[], attributions: SignupAttribut
   }
 }
 
+/** The collection start the event floor is measured from. The database
+ *  carries the deployment time in ops_meta; when it is missing on D1 the
+ *  floor is +Infinity — an empty never-shared queue is the safe degradation,
+ *  while a commit-time floor would invent wrongful outreach. The memory
+ *  backend is dev-only, so it keeps the earliest theoretical start. */
+const resolveEventsCollectionStartMs = async (env: OpsEnv | undefined): Promise<number> => {
+  const stored = await ownerEventsCollectionStartMs(env)
+  if (stored !== null) return stored
+  return d1Configured(env) ? Number.POSITIVE_INFINITY : OPS_EVENTS_COLLECTION_START_MS
+}
+
 /** Loads the full metrics bundle: accounts + the three history tables. */
 export const loadOpsMetrics = async (
   env: OpsEnv | undefined,
@@ -1080,15 +1094,16 @@ export const loadOpsMetrics = async (
   const now = opts.now ?? Date.now()
   const sinceDay = opsDayString(now - 200 * DAY_MS)
   const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
-  const [accounts, activityDays, events, attributions] = await Promise.all([
+  const [accounts, activityDays, events, attributions, eventsCollectionStartMs] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     listActivityDaysSince(sinceDay, env),
     listOwnerEventsSince(sinceIso, env),
     listSignupAttributions(env),
+    resolveEventsCollectionStartMs(env),
   ])
   attachAttributions(accounts, attributions)
   return computeOpsMetrics({ accounts, activityDays, events, attributions }, {
-    rangeDays, includeOperators: opts.includeOperators, now,
+    rangeDays, includeOperators: opts.includeOperators, now, eventsCollectionStartMs,
   })
 }
 
@@ -1157,11 +1172,12 @@ export const listOpsAccounts = async (
   const sinceDay = opsDayString(now - 200 * DAY_MS)
   const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
   const needsFlags = Boolean(query.metric)
-  const [accounts, activityDays, events, attributions] = await Promise.all([
+  const [accounts, activityDays, events, attributions, eventsCollectionStartMs] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     needsFlags ? listActivityDaysSince(sinceDay, env) : Promise.resolve([]),
     needsFlags ? listOwnerEventsSince(sinceIso, env) : Promise.resolve([]),
     listSignupAttributions(env),
+    needsFlags ? resolveEventsCollectionStartMs(env) : Promise.resolve(OPS_EVENTS_COLLECTION_START_MS),
   ])
   attachAttributions(accounts, attributions)
 
@@ -1169,7 +1185,7 @@ export const listOpsAccounts = async (
   const flagsById = new Map<string, OwnerComputation>()
   if (needsFlags) {
     const ctx = buildContext({ accounts, activityDays, events, attributions }, {
-      now, rangeDays, includeOperators: true,
+      now, rangeDays, includeOperators: true, eventsCollectionStartMs,
     })
     for (const o of ctx.owners) flagsById.set(o.account.accountId, o)
   }

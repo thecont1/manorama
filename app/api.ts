@@ -460,7 +460,7 @@ export const createManoramaApi = () => {
   })
   // Private operations console API. It returns account metadata and counts,
   // never image bytes, source URLs, or provider subjects.
-  api.use('/api/admin/*', requireMasterSession())
+  api.use('/api/admin/*', privateNoStore, requireMasterSession())
   api.get('/api/admin/overview', async (c) => {
     try {
       const country = (c.req.query('country') ?? '').trim().toUpperCase()
@@ -1134,7 +1134,8 @@ export const createManoramaApi = () => {
   api.delete('/api/galleries/:slug', requireEditableGallery(), async (c) => {
     const session = c.get('manoramaSession')
     try {
-      const deleted = await deleteGallery(session.accountId, c.req.param('slug'), dbEnv(c))
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+      const deleted = await deleteGallery(session.accountId, c.req.param('slug'), dbEnv(c), executionCtx)
       if (!deleted) return c.json({ error: 'That gallery cannot be deleted' }, 404)
       return c.json({ ok: true })
     } catch (error) {

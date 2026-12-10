@@ -100,9 +100,13 @@ export const recordSignupAttribution = async (
       : new Date().toISOString()
     const row: SignupAttributionRow = { accountId: input.accountId, via, campaign, referrerOwnerId, at }
     if (d1Configured(env)) {
+      // referrer_owner_id resolves through a scalar subquery at write time:
+      // if the referrer account was deleted between lookup and insert the
+      // column lands NULL rather than dangling. Binding NULL short-circuits
+      // the lookup entirely.
       await env.DB.prepare(
         `INSERT OR IGNORE INTO signup_attribution (account_id, via, campaign, referrer_owner_id, at)
-         VALUES (?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, (SELECT account_id FROM users WHERE account_id = ?), ?)`,
       ).bind(row.accountId, row.via, row.campaign, row.referrerOwnerId, row.at).run()
       return row
     }

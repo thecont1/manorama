@@ -40,6 +40,10 @@ export default function AdminOps({ ownerName, accountId }: Props) {
   const [focusAccount, setFocusAccount] = useState<{ accountId: string; nonce: number } | null>(null)
   const [directoryRevision, setDirectoryRevision] = useState(0)
   const metricsGeneration = useRef(0)
+  // compVisionary awaits a PUT before refreshing; by then the range or the
+  // operator toggle may have changed, so the post-PUT refresh must go through
+  // the latest closure rather than the one captured when the mutation began.
+  const refreshRef = useRef<() => Promise<void>>(async () => {})
 
   const refresh = useCallback(async () => {
     const generation = ++metricsGeneration.current
@@ -58,6 +62,7 @@ export default function AdminOps({ ownerName, accountId }: Props) {
     }
   }, [rangeDays, includeOperators])
 
+  useEffect(() => { refreshRef.current = refresh }, [refresh])
   useEffect(() => { void refresh() }, [refresh])
 
   const onDrill = useCallback((metric: string) => {
@@ -77,7 +82,7 @@ export default function AdminOps({ ownerName, accountId }: Props) {
       if (!res.ok) throw new Error(payload.error || 'The plan could not be changed')
       setStatus(`Comped Visionary to ${name}`)
       setDirectoryRevision((n) => n + 1)
-      await refresh()
+      await refreshRef.current()
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'The plan could not be changed')
     } finally {

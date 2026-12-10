@@ -17,6 +17,7 @@ import {
 import { DESKTOP_CALLBACK, verifyDesktopHandoffToken } from '../../lib/desktop-auth'
 import { findAccountByIdentity, listIdentities, linkIdentity, upsertIdentitySignIn } from '../../lib/identity-repository'
 import { finishProviderAuth, stateCookieName } from '../../lib/oauth-flow'
+import { signupAttributionFor } from '../../lib/signup-attribution'
 import type { OidcDependencies } from '../../lib/oidc'
 import {
   createSessionToken,
@@ -872,6 +873,33 @@ describe('the first-time-account interstitial', () => {
     expect(response.headers.get('Set-Cookie')).toContain(SESSION_COOKIE)
     const account = await findAccountByIdentity('google', 'google-sub-regular', { DB: db() })
     expect(response.headers.get('Location')).toBe(`/${account!.ownerSlug}`)
+  })
+
+  test('a newly created account carries the pending touch into signup attribution', async () => {
+    const first = await runGoogleCallback('google-sub-attr-new', {
+      provider: 'google', intent: 'signin', via: 'utm', campaign: 'spring-launch',
+    })
+    expect(first.response.status).toBe(200)
+    const confirmed = await completePending(first.app, first.response, first.cookie)
+    expect(confirmed.status).toBe(302)
+    const account = await findAccountByIdentity('google', 'google-sub-attr-new', { DB: db() })
+    const attribution = await signupAttributionFor(account!.accountId, { DB: db() })
+    expect(attribution?.via).toBe('utm')
+    expect(attribution?.campaign).toBe('spring-launch')
+  })
+
+  test('a raced confirmation landing on an existing account does not backfill attribution', async () => {
+    const first = await runGoogleCallback('google-sub-attr-race', {
+      provider: 'google', intent: 'signin', via: 'utm', campaign: 'raced-campaign',
+    })
+    expect(first.response.status).toBe(200)
+    // A parallel first sign-in won the race before this confirm arrived —
+    // the upsert inside the confirm finds the row instead of creating it.
+    await upsertIdentitySignIn({ provider: 'google', subject: 'google-sub-attr-race', displayName: 'Raced' }, { DB: db() })
+    const confirmed = await completePending(first.app, first.response, first.cookie)
+    expect(confirmed.status).toBe(302)
+    const account = await findAccountByIdentity('google', 'google-sub-attr-race', { DB: db() })
+    expect(await signupAttributionFor(account!.accountId, { DB: db() })).toBeNull()
   })
 
   test('a second sign-in after confirming goes straight through', async () => {

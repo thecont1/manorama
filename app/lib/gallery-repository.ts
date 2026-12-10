@@ -255,7 +255,7 @@ export const createGalleryWithinLimit = async (
   const row = recordToRow(gallery)
   try {
     await assertAccountGalleryCreation(ownerId, env, {
-      onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env),
+      onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env, executionCtx),
     })
   } catch (error) {
     if (error instanceof GalleryPolicyError && error.code === 'GALLERY_LIMIT') return { ok: false, reason: 'limit' }
@@ -686,7 +686,7 @@ const previewImages = (images: readonly GalleryMediaItem[]) => images.map((image
     : flagged
 })
 
-export const deleteGallery = async (ownerId: string, slug: string, env?: GalleryEnv): Promise<boolean> => {
+export const deleteGallery = async (ownerId: string, slug: string, env?: GalleryEnv, executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void }): Promise<boolean> => {
   const current = await getStoredGallery(ownerId, slug, env)
   if (!current) return false
   assertGalleryEditable(current)
@@ -712,7 +712,7 @@ export const deleteGallery = async (ownerId: string, slug: string, env?: Gallery
       noteOwnerEvent({
         accountId: ownerId, kind: 'gallery_deleted',
         provider: eventProviderFor(current.sourceUrl),
-      }, env)
+      }, env, executionCtx)
     }
     return removed
   }
@@ -726,7 +726,7 @@ export const deleteGallery = async (ownerId: string, slug: string, env?: Gallery
     noteOwnerEvent({
       accountId: ownerId, kind: 'gallery_deleted',
       provider: eventProviderFor(current.sourceUrl),
-    }, env)
+    }, env, executionCtx)
   }
   return removed
 }
