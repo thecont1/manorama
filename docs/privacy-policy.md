@@ -50,7 +50,7 @@ RevenueCat and your app store process purchases and restores on mobile; Stripe p
 
 ## Cookies, retention, and your choices
 
-Looking at a gallery without signing in does not require a Manorama login cookie. Signing in on the web uses short-lived safety cookies, a login cookie lasting up to seven days, and a returning-visitor hint lasting up to one year. Signing out clears the login cookie; you can clear the returning hint with browser site data. In the apps, a sign-in token is kept in secure device storage.
+Looking at a gallery without signing in does not require a Manorama login cookie. Signing in on the web uses short-lived safety cookies, a seven-day note of the link that brought you here — read only if you sign up — a login cookie lasting up to seven days, and a returning-visitor hint lasting up to one year. Signing out clears the login cookie; you can clear the returning hint with browser site data. In the apps, a sign-in token is kept in secure device storage.
 
 An owner’s account and gallery details remain until deleted; galleries never expire. Free includes 9 galleries and Visionary includes 99, counting Cloud galleries and each Local device mirror together. On downgrade, galleries beyond the oldest 9 become read-only, remain publicly viewable, and return to full control on upgrade. You can delete an editable Cloud gallery from your dashboard; an editable Local mirror is deleted in the desktop app. Either removal deletes only its Manorama record, never the source files.
 

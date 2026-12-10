@@ -180,6 +180,12 @@ describe('PrivacyPolicy owner-data disclosure', () => {
     expect(html).toContain('Sign-in days are kept for about 13 months')
   })
 
+  test('states the attribution cookie in the cookies paragraph', () => {
+    const html = String(PrivacyPolicy({}))
+    expect(html).toContain('seven-day note of the link that brought you here')
+    expect(html).toContain('read only if you sign up')
+  })
+
   test('keeps the viewer no-history promise word for word', () => {
     const html = String(PrivacyPolicy({}))
     expect(html).toContain('We do not keep a history of galleries you view or run page-view analytics')
