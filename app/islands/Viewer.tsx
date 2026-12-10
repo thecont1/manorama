@@ -1212,6 +1212,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const resolvedSignInHref = signInHref ?? (viewerRole === 'visitor' && galleryOwner
     ? `/?next=${encodeURIComponent(`/${galleryOwner}/${slug}`)}`
     : undefined)
+  // The end card's "Make your own" — a plain link to the landing page's
+  // sign-in surface carrying ?via=gallery&o={ownerSlug}. No beacon, no
+  // cookie, no request: attribution is only written if the visitor
+  // completes sign-up, which is what keeps the no-view-history promise.
+  const makeYourOwnHref = viewerRole !== 'owner' && galleryOwner
+    ? `/?via=gallery&o=${encodeURIComponent(galleryOwner)}`
+    : null
 
   // The Settings popover's role-bound section. A shell that passes
   // onOpenDetails (native) keeps its single Details handoff; the web
@@ -3815,6 +3822,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                 <span class="endcap-line">The End.</span>
                 <div class="endcap-actions">
                   <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+                  {makeYourOwnHref ? <a class="endcap-reset endcap-cta" href={makeYourOwnHref}>Make your own</a> : null}
                 </div>
               </div>
             ) : null}
@@ -3826,6 +3834,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                 <span class="endcap-line">The End.</span>
                 <div class="endcap-actions">
                   <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+                  {makeYourOwnHref ? <a class="endcap-reset endcap-cta" href={makeYourOwnHref}>Make your own</a> : null}
                 </div>
               </div>
             ) : null}
@@ -3837,6 +3846,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
               <span class="endcap-line">The End.</span>
               <div class="endcap-actions">
                 <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+                {makeYourOwnHref ? <a class="endcap-reset endcap-cta" href={makeYourOwnHref}>Make your own</a> : null}
               </div>
             </div>
           ) : null}
