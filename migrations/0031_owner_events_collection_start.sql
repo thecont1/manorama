@@ -1,12 +1,10 @@
--- Records when owner-event collection began in this deployment. The
--- timestamp is written by the migration itself, so it is the true
--- application time — never the migration's commit time, which is only a
--- lower bound. The ops console floors its never-shared classification at
--- this instant: readable history before it is not evidence that collection
--- existed.
+-- The table that carries the owner-event collection boundary. The boundary
+-- value is NOT written here: migration time only proves the table exists,
+-- not that instrumentation is active — code deploys after migrations run,
+-- and accounts created in that gap must stay outside never-shared
+-- eligibility. The first owner-event write records the boundary instead;
+-- until then the ops console treats collection as not yet started.
 CREATE TABLE ops_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-INSERT INTO ops_meta (key, value)
-VALUES ('events_collection_start', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));

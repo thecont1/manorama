@@ -128,6 +128,17 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
   }
   useEffect(() => { void load() }, [queryString, refreshKey])
 
+  // The drawer outlives the render that handed it its callback: a mutation
+  // finishing after the query or options changed must reload through the
+  // latest closure, not the captured one. Generation checks inside load
+  // still arbitrate ordinary overlapping requests.
+  const loadRef = useRef(load)
+  const onChangedRef = useRef(onChanged)
+  useEffect(() => {
+    loadRef.current = load
+    onChangedRef.current = onChanged
+  })
+
   const onSearch = (value: string) => {
     setSearch(value)
     if (debounce.current) clearTimeout(debounce.current)
@@ -288,7 +299,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
           accountId={openAccount}
           selfAccountId={selfAccountId}
           onClose={() => setOpenAccount(null)}
-          onChanged={() => { void load(); onChanged() }}
+          onChanged={() => { void loadRef.current(); onChangedRef.current() }}
         />
       ) : null}
     </section>

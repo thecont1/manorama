@@ -2,7 +2,7 @@ import type { D1Database } from '@cloudflare/workers-types'
 import { detectSource } from './sources'
 import { summarizeAccountActivity, emptyAccountActivity, type AccountActivity } from './admin-account-stats'
 import { listActivityDaysSince, type ActivityDayRow } from './account-activity'
-import { listOwnerEventsSince, listOwnerEventsForAccount, ownerEventsCollectionStartMs, type OwnerEventRow } from './owner-events'
+import { listOwnerEventsSince, listOwnerEventsForAccount, listSharingAccountIdsSince, ownerEventsCollectionStartMs, type OwnerEventRow } from './owner-events'
 import { listSignupAttributions, type SignupAttributionRow } from './signup-attribution'
 import type { MasterAccountEnv } from './master-accounts'
 import { isDeviceExpired, isDeviceKind, DEVICE_KINDS, type DeviceKind } from '../../packages/core/devices'
@@ -60,6 +60,10 @@ export type OpsBundle = {
   activityDays: ActivityDayRow[]
   events: OwnerEventRow[]
   attributions: SignupAttributionRow[]
+  /** Aggregate sharing evidence, immune to the event read's row cap. When
+   *  absent the fold derives sharing from the events it has — correct for
+   *  complete histories, which is what the pure-function tests supply. */
+  sharedAccountIds?: ReadonlySet<string>
 }
 
 /* ------------------------------------------------------------------ */
@@ -122,6 +126,7 @@ export const computeOwnerFlags = (
   accountEvents: OwnerEventRow[],
   now: number,
   eventFloorMs: number,
+  sharedEver = false,
 ): OwnerComputation => {
   const today = opsDayString(now)
   const createdMs = opsTimeMs(account.createdAt)
@@ -165,7 +170,7 @@ export const computeOwnerFlags = (
   // existed, and flagging it would be a lie the queue cannot afford.
   const neverShared = galleryTotal > 0
     && Number.isFinite(createdMs) && createdMs >= eventFloorMs
-    && !accountEvents.some((e) => e.kind === 'link_shared')
+    && !sharedEver && !accountEvents.some((e) => e.kind === 'link_shared')
     && now - createdMs >= 3 * DAY_MS
 
   const stalled = galleryTotal === 0
@@ -256,7 +261,8 @@ const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number
   )
   const owners = accounts.map((account) =>
     computeOwnerFlags(account, daysByAccount.get(account.accountId) ?? new Set(),
-      eventsByAccount.get(account.accountId) ?? [], now, eventFloorMs))
+      eventsByAccount.get(account.accountId) ?? [], now, eventFloorMs,
+      bundle.sharedAccountIds?.has(account.accountId) ?? false))
   return {
     now, today, rangeDays: opts.rangeDays,
     rangeStartMs: now - opts.rangeDays * DAY_MS,
@@ -1094,15 +1100,16 @@ export const loadOpsMetrics = async (
   const now = opts.now ?? Date.now()
   const sinceDay = opsDayString(now - 200 * DAY_MS)
   const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
-  const [accounts, activityDays, events, attributions, eventsCollectionStartMs] = await Promise.all([
+  const [accounts, activityDays, events, attributions, eventsCollectionStartMs, sharedAccountIds] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     listActivityDaysSince(sinceDay, env),
     listOwnerEventsSince(sinceIso, env),
     listSignupAttributions(env),
     resolveEventsCollectionStartMs(env),
+    listSharingAccountIdsSince(sinceIso, env),
   ])
   attachAttributions(accounts, attributions)
-  return computeOpsMetrics({ accounts, activityDays, events, attributions }, {
+  return computeOpsMetrics({ accounts, activityDays, events, attributions, sharedAccountIds }, {
     rangeDays, includeOperators: opts.includeOperators, now, eventsCollectionStartMs,
   })
 }
@@ -1172,19 +1179,20 @@ export const listOpsAccounts = async (
   const sinceDay = opsDayString(now - 200 * DAY_MS)
   const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
   const needsFlags = Boolean(query.metric)
-  const [accounts, activityDays, events, attributions, eventsCollectionStartMs] = await Promise.all([
+  const [accounts, activityDays, events, attributions, eventsCollectionStartMs, sharedAccountIds] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     needsFlags ? listActivityDaysSince(sinceDay, env) : Promise.resolve([]),
     needsFlags ? listOwnerEventsSince(sinceIso, env) : Promise.resolve([]),
     listSignupAttributions(env),
     needsFlags ? resolveEventsCollectionStartMs(env) : Promise.resolve(OPS_EVENTS_COLLECTION_START_MS),
+    needsFlags ? listSharingAccountIdsSince(sinceIso, env) : Promise.resolve(new Set<string>()),
   ])
   attachAttributions(accounts, attributions)
 
   // Flags are only computed when a metric filter needs them.
   const flagsById = new Map<string, OwnerComputation>()
   if (needsFlags) {
-    const ctx = buildContext({ accounts, activityDays, events, attributions }, {
+    const ctx = buildContext({ accounts, activityDays, events, attributions, sharedAccountIds }, {
       now, rangeDays, includeOperators: true, eventsCollectionStartMs,
     })
     for (const o of ctx.owners) flagsById.set(o.account.accountId, o)

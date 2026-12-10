@@ -133,7 +133,18 @@ export const recordOwnerEvent = async (
         `INSERT INTO owner_events (id, account_id, kind, provider, detail, at)
          VALUES (?, ?, ?, ?, ?, ?)`,
       ).bind(row.id, row.accountId, row.kind, row.provider, row.detail, row.at).run()
-        .then(() => row)
+        .then(async () => {
+          // The first event ever written is the earliest moment
+          // instrumentation is provably active — migration time is not,
+          // because code deploys after migrations run. Recording the
+          // boundary here keeps accounts created in the
+          // migration-to-deployment gap outside never-shared eligibility.
+          // Best-effort: a missing ops_meta table must not cost the event.
+          await env.DB.prepare(
+            "INSERT OR IGNORE INTO ops_meta (key, value) VALUES ('events_collection_start', ?)",
+          ).bind(row.at).run().catch(() => undefined)
+          return row
+        })
         .catch(() => null)
       if (executionCtx?.waitUntil) {
         executionCtx.waitUntil(write)
@@ -202,6 +213,30 @@ export const listOwnerEventsForAccount = async (
 
 /** Recent events across all accounts for the metrics fold — bounded by the
  *  `since` ISO cutoff the caller computes. */
+/** Every account with at least one link_shared event since the horizon,
+ *  answered by one aggregate scan rather than the capped event history.
+ *  The metrics fold treats this as authoritative sharing evidence: the
+ *  paged event read can truncate rows, but a truncated read must never make
+ *  a sharing owner look like they never shared. */
+export const listSharingAccountIdsSince = async (
+  sinceIso: string,
+  env?: OwnerEventEnv,
+): Promise<ReadonlySet<string>> => {
+  if (d1Configured(env)) {
+    try {
+      const rows = await env.DB.prepare(
+        "SELECT DISTINCT account_id FROM owner_events WHERE kind = 'link_shared' AND at >= ?",
+      ).bind(sinceIso).all<{ account_id: string }>()
+      return new Set((rows.results ?? []).map((row) => row.account_id))
+    } catch {
+      return new Set()
+    }
+  }
+  return new Set(memoryEvents
+    .filter((event) => event.kind === 'link_shared' && event.at >= sinceIso)
+    .map((event) => event.accountId))
+}
+
 export const listOwnerEventsSince = async (
   sinceIso: string,
   env?: OwnerEventEnv,
