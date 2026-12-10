@@ -285,7 +285,10 @@ describe('hardware back sees the gallery on the nav stack', () => {
       storage.clear()
       restoreLocalStorage()
     }
-  })
+    // The back-decision wait allows a 10s CI-sized deadline — the test must
+    // outlive it or a slow runner fails on the harness timeout instead of
+    // the real assertion.
+  }, 30_000)
 
   test('a valid initial selection seeds the stack the same way', async () => {
     installLocalStorage()
@@ -308,5 +311,6 @@ describe('hardware back sees the gallery on the nav stack', () => {
       storage.clear()
       restoreLocalStorage()
     }
-  })
+    // Same 10s internal deadline — see the companion test above.
+  }, 30_000)
 })
