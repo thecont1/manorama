@@ -320,19 +320,28 @@ describe('glass gate — backdrop-filter spelling order (Android parity B1)', ()
     // blur on Android WebView (B1). Counting raw text would also match
     // @supports feature queries (`@supports not (backdrop-filter: …)`),
     // so bundle CSS goes through the same rule parser as the sources and
-    // only parsed rule bodies are counted. No bundle in this checkout
-    // (CI's verify job tests before building) → the source-order guard
-    // above is the floor and this test stands down.
+    // only parsed rule bodies are counted.
+    //
+    // Stand-down is narrowly scoped so it can never mask a broken build:
+    // only a MISSING assets directory (an artifact-free checkout — CI's
+    // verify job unit-tests before building) skips this test, and only
+    // when MANORAMA_REQUIRE_GLASS_BUNDLE is unset. The post-build CI step
+    // sets that variable, after which missing assets or a missing
+    // stylesheet FAIL instead of skipping. An assets directory that
+    // exists but holds no CSS is a broken build in every mode.
+    const requireBundle = process.env.MANORAMA_REQUIRE_GLASS_BUNDLE === '1'
     const assetsDir = join(repo, 'native/dist/assets')
-    let css = ''
+    let names: string[]
     try {
-      for (const name of readdirSync(assetsDir)) {
-        if (name.endsWith('.css')) css += readFileSync(join(assetsDir, name), 'utf8')
-      }
-    } catch {
-      return
+      names = readdirSync(assetsDir)
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT' && !requireBundle) return
+      throw error
     }
-    if (!css) return
+    const cssNames = names.filter((name) => name.endsWith('.css'))
+    expect(cssNames.length).toBeGreaterThan(0)
+    let css = ''
+    for (const name of cssNames) css += readFileSync(join(assetsDir, name), 'utf8')
     const bundleRules = parseCss(css, 'native/dist')
     const unprefixedRules = bundleRules.filter((r) => declarationProperties(r.body).includes('backdrop-filter'))
     const prefixedOnly = bundleRules

@@ -22,12 +22,15 @@ Two release mechanics to respect:
   version.** The `v0.6.3` GitHub release is a never-published Draft and nothing
   distributed identifies as 0.6.3, so after the parity PR merges: move the `v0.6.3`
   tag to the merge commit on `main` (force-push — owner-confirmed hand-over step,
-  never a silent rewrite) and publish the existing Draft. The Android and desktop
-  release dispatches run from the tag, so the moved tag is what makes them include
-  the parity changes. Android versions derive from the tag, so no Gradle edit is
-  needed. Before publishing, settle the open `0.6.99` question: if a
-  versionCode-699 Android build ever reached a Play track, a versionCode-603
-  (0.6.3) release cannot upgrade it and this decision must be revisited.
+  never a silent rewrite). The Android and desktop release dispatches run from the
+  tag, so the moved tag is what makes them include the parity changes. **Publish
+  the existing Draft only after BOTH rebuild workflows (Android and desktop) have
+  finished successfully and their assets are verified in the release** — publishing
+  waits for both uploads, not just the tag move. Android versions derive from the
+  tag, so no Gradle edit is needed. Before publishing, settle the open `0.6.99`
+  question: if a versionCode-699 Android build ever reached a Play track, a
+  versionCode-603 (0.6.3) release cannot upgrade it and this decision must be
+  revisited.
 - **The downloads page does not read `tauri.conf.json`.** It serves the mutable
   `latest.json` pointer from the downloads bucket, which the desktop release workflow
   repoints using the release tag when a release dispatches. Changing tauri.conf.json

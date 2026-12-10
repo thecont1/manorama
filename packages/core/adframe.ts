@@ -35,7 +35,12 @@ const PLATE_JITTER = 4
  *  - Long galleries: the seeded ~25±4 cadence, always. The first draw is
  *    clamped to `n-2` so the cadence yields at least one plate from the
  *    21st photograph on; for large galleries the clamp never engages and
- *    the draw is exactly the historical one.
+ *    the draw is exactly the historical one. Boundary band (21–23): most
+ *    cadence draws (21–29) overshoot the last interior slot `n-2`, and
+ *    clamping would pin every seed to `n-2` — no reroll at all. When the
+ *    first draw overflows in this band, placement falls back to the
+ *    seeded short-gallery range above, so the plate still rerolls per
+ *    gallery-day inside the invariant's interior bounds.
  *
  *  Positions are 0-based insertion indexes (the plate sits before the
  *  photograph at that index, per `composePlate`). The same seed key always
@@ -45,13 +50,22 @@ export const platePositionsFor = (photoCount: number, seedKey: string): readonly
   if (photoCount < 4) return []
   const random = mulberry32(hashSeedKey(seedKey))
   const drawStep = () => PLATE_CADENCE - PLATE_JITTER + Math.floor(random() * (PLATE_JITTER * 2 + 1))
-  if (photoCount < PLATE_CADENCE - PLATE_JITTER) {
+  const cadenceStart = PLATE_CADENCE - PLATE_JITTER
+  if (photoCount < cadenceStart) {
+    const lo = Math.max(1, Math.ceil(photoCount / 3))
+    const hi = photoCount - 2
+    return [lo + Math.floor(random() * (hi - lo + 1))]
+  }
+  const first = drawStep()
+  if (photoCount <= cadenceStart + 2 && first > photoCount - 2) {
+    // 21–23 boundary band overflow (see policy comment): seeded fallback
+    // in the short-gallery interior range instead of a constant clamp.
     const lo = Math.max(1, Math.ceil(photoCount / 3))
     const hi = photoCount - 2
     return [lo + Math.floor(random() * (hi - lo + 1))]
   }
   const positions: number[] = []
-  let pos = Math.min(drawStep(), photoCount - 2)
+  let pos = Math.min(first, photoCount - 2)
   while (pos < photoCount - 1) {
     positions.push(pos)
     pos += drawStep()

@@ -186,15 +186,38 @@ describe('seeded plate cadence', () => {
       expect(positions[0]).toBeGreaterThan(1)
       expect(positions.at(-1) ?? 0).toBeLessThan(59)
     }
-    // The cadence edge: from the 21st photograph the clamped first draw
-    // guarantees at least one plate, still never last ([19] at n=21).
-    expect(singlePlatePositionsFor(21, 'x:1')).toEqual([19])
+    // The cadence edge: from the 21st photograph the first draw still
+    // guarantees at least one plate, never last. In the 21–23 boundary
+    // band an overflowing draw (21–29 past the last interior slot n−2)
+    // falls back to the seeded short-gallery range instead of clamping
+    // every seed to n−2 — 'x:1' lands at 12, not the old constant 19.
+    expect(singlePlatePositionsFor(21, 'x:1')).toEqual([12])
     expect(singlePlatePositionsFor(60, 'x:1')).toEqual(singlePlatePositionsFor(60, 'x:1'))
     // Under four photographs there is no honest slot: clean.
     expect(singlePlatePositionsFor(3, 'x:1')).toEqual([])
     expect(singlePlatePositionsFor(4, 'x:1')).toEqual([2])
     expect(singlePlatePositionsFor(2, 'x:1')).toEqual([])
     expect(singlePlatePositionsFor(0, 'x:1')).toEqual([])
+  })
+
+  test('the 21–23 boundary band keeps seeded variation instead of pinning to n-2', () => {
+    // Regression: draws in 21–29 always clamp to n−2 for n = 21..23, so
+    // every gallery-day placed the plate identically. The overflow now
+    // falls back to the seeded short-gallery range
+    // [max(1, ceil(n/3)), n−2]: exactly one plate, interior, rerolling
+    // per seed (gallery × UTC day) instead of a constant.
+    const seeds = ['a:1', 'b:2', 'c:3', 'd:4', 'e:5', 'x:1', 'y:2', 'z:3', 'q:9', 'w:8']
+    for (const n of [21, 22, 23]) {
+      const seen = new Set<number>()
+      for (const seed of seeds) {
+        const positions = platePositionsFor(n, seed)
+        expect(positions).toHaveLength(1)
+        expect(positions[0]).toBeGreaterThanOrEqual(Math.max(1, Math.ceil(n / 3)))
+        expect(positions[0]).toBeLessThanOrEqual(n - 2)
+        seen.add(positions[0])
+      }
+      expect(seen.size).toBeGreaterThan(1)
+    }
   })
 
   test('every gallery of 4+ photographs carries a plate, never first/last/adjacent (sweep)', () => {

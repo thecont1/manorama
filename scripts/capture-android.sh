@@ -48,6 +48,7 @@ PLAIN_APK=/tmp/manorama-capture-plain.apk
 KEEP_CONFIG_BACKUP=""
 SERVER_PID=""
 SERIAL=""
+HARNESS_INSTALLED=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -63,13 +64,25 @@ done
 log() { printf '\033[1m%s\033[0m\n' "$*"; }
 
 cleanup() {
-  # Restore the committed config, stop the harness, and drop the reverse
-  # mapping, whatever happened.
+  # Restore the committed config, stop the harness server, put the plain
+  # (bundled-startup) build back if this run installed the harness, and
+  # drop the reverse mapping — whatever happened. The plain reinstall
+  # uses -r so by design it preserves the owner's app data; without it
+  # the device would be left running the harness build, whose
+  # server.url points at a port nothing serves any more.
   if [[ -n "$KEEP_CONFIG_BACKUP" && -f "$KEEP_CONFIG_BACKUP" ]]; then
     cp "$KEEP_CONFIG_BACKUP" "$CONFIG"
     log "restored capacitor.config.ts"
   fi
   if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+  if [[ "$HARNESS_INSTALLED" == 1 && -n "$SERIAL" && -f "$PLAIN_APK" ]]; then
+    adb -s "$SERIAL" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+    if adb -s "$SERIAL" install -r "$PLAIN_APK" >/dev/null 2>&1; then
+      log "restored the plain build over the harness (data preserved)"
+    else
+      echo "warning: could not reinstall the plain build; the device still runs the harness build" >&2 || true
+    fi
+  fi
   if [[ -n "$SERIAL" ]]; then adb -s "$SERIAL" reverse --remove "tcp:$PORT" >/dev/null 2>&1 || true; fi
 }
 # Cleanup runs on EXIT (normal, error, or signal-driven exit alike).
@@ -233,6 +246,10 @@ done
 printf '  %-30s %s bytes\n' 01-opening-screen.png "$bytes"
 
 log "02 curtain, 03 first image, 04 controls"
+# Flag BEFORE the install: a signal landing mid-install exits through
+# the trap before any following statement runs, and cleanup must still
+# know the harness may be (partially) on the device.
+HARNESS_INSTALLED=1
 adb -s "$SERIAL" install -r "$HARNESS_APK" >/dev/null
 for pair in "0:02-gallery-curtain.png" "1:03-first-image-hover.png" "2:04-controls-popover.png"; do
   state="${pair%%:*}"; name="${pair#*:}"

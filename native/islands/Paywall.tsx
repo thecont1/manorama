@@ -102,10 +102,10 @@ export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
                 <tbody>
                   <tr><th scope="row">Galleries, cloud + local</th><td>{FREE_GALLERY_LIMIT}</td><td>{PAID_GALLERY_LIMIT}</td></tr>
                   <tr><th scope="row">Encrypted vault</th><td>{Math.round(FREE_VAULT_CAP_BYTES / (1024 * 1024))} MB</td><td>Any size</td></tr>
-                  <tr><th scope="row">Camera Roll</th><td>—</td><td>Included*</td></tr>
+                  <tr><th scope="row">Camera Roll</th><td>One-month trial</td><td>Included</td></tr>
                 </tbody>
               </table>
-              <p class="native-visionary-note">* One-month free trial from sign-up. Visionary is an annual subscription, billed by {nativeStoreLabel()}.</p>
+              <p class="native-visionary-note">Free includes a one-month trial from sign-up. Visionary is an annual subscription, billed by {nativeStoreLabel()}.</p>
             </>
           )}
           {message ? <p class="m-note" role="status">{message}</p> : null}

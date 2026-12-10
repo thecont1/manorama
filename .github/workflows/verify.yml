@@ -44,6 +44,15 @@ jobs:
       - name: Build native bundle
         run: bun run build:native
 
+      # Post-build glass gate: with MANORAMA_REQUIRE_GLASS_BUNDLE=1 the
+      # compiled-CSS test fails (rather than standing down) if the native
+      # bundle or its stylesheet is missing — the artifact-free unit run
+      # above cannot see bundler spelling loss. See check-glass.test.ts.
+      - name: Glass bundle check (post-build)
+        run: bun test scripts/check-glass.test.ts
+        env:
+          MANORAMA_REQUIRE_GLASS_BUNDLE: '1'
+
       - name: Build desktop bundle
         run: bun run build:desktop
 

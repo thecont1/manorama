@@ -93,10 +93,17 @@ const fourPhotosOneVideo: GalleryMediaItem[] = [...fivePhotos.slice(0, 4).map((i
 
 // Pick a slug whose TODAY seed puts the 5-photograph plate at position
 // 3 (after the anchor at 2), so the move to position 2 crosses the
-// anchor and its offset genuinely changes by one plate width.
+// anchor and its offset genuinely changes by one plate width. The
+// search is deterministic and unbounded (numbered candidates), so it
+// always finds a slug satisfying the premise for today's UTC day —
+// no silent fallback to a slug that would fail the premise checks.
 const dayKey = new Date().toISOString().slice(0, 10)
-const SLUG = ['plate-redock', 'plate-shift', 'plate-anchor', 'plate-day', 'plate-move', 'plate-seed']
-  .find((slug) => plateMediaPositionsFor([0, 1, 2, 3, 4], `${slug}:${dayKey}`)[0] === 3) ?? 'plate-redock'
+const SLUG = ((): string => {
+  for (let i = 0; ; i += 1) {
+    const candidate = `plate-redock-${i}`
+    if (plateMediaPositionsFor([0, 1, 2, 3, 4], `${candidate}:${dayKey}`)[0] === 3) return candidate
+  }
+})()
 const FIRST_PLATE_POS = 3
 const SECOND_PLATE_POS = 2
 
