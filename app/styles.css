@@ -3023,8 +3023,6 @@ html.light {
 .ops-split-tab:hover { border-color: rgba(var(--ink), .55); color: rgb(var(--ink)); }
 .ops-split-tab-on { border-color: rgb(252, 15, 192); color: rgb(252, 15, 192); }
 .ops-operator-toggle { display: inline-flex; align-items: center; gap: 8px; font-family: 'DM Mono', ui-monospace, monospace; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; color: rgba(var(--ink), .66); cursor: pointer; }
-.ops-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
-@media (max-width: 900px) { .ops-two-col { grid-template-columns: 1fr; } }
 
 /* Metric tiles */
 .ops-metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }

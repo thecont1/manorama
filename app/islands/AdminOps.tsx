@@ -149,10 +149,8 @@ export default function AdminOps({ ownerName, accountId }: Props) {
           />
           <OpsFunnel funnel={metrics.funnel} />
           <OpsCohorts cohorts={metrics.cohorts} />
-          <div class="ops-two-col">
-            <OpsPlans plans={metrics.plans} rangeDays={metrics.range.days} />
-            <OpsSourceHealth rows={metrics.sourceHealth} />
-          </div>
+          <OpsPlans plans={metrics.plans} rangeDays={metrics.range.days} />
+          <OpsSourceHealth rows={metrics.sourceHealth} />
           <OpsAcquisition acquisition={metrics.acquisition} rangeDays={metrics.range.days} />
           <div id="ops-directory" class="ops-directory-anchor">
             <OpsAccountDirectory
