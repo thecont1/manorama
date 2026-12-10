@@ -4,6 +4,7 @@ import { accountGalleryReconciliationStatements, assertAccountGalleryCreation, g
 import { assertGalleryEditable, cameraRollRequiredError, GalleryPolicyError } from './gallery-policy'
 import { getUserByAccountId } from './user-repository'
 import { canUseCameraRoll, trialEndsAtFor } from '../../packages/core/account'
+import { noteOwnerEvent } from './owner-events'
 
 export type DeviceGalleryEnv = { DB?: D1Database }
 
@@ -121,7 +122,10 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
       // Sync propagates the server's refusal without rejecting an entire
       // batch. No content, timestamp, or public link changes on read-only.
       if (current?.readOnly) return readOnlySyncResult(current, input)
-      if (!current) await assertAccountGalleryCreation(ownerId, env, { cameraRoll: input.creationSource === 'camera-roll' })
+      if (!current) await assertAccountGalleryCreation(ownerId, env, {
+        cameraRoll: input.creationSource === 'camera-roll',
+        onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env),
+      })
       await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
       const updatedAt = new Date().toISOString()
       const cameraRollInsert = !current && input.creationSource === 'camera-roll'
@@ -168,6 +172,12 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
         const stored = await storedDeviceGallery(ownerId, id, env)
         assertDeviceIdentity(stored, input.deviceId)
         if (!stored) throw new Error('Device gallery could not be stored')
+        if (!current) {
+          noteOwnerEvent({
+            accountId: ownerId, kind: 'gallery_created', provider: 'local',
+            detail: input.sourceKind === 'card' ? 'card' : 'folder',
+          }, env)
+        }
         return stored
       }
 
@@ -200,7 +210,10 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
   const current = await storedDeviceGallery(ownerId, id, env)
   assertDeviceIdentity(current, input.deviceId)
   if (current?.readOnly) return readOnlySyncResult(current, input)
-  if (!current) await assertAccountGalleryCreation(ownerId, env, { cameraRoll: input.creationSource === 'camera-roll' })
+  if (!current) await assertAccountGalleryCreation(ownerId, env, {
+    cameraRoll: input.creationSource === 'camera-roll',
+    onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env),
+  })
   await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
   const updatedAt = new Date().toISOString()
   const store = memoryDeviceGalleries(ownerId)
@@ -213,7 +226,13 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
     ...(input.publicGallerySlug ?? latest?.publicGallerySlug ? { publicGallerySlug: input.publicGallerySlug ?? latest?.publicGallerySlug } : {}),
     ...((input.hidden ?? latest?.hidden) ? { hidden: true } : {}),
   })
-  if (!current) await reconcileAccountGalleries(ownerId, env)
+  if (!current) {
+    await reconcileAccountGalleries(ownerId, env)
+    noteOwnerEvent({
+      accountId: ownerId, kind: 'gallery_created', provider: 'local',
+      detail: input.sourceKind === 'card' ? 'card' : 'folder',
+    }, env)
+  }
   return publicMemoryRecord(ownerId, store.get(id)!)
 }
 

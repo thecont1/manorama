@@ -1,6 +1,7 @@
 import type { Context, MiddlewareHandler } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { accessEnvOf, resolveManoramaSession, RETURNING_COOKIE } from './session'
+import { attributionFromParams, setAttributionCookie } from './attribution-cookie'
 
 /**
  * `signin.manorama.xyz` — the dedicated sign-in host.
@@ -121,6 +122,10 @@ const signinPage = async (c: Context): Promise<Response> => {
   // OAuth callback re-validates against the app origin before it lands.
   const rawNext = url.searchParams.get('next') ?? ''
   const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : undefined
+  // Same attribution touch as the apex landing — a gallery end-card CTA can
+  // land here directly, and the cookie reaches every provider link below.
+  const touch = attributionFromParams(url.searchParams)
+  if (touch) setAttributionCookie(c, touch)
   const returning = Boolean(getCookie(c, RETURNING_COOKIE))
   const appOrigin = appOriginOf(env)
   const verb = returning ? 'Sign in' : 'Continue'

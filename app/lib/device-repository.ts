@@ -9,6 +9,7 @@ import {
   type DeviceKind,
 } from '../../packages/core/devices'
 import { accountGalleryReconciliationStatements } from './gallery-repository'
+import { noteOwnerEvent } from './owner-events'
 
 export type DeviceEnv = { DB?: D1Database }
 
@@ -111,6 +112,12 @@ export const registerDevice = async (ownerId: string, id: string, kind: DeviceKi
 
   const row = await db.prepare(`${DEVICE_SELECT} AND id = ?`).bind(ownerId, id).first<DeviceRow>()
   const device = row ? rowToDevice(row) : null
+  if (device && !known) {
+    // A genuinely new device — `known` only covered live rows, so an
+    // expired device re-registering counts again, which is honest: it is
+    // a new registration event either way.
+    noteOwnerEvent({ accountId: ownerId, kind: 'device_registered', detail: kind }, env)
+  }
   return device ? { status: 'ok', device } : { status: 'missing' }
 }
 

@@ -1,8 +1,9 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import { isMasterAccountId, type MasterAccountEnv } from './master-accounts'
 import { emptyAccountActivity, summarizeAccountActivity, type AccountActivity } from './admin-account-stats'
-import { accountGalleryReconciliationStatements, reconcileMemoryAccountGalleries } from './gallery-repository'
+import { accountGalleryReconciliationStatements, countGalleries, reconcileMemoryAccountGalleries } from './gallery-repository'
 import { dropOwnerDeviceGalleries } from './device-gallery-repository'
+import { noteOwnerEvent } from './owner-events'
 
 /**
  * Manorama user accounts. Identity is the immutable account ID —
@@ -531,27 +532,61 @@ export const setUserTier = async (
     const guard = billingEvent ? ` AND (
       billing_event_timestamp_ms IS NULL OR billing_event_timestamp_ms < ? OR
       (billing_event_timestamp_ms = ? AND COALESCE(billing_event_id, '') < ?))` : ''
+    const guardBinds = billingEvent ? [billingEvent.timestampMs, billingEvent.timestampMs, billingEvent.eventId] : []
     const eventSet = billingEvent ? ', billing_event_timestamp_ms = ?, billing_event_id = ?' : ''
+    // The tier_changed owner event rides the same batch and the same
+    // billing-freshness guard as the tier write itself — an event can never
+    // claim a transition the guarded UPDATE refused. Recorded only on a
+    // real transition; webhook replays of the same tier stay silent.
+    const tierChanged = current.tier !== tier
+    const tierEvent = tierChanged
+      ? env.DB.prepare(
+        `INSERT INTO owner_events (id, account_id, kind, detail, at)
+         SELECT ?, ?, 'tier_changed', ?, ?
+         WHERE EXISTS (SELECT 1 FROM users WHERE account_id = ?${guard})`,
+      ).bind(
+        `evt_${crypto.randomUUID()}`, accountId,
+        `${current.tier}->${tier}:${billingEvent ? 'webhook' : 'admin'}`, now,
+        accountId, ...guardBinds,
+      )
+      : null
+    // A pro→free demotion past the free cap is also a cap_reached moment —
+    // the reconciliation flips the overflow read-only in this same batch.
+    const capEvent = current.tier === 'pro' && tier === 'free'
+      ? env.DB.prepare(
+        `INSERT INTO owner_events (id, account_id, kind, detail, at)
+         SELECT ?, ?, 'cap_reached', 'demotion', ?
+         WHERE (SELECT COUNT(*) FROM galleries WHERE owner_id = ?)
+             + (SELECT COUNT(*) FROM device_galleries WHERE owner_id = ?) > 9
+           AND EXISTS (SELECT 1 FROM users WHERE account_id = ?${guard})`,
+      ).bind(
+        `evt_${crypto.randomUUID()}`, accountId, now,
+        accountId, accountId, accountId, ...guardBinds,
+      )
+      : null
     // Tier is written last so the reconciliation statements share the exact
     // same pre-transition event guard. A duplicate arriving between preflight
     // and batch execution therefore changes neither tier nor gallery flags.
     const results = await env.DB.batch([
       ...accountGalleryReconciliationStatements(accountId, env.DB, { tier, billingEvent }),
+      ...(tierEvent ? [tierEvent] : []),
+      ...(capEvent ? [capEvent] : []),
       env.DB.prepare(`UPDATE users SET
         camera_roll_trial_revoked_at = CASE WHEN tier = 'pro' AND ? = 'free'
           THEN COALESCE(camera_roll_trial_revoked_at, ?) ELSE camera_roll_trial_revoked_at END,
         tier = ?, updated_at = ?${eventSet} WHERE account_id = ?${guard}`)
         .bind(tier, now, tier, now,
           ...(billingEvent ? [billingEvent.timestampMs, billingEvent.eventId] : []), accountId,
-          ...(billingEvent ? [billingEvent.timestampMs, billingEvent.timestampMs, billingEvent.eventId] : [])),
+          ...guardBinds),
     ])
     if (!results[results.length - 1].meta.changes) return null
     return getUserByAccountId(accountId, env)
   }
   // No await below here: the live memory record and both catalogues change
   // in one turn, including a race with another billing notification.
+  const fromTier = current.tier
   const revive = tier === 'pro'
-  if (current.tier === 'pro' && tier === 'free') current.cameraRollTrialRevokedAt ??= now
+  if (fromTier === 'pro' && tier === 'free') current.cameraRollTrialRevokedAt ??= now
   if (billingEvent) {
     current.billingEventTimestampMs = billingEvent.timestampMs
     current.billingEventId = billingEvent.eventId
@@ -559,6 +594,20 @@ export const setUserTier = async (
   reconcileMemoryAccountGalleries(accountId, tier, revive)
   current.tier = tier
   current.updatedAt = now
+  // Same events as the D1 batch, recorded directly — the memory store has
+  // no transaction to ride. The cap check resolves after the mutation;
+  // a missed event in dev is a nuisance, never a wrong tier.
+  if (fromTier !== tier) {
+    noteOwnerEvent({
+      accountId, kind: 'tier_changed',
+      detail: `${fromTier}->${tier}:${billingEvent ? 'webhook' : 'admin'}`, at: now,
+    }, env)
+  }
+  if (fromTier === 'pro' && tier === 'free') {
+    void countGalleries(accountId, env).then((count) => {
+      if (count > 9) noteOwnerEvent({ accountId, kind: 'cap_reached', detail: 'demotion', at: now }, env)
+    })
+  }
   return { ...current }
 }
 
@@ -646,6 +695,12 @@ export const deleteAccount = async (accountId: string, env?: UserRepositoryEnv):
       // in; deletion removes it with everything else.
       env.DB.prepare('DELETE FROM devices WHERE owner_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM galleries WHERE owner_id = ?').bind(accountId),
+      // The ops console's history tables cascade on paper; the explicit
+      // deletes keep the batch honest on a database where FK enforcement
+      // is off, matching every other child table here.
+      env.DB.prepare('DELETE FROM account_activity_days WHERE account_id = ?').bind(accountId),
+      env.DB.prepare('DELETE FROM owner_events WHERE account_id = ?').bind(accountId),
+      env.DB.prepare('DELETE FROM signup_attribution WHERE account_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM gallery_keys WHERE owner_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM owner_key_vault WHERE owner_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM master_accounts WHERE account_id = ?').bind(accountId),
@@ -663,6 +718,14 @@ export const deleteAccount = async (accountId: string, env?: UserRepositoryEnv):
   dropOwnerDeviceGalleries(accountId)
   const { dropOwnerKeyVault } = await import('./key-vault-repository')
   await dropOwnerKeyVault(accountId)
+  // The ops history stores are module-level in memory mode — drop the
+  // account's rows so a deleted owner cannot linger in console metrics.
+  const { dropOwnerActivityDays } = await import('./account-activity')
+  dropOwnerActivityDays(accountId)
+  const { dropOwnerEvents } = await import('./owner-events')
+  dropOwnerEvents(accountId)
+  const { dropSignupAttribution } = await import('./signup-attribution')
+  dropSignupAttribution(accountId)
   return true
 }
 
