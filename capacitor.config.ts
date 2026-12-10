@@ -17,10 +17,11 @@ const config: CapacitorConfig = {
     StatusBar: {
       // The WebView paints under the status bar. With `overlaysWebView: false`
       // the native root background — `backgroundColor` above — showed through
-      // as a black band above every surface whose own canvas is lighter, the
-      // opening screen's #111312 most visibly. Overlaying hands the whole
-      // screen to the page, which already carries `env(safe-area-inset-top)`
-      // as body padding and so keeps its content clear of the notch.
+      // as a band above every surface. Overlaying hands the whole screen to
+      // the page, which already carries `env(safe-area-inset-top)` as body
+      // padding and so keeps its content clear of the notch. The page body
+      // paints var(--m-ground) (#0a0a0a dark) behind the welcome/library
+      // surfaces, matching this backgroundColor and the splash exactly (A4).
       overlaysWebView: true,
       style: 'DARK',
       backgroundColor: '#0a0a0a',

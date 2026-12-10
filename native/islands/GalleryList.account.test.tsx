@@ -1591,6 +1591,7 @@ describe('signed-in account area', () => {
     const foot = container.querySelector('.native-lib-foot')
     expect(foot?.textContent).toContain('Visionary')
     expect(foot?.textContent).not.toContain('Free User')
+    expect(foot?.textContent).not.toContain('Upgrade to Visionary?')
     // A pro foot carries no temporary clause.
     expect(foot?.textContent).not.toContain('Temporary galleries')
     // The folder row in the add chooser is gated on the same effective tier.
@@ -1620,14 +1621,31 @@ describe('signed-in account area', () => {
       galleries: json({ galleries: [accountSummary()] }),
       account: json({ ownerSlug: 'quiet-owner', tier: 'free', trialEndsAt: null, galleryCount: 1, galleryLimit: 9 }),
     })
-    const { container } = mountAccount()
+    // A billing client rides along so the visionary screen can open —
+    // without one the screen is gated off entirely.
+    const { container } = mountAccount({
+      client: {
+        presentPaywallIfNeeded: async () => ({ result: 'NOT_PRESENTED', state: { tier: 'free', isPro: false, customerInfo: {} } }),
+        presentCustomerCenter: async () => ({ tier: 'free', isPro: false, customerInfo: {} }),
+      } as unknown as RevenueCatBilling,
+    })
     await settle()
 
     const foot = container.querySelector('.native-lib-foot')
     expect(foot?.textContent).toContain('Free User')
     expect(foot?.textContent).toContain('1 of 9 galleries')
+    // C3: the quiet desktop upgrade link rides the foot for every free
+    // owner — not a pill, and not only at the limit.
+    const upgrade = foot?.querySelector('.admin-upgrade-link') as HTMLButtonElement | null
+    expect(upgrade?.textContent).toContain('Upgrade to Visionary?')
+    upgrade?.click()
+    await settle()
+    expect(container.querySelector('.native-visionary')).not.toBeNull()
+    ;(container.querySelector('[aria-label="Close"]') as HTMLButtonElement).click()
+    await settle()
     // The summary is the door — it opens the same Settings the gear does.
-    ;(foot?.querySelector('.native-lib-foot-open') as HTMLButtonElement).click()
+    // (Re-query: closing the sheet re-rendered the Library foot.)
+    ;(container.querySelector('.native-lib-foot .native-lib-foot-open') as HTMLButtonElement).click()
     await settle()
     expect(container.querySelector('[aria-label="Back to the library"]')).not.toBeNull()
   })
@@ -1652,6 +1670,30 @@ describe('signed-in account area', () => {
     ;(container.querySelector('#native-hidden-title') as HTMLButtonElement).click()
     await settle()
     expect(container.querySelector('[aria-labelledby="native-hidden-title"]')?.textContent).toContain('Secret')
+  })
+
+  test('E4: the account slot sits at the foot of the Library column, not the top', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'kashmir', title: 'Kashmir' })] }) })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const slot = container.querySelector('[data-account-ad]')
+    expect(slot).not.toBeNull()
+    const html = container.innerHTML
+    expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-library-footer'))
+    expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-lib-foot-open'))
+  })
+
+  test('an untitled gallery shows its humanised slug, never the raw slug (Lane E3)', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'inlet-opal-coral', title: '' })] }) })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    expect(container.querySelector('.lib-card-title')?.textContent).toBe('Inlet Opal Coral')
+    expect(container.querySelector('.lib-card-menu')?.getAttribute('aria-label')).toBe('Inlet Opal Coral actions')
+    expect(container.querySelector('.native-gallery-list')?.textContent).not.toContain('inlet-opal-coral')
   })
 
   test('names read-only galleries without a shortened internal label', async () => {
@@ -2165,7 +2207,7 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Go Visionary') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
     expect(learn).toBeDefined()
     learn.click()
     await settle()
@@ -2196,7 +2238,7 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Go Visionary') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
     learn.click()
     await settle()
     const entry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'See price in the App Store') as HTMLButtonElement
@@ -2224,7 +2266,7 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Go Visionary') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
     learn.click()
     await settle()
     // The store stays closed until the explicit CTA inside Visionary.

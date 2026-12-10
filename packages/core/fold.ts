@@ -35,6 +35,11 @@ export type FoldReservedRegion = {
  */
 export type FoldDetectionInput = {
   viewport: FoldViewport
+  /** Insets measured by the host itself (the native probe), for layouts
+   *  with no iOS runtime — Android WebView reports a real status-bar inset
+   *  the Library scrim guard needs, and dropping it pinned fold insets to
+   *  zero off-iOS. The iOS runtime insets, when present, still win. */
+  safeAreaInsets?: FoldInsets
   chromium?: {
     mediaQueryMatches: boolean
     segments: readonly FoldSegment[]
@@ -193,8 +198,9 @@ const layout = (
   viewport: FoldViewport,
   segments: readonly FoldSegment[],
   ios: FoldDetectionInput['ios'],
+  fallbackInsets?: FoldInsets,
 ): FoldLayout => {
-  const safeAreaInsets = normalizedInsets(ios?.safeAreaInsets, viewport)
+  const safeAreaInsets = normalizedInsets(ios?.safeAreaInsets ?? fallbackInsets, viewport)
   return {
     mode,
     source,
@@ -208,8 +214,8 @@ const layout = (
   }
 }
 
-const singleLayout = (viewport: FoldViewport, source: FoldSource, ios?: FoldDetectionInput['ios']): FoldLayout =>
-  layout('single', source, viewport, [{ x: 0, y: 0, width: viewport.width, height: viewport.height }], ios)
+const singleLayout = (viewport: FoldViewport, source: FoldSource, ios?: FoldDetectionInput['ios'], fallbackInsets?: FoldInsets): FoldLayout =>
+  layout('single', source, viewport, [{ x: 0, y: 0, width: viewport.width, height: viewport.height }], ios, fallbackInsets)
 
 /**
  * A native snapshot is authoritative whenever present, including its flat and
@@ -219,7 +225,7 @@ const singleLayout = (viewport: FoldViewport, source: FoldSource, ios?: FoldDete
 export const resolveFoldLayout = (input: FoldDetectionInput): FoldLayout => {
   const viewport = usableViewport(input.viewport)
   if (!finitePositive(viewport.width) || !finitePositive(viewport.height)) {
-    return singleLayout(viewport, 'fallback', input.ios)
+    return singleLayout(viewport, 'fallback', input.ios, input.safeAreaInsets)
   }
 
   if (input.ios) {
@@ -236,10 +242,10 @@ export const resolveFoldLayout = (input: FoldDetectionInput): FoldLayout => {
     ? chromiumSegmentPair(input.chromium.segments, viewport)
     : null
   if (chromiumFoldPair) {
-    return layout('diptych', 'chromium', viewport, chromiumFoldPair, undefined)
+    return layout('diptych', 'chromium', viewport, chromiumFoldPair, undefined, input.safeAreaInsets)
   }
 
-  return singleLayout(viewport, 'fallback')
+  return singleLayout(viewport, 'fallback', undefined, input.safeAreaInsets)
 }
 
 export const __private__ = { orderedPair, segmentsFromDivision, normalizedInsets, controlRegions, zeroInsets }

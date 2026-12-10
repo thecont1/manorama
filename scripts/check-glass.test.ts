@@ -266,3 +266,109 @@ describe('glass gate — images', () => {
     expect(bad).toEqual([])
   })
 })
+
+describe('glass gate — backdrop-filter spelling order (Android parity B1)', () => {
+  // Vite/LightningCSS dedupes a prefixed/unprefixed property pair by keeping
+  // the LAST spelling. With unprefixed first (the historical order here),
+  // bundles shipped only `-webkit-backdrop-filter` — and Android WebView
+  // understands only the unprefixed property, so every glass surface
+  // silently lost its blur on Android (proven on-device 2026-12-10).
+  // Therefore, in every rule body, the unprefixed declaration must come
+  // AFTER the prefixed one. Property names inside `transition` value lists
+  // are not declarations and are exempt.
+  const declarationProperties = (body: string): string[] => {
+    const properties: string[] = []
+    let depth = 0
+    let start = 0
+    const flush = (chunk: string) => {
+      const colon = chunk.indexOf(':')
+      if (colon === -1) return
+      const name = chunk.slice(0, colon).trim().toLowerCase()
+      if (/^-?[a-z][a-z-]*$/.test(name)) properties.push(name)
+    }
+    for (let i = 0; i < body.length; i++) {
+      const c = body[i]
+      if (c === '(') depth++
+      else if (c === ')') depth--
+      else if (c === ';' && depth === 0) {
+        flush(body.slice(start, i))
+        start = i + 1
+      }
+    }
+    flush(body.slice(start))
+    return properties
+  }
+
+  test('no rule declares backdrop-filter before -webkit-backdrop-filter', () => {
+    const bad: string[] = []
+    for (const r of allRules) {
+      const props = declarationProperties(r.body)
+      const unprefixed = props.lastIndexOf('backdrop-filter')
+      const prefixed = props.lastIndexOf('-webkit-backdrop-filter')
+      if (unprefixed !== -1 && prefixed !== -1 && prefixed > unprefixed) {
+        bad.push(`${r.file} ${r.selector}`)
+      }
+    }
+    expect(bad).toEqual([])
+  })
+
+  test('the compiled native bundle keeps the unprefixed backdrop-filter spelling', () => {
+    // The source-order check above is necessary but not sufficient: the
+    // bundler, not the source, decides which spelling survives. After a
+    // native build every rule that declares the prefixed property must
+    // also declare the unprefixed one — a prefixed-only rule loses its
+    // blur on Android WebView (B1). Counting raw text would also match
+    // @supports feature queries (`@supports not (backdrop-filter: …)`),
+    // so bundle CSS goes through the same rule parser as the sources and
+    // only parsed rule bodies are counted.
+    //
+    // Stand-down is narrowly scoped so it can never mask a broken build:
+    // only a MISSING assets directory (an artifact-free checkout — CI's
+    // verify job unit-tests before building) skips this test, and only
+    // when MANORAMA_REQUIRE_GLASS_BUNDLE is unset. The post-build CI step
+    // sets that variable, after which missing assets or a missing
+    // stylesheet FAIL instead of skipping. An assets directory that
+    // exists but holds no CSS is a broken build in every mode.
+    const requireBundle = process.env.MANORAMA_REQUIRE_GLASS_BUNDLE === '1'
+    const assetsDir = join(repo, 'native/dist/assets')
+    let names: string[]
+    try {
+      names = readdirSync(assetsDir)
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT' && !requireBundle) return
+      throw error
+    }
+    const cssNames = names.filter((name) => name.endsWith('.css'))
+    expect(cssNames.length).toBeGreaterThan(0)
+    let css = ''
+    for (const name of cssNames) css += readFileSync(join(assetsDir, name), 'utf8')
+    const bundleRules = parseCss(css, 'native/dist')
+    const unprefixedRules = bundleRules.filter((r) => declarationProperties(r.body).includes('backdrop-filter'))
+    const prefixedOnly = bundleRules
+      .filter((r) => {
+        const props = declarationProperties(r.body)
+        return props.includes('-webkit-backdrop-filter') && !props.includes('backdrop-filter')
+      })
+      .map((r) => r.selector)
+    expect(unprefixedRules.length).toBeGreaterThan(0)
+    expect(prefixedOnly).toEqual([])
+  })
+
+  // B2: the shell frost card behind "The End." (and the ad plate wearing
+  // .viewer-endcap) is retired — no fill, no blur, no rim in any arm.
+  // Legibility on light canvases comes from the base stylesheet's --ink,
+  // which bg-light forces dark against the canvas.
+  test('shell .viewer-endcap carries no fill, blur or rim in any arm', () => {
+    const bad = allRules
+      .filter((r) => hasFrostAttr(r) && r.selector.includes('.viewer-endcap'))
+      .flatMap((r) => {
+        const found: string[] = []
+        if (/blur\(/.test(r.body)) found.push('blur')
+        if (/color-mix|var\(--glass-(rim|shadow|fill)/.test(r.body)) found.push('glass fill/rim')
+        const bg = /background\s*:\s*([^;]+);/.exec(r.body)?.[1]?.trim()
+        if (bg !== undefined && bg !== 'transparent') found.push(`background:${bg}`)
+        return found.map((f) => `${r.file} ${r.selector} — ${f}`)
+      })
+    expect(bad).toEqual([])
+  })
+})

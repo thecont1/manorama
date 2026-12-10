@@ -14,6 +14,7 @@ import {
   GridThumbLoader,
 } from '../lib/global-view'
 import '../styles/global-view.css'
+import { galleryDisplayName } from '../lib/gallery-title'
 
 type Store = Pick<OfflineGalleryStore, 'gridGallery' | 'listGridGalleries' | 'readThumbnail'>
 
@@ -286,7 +287,11 @@ export default function GlobalView({
 
   const frameCount = galleries?.reduce((sum, gallery) => sum + gallery.frames.length, 0) ?? 0
   const currentGallery = galleries?.find((gallery) => gallery.owner === current?.owner && gallery.slug === current?.slug)
-  const pickerTitle = currentGallery?.title || current?.slug || 'Your gallery'
+  const pickerTitle = currentGallery
+    ? galleryDisplayName(currentGallery)
+    : current?.slug
+      ? galleryDisplayName({ slug: current.slug })
+      : 'Your gallery'
   const pickerMeta = currentGallery
     ? `${currentGallery.frames.length} photos`
     : `${frameCount} photos`

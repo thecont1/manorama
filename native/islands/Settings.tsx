@@ -6,6 +6,7 @@ import { Segmented } from '../../app/components/ui/Segmented'
 import { Switch } from '../../app/components/ui/Switch'
 import type { Theme } from '../../app/lib/owner-theme'
 import { nativeDeviceLabel, nativeDeviceTitle } from '../lib/device-label'
+import { nativeSubscriptionCancelPath } from '../lib/platform-copy'
 import type { Device } from '../../packages/core/devices'
 import { DeviceLegend } from '../../app/components/library/DeviceLegend'
 import type { AccountIdentity } from '../lib/api'
@@ -137,7 +138,13 @@ export default function Settings(props: Props) {
             aria-label={`${galleryCount} of ${galleryLimit} galleries in use`}
           ><i class="m-meter-fill" style={{ width: `${Math.min(100, (galleryCount / Math.max(1, galleryLimit)) * 100)}%` }} /></span>
           <p class="m-note">Visionary keeps up to 99 galleries and gives more room on {nativeDeviceLabel()}.</p>
-          <Button variant="secondary" block onClick={props.onOpenVisionary}>{tier === 'pro' ? 'Manage Visionary' : 'Go Visionary'}</Button>
+          {tier === 'pro' ? (
+            <Button variant="secondary" block onClick={props.onOpenVisionary}>Manage Visionary</Button>
+          ) : (
+            /* Lane D: the quiet desktop upgrade affordance, not a block pill —
+               Settings already carries the plan facts above this line. */
+            <button type="button" class="admin-upgrade-link" onClick={props.onOpenVisionary}><span class="admin-upgrade-label">Upgrade to Visionary?</span></button>
+          )}
         </div>
       </ActionGroup>
 
@@ -191,7 +198,7 @@ export default function Settings(props: Props) {
         <ActionRow label="Privacy Policy" onClick={props.onOpenPrivacy} />
         <ActionRow label="Sign out" onClick={props.onSignOut} />
         {deleteConfirming ? <div class="m-panel m-settings-delete">
-          <p>This removes your galleries, device catalogue and sign-in methods from manorama. Nothing at the source is touched. If you subscribe, cancel first — App Store: Settings › Subscriptions; web: your Stripe receipt.</p>
+          <p>This removes your galleries, device catalogue and sign-in methods from manorama. Nothing at the source is touched. If you subscribe, cancel first — {nativeSubscriptionCancelPath()}; web: your Stripe receipt.</p>
           <div>
             <Button variant="destructive" disabled={deleting || !props.ownerSlugDraft} onClick={props.onConfirmDelete}>{deleting ? 'Deleting…' : 'Delete permanently'}</Button>
             <Button variant="secondary" disabled={deleting} onClick={props.onCancelDelete}>Cancel</Button>

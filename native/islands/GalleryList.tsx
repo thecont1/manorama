@@ -3,6 +3,8 @@ import { canGoBack, initialOwnerNav, ownerNavReducer, type OwnerNavAction, type 
 import { closeTopOverlay, overlayDepth } from '../../app/lib/overlay-stack'
 import { decideBack } from '../lib/back-decision'
 import { nativeDeviceLabel } from '../lib/device-label'
+import { nativeSubscriptionCancelPath } from '../lib/platform-copy'
+import { galleryDisplayName } from '../lib/gallery-title'
 import { formatBytes } from './VaultSettings'
 import type { GalleryManifest, GalleryMediaItem, VideoItem } from '../../app/lib/imagesource'
 import { formatMediaCount, isVideoItem, mediaCountOf, summaryMediaCount } from '../../app/lib/imagesource'
@@ -78,6 +80,7 @@ import type { LocalCatalogue, LocalGalleryRecord } from '../../desktop/lib/catal
 import { galleryPolicyKey, loadGalleryStreamOnly, saveGalleryStreamOnly, DEFAULT_VAULT_LOAD_POLICY, createVaultSettingsController, type GalleryLoadOverride } from '../lib/vault-settings'
 import type { AdSuppression } from '../../app/lib/ads-visibility'
 import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../lib/fold'
+import { setAndroidImmersiveViewing } from '../lib/system-bars'
 import Paywall from './Paywall'
 import Privacy from './Privacy'
 import Settings from './Settings'
@@ -113,10 +116,10 @@ type Props = {
 }
 
 /** What a gallery calls itself in labels and confirmations. The card shows
- *  the slug when a title is missing, and every control that speaks about the
- *  gallery says the same thing. */
-const galleryName = (gallery: { title?: string; slug: string }): string =>
-  gallery.title || gallery.slug
+ *  the humanised slug when a title is missing, and every control that
+ *  speaks about the gallery says the same thing. The fallback itself lives
+ *  in lib/gallery-title so Details and the picker share it. */
+const galleryName = galleryDisplayName
 
 /** A saved copy counts as complete only when its committed manifest covers
  *  every published item. `imageCount` counts concealed photographs too, and
@@ -1078,6 +1081,17 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // gate drops the slot the instant Pro is known, and this cleanup marks any
   // resolution still in flight stale — including after an unmount.
   const galleryOpen = Boolean(manifest && settings)
+
+  // Immersive viewing on Android (A3): photographs fill the screen while a
+  // gallery is open; the system bars return with the Library. The helper is
+  // Android-gated and swallows native failures — iOS and web are untouched.
+  // The referenced (linked Camera Roll) gallery mounts its own viewer
+  // outside `manifest`/`settings`, so `galleryOpen` alone missed it — the
+  // linked viewer is the other full-bleed photograph surface.
+  const referencedViewerOpen = Boolean(referencedRecord && nav.screen.kind === 'viewer')
+  useEffect(() => {
+    void setAndroidImmersiveViewing(galleryOpen || referencedViewerOpen)
+  }, [galleryOpen, referencedViewerOpen])
   // Fail-open *and stable*. `fetchAdVisibility` always answers, so an
   // unresolved visibility is not a third state — treating it as `undefined`
   // made the answer landing (undefined -> true) look like a change of
@@ -2189,7 +2203,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         // The account is already gone, but the subscription obligation may
         // live on — say so and let the owner retry the cleanup instead of
         // reloading as though it finished.
-        setDeleteError('Your account is deleted, but billing sign-out did not finish — cancel any subscription (App Store: Settings › Subscriptions; web: your Stripe receipt) and try again.')
+        setDeleteError(`Your account is deleted, but billing sign-out did not finish — cancel any subscription (${nativeSubscriptionCancelPath()}; web: your Stripe receipt) and try again.`)
         setDeleting(false)
         return
       }
@@ -2316,10 +2330,19 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     position: 'absolute', left: `${region.x}px`, top: `${region.y}px`,
     width: `${region.width}px`, height: `${region.height}px`,
   } : undefined
-  const librarySafeStyle = !dividedLibrary && galleryRegion && foldLayout ? {
-    paddingTop: `${galleryRegion.y}px`, paddingLeft: `${galleryRegion.x}px`,
-    paddingRight: `${Math.max(0, foldLayout.viewport.width - galleryRegion.x - galleryRegion.width)}px`,
-    paddingBottom: `${Math.max(0, foldLayout.viewport.height - galleryRegion.y - galleryRegion.height)}px`,
+  // Inline padding only when the fold layout actually adds something: a
+  // full-viewport control region would write padding: 0px and override the
+  // stylesheet's correct env(safe-area-inset-*) padding on .native-library-layout.
+  const libraryPadding = !dividedLibrary && galleryRegion && foldLayout ? {
+    top: galleryRegion.y,
+    left: galleryRegion.x,
+    right: Math.max(0, foldLayout.viewport.width - galleryRegion.x - galleryRegion.width),
+    bottom: Math.max(0, foldLayout.viewport.height - galleryRegion.y - galleryRegion.height),
+  } : null
+  const librarySafeStyle = libraryPadding && (libraryPadding.top > 0 || libraryPadding.left > 0 || libraryPadding.right > 0 || libraryPadding.bottom > 0) ? {
+    paddingTop: `${libraryPadding.top}px`, paddingLeft: `${libraryPadding.left}px`,
+    paddingRight: `${libraryPadding.right}px`,
+    paddingBottom: `${libraryPadding.bottom}px`,
   } : undefined
   const toggleGalleryPin = async (gallery: GallerySummary) => {
     if (galleryActionBusy) return
@@ -2431,7 +2454,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // keeps a compact card back in "Cloud galleries", where it must take
   // the cover form like every other home card.
   const accountGalleryRow = (gallery: GallerySummary, rail = false) => {
-    const title = gallery.title || gallery.slug
+    const title = galleryName(gallery)
     const caption = gallery.caption?.trim() ?? ''
     const galleryId = galleryIds[gallery.slug] ?? ''
     const vaultSummary = galleryId ? vaultGalleries.get(galleryId) : undefined
@@ -2499,12 +2522,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             placeholder: '',
           }))}
           loader={libraryLoader}
-          title={gallery.title}
+          title={galleryName(gallery)}
           onOpen={(index) => openSelectionAt(gallery.owner, gallery.slug, index)}
         />
         <div class="lib-card-head">
-          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}>{gallery.title}</button>
-          <button type="button" class="lib-card-menu" aria-label={`${gallery.title} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}>···</button>
+          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}>{galleryName(gallery)}</button>
+          <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}>···</button>
         </div>
         <p class="lib-card-sub">{formatMediaCount({ stills: gallery.frames.length - gallery.frames.filter((frame) => frame.video).length, videos: gallery.frames.filter((frame) => frame.video).length })} · Saved on this device{accountListFailed ? ' · account list unavailable' : accountGalleries ? ' · not in the online account list' : ' · account list pending'}</p>
       </article>
@@ -2773,18 +2796,26 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                 <path d="M9 6l6 6-6 6" />
               </svg>
             </button>
-            {!isPro && galleryCount >= galleryLimit ? (
-              <button type="button" class="m-btn m-btn--quiet" onClick={() => dispatchNav({ type: 'open-visionary', from: 'library' })}>Go Visionary</button>
+            {!isPro ? (
+              /* Desktop parity (C3): the quiet underlined link, not a pill —
+                 shown to every free owner, at the limit or not. The shared
+                 .admin-upgrade-link treatment lives in app/styles.css,
+                 which native/styles.css imports. */
+              <button type="button" class="admin-upgrade-link" onClick={() => dispatchNav({ type: 'open-visionary', from: 'library' })}><span class="admin-upgrade-label">Upgrade to Visionary?</span></button>
             ) : null}
           </footer>
         ) : null}
-        {accountAdAside}
         </div>
         <div class="native-library-sponsor">
         <footer class="site-footer native-library-footer">
           <button type="button" class="site-footer-link" onClick={() => dispatchNav({ type: 'open-privacy', from: 'library' })}>Privacy Policy</button>
           <p class="site-footer-copy">© 2026 Mahesh Shantaram / <button type="button" onClick={() => openExternal(AUTHOR_URL)}>thecontrarian.in</button><br />Photographs in galleries belong to their respective owners.</p>
         </footer>
+        {/* E4 (owner decision 2026-12-10): the Library top stays quiet — the
+            account slot lives at the foot of the column, after the sponsor
+            footer, instead of crowding the account line at the top. The
+            Welcome placement above the provider row is unchanged. */}
+        {accountAdAside}
         </div>
       </aside>
       <section ref={observeLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
@@ -2922,6 +2953,15 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       </section>
       {settingsView}
     </main>
+    {/* Top scrim (Android parity A2): Library content scrolls through the
+        scroll container's padding area, so without this the wordmark and
+        cards slide under the clock. A fixed gradient strip owns the inset
+        zone only — solid ground behind the status bar, fading out just
+        below it. Rendered only when the measured inset exists, never in
+        the divided (fold) layout and never over Settings. */}
+    {!dividedLibrary && nav.screen.kind !== 'settings' && (foldLayout?.safeAreaInsets.top ?? 0) > 0 ? (
+      <div class="native-library-top-scrim" aria-hidden="true" />
+    ) : null}
     {detailsView}
     {/* "Add Gallery" is a fork like the desktop's: a folder on this device
         goes through the local pick-copy flow; a shared cloud link opens the

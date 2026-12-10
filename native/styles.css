@@ -382,12 +382,13 @@ body.manorama-native:not(.gallery-entered) .stage-arrows {
 
 /* The WebView paints under the status bar now, and the body reserves the notch
    as padding — so the strip above a surface is the *body's* own background.
-   That is `#0a0a0a`, the viewer's canvas, which is right while a gallery is on
-   screen and wrong everywhere else: the opening screen and the account screen
-   sit on `#111312`, and the mismatch read as a black bar across the top of
-   them. Paint the body to match whichever surface is mounted. */
+   That strip must match the mounted surface exactly or it reads as a bar
+   across the top: splash, StatusBar config and --m-ground are all #0a0a0a in
+   the dark theme, so the body paints var(--m-ground) too (A4 — the old
+   #111312 web-admin ground flashed against the #0a0a0a splash at cold
+   start). Paint the body to match whichever surface is mounted. */
 body.manorama-native:has(.native-welcome),
-body.manorama-native:has(.native-list-shell) { background: #111312; }
+body.manorama-native:has(.native-list-shell) { background: var(--m-ground); }
 html.light body.manorama-native:has(.native-welcome),
 html.light body.manorama-native:has(.native-list-shell) { background: var(--m-ground); }
 html.light body.manorama-native .native-list-shell,
@@ -441,7 +442,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   z-index: 70;
   display: flex;
   flex-direction: column;
-  background: var(--gallery-canvas, #111312);
+  background: var(--gallery-canvas, var(--m-ground));
   color: rgb(var(--ink));
   transition: opacity .24s ease-out;
 }
@@ -806,8 +807,8 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
    switch, not as a far-edge action. */
 .native-library-heading { justify-content: flex-start; gap: 12px; flex-wrap: nowrap; }
 .native-library-heading .library-mode-toggle { flex: none; }
-.library-mode-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
-.library-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 11px; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12px; letter-spacing: .01em; cursor: pointer; min-height: 32px; }
+.library-mode-toggle { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
+.library-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 11px; width: 100%; white-space: nowrap; text-align: center; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12px; letter-spacing: .01em; cursor: pointer; min-height: 32px; }
 .library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
 .library-mode-toggle button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
 .native-library-heading h1,
@@ -877,8 +878,11 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   min-width: 0;
   min-height: 44px;
   margin: 0;
-  padding: 0;
+  /* E2: the account line sits inside its band with air at the edges —
+     12px horizontal inset and a card radius to match. */
+  padding: 0 12px;
   border: 0;
+  border-radius: 12px;
   background: none;
   color: inherit;
   font: inherit;
@@ -891,7 +895,22 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-lib-foot-open .m-actionrow-chevron { flex: none; width: 16px; height: 16px; color: rgba(var(--ink), .35); }
 .native-lib-foot-open:hover .native-lib-foot-line:first-child { text-decoration: underline; }
 .native-lib-foot-open:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 2px; }
-.native-lib-foot > .m-btn--quiet { flex: none; }
+.native-lib-foot > .admin-upgrade-link { flex: none; }
+
+/* Library top scrim (A2): fixed gradient owning the status-bar inset zone so
+   scrolled content fades under the clock instead of sliding through it.
+   Below the sheet stack (z 90/91), above library content; pointer-events
+   none — it is paint, never a hit target. */
+.native-library-top-scrim {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--native-safe-top, 0px) + 22px);
+  z-index: 40;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--m-ground) calc(var(--native-safe-top, 0px) + 2px), transparent calc(var(--native-safe-top, 0px) + 22px));
+}
 
 .native-library-layout {
   position: fixed;
@@ -1186,17 +1205,51 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 
 .native-visionary { background: var(--m-ground); color: var(--m-ink); }
 .native-visionary-body { display: grid; gap: 14px; }
-.native-visionary-kv {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 16px;
-  margin: 0;
+.native-visionary-status { display: grid; gap: 4px; }
+.native-visionary-status-title { margin: 0; font-size: 17px; font-weight: 600; }
+.native-visionary-compare {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 15px;
 }
-.native-visionary-kv dt { color: var(--m-secondary); }
-.native-visionary-kv dd { margin: 0; font-weight: 600; text-align: right; }
+.native-visionary-compare th,
+.native-visionary-compare td { padding: 7px 8px 7px 0; text-align: right; white-space: nowrap; }
+.native-visionary-compare tbody th,
+.native-visionary-compare tbody td { border-top: 1px solid rgba(var(--ink), .1); }
+.native-visionary-compare thead th { color: var(--m-secondary); font-size: 12px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; }
+.native-visionary-compare tbody th { font-weight: 500; text-align: left; white-space: normal; }
+.native-visionary-compare td { font-weight: 600; }
 .native-visionary-note { margin: 0; color: var(--m-secondary); font-size: 13px; line-height: 1.5; }
-.native-visionary-more { overflow: hidden; }
+/* One quiet footer line replaces the four-row actions panel (Lane D). */
+.native-visionary-legal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 2px 0 0;
+  color: var(--m-secondary);
+  font-size: 13px;
+}
+.native-visionary-legal button {
+  /* Text-link look, touch-target size: the legal line is the only route to
+     Restore / Manage, so its buttons keep the --m-touch minimum block size
+     while wrapping to two lines on narrow screens. */
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--m-touch);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--ink), .3);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.native-visionary-legal button:disabled { opacity: .5; cursor: default; }
+.native-visionary-legal button:focus-visible { outline: 1.5px solid rgba(var(--ink), .72); outline-offset: 3px; border-radius: 3px; }
 
 /* The Library-load app-update notice — a quiet strip under the heading,
    dismissible per version; the Settings row stays until installed. */

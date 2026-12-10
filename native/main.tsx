@@ -68,8 +68,10 @@ const configureNativeChrome = async (theme: Theme) => {
   try {
     // Overlay, not inset: the page owns the status-bar strip and paints its own
     // safe-area padding, so no native background band can show above a surface.
+    // No setBackgroundColor call (A4): with overlay on it is never visible, and
+    // Android 15+ enforces edge-to-edge and ignores it outright — a dead call
+    // that only pretended to theme the bar. Glyph colour is setStyle's job.
     await StatusBar.setOverlaysWebView({ overlay: true })
-    await StatusBar.setBackgroundColor({ color: theme === 'light' ? '#f3f0e8' : '#0a0a0a' })
     // Capacitor names the background, not the glyphs: Dark gives light content
     // on our dark canvas; Light gives dark content on the light owner theme.
     await StatusBar.setStyle({ style: theme === 'light' ? Style.Light : Style.Dark })

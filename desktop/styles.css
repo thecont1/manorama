@@ -456,8 +456,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 :root[data-macos-shell] .desktop-toast-stack .admin-toast {
   background: var(--glass-fill-toast);
   color: rgb(var(--ink));
-  backdrop-filter: blur(16px) saturate(1.4);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 
@@ -482,8 +482,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 :root[data-macos-shell] .desktop-share:not(.desktop-share--sheet),
 :root[data-macos-shell] .desktop-paste:not(.desktop-share--sheet .desktop-paste) {
   background: var(--glass-fill-regular);
-  backdrop-filter: blur(16px) saturate(1.4);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 
@@ -493,8 +493,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
    material. */
 :root[data-macos-shell] body.manorama-desktop .stage-arrows > button {
   background: var(--glass-fill-regular);
-  backdrop-filter: blur(16px) saturate(1.4);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 :root[data-macos-shell] body.manorama-desktop .stage-arrows > button:hover {
@@ -509,8 +509,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   padding-block: clamp(24px, 3vw, 40px) 48px;
   padding-inline: clamp(24px, 3vw, 40px);
   background: var(--glass-fill-frost);
-  backdrop-filter: blur(24px) saturate(1.4);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 
@@ -544,8 +544,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
    dim-only veil; the ghost stays transparent and tap-only. */
 :root[data-macos-shell] .m-sheet {
   background: var(--glass-fill-frost);
-  backdrop-filter: blur(24px) saturate(1.4);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 :root[data-macos-shell] .m-sheet .m-actiongroup {
@@ -610,8 +610,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
    settings presentation, but here it disagrees with every other
    catalogue dialog, which keeps a dim-only veil. */
 :root[data-macos-shell] .m-sheet-host:has(.m-owner-panel) .m-scrim:not(.m-scrim--ghost) {
-  backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* Tier 0 — reduced transparency/contrast, a shell-stamped attribute, or
@@ -629,8 +629,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   :root[data-macos-shell] .m-sheet,
   :root[data-macos-shell] section.web-settings--pane {
     background: var(--glass-solid);
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     box-shadow: inset 0 0 0 1px var(--glass-edge);
   }
   :root.light[data-macos-shell] body.manorama-desktop .stage-arrows > button {
@@ -645,8 +645,8 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 :root[data-macos-shell][data-reduced-transparency] .m-sheet,
 :root[data-macos-shell][data-reduced-transparency] section.web-settings--pane {
   background: var(--glass-solid);
-  backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: inset 0 0 0 1px var(--glass-edge);
 }
 :root.light[data-macos-shell][data-reduced-transparency] body.manorama-desktop .stage-arrows > button {

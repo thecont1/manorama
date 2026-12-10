@@ -10,6 +10,7 @@ import { isEncryptedSourceUrl } from '../../packages/core/encrypted-source'
 import { sourceLabelFor } from '../lib/library-media'
 import { nativeDeviceLabel } from '../lib/device-label'
 import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+import { galleryDisplayName } from '../lib/gallery-title'
 
 type Props = {
   apiBase: string
@@ -63,7 +64,7 @@ export default function GalleryDetails({
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
-  const title = gallery.title || gallery.slug
+  const title = galleryDisplayName(gallery)
 
   const saveMetadata = async () => {
     if (gallery.readOnly) { setNote(GALLERY_READ_ONLY_MESSAGE); return }

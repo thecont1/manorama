@@ -27,6 +27,20 @@ const iosInput = (regions: FoldReservedRegion[] = []): FoldDetectionInput => ({
 })
 
 describe('resolveFoldLayout', () => {
+  test('host-measured insets reach the layout without an iOS runtime (Android scrim guard)', () => {
+    const insets = { top: 36, right: 0, bottom: 0, left: 0 }
+    const layout = resolveFoldLayout({ viewport, safeAreaInsets: insets })
+    expect(layout.mode).toBe('single')
+    expect(layout.safeAreaInsets).toEqual(insets)
+
+    // The iOS runtime insets still win when both are supplied.
+    const iosLayout = resolveFoldLayout({ ...iosInput(), safeAreaInsets: insets })
+    expect(iosLayout.safeAreaInsets).toEqual({ top: 24, right: 0, bottom: 34, left: 0 })
+
+    // No insets anywhere: the historical zero layout.
+    expect(resolveFoldLayout({ viewport }).safeAreaInsets).toEqual({ top: 0, right: 0, bottom: 0, left: 0 })
+  })
+
   test('accepts two side-by-side Chromium viewport segments and orders them physically', () => {
     const layout = resolveFoldLayout(chromiumInput())
 

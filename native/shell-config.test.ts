@@ -44,7 +44,21 @@ describe('native platform adaptations', () => {
     expect(styles).toContain('android:windowLightStatusBar">false')
     expect(styles).toContain('android:windowLightNavigationBar">false')
     const main = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
-    expect(main).toContain("StatusBar.setBackgroundColor({ color: theme === 'light' ? '#f3f0e8' : '#0a0a0a' })")
+    // A4: the runtime setBackgroundColor call is gone — with overlaysWebView
+    // the page paints the strip itself (body ground = splash = config =
+    // #0a0a0a), and Android 15+ ignores the call under enforced edge-to-edge.
+    // The pre-15 band colour lives in styles.xml/config above; glyph colour
+    // is setStyle's job and stays theme-driven.
+    expect(main).not.toContain('StatusBar.setBackgroundColor')
+    expect(main).toContain('StatusBar.setOverlaysWebView({ overlay: true })')
+  })
+
+  test('the native body ground behind welcome/library matches the splash ground', () => {
+    const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    expect(css).toContain('body.manorama-native:has(.native-list-shell) { background: var(--m-ground); }')
+    expect(css).not.toContain('background: #111312')
+    const config = readFileSync(new URL('../capacitor.config.ts', import.meta.url), 'utf8')
+    expect(config).toContain("backgroundColor: '#0a0a0a'")
   })
 
   test('the Welcome logo anchors its domain suffix to the mark, not the viewport', () => {

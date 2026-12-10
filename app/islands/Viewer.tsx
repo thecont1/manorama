@@ -21,7 +21,7 @@ import { ActionGroup, ActionRow } from '../components/ui/ActionRow'
 import { createCredentialQueue, type CredentialResult, type CredentialStatus } from '../lib/credential-queue'
 import SeededDoodleBackground from './SeededDoodleBackground'
 import { DEFAULT_BACKGROUND, type BackgroundPreference } from '../lib/background-preference'
-import { singlePlatePositionsFor, type AdFrame } from '../lib/adframe'
+import { plateMediaPositionsFor, type AdFrame } from '../lib/adframe'
 import { advanceEasedPosition, clamp, glideEase } from '../lib/sizing'
 import type { FoldLayout, FoldSegment, FoldVerticalBarEdge } from '../../packages/core/fold'
 import { flatSpreadSegments, insetSpreadRegion, spreadRanges } from '../../packages/core/spread'
@@ -980,13 +980,21 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       curtain.style.removeProperty('padding-bottom')
     }
   }, [embedded, foldControlRegion?.x, foldControlRegion?.y, foldControlRegion?.width, foldControlRegion?.height, foldLayout?.viewport.width, foldLayout?.viewport.height])
-  // The interim single-plate rule while dummy house creatives stand in for
-  // the rented network: exactly one seeded interior position per gallery,
-  // re-rolled per UTC day — a re-opened strip keeps the morning's layout
-  // instead of re-shuffling on every mount.
+  // Plate placement per amended invariant 3 (2026-12-10): one seeded plate
+  // after the first third in galleries too short for the cadence, the
+  // seeded ~25±4 cadence in long ones — re-rolled per gallery per UTC day,
+  // so a re-opened strip keeps the morning's layout instead of
+  // re-shuffling on every mount. The cadence counts photographs, not
+  // media items: video indexes are filtered out before the policy runs
+  // and the selected photograph positions map back to media indexes.
   const platePositions = useMemo(
-    () => (plate && !spreadActive ? singlePlatePositionsFor(images.length, `${slug}:${new Date().toISOString().slice(0, 10)}`) : []),
-    [plate, spreadActive, images.length, slug],
+    () => (plate && !spreadActive
+      ? plateMediaPositionsFor(
+          images.flatMap((item, index) => (isVideoItem(item) ? [] : [index])),
+          `${slug}:${new Date().toISOString().slice(0, 10)}`,
+        )
+      : []),
+    [plate, spreadActive, images, slug],
   )
   // The info panel speaks about whichever medium is on screen, and EXIF
   // only exists on photographs — narrow once here rather than at each use.
@@ -1078,6 +1086,23 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     }
     previousPlateRef.current = plate
     plateRef.current = plate
+  })
+  const previousPlatePositionsRef = useRef(platePositions)
+  useLayoutEffect(() => {
+    // Placement can move without any count changing: the day seed rolls
+    // over at UTC midnight, or same-length image resolution re-derives
+    // the photo indexes. The composed strip then shifts under the
+    // anchor while cached bounds still describe the old layout — mirror
+    // the plate-resolve re-dock above (dirty bounds, settle back to the
+    // anchored photograph). Unchanged placement is a no-op.
+    const previous = previousPlatePositionsRef.current
+    previousPlatePositionsRef.current = platePositions
+    const changed = previous.length !== platePositions.length
+      || previous.some((pos, positionIndex) => pos !== platePositions[positionIndex])
+    if (!changed || !plate || modeRef.current !== 'strip' || spreadActiveRef.current
+      || draggingRef.current || momentumRef.current !== null) return
+    boundsDirtyRef.current = true
+    settleTo(-imageStart(pendingEntryRef.current ?? indexRef.current), true)
   })
   useEffect(() => { modeRef.current = effectiveMode }, [effectiveMode])
 
