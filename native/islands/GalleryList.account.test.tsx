@@ -1672,6 +1672,19 @@ describe('signed-in account area', () => {
     expect(container.querySelector('[aria-labelledby="native-hidden-title"]')?.textContent).toContain('Secret')
   })
 
+  test('E4: the account slot sits at the foot of the Library column, not the top', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'kashmir', title: 'Kashmir' })] }) })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const slot = container.querySelector('[data-account-ad]')
+    expect(slot).not.toBeNull()
+    const html = container.innerHTML
+    expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-library-footer'))
+    expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-lib-foot-open'))
+  })
+
   test('an untitled gallery shows its humanised slug, never the raw slug (Lane E3)', async () => {
     installLocalStorage()
     signInStorage()

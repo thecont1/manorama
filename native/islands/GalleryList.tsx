@@ -2801,13 +2801,17 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             ) : null}
           </footer>
         ) : null}
-        {accountAdAside}
         </div>
         <div class="native-library-sponsor">
         <footer class="site-footer native-library-footer">
           <button type="button" class="site-footer-link" onClick={() => dispatchNav({ type: 'open-privacy', from: 'library' })}>Privacy Policy</button>
           <p class="site-footer-copy">© 2026 Mahesh Shantaram / <button type="button" onClick={() => openExternal(AUTHOR_URL)}>thecontrarian.in</button><br />Photographs in galleries belong to their respective owners.</p>
         </footer>
+        {/* E4 (owner decision 2026-12-10): the Library top stays quiet — the
+            account slot lives at the foot of the column, after the sponsor
+            footer, instead of crowding the account line at the top. The
+            Welcome placement above the provider row is unchanged. */}
+        {accountAdAside}
         </div>
       </aside>
       <section ref={observeLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
