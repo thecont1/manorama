@@ -319,6 +319,24 @@ describe('provider start routes', () => {
     expect((await consumeAuthFlow(nextState, { DB: db() }))?.nextUrl).toBe(`${BASE}/return-here`)
   })
 
+  test('a fresh query touch replaces the whole attribution cookie touch', async () => {
+    const app = realApp()
+    const cookieTouch = encodeURIComponent(JSON.stringify({ via: 'utm', campaign: 'old-campaign', ref: 'old-owner' }))
+    const headers = { Cookie: `manorama_attr=${cookieTouch}` }
+    const fresh = await app.request(`${BASE}/auth/dropbox?via=gallery&o=new-owner`, { headers }, env())
+    expect(fresh.status).toBe(302)
+    const freshState = new URL(fresh.headers.get('Location')!).searchParams.get('state')!
+    const freshFlow = await db().prepare('SELECT via, ref_owner_slug, campaign FROM auth_flows WHERE state = ?')
+      .bind(freshState).first<{ via: string; ref_owner_slug: string | null; campaign: string | null }>()
+    expect(freshFlow).toEqual({ via: 'gallery', ref_owner_slug: 'new-owner', campaign: null })
+
+    const fallback = await app.request(`${BASE}/auth/dropbox`, { headers }, env())
+    const fallbackState = new URL(fallback.headers.get('Location')!).searchParams.get('state')!
+    const fallbackFlow = await db().prepare('SELECT via, ref_owner_slug, campaign FROM auth_flows WHERE state = ?')
+      .bind(fallbackState).first<{ via: string; ref_owner_slug: string | null; campaign: string | null }>()
+    expect(fallbackFlow).toEqual({ via: 'utm', ref_owner_slug: 'old-owner', campaign: 'old-campaign' })
+  })
+
   test('bad native values and a challenge without desktop are refused', async () => {
     const app = realApp()
     for (const query of ['native=bogus', 'native=desktop', `native=1&code_challenge=${'c'.repeat(43)}`]) {

@@ -1,8 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { computeOpsMetrics, opsEventHistoryDays, OPS_EVENTS_COLLECTION_START_MS, type OpsAccount } from './admin-metrics'
+import { computeOpsMetrics, loadOpsAccounts, opsEventHistoryDays, OPS_EVENTS_COLLECTION_START_MS, type OpsAccount } from './admin-metrics'
 import { friendlySourceErrorClass } from './source-errors'
 import { opsDraft, opsMailto, opsDraftText } from './ops-drafts'
 import { waoGrowthPct } from '../components/ops/NorthStar'
+import { buildOpsAccountQuery } from '../components/ops/AccountDirectory'
+import { memoryDeviceGalleries, resetDeviceGalleryStore } from './device-gallery-repository'
+import { resetGalleryStore } from './gallery-repository'
+import { seedTestUser } from './test-fixtures'
+import { resetUserStore } from './user-repository'
 
 const DAY = 24 * 60 * 60 * 1000
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -56,5 +61,38 @@ describe('operations console review fixes', () => {
       activityDays: [], events: [], attributions: [],
     }, { now, rangeDays: 7 })
     expect(metrics.queues.neverShared.map((r) => r.accountId)).toEqual(['after'])
+  })
+
+  test('the memory account loader represents local mirrors as a local source', async () => {
+    resetUserStore()
+    resetGalleryStore()
+    resetDeviceGalleryStore()
+    try {
+      const owner = await seedTestUser({ accountId: 'acct_ops_local_source', displayName: 'Local Source' })
+      memoryDeviceGalleries(owner.accountId).set('mirror-1', {
+        id: 'mirror-1', title: 'Mirror', sourceKind: 'folder', itemCount: 3,
+        deviceId: 'device-1', updatedAt: '2027-01-01T00:00:00.000Z', createdAt: '2027-01-01T00:00:00.000Z',
+      })
+      const rows = await loadOpsAccounts({})
+      const row = rows.find((entry) => entry.accountId === owner.accountId)
+      expect(row?.localGalleryCount).toBe(1)
+      expect(row?.sources).toContainEqual({ provider: 'local', count: 1 })
+    } finally {
+      resetUserStore()
+      resetGalleryStore()
+      resetDeviceGalleryStore()
+    }
+  })
+
+  test('directory queries carry the selected metrics range', () => {
+    const query = new URLSearchParams(buildOpsAccountQuery(
+      {
+        q: '', tier: '', disabled: '', country: '', device: '', source: '', cap: '',
+        createdWithin: '', lastSeenWithin: '', lastSeenNever: false, sort: 'created', dir: 'desc',
+      },
+      { metric: 'activated' }, null, false, 28,
+    ))
+    expect(query.get('range')).toBe('28')
+    expect(query.get('metric')).toBe('activated')
   })
 })

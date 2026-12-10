@@ -56,9 +56,10 @@ export const OpsControls = ({ selfAccountId, onChanged }: {
       })
       const payload = await res.json().catch(() => ({})) as { error?: string }
       if (!res.ok) throw new Error(payload.error || 'The suppression could not be changed')
-      if (!(await load())) throw new Error('The suppression was saved, but the refreshed controls could not be loaded')
-      setStatus(suppressed ? `Ads suppressed for ${kind} ${value}` : `Ads restored for ${kind} ${value}`)
+      const refreshed = await load()
       onChanged()
+      if (!refreshed) throw new Error('The suppression was saved, but the refreshed controls could not be loaded')
+      setStatus(suppressed ? `Ads suppressed for ${kind} ${value}` : `Ads restored for ${kind} ${value}`)
     } catch (e) {
       setStatus(e instanceof Error ? e.message : 'The suppression could not be changed')
     } finally {
@@ -75,9 +76,10 @@ export const OpsControls = ({ selfAccountId, onChanged }: {
       })
       const payload = await res.json().catch(() => ({})) as { error?: string }
       if (!res.ok) throw new Error(payload.error || 'The master grant could not be changed')
-      if (!(await load())) throw new Error('The master grant was saved, but the refreshed controls could not be loaded')
-      setStatus(grant ? 'Master access granted' : 'Master access revoked')
+      const refreshed = await load()
       onChanged()
+      if (!refreshed) throw new Error('The master grant was saved, but the refreshed controls could not be loaded')
+      setStatus(grant ? 'Master access granted' : 'Master access revoked')
     } catch (e) {
       setStatus(e instanceof Error ? e.message : 'The master grant could not be changed')
     } finally {

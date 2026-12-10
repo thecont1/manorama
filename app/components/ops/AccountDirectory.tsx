@@ -37,7 +37,7 @@ const EMPTY_FILTERS: Filters = {
 
 const SOURCE_OPTIONS = ['dropbox', 'gdrive', 'icloud', 'gphotos', 'mega', 'ente', 'proton', 'local']
 
-const buildQuery = (f: Filters, drill: DirectoryDrill, cursor: string | null, includeOperators: boolean, rangeDays: number, limit = 50): string => {
+export const buildOpsAccountQuery = (f: Filters, drill: DirectoryDrill, cursor: string | null, includeOperators: boolean, rangeDays: number, limit = 50): string => {
   const p = new URLSearchParams()
   if (f.q.trim()) p.set('q', f.q.trim())
   if (drill.q && !f.q.trim()) p.set('q', drill.q)
@@ -102,7 +102,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
   const cursor = cursorStack[cursorStack.length - 1] ?? null
   const effectiveDrill = drill && !drillOff ? drill : null
   const queryString = useMemo(
-    () => buildQuery({ ...filters, q: search }, effectiveDrill ?? {}, cursor, includeOperators, rangeDays),
+    () => buildOpsAccountQuery({ ...filters, q: search }, effectiveDrill ?? {}, cursor, includeOperators, rangeDays),
     [filters, search, effectiveDrill, cursor, includeOperators, rangeDays],
   )
 

@@ -201,10 +201,12 @@ describe('identity sign-in and linking on the migrated schema', () => {
       { DB: db() },
     )
     expect(user.accountId).toMatch(ACCT_ID)
+    expect(user.created).toBe(true)
     expect(user.ownerSlug).toBe('new-person')
     expect(user.tier).toBe('free')
     const again = await upsertIdentitySignIn({ provider: 'dropbox', subject: 'dbid:NEWdropbox1' }, { DB: db() })
     expect(again.accountId).toBe(user.accountId)
+    expect(again.created).toBeUndefined()
     const identities = await listIdentities(user.accountId, { DB: db() })
     expect(identities).toEqual([{
       provider: 'dropbox',
@@ -281,6 +283,7 @@ describe('identity sign-in and linking on the migrated schema', () => {
       upsertIdentitySignIn({ provider: 'google', subject: 'goog-race-1', displayName: 'Racer' }, { DB: db() }),
     ])
     expect(second.accountId).toBe(first.accountId)
+    expect([first.created === true, second.created === true].filter(Boolean)).toHaveLength(1)
     const identityRows = await db().prepare(
       "SELECT COUNT(*) AS n FROM auth_identities WHERE provider = 'google' AND provider_subject = 'goog-race-1'",
     ).first<{ n: number }>()
