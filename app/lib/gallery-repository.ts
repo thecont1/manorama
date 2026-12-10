@@ -6,6 +6,7 @@ import { clearDeviceGalleryLink, memoryDeviceGalleries, renameMemoryDeviceGaller
 import { deleteGalleryKey } from './key-vault-repository'
 import { assertGalleryEditable, cameraRollRequiredError, GalleryPolicyError, galleryLimitError } from './gallery-policy'
 import { canCreateGallery, canUseCameraRoll, galleryLimit, trialEndsAtFor, type AccountTier } from '../../packages/core/account'
+import { eventProviderFor, noteOwnerEvent } from './owner-events'
 
 /**
  * Gallery storage. Every gallery belongs to exactly one owner (a Dropbox
@@ -229,13 +230,18 @@ export type CreateWithinLimitResult =
 export const assertAccountGalleryCreation = async (
   ownerId: string,
   env?: GalleryEnv,
-  options?: { cameraRoll?: boolean; count?: number },
+  options?: { cameraRoll?: boolean; count?: number; onLimit?: () => void },
 ): Promise<void> => {
   const user = await getUserByAccountId(ownerId, env)
   const tier = user?.tier ?? 'free'
   const trialEndsAt = user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.createdAt)
   if (options?.cameraRoll && !canUseCameraRoll(tier, trialEndsAt)) throw cameraRollRequiredError()
-  if (!canCreateGallery(tier, await countGalleries(ownerId, env), options?.count ?? 1)) throw galleryLimitError(tier)
+  if (!canCreateGallery(tier, await countGalleries(ownerId, env), options?.count ?? 1)) {
+    // Only real creation attempts pass onLimit — the allowance probe must
+    // not mint cap_reached events for owners who never tried to create.
+    options?.onLimit?.()
+    throw galleryLimitError(tier)
+  }
 }
 
 /** Check-then-act is deliberate: a racing insertion survives, with overflow
@@ -244,10 +250,13 @@ export const createGalleryWithinLimit = async (
   ownerId: string,
   gallery: GalleryRecord,
   env?: GalleryEnv,
+  executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void },
 ): Promise<CreateWithinLimitResult> => {
   const row = recordToRow(gallery)
   try {
-    await assertAccountGalleryCreation(ownerId, env)
+    await assertAccountGalleryCreation(ownerId, env, {
+      onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env, executionCtx),
+    })
   } catch (error) {
     if (error instanceof GalleryPolicyError && error.code === 'GALLERY_LIMIT') return { ok: false, reason: 'limit' }
     throw error
@@ -277,6 +286,12 @@ export const createGalleryWithinLimit = async (
   }
   const inserted = await getStoredGalleryById(ownerId, row.id, env)
   if (!inserted) throw new Error('That gallery could not be stored')
+  noteOwnerEvent({
+    accountId: ownerId,
+    kind: 'gallery_created',
+    provider: eventProviderFor(gallery.sourceUrl),
+    detail: gallery.manifestVersion === 2 ? 'v2' : 'v1',
+  }, env, executionCtx)
   return { ok: true, gallery: inserted }
 }
 
@@ -671,7 +686,7 @@ const previewImages = (images: readonly GalleryMediaItem[]) => images.map((image
     : flagged
 })
 
-export const deleteGallery = async (ownerId: string, slug: string, env?: GalleryEnv): Promise<boolean> => {
+export const deleteGallery = async (ownerId: string, slug: string, env?: GalleryEnv, executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void }): Promise<boolean> => {
   const current = await getStoredGallery(ownerId, slug, env)
   if (!current) return false
   assertGalleryEditable(current)
@@ -693,6 +708,12 @@ export const deleteGallery = async (ownerId: string, slug: string, env?: Gallery
     // longer exists — best-effort: a failed sweep must not fail the delete.
     if (removed && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
     if (!removed) await galleryMutationMiss(ownerId, slug, env)
+    if (removed) {
+      noteOwnerEvent({
+        accountId: ownerId, kind: 'gallery_deleted',
+        provider: eventProviderFor(current.sourceUrl),
+      }, env, executionCtx)
+    }
     return removed
   }
   const latest = ownerStore(ownerId).get(slug)
@@ -701,6 +722,12 @@ export const deleteGallery = async (ownerId: string, slug: string, env?: Gallery
   if (removed) renameMemoryDeviceGalleryLink(ownerId, slug, undefined)
   if (removed && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
   if (removed) await reconcileAccountGalleries(ownerId, env)
+  if (removed) {
+    noteOwnerEvent({
+      accountId: ownerId, kind: 'gallery_deleted',
+      provider: eventProviderFor(current.sourceUrl),
+    }, env, executionCtx)
+  }
   return removed
 }
 

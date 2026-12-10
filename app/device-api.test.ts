@@ -6,6 +6,8 @@ import type { D1Database } from '@cloudflare/workers-types'
 import { createManoramaApi } from './api'
 import { createSessionToken, SESSION_COOKIE } from './lib/session'
 import { deleteAccount, setUserTier } from './lib/user-repository'
+import { registerDevice } from './lib/device-repository'
+import { loadOpsAccounts } from './lib/admin-metrics'
 import { TEST_SESSION_SECRET } from './lib/test-fixtures'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -47,6 +49,9 @@ beforeAll(async () => {
   await applyMigration(db, '0016_gallery_hidden.sql')
   await applyMigration(db, '0017_device_gallery_hidden.sql')
   await applyMigration(db, '0008_master_accounts_and_country.sql')
+  await applyMigration(db, '0009_user_disabled.sql')
+  await applyMigration(db, '0010_session_revocation.sql')
+  await applyMigration(db, '0011_last_seen_location.sql')
   await applyMigration(db, '0015_gallery_key_vault.sql')
   await applyMigration(db, '0019_owner_slug_reservations.sql')
   await applyMigration(db, '0020_gallery_source_check.sql')
@@ -54,6 +59,9 @@ beforeAll(async () => {
   await applyMigration(db, '0022_device_label_drop.sql')
   await applyMigration(db, '0024_gallery_position.sql')
   await applyMigration(db, '0027_account_tiers.sql')
+  await applyMigration(db, '0028_account_activity_days.sql')
+  await applyMigration(db, '0029_owner_events.sql')
+  await applyMigration(db, '0030_signup_attribution.sql')
 }, 15_000)
 
 afterAll(async () => {
@@ -202,6 +210,35 @@ describe('registering a device', () => {
     const owner = await seedOwner('free')
     expect((await registerAs({ Authorization: owner.bearer }, uuid(), { kind: 'ipad' })).status).toBe(200)
     expect(await devicesOf(await listAs({ Authorization: owner.bearer }))).toHaveLength(1)
+  })
+
+  test('racing first registrations emit one event; expiry and reinsertion emits another', async () => {
+    const owner = await seedOwner()
+    const id = uuid()
+    await Promise.all([
+      registerDevice(owner.id, id, 'mac', { DB: db }),
+      registerDevice(owner.id, id, 'mac', { DB: db }),
+    ])
+    const countEvents = async () => (await db.prepare(
+      "SELECT COUNT(*) AS n FROM owner_events WHERE account_id = ? AND kind = 'device_registered'",
+    ).bind(owner.id).first<{ n: number }>())?.n ?? 0
+    expect(await countEvents()).toBe(1)
+    await db.prepare('UPDATE devices SET last_seen_at = ? WHERE owner_id = ? AND id = ?')
+      .bind('2000-01-01T00:00:00.000Z', owner.id, id).run()
+    const again = await registerDevice(owner.id, id, 'mac', { DB: db })
+    expect(again.status).toBe('ok')
+    expect(await countEvents()).toBe(2)
+  })
+
+  test('the D1 operations projection counts mirrors as a local source', async () => {
+    const owner = await seedOwner()
+    const deviceId = uuid()
+    await registerAs({ Authorization: owner.bearer }, deviceId, { kind: 'mac' })
+    await seedDeviceGallery(owner.id, deviceId)
+    const rows = await loadOpsAccounts({ DB: db })
+    const row = rows.find((entry) => entry.accountId === owner.id)
+    expect(row?.localGalleryCount).toBe(1)
+    expect(row?.sources).toContainEqual({ provider: 'local', count: 1 })
   })
 
   test('accounts never see each other’s devices', async () => {

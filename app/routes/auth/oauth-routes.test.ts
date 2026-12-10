@@ -17,6 +17,7 @@ import {
 import { DESKTOP_CALLBACK, verifyDesktopHandoffToken } from '../../lib/desktop-auth'
 import { findAccountByIdentity, listIdentities, linkIdentity, upsertIdentitySignIn } from '../../lib/identity-repository'
 import { finishProviderAuth, stateCookieName } from '../../lib/oauth-flow'
+import { signupAttributionFor } from '../../lib/signup-attribution'
 import type { OidcDependencies } from '../../lib/oidc'
 import {
   createSessionToken,
@@ -137,6 +138,9 @@ beforeAll(async () => {
   await applyMigration(db, '0019_owner_slug_reservations.sql')
   await applyMigration(db, '0021_devices.sql')
   await applyMigration(db, '0027_account_tiers.sql')
+  await applyMigration(db, '0028_account_activity_days.sql')
+  await applyMigration(db, '0029_owner_events.sql')
+  await applyMigration(db, '0030_signup_attribution.sql')
 }, 15_000)
 
 afterAll(async () => {
@@ -314,6 +318,24 @@ describe('provider start routes', () => {
     const next = await app.request(`${BASE}/auth/dropbox?next=${encodeURIComponent(`${BASE}/return-here`)}`, undefined, env())
     const nextState = new URL(next.headers.get('Location')!).searchParams.get('state')!
     expect((await consumeAuthFlow(nextState, { DB: db() }))?.nextUrl).toBe(`${BASE}/return-here`)
+  })
+
+  test('a fresh query touch replaces the whole attribution cookie touch', async () => {
+    const app = realApp()
+    const cookieTouch = encodeURIComponent(JSON.stringify({ via: 'utm', campaign: 'old-campaign', ref: 'old-owner' }))
+    const headers = { Cookie: `manorama_attr=${cookieTouch}` }
+    const fresh = await app.request(`${BASE}/auth/dropbox?via=gallery&o=new-owner`, { headers }, env())
+    expect(fresh.status).toBe(302)
+    const freshState = new URL(fresh.headers.get('Location')!).searchParams.get('state')!
+    const freshFlow = await db().prepare('SELECT via, ref_owner_slug, campaign FROM auth_flows WHERE state = ?')
+      .bind(freshState).first<{ via: string; ref_owner_slug: string | null; campaign: string | null }>()
+    expect(freshFlow).toEqual({ via: 'gallery', ref_owner_slug: 'new-owner', campaign: null })
+
+    const fallback = await app.request(`${BASE}/auth/dropbox`, { headers }, env())
+    const fallbackState = new URL(fallback.headers.get('Location')!).searchParams.get('state')!
+    const fallbackFlow = await db().prepare('SELECT via, ref_owner_slug, campaign FROM auth_flows WHERE state = ?')
+      .bind(fallbackState).first<{ via: string; ref_owner_slug: string | null; campaign: string | null }>()
+    expect(fallbackFlow).toEqual({ via: 'utm', ref_owner_slug: 'old-owner', campaign: 'old-campaign' })
   })
 
   test('bad native values and a challenge without desktop are refused', async () => {
@@ -851,6 +873,33 @@ describe('the first-time-account interstitial', () => {
     expect(response.headers.get('Set-Cookie')).toContain(SESSION_COOKIE)
     const account = await findAccountByIdentity('google', 'google-sub-regular', { DB: db() })
     expect(response.headers.get('Location')).toBe(`/${account!.ownerSlug}`)
+  })
+
+  test('a newly created account carries the pending touch into signup attribution', async () => {
+    const first = await runGoogleCallback('google-sub-attr-new', {
+      provider: 'google', intent: 'signin', via: 'utm', campaign: 'spring-launch',
+    })
+    expect(first.response.status).toBe(200)
+    const confirmed = await completePending(first.app, first.response, first.cookie)
+    expect(confirmed.status).toBe(302)
+    const account = await findAccountByIdentity('google', 'google-sub-attr-new', { DB: db() })
+    const attribution = await signupAttributionFor(account!.accountId, { DB: db() })
+    expect(attribution?.via).toBe('utm')
+    expect(attribution?.campaign).toBe('spring-launch')
+  })
+
+  test('a raced confirmation landing on an existing account does not backfill attribution', async () => {
+    const first = await runGoogleCallback('google-sub-attr-race', {
+      provider: 'google', intent: 'signin', via: 'utm', campaign: 'raced-campaign',
+    })
+    expect(first.response.status).toBe(200)
+    // A parallel first sign-in won the race before this confirm arrived —
+    // the upsert inside the confirm finds the row instead of creating it.
+    await upsertIdentitySignIn({ provider: 'google', subject: 'google-sub-attr-race', displayName: 'Raced' }, { DB: db() })
+    const confirmed = await completePending(first.app, first.response, first.cookie)
+    expect(confirmed.status).toBe(302)
+    const account = await findAccountByIdentity('google', 'google-sub-attr-race', { DB: db() })
+    expect(await signupAttributionFor(account!.accountId, { DB: db() })).toBeNull()
   })
 
   test('a second sign-in after confirming goes straight through', async () => {

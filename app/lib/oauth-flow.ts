@@ -41,6 +41,9 @@ import {
 } from './session'
 import { appOriginOf, isSigninHost, sessionCookieDomain } from './signin-host'
 import { setLastSeenLocation, type UserRecord } from './user-repository'
+import { recordSignupAttribution } from './signup-attribution'
+import { attributionFromCookie, attributionFromParams } from './attribution-cookie'
+import { activitySurfaceOf, noteAccountActivity } from './account-activity'
 
 /**
  * The shared halves of the /auth/{provider} routes. All three providers
@@ -175,11 +178,20 @@ export const startProviderAuth = async (
   intent: { intent: 'signin' | 'link'; accountId?: string; native?: '1' | 'desktop' } = { intent: 'signin' },
 ) => {
   const env = accessEnvOf(c)
+  const requestUrl = new URL(c.req.url)
   const linking = intent.intent === 'link'
   // The verifier lives only in the browser's cookie jar and this hash —
   // the flow row never sees the verifier itself, so a leaked row (or a
   // callback URL) still cannot satisfy the check from another browser.
   const stateVerifier = randomBase64Url(32)
+  // Attribution arrives two ways: explicit query params (the end-card CTA
+  // can link straight at /auth/*) and the shared-domain cookie the landing
+  // chooser sets when it sees ?via/?o/?utm_campaign. Query wins — it is
+  // the more specific touch.
+  const cookieTouch = attributionFromCookie(getCookie(c)['manorama_attr'])
+  // One complete touch wins. Mixing a fresh query `via` with an older
+  // cookie campaign would invent a combination neither touch actually made.
+  const touch = attributionFromParams(requestUrl.searchParams) ?? cookieTouch
   const flow = await createAuthFlow({
     provider,
     intent: intent.intent,
@@ -190,6 +202,9 @@ export const startProviderAuth = async (
     native: linking ? intent.native ?? '' : c.req.query('native') ?? '',
     appChallenge: linking ? undefined : c.req.query('code_challenge'),
     next: c.req.query('next'),
+    via: touch?.via,
+    refOwnerSlug: touch?.ref,
+    campaign: touch?.campaign,
     stateCookieHash: await pkceChallenge(stateVerifier),
   }, env).catch(() => null)
   if (!flow) return c.redirect('/?error=1')
@@ -266,6 +281,11 @@ const completeSignIn = async (
   const appOrigin = onSigninHost ? appOriginOf(env) : requestUrl.origin
   const geo = requestGeo(c)
   await setLastSeenLocation(user.accountId, geo.country, env).catch(() => {})
+  // A completed sign-in is activity like any other — the OAuth callback is
+  // a top-level navigation so the surface almost always reads 'web'; the
+  // owner's real surfaces show up on their next API calls.
+  const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+  noteAccountActivity(user.accountId, activitySurfaceOf(c.req.raw), env, executionCtx)
   const token = await createSessionToken(user.accountId, secret)
   const cookieDomain = sessionCookieDomain(env)
   const cookieOpts = {
@@ -329,6 +349,9 @@ const pendingAccountPage = async (
     // binding, so the state and its cookie hash ride inside the signature.
     state: flow.state,
     stateCookieHash: flow.stateCookieHash,
+    via: flow.via,
+    ref: flow.refOwnerSlug,
+    campaign: flow.campaign,
   }, secret)
   const provider = PROVIDER_LABEL[identity.provider]
   // Declining lands back where sign-in can be retried: the ops door keeps
@@ -406,6 +429,18 @@ export const confirmPendingAccount = async (c: Context) => {
     // missed delete costs nothing but a row that expires in minutes.
     if (token.provider === 'apple') {
       await deleteAppleOnboarding(token.subject, env).catch(() => undefined)
+    }
+    // The pending-confirm path only runs for an identity no account knew,
+    // but a raced second confirm can arrive after the first created it.
+    // Only the call that inserted the user row may write attribution;
+    // INSERT OR IGNORE is a second belt, not the decision.
+    if (user.created && (token.via || token.ref || token.campaign)) {
+      await recordSignupAttribution({
+        accountId: user.accountId,
+        via: token.via,
+        campaign: token.campaign,
+        referrerSlug: token.ref,
+      }, env).catch(() => null)
     }
     return completeSignIn(c, user, {
       native: token.native === '1' || token.native === 'desktop' ? token.native : '',

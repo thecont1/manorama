@@ -30,6 +30,12 @@ export type AuthFlow = {
   appChallenge?: string
   native: AuthFlowNative
   nextUrl?: string
+  /** Signup attribution carried from the landing/chooser to account
+   *  creation — 'gallery'|'landing'|'utm'|'app_store'|'direct', the
+   *  referring owner's slug, and an allow-listed campaign slug. */
+  via?: string
+  refOwnerSlug?: string
+  campaign?: string
   /** SHA-256 of the verifier cookie the start route set — the callback must
    *  present the cookie, which is how the state stops being a bearer value
    *  anyone can hand to a victim's browser. */
@@ -43,6 +49,9 @@ export type AuthFlowInput = {
   native?: string
   appChallenge?: string
   next?: string
+  via?: string
+  refOwnerSlug?: string
+  campaign?: string
   stateCookieHash?: string
 }
 
@@ -52,6 +61,9 @@ const APP_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/
  *  challenge, which is exactly what produces it. */
 const STATE_COOKIE_HASH_PATTERN = /^[A-Za-z0-9_-]{43}$/
 const NEXT_MAX = 2048
+const VIA_PATTERN = /^[a-z_]{1,20}$/
+const REF_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const CAMPAIGN_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/
 
 const randomHex = (bytes: number) => {
   const buffer = new Uint8Array(bytes)
@@ -104,6 +116,20 @@ const checked = (input: AuthFlowInput) => {
   if (stateCookieHash !== undefined && !STATE_COOKIE_HASH_PATTERN.test(stateCookieHash)) {
     throw new Error('Invalid state cookie hash')
   }
+  // Attribution is metadata, not navigation — a malformed value is dropped
+  // rather than failing the whole sign-in.
+  const via = typeof input.via === 'string' && VIA_PATTERN.test(input.via.trim().toLowerCase())
+    ? input.via.trim().toLowerCase()
+    : undefined
+  const refOwnerSlug = typeof input.refOwnerSlug === 'string'
+    && REF_SLUG_PATTERN.test(input.refOwnerSlug.trim().toLowerCase())
+    && input.refOwnerSlug.trim().length <= 48
+    ? input.refOwnerSlug.trim().toLowerCase()
+    : undefined
+  const campaign = typeof input.campaign === 'string'
+    && CAMPAIGN_PATTERN.test(input.campaign.trim().toLowerCase())
+    ? input.campaign.trim().toLowerCase()
+    : undefined
   return {
     provider: input.provider,
     intent: input.intent,
@@ -111,6 +137,9 @@ const checked = (input: AuthFlowInput) => {
     native: native as AuthFlowNative,
     appChallenge,
     nextUrl: next,
+    via,
+    refOwnerSlug,
+    campaign,
     stateCookieHash,
   }
 }
@@ -131,6 +160,9 @@ type FlowRow = {
   app_challenge: string | null
   native: string
   next_url: string | null
+  via: string | null
+  ref_owner_slug: string | null
+  campaign: string | null
   state_cookie_hash: string | null
 }
 
@@ -144,6 +176,9 @@ const rowToFlow = (row: FlowRow): AuthFlow => ({
   ...(row.code_verifier ? { codeVerifier: row.code_verifier } : {}),
   ...(row.app_challenge ? { appChallenge: row.app_challenge } : {}),
   ...(row.next_url ? { nextUrl: row.next_url } : {}),
+  ...(row.via ? { via: row.via } : {}),
+  ...(row.ref_owner_slug ? { refOwnerSlug: row.ref_owner_slug } : {}),
+  ...(row.campaign ? { campaign: row.campaign } : {}),
   ...(row.state_cookie_hash ? { stateCookieHash: row.state_cookie_hash } : {}),
 })
 
@@ -174,8 +209,8 @@ export const createAuthFlow = async (
       env.DB.prepare("DELETE FROM auth_flows WHERE expires_at <= datetime('now')"),
       env.DB.prepare(
         `INSERT INTO auth_flows
-           (state, provider, intent, account_id, nonce, code_verifier, app_challenge, native, next_url, state_cookie_hash, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))`,
+           (state, provider, intent, account_id, nonce, code_verifier, app_challenge, native, next_url, via, ref_owner_slug, campaign, state_cookie_hash, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))`,
       ).bind(
         state,
         flow.provider,
@@ -186,6 +221,9 @@ export const createAuthFlow = async (
         flow.appChallenge ?? null,
         flow.native,
         flow.nextUrl ?? null,
+        flow.via ?? null,
+        flow.refOwnerSlug ?? null,
+        flow.campaign ?? null,
         flow.stateCookieHash ?? null,
         `${ttlSeconds >= 0 ? '+' : ''}${ttlSeconds} seconds`,
       ),
@@ -203,6 +241,9 @@ export const createAuthFlow = async (
       ...(codeVerifier ? { codeVerifier } : {}),
       ...(flow.appChallenge ? { appChallenge: flow.appChallenge } : {}),
       ...(flow.nextUrl ? { nextUrl: flow.nextUrl } : {}),
+      ...(flow.via ? { via: flow.via } : {}),
+      ...(flow.refOwnerSlug ? { refOwnerSlug: flow.refOwnerSlug } : {}),
+      ...(flow.campaign ? { campaign: flow.campaign } : {}),
       ...(flow.stateCookieHash ? { stateCookieHash: flow.stateCookieHash } : {}),
     })
   }
@@ -222,7 +263,7 @@ export const consumeAuthFlow = async (
   if (d1Configured(env)) {
     const row = await env.DB.prepare(
       `DELETE FROM auth_flows WHERE state = ? AND expires_at > datetime('now')
-       RETURNING state, provider, intent, account_id, nonce, code_verifier, app_challenge, native, next_url, state_cookie_hash`,
+       RETURNING state, provider, intent, account_id, nonce, code_verifier, app_challenge, native, next_url, via, ref_owner_slug, campaign, state_cookie_hash`,
     ).bind(state).first<FlowRow>()
     return row ? rowToFlow(row) : null
   }

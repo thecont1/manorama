@@ -2,6 +2,7 @@ import { createRoute } from 'honox/factory'
 import { getCookie } from 'hono/cookie'
 import { RETURNING_COOKIE } from '../lib/session'
 import { signinOriginOf } from '../lib/signin-host'
+import { attributionFromParams, setAttributionCookie } from '../lib/attribution-cookie'
 import HomePage from '../components/home/HomePage'
 import { HOME_DEMO_ENABLED } from '../components/home/home-manifest'
 
@@ -21,6 +22,10 @@ export default createRoute(async (c) => {
   // door should not carry absolute URLs around at all.
   const rawNext = c.req.query('next') ?? ''
   const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : undefined
+  // The last marketing touch rides a shared-domain cookie to the OAuth
+  // start route — the viewer end-card's ?via=gallery&o={slug} lands here.
+  const touch = attributionFromParams(new URL(c.req.url).searchParams)
+  if (touch) setAttributionCookie(c, touch)
   // The demo is on by default (owner-cleared photographs); a Worker var turns
   // it off and leaves the static hero, with no demo code or assets loaded.
   const demo = HOME_DEMO_ENABLED && (c.env as Record<string, unknown>).MANORAMA_HOME_DEMO !== 'off'

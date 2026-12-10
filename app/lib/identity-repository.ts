@@ -152,7 +152,7 @@ export const findAccountByIdentity = async (
 export const upsertIdentitySignIn = async (
   identity: IdentityInput,
   env: UserRepositoryEnv,
-): Promise<UserRecord> => {
+): Promise<UserRecord & { created?: boolean }> => {
   const db = requireDb(env)
   const { provider, subject, displayName, email } = checked(identity)
   const existingAccountId = await identityAccountId(db, provider, subject)
@@ -198,7 +198,7 @@ export const upsertIdentitySignIn = async (
       // Zero rows: the slug is reserved by someone else's history.
       if (!results[0].meta.changes) continue
       const created = await getUserByAccountId(accountId, env)
-      if (created) return created
+      if (created) return { ...created, created: true }
     } catch (error) {
       if (!String(error).includes('UNIQUE')) throw error
       const winnerAccountId = await identityAccountId(db, provider, subject)

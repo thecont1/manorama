@@ -91,6 +91,9 @@ beforeAll(async () => {
     '0011_last_seen_location.sql',
     '0018_auth_flow_state_cookie.sql',
     '0019_owner_slug_reservations.sql',
+    '0028_account_activity_days.sql',
+    '0029_owner_events.sql',
+    '0030_signup_attribution.sql',
   ]) await applyMigration(proxy.env.DB, name)
 }, 20_000)
 

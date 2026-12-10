@@ -12,7 +12,7 @@ Open a public gallery link without an account. We do not keep a history of galle
 
 ### Making galleries
 
-Sign in with Apple, Google, or Dropbox. We keep your account ID, name, email (which may be an Apple private-relay address), public address, plan, and the details needed to show your galleries. You can link more than one sign-in method to the same account. We never see your sign-in password or keep the provider's sign-in token. Photos stay at the source; deleting a gallery here never deletes the originals. We also note the country your most recent signed-in visit came from, as our host Cloudflare reports it, so we can see where Manorama is used. We don’t keep your IP address or city.
+Sign in with Apple, Google, or Dropbox. We keep your account ID, name, email (which may be an Apple private-relay address), public address, plan, and the details needed to show your galleries. You can link more than one sign-in method to the same account. We never see your sign-in password or keep the provider's sign-in token. Photos stay at the source; deleting a gallery here never deletes the originals. We also note the country your most recent signed-in visit came from, as our host Cloudflare reports it, so we can see where Manorama is used. We also keep a short record of the days you were signed in and the kind of app you used — website, iPhone, iPad, Android, Mac, Windows or Linux — and of account events: creating or deleting a gallery, copying or sharing a gallery’s link, a source that could not be read, reaching your gallery limit, and plan changes. These records never include a gallery’s link, title, caption or photographs. If you signed up from a link on someone’s gallery, we note that, and whose gallery it was. Sign-in days are kept for about 13 months; the rest stays until you delete your account, which removes all of it. We don’t keep your IP address or city.
 
 ### Pro
 
@@ -50,7 +50,7 @@ RevenueCat and your app store process purchases and restores on mobile; Stripe p
 
 ## Cookies, retention, and your choices
 
-Looking at a gallery without signing in does not require a Manorama login cookie. Signing in on the web uses short-lived safety cookies, a login cookie lasting up to seven days, and a returning-visitor hint lasting up to one year. Signing out clears the login cookie; you can clear the returning hint with browser site data. In the apps, a sign-in token is kept in secure device storage.
+Looking at a gallery without signing in does not require a Manorama login cookie. Signing in on the web uses short-lived safety cookies, a seven-day note of the link that brought you here — read only if you sign up — a login cookie lasting up to seven days, and a returning-visitor hint lasting up to one year. Signing out clears the login cookie; you can clear the returning hint with browser site data. In the apps, a sign-in token is kept in secure device storage.
 
 An owner’s account and gallery details remain until deleted; galleries never expire. Free includes 9 galleries and Visionary includes 99, counting Cloud galleries and each Local device mirror together. On downgrade, galleries beyond the oldest 9 become read-only, remain publicly viewable, and return to full control on upgrade. You can delete an editable Cloud gallery from your dashboard; an editable Local mirror is deleted in the desktop app. Either removal deletes only its Manorama record, never the source files.
 

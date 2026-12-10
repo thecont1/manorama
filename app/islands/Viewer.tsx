@@ -1237,6 +1237,20 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const resolvedSignInHref = signInHref ?? (viewerRole === 'visitor' && galleryOwner
     ? `/?next=${encodeURIComponent(`/${galleryOwner}/${slug}`)}`
     : undefined)
+  // The end card's "Make your own" — a plain link to the landing page's
+  // sign-in surface carrying ?via=gallery&o={ownerSlug}. No beacon, no
+  // cookie, no request: attribution is only written if the visitor
+  // completes sign-up, which is what keeps the no-view-history promise.
+  // In a native shell a bare `/` resolves to the app's local bundle, so
+  // the link goes absolute — the web keeps the relative form.
+  const inNativeShell = typeof window !== 'undefined' && (
+    'Capacitor' in window || '__TAURI_INTERNALS__' in window
+      || ['capacitor:', 'tauri:', 'manorama:'].includes(window.location.protocol)
+      || (window.location.protocol === 'https:' && window.location.hostname === 'localhost')
+  )
+  const makeYourOwnHref = viewerRole !== 'owner' && galleryOwner
+    ? `${inNativeShell ? 'https://manorama.xyz' : ''}/?via=gallery&o=${encodeURIComponent(galleryOwner)}`
+    : null
 
   // The Settings popover's role-bound section. A shell that passes
   // onOpenDetails (native) keeps its single Details handoff; the web
@@ -2793,7 +2807,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let startX = 0
     let swiping = false
     const onPointerDown = (event: PointerEvent) => {
-      if ((event.target as HTMLElement).closest('button')) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href]')
+      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
       startX = event.clientX
       swiping = true
       stage.setPointerCapture(event.pointerId)
@@ -2824,7 +2840,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let startX = 0
     let pointerId: number | null = null
     const onPointerDown = (event: PointerEvent) => {
-      if ((event.target as HTMLElement).closest('button')) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href]')
+      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
       startX = event.clientX
       pointerId = event.pointerId
       stage.setPointerCapture?.(event.pointerId)
@@ -2918,8 +2936,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       stage.classList.add('is-dragging')
     }
     const onPointerDown = (event: PointerEvent) => {
-      if (effectiveMode !== 'strip' || spreadActiveRef.current || (event.target as HTMLElement).closest('button')) return
-      const adAnchor = (event.target as HTMLElement).closest('a[href]')
+      const stripTarget = event.target as HTMLElement
+      const nonAdAnchor = stripTarget.closest('a[href]')
+      if (effectiveMode !== 'strip' || spreadActiveRef.current || stripTarget.closest('button') || (nonAdAnchor && !nonAdAnchor.closest('[data-ad-frame]'))) return
+      const adAnchor = stripTarget.closest('a[href]')
       const adFrame = adAnchor?.closest('[data-ad-frame]')
       if (adAnchor && adFrame) {
         adPress = {
@@ -3020,7 +3040,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     }
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return
-      if ((event.target as HTMLElement).closest('button')) return
+      const target = event.target as HTMLElement
+      const anchor = target.closest('a[href]')
+      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
       beginDrag(event)
     }
     const onPointerMove = (event: PointerEvent) => {
@@ -3840,6 +3862,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                 <span class="endcap-line">The End.</span>
                 <div class="endcap-actions">
                   <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+                  {makeYourOwnHref ? <a class="endcap-reset endcap-cta" href={makeYourOwnHref}>Make your own</a> : null}
                 </div>
               </div>
             ) : null}
@@ -3851,6 +3874,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                 <span class="endcap-line">The End.</span>
                 <div class="endcap-actions">
                   <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+                  {makeYourOwnHref ? <a class="endcap-reset endcap-cta" href={makeYourOwnHref}>Make your own</a> : null}
                 </div>
               </div>
             ) : null}
@@ -3862,6 +3886,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
               <span class="endcap-line">The End.</span>
               <div class="endcap-actions">
                 <button class="endcap-reset" onClick={() => rewind()}>Rewind</button>
+                {makeYourOwnHref ? <a class="endcap-reset endcap-cta" href={makeYourOwnHref}>Make your own</a> : null}
               </div>
             </div>
           ) : null}

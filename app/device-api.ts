@@ -40,7 +40,8 @@ export const createDeviceApi = () => {
     const registration = parseDeviceRegistration(await c.req.json().catch(() => undefined))
     if (!registration) return c.json({ error: 'That device is invalid' }, 400)
     try {
-      const result = await registerDevice(session.accountId, id, registration.kind, dbEnv(c))
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+      const result = await registerDevice(session.accountId, id, registration.kind, dbEnv(c), executionCtx)
       if (result.status === 'full') return c.json({ error: 'Forget a device to add another' }, 409)
       if (result.status === 'missing') return c.json({ error: 'That device could not be saved' }, 503)
       return c.json({ device: result.device })

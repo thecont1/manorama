@@ -2,6 +2,7 @@ import { jwtVerify, SignJWT } from 'jose'
 import type { MiddlewareHandler } from 'hono'
 import { getUserByAccountId, touchLastSeen, type UserRepositoryEnv } from './user-repository'
 import { isMasterAccountId, type MasterAccountEnv } from './master-accounts'
+import { activitySurfaceOf, noteAccountActivity } from './account-activity'
 
 /**
  * Manorama's session layer. A Dropbox OAuth sign-in mints an HS256 JWT
@@ -127,6 +128,11 @@ export type PendingAccount = {
    *  auth_flows row it lived in is already gone. */
   state?: string | undefined
   stateCookieHash?: string | undefined
+  /** Signup attribution riding the same signature as `next` — written to
+   *  signup_attribution only if this confirm creates the account. */
+  via?: string | undefined
+  ref?: string | undefined
+  campaign?: string | undefined
 }
 
 export const createPendingAccountToken = (pending: PendingAccount, secret: string) =>
@@ -141,6 +147,9 @@ export const createPendingAccountToken = (pending: PendingAccount, secret: strin
     appChallenge: pending.appChallenge,
     state: pending.state,
     stateCookieHash: pending.stateCookieHash,
+    via: pending.via,
+    ref: pending.ref,
+    campaign: pending.campaign,
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
@@ -165,6 +174,9 @@ export const verifyPendingAccountToken = async (token: string, secret: string): 
     appChallenge: claim('appChallenge'),
     state: claim('state'),
     stateCookieHash: claim('stateCookieHash'),
+    via: claim('via'),
+    ref: claim('ref'),
+    campaign: claim('campaign'),
   }
 }
 
@@ -265,6 +277,9 @@ export const requireSession = (): MiddlewareHandler<HonoSessionEnv> =>
     // `executionCtx` is a throwing getter off-Workers — ask for it safely.
     const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
     touchLastSeen(session.accountId, (c.req.raw as { cf?: { country?: unknown } }).cf, sessionEnv, executionCtx)
+    // The activity-day row rides the same call — INSERT OR IGNORE makes it
+    // free, and the surface comes from the Origin the app already sends.
+    noteAccountActivity(session.accountId, activitySurfaceOf(c.req.raw), sessionEnv, executionCtx)
     await next()
   }
 
@@ -291,6 +306,8 @@ export const requireBearerSession = (): MiddlewareHandler<HonoSessionEnv> =>
     )
     if (!session) return c.json({ error: 'Authentication required' }, 401)
     c.set('manoramaSession', session)
+    const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+    noteAccountActivity(session.accountId, activitySurfaceOf(c.req.raw), accessEnvOf(c), executionCtx)
     await next()
   }
 

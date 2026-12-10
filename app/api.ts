@@ -34,6 +34,9 @@ import { isAppOrigin } from './lib/app-origin'
 import { sessionCookieDomain } from './lib/signin-host'
 import { verifyNativeAppleIdentity } from './lib/apple-auth'
 import { boundedName } from './lib/oidc'
+import { listOpsAccounts, loadOpsAccountDetail, loadOpsMetrics, type OpsAccountQuery } from './lib/admin-metrics'
+import { eventProviderFor, noteOwnerEvent } from './lib/owner-events'
+import { sourceErrorClass } from './lib/source-errors'
 
 type RequestBody = { url?: string; manifest?: unknown; order?: string[]; quick?: boolean; title?: string; caption?: string }
 
@@ -457,7 +460,7 @@ export const createManoramaApi = () => {
   })
   // Private operations console API. It returns account metadata and counts,
   // never image bytes, source URLs, or provider subjects.
-  api.use('/api/admin/*', requireMasterSession())
+  api.use('/api/admin/*', privateNoStore, requireMasterSession())
   api.get('/api/admin/overview', async (c) => {
     try {
       const country = (c.req.query('country') ?? '').trim().toUpperCase()
@@ -469,6 +472,79 @@ export const createManoramaApi = () => {
       })
     } catch {
       return c.json({ error: 'The operations overview is temporarily unavailable' }, 503)
+    }
+  })
+  /** Pre-computed aggregates for the ops console — every panel folds from
+   *  this one payload. Operators are excluded unless includeOperators=1. */
+  api.get('/api/admin/metrics', async (c) => {
+    try {
+      const range = c.req.query('range') ?? '28d'
+      const rangeDays = range === '7d' ? 7 : range === '90d' ? 90 : 28
+      const includeOperators = ['1', 'true'].includes((c.req.query('includeOperators') ?? '').toLowerCase())
+      const bootstrapAccountId = await configuredMasterAccountId(dbEnv(c))
+      return c.json(await loadOpsMetrics(dbEnv(c), {
+        rangeDays, includeOperators, bootstrapAccountId: bootstrapAccountId ?? '',
+      }))
+    } catch {
+      return c.json({ error: 'The operations metrics are temporarily unavailable' }, 503)
+    }
+  })
+  /** Server-paginated account directory. Filters arrive as query params;
+   *  `metric` reuses the console's flag names for drill-through. */
+  api.get('/api/admin/accounts', async (c) => {
+    try {
+      const num = (key: string): number | undefined => {
+        const raw = c.req.query(key)
+        if (raw === undefined || raw === '') return undefined
+        const parsed = Number(raw)
+        return Number.isFinite(parsed) ? parsed : undefined
+      }
+      const flag = (key: string) => ['1', 'true'].includes((c.req.query(key) ?? '').toLowerCase())
+      const pick = <T extends string>(key: string, allowed: readonly T[]): T | undefined => {
+        const raw = c.req.query(key)
+        return allowed.includes(raw as T) ? raw as T : undefined
+      }
+      const query: OpsAccountQuery = {
+        q: c.req.query('q')?.trim() || undefined,
+        tier: pick('tier', ['free', 'pro', 'master'] as const),
+        disabled: pick('disabled', ['yes', 'no'] as const),
+        country: (() => {
+          const raw = c.req.query('country')?.trim() ?? ''
+          if (!raw) return undefined
+          return raw.toLowerCase() === '__none__' ? '__none__' : raw.toUpperCase()
+        })(),
+        device: pick('device', ['yes', 'no'] as const),
+        source: c.req.query('source')?.trim() || undefined,
+        cap: pick('cap', ['near', 'at'] as const),
+        createdWithinDays: num('createdWithin'),
+        lastSeenWithinDays: num('lastSeenWithin'),
+        lastSeenNever: flag('lastSeenNever') ? true : undefined,
+        metric: c.req.query('metric')?.trim() || undefined,
+        rangeDays: num('range'),
+        sort: pick('sort', ['created', 'lastSeen', 'name', 'galleries'] as const),
+        dir: pick('dir', ['asc', 'desc'] as const),
+        cursor: c.req.query('cursor') || undefined,
+        limit: num('limit'),
+        includeOperators: flag('includeOperators'),
+      }
+      const bootstrapAccountId = await configuredMasterAccountId(dbEnv(c))
+      return c.json(await listOpsAccounts(dbEnv(c), query, { bootstrapAccountId: bootstrapAccountId ?? '' }))
+    } catch {
+      return c.json({ error: 'The account directory is temporarily unavailable' }, 503)
+    }
+  })
+  /** One account's drill-down: the directory row plus its owner-event and
+   *  activity-day timelines for the drawer. */
+  api.get('/api/admin/accounts/:accountId', async (c) => {
+    try {
+      const accountId = c.req.param('accountId').trim()
+      if (!accountId) return c.json({ error: 'That account was not found' }, 404)
+      const bootstrapAccountId = await configuredMasterAccountId(dbEnv(c))
+      const detail = await loadOpsAccountDetail(accountId, dbEnv(c), bootstrapAccountId ?? '')
+      if (!detail.account) return c.json({ error: 'That account was not found' }, 404)
+      return c.json(detail)
+    } catch {
+      return c.json({ error: 'The account detail is temporarily unavailable' }, 503)
     }
   })
   api.put('/api/admin/users/:accountId/master', async (c) => {
@@ -551,6 +627,21 @@ export const createManoramaApi = () => {
   api.use('/api/library/*', privateNoStore, requireSession())
   api.use('/api/account', privateNoStore, requireSession())
   api.use('/api/account/*', privateNoStore, requireSession())
+
+  /** Owner-side lifecycle ping from the dashboard share/copy handlers.
+   *  The kind enum is the whole payload — provider and detail are never
+   *  client-supplied, so this endpoint cannot be used to write anything
+   *  but a link_shared row. */
+  api.post('/api/account/events', async (c) => {
+    const session = c.get('manoramaSession')
+    const parsed = await c.req.json<unknown>().catch(() => null)
+    const payload = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as { kind?: unknown } : {}
+    if (payload.kind !== 'link_shared') return c.json({ error: 'Unsupported event kind' }, 400)
+    const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+    noteOwnerEvent({ accountId: session.accountId, kind: 'link_shared' }, dbEnv(c), executionCtx)
+    return c.json({ ok: true })
+  })
 
   /** Mints the one-minute link handoff a client browser needs to open
    * `/auth/{provider}?link={token}` — the in-app browser holds no manorama
@@ -740,6 +831,7 @@ export const createManoramaApi = () => {
   })
 
   api.post('/api/galleries/scan', bodyLimit({ maxSize: 8 * 1024 }), async (c) => {
+    const session = c.get('manoramaSession')
     const payload = await c.req.json<RequestBody>().catch((): RequestBody => ({}))
     if (!payload.url?.trim()) return c.json({ error: UNRECOGNIZED_LINK_MESSAGE }, 400)
     if (isEncryptedSourceUrl(payload.url)) return c.json({ code: 'CLIENT_SCAN_REQUIRED', error: 'Encrypted sources are scanned on your device, never by the server' }, 422)
@@ -747,6 +839,11 @@ export const createManoramaApi = () => {
       const scan = await scanSource(payload.url, envOf(c))
       return c.json({ scan })
     } catch (error) {
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+      noteOwnerEvent({
+        accountId: session.accountId, kind: 'source_scan_failed',
+        provider: eventProviderFor(payload.url), detail: sourceErrorClass(error),
+      }, dbEnv(c), executionCtx)
       return c.json({ error: error instanceof Error ? error.message : 'That link could not be scanned' }, 422)
     }
   })
@@ -793,8 +890,17 @@ export const createManoramaApi = () => {
           // report the provider failure for an account with room.
         }
       }
-      await assertAccountGalleryCreation(session.accountId, dbEnv(c))
-      const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(scanInput, envOf(c))
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+      await assertAccountGalleryCreation(session.accountId, dbEnv(c), {
+        onLimit: () => noteOwnerEvent({ accountId: session.accountId, kind: 'cap_reached', detail: 'limit' }, dbEnv(c), executionCtx),
+      })
+      const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(scanInput, envOf(c)).catch((error) => {
+        noteOwnerEvent({
+          accountId: session.accountId, kind: 'source_scan_failed',
+          provider: eventProviderFor(scanInput), detail: sourceErrorClass(error),
+        }, dbEnv(c), executionCtx)
+        throw error
+      })
       const sourceUrlMatch = galleries.find((item) => item.sourceUrl === scan.sourceUrl)
       // A revisit to /<share-url> must reopen the gallery that link already
       // produced, so the 409 carries the existing gallery and its address.
@@ -849,7 +955,7 @@ export const createManoramaApi = () => {
           manifestVersion: submitted ? 2 : 1,
           createdAt: new Date().toISOString(),
           images: orderedImages,
-        }, dbEnv(c))
+        }, dbEnv(c), executionCtx)
         if (result.ok) return c.json({
           gallery: toSummary(result.gallery),
           galleryUrl: galleryUrlFor(session.ownerSlug, result.gallery.slug),
@@ -919,6 +1025,7 @@ export const createManoramaApi = () => {
         slug = `${baseSlug}-${suffix}`
         suffix += 1
       }
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
       for (let attempt = 0; ; attempt++) {
         const result = await createGalleryWithinLimit(session.accountId, {
           slug,
@@ -929,7 +1036,7 @@ export const createManoramaApi = () => {
           manifestVersion: source.manifestVersion,
           createdAt: new Date().toISOString(),
           images,
-        }, dbEnv(c))
+        }, dbEnv(c), executionCtx)
         if (result.ok) return c.json({
           gallery: toSummary(result.gallery),
           galleryUrl: galleryUrlFor(session.ownerSlug, result.gallery.slug),
@@ -1027,7 +1134,8 @@ export const createManoramaApi = () => {
   api.delete('/api/galleries/:slug', requireEditableGallery(), async (c) => {
     const session = c.get('manoramaSession')
     try {
-      const deleted = await deleteGallery(session.accountId, c.req.param('slug'), dbEnv(c))
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+      const deleted = await deleteGallery(session.accountId, c.req.param('slug'), dbEnv(c), executionCtx)
       if (!deleted) return c.json({ error: 'That gallery cannot be deleted' }, 404)
       return c.json({ ok: true })
     } catch (error) {
@@ -1076,7 +1184,14 @@ export const createManoramaApi = () => {
       // Stamp before listing: a failed probe still spent the provider
       // call the throttle exists to limit.
       const checked = await markGallerySourceChecked(session.accountId, gallery.slug, dbEnv(c))
-      const outcome = await probeSource(gallery, envOf(c))
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+      const outcome = await probeSource(gallery, envOf(c)).catch((error) => {
+        noteOwnerEvent({
+          accountId: session.accountId, kind: 'source_scan_failed',
+          provider: eventProviderFor(gallery.sourceUrl), detail: sourceErrorClass(error),
+        }, dbEnv(c), executionCtx)
+        throw error
+      })
       return c.json({ ...outcome, lastSourceCheckAt: checked?.lastSourceCheckAt ?? null })
     } catch (error) {
       if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
@@ -1095,7 +1210,14 @@ export const createManoramaApi = () => {
       if (encrypted && payload.manifest === undefined) return c.json({ code: 'CLIENT_SCAN_REQUIRED', error: 'Encrypted refresh requires a manifest scanned on your device' }, 400)
       const submitted = payload.manifest === undefined ? null : validateEncryptedManifest(payload.manifest)
       if (submitted && !canonicalSourceMatches(gallery.sourceUrl, submitted.sourceUrl)) return c.json({ error: 'Refresh source identity does not match this gallery' }, 400)
-      const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(gallery.sourceUrl, envOf(c))
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
+      const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(gallery.sourceUrl, envOf(c)).catch((error) => {
+        noteOwnerEvent({
+          accountId: session.accountId, kind: 'source_scan_failed',
+          provider: eventProviderFor(gallery.sourceUrl), detail: sourceErrorClass(error),
+        }, dbEnv(c), executionCtx)
+        throw error
+      })
       // A budget-cut scan returns a partial listing — persisting it would
       // drop source items the scan never reached, so the refresh is
       // rejected and the gallery keeps its existing images. A submitted

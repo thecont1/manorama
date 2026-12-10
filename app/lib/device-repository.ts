@@ -9,6 +9,7 @@ import {
   type DeviceKind,
 } from '../../packages/core/devices'
 import { accountGalleryReconciliationStatements } from './gallery-repository'
+import { noteOwnerEvent } from './owner-events'
 
 export type DeviceEnv = { DB?: D1Database }
 
@@ -81,7 +82,13 @@ export type RegisterDeviceResult =
  * The sweep runs first and in the same batch, so a device that expired has
  * already released its colour before a new slot is chosen.
  */
-export const registerDevice = async (ownerId: string, id: string, kind: DeviceKind, env?: DeviceEnv): Promise<RegisterDeviceResult> => {
+export const registerDevice = async (
+  ownerId: string,
+  id: string,
+  kind: DeviceKind,
+  env?: DeviceEnv,
+  executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void },
+): Promise<RegisterDeviceResult> => {
   const db = requireDb(env)
   const now = new Date().toISOString()
   const cutoff = expiryCutoff(now)
@@ -91,7 +98,7 @@ export const registerDevice = async (ownerId: string, id: string, kind: DeviceKi
   const known = existing.find((device) => device.id === id)
   if (!known && existing.length >= DEVICE_COLOUR_SLOTS) return { status: 'full' }
 
-  await db.batch([
+  const results = await db.batch([
     // Device expiry never deletes a gallery mirror or changes its permission.
     db.prepare('DELETE FROM devices WHERE owner_id = ? AND last_seen_at < ?').bind(ownerId, cutoff),
     // A known device only refreshes the stamp, and only once a day.
@@ -111,6 +118,12 @@ export const registerDevice = async (ownerId: string, id: string, kind: DeviceKi
 
   const row = await db.prepare(`${DEVICE_SELECT} AND id = ?`).bind(ownerId, id).first<DeviceRow>()
   const device = row ? rowToDevice(row) : null
+  if (device && (results[2]?.meta.changes ?? 0) > 0) {
+    // Only the call whose INSERT won emits the registration. An expired
+    // device is deleted earlier in the same batch, so its reinsertion
+    // still reports a change; a concurrent loser reports none.
+    noteOwnerEvent({ accountId: ownerId, kind: 'device_registered', detail: kind }, env, executionCtx)
+  }
   return device ? { status: 'ok', device } : { status: 'missing' }
 }
 
