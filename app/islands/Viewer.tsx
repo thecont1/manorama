@@ -1087,6 +1087,23 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     previousPlateRef.current = plate
     plateRef.current = plate
   })
+  const previousPlatePositionsRef = useRef(platePositions)
+  useLayoutEffect(() => {
+    // Placement can move without any count changing: the day seed rolls
+    // over at UTC midnight, or same-length image resolution re-derives
+    // the photo indexes. The composed strip then shifts under the
+    // anchor while cached bounds still describe the old layout — mirror
+    // the plate-resolve re-dock above (dirty bounds, settle back to the
+    // anchored photograph). Unchanged placement is a no-op.
+    const previous = previousPlatePositionsRef.current
+    previousPlatePositionsRef.current = platePositions
+    const changed = previous.length !== platePositions.length
+      || previous.some((pos, positionIndex) => pos !== platePositions[positionIndex])
+    if (!changed || !plate || modeRef.current !== 'strip' || spreadActiveRef.current
+      || draggingRef.current || momentumRef.current !== null) return
+    boundsDirtyRef.current = true
+    settleTo(-imageStart(pendingEntryRef.current ?? indexRef.current), true)
+  })
   useEffect(() => { modeRef.current = effectiveMode }, [effectiveMode])
 
   // Galleries always land on a canvas: the stored Light/Dark pairing,

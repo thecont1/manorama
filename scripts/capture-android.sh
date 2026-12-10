@@ -214,7 +214,9 @@ if [[ "$FRESH_INSTALL" == 1 ]]; then
 else
   log "keeping the existing install (--fresh-install uninstalls first)"
 fi
-adb -s "$SERIAL" install "$PLAIN_APK" >/dev/null
+# -r: replacement install — keeps existing data on the default path and
+# installs cleanly when the package is absent (after --fresh-install).
+adb -s "$SERIAL" install -r "$PLAIN_APK" >/dev/null
 launch
 # A cold device takes longer than 5s to paint the bundled door, and a
 # launch-splash frame is nearly as bad a lie as a black one: the iOS harness

@@ -19,10 +19,12 @@ Connect, ASC will refuse 0.6.3; confirm in ASC before the first upload.)
 Two release mechanics the bump has to respect:
 
 - **These changes ship under a NEW version and tag, created after merge.** The `v0.6.3`
-  tag already exists and points at pre-parity `main`, so it cannot be reused: bump the
-  version (tauri.conf.json, iOS MARKETING_VERSION) and tag the merge commit (e.g.
-  `v0.6.4`) so the Android and desktop release dispatches include the parity PR. Android
-  versions derive from the tag, so no Gradle edit is needed for the bump itself.
+  tag already exists and points at pre-parity `main`, so it cannot be reused: first land
+  the version bump as its own commit (tauri.conf.json, iOS MARKETING_VERSION), then tag
+  THAT commit (e.g. `v0.6.4`) — not the merge commit, which predates the bump. The
+  Android and desktop release dispatches run from the tag, so tagging the bump commit
+  is what makes them include the parity PR. Android versions derive from the tag, so
+  no Gradle edit is needed for the bump itself.
 - **The downloads page does not read `tauri.conf.json`.** It serves the mutable
   `latest.json` pointer from the downloads bucket, which the desktop release workflow
   repoints using the release tag when a release dispatches. Changing tauri.conf.json

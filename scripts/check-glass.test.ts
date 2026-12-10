@@ -315,11 +315,14 @@ describe('glass gate — backdrop-filter spelling order (Android parity B1)', ()
   test('the compiled native bundle keeps the unprefixed backdrop-filter spelling', () => {
     // The source-order check above is necessary but not sufficient: the
     // bundler, not the source, decides which spelling survives. After a
-    // native build the emitted CSS must carry the unprefixed property at
-    // least as often as the prefixed one — with only the prefixed form
-    // surviving, Android WebView drops every blur again (B1). No bundle
-    // in this checkout (CI's verify job tests before building) → the
-    // source-order guard above is the floor and this test stands down.
+    // native build every rule that declares the prefixed property must
+    // also declare the unprefixed one — a prefixed-only rule loses its
+    // blur on Android WebView (B1). Counting raw text would also match
+    // @supports feature queries (`@supports not (backdrop-filter: …)`),
+    // so bundle CSS goes through the same rule parser as the sources and
+    // only parsed rule bodies are counted. No bundle in this checkout
+    // (CI's verify job tests before building) → the source-order guard
+    // above is the floor and this test stands down.
     const assetsDir = join(repo, 'native/dist/assets')
     let css = ''
     try {
@@ -330,10 +333,16 @@ describe('glass gate — backdrop-filter spelling order (Android parity B1)', ()
       return
     }
     if (!css) return
-    const unprefixed = css.match(/(?<![-\w])backdrop-filter\s*:/g) ?? []
-    const prefixed = css.match(/-webkit-backdrop-filter\s*:/g) ?? []
-    expect(unprefixed.length).toBeGreaterThan(0)
-    expect(unprefixed.length).toBeGreaterThanOrEqual(prefixed.length)
+    const bundleRules = parseCss(css, 'native/dist')
+    const unprefixedRules = bundleRules.filter((r) => declarationProperties(r.body).includes('backdrop-filter'))
+    const prefixedOnly = bundleRules
+      .filter((r) => {
+        const props = declarationProperties(r.body)
+        return props.includes('-webkit-backdrop-filter') && !props.includes('backdrop-filter')
+      })
+      .map((r) => r.selector)
+    expect(unprefixedRules.length).toBeGreaterThan(0)
+    expect(prefixedOnly).toEqual([])
   })
 
   // B2: the shell frost card behind "The End." (and the ad plate wearing

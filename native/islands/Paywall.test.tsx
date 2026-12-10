@@ -124,10 +124,13 @@ describe('paywall legal links', () => {
     expect(container.innerHTML).not.toContain('native-visionary-compare')
     // The primary action manages the live subscription through Customer
     // Center — re-presenting the paywall to a subscriber (present()) can
-    // show no options for an active subscription.
-    const ctas = [...container.querySelectorAll('button')].filter((button) => button.textContent === 'Manage subscription')
-    expect(ctas.length).toBeGreaterThanOrEqual(1)
-    ;(ctas[0] as HTMLButtonElement).click()
+    // show no options for an active subscription. Select the SHEET FOOTER
+    // button specifically: the quiet legal line carries its own
+    // "Manage subscription" button, and clicking the first match in DOM
+    // order could hit that one instead of the footer primary.
+    const cta = container.querySelector('.m-sheet-foot button')
+    expect(cta?.textContent).toBe('Manage subscription')
+    ;(cta as HTMLButtonElement).click()
     await settle()
     expect(manageOpened).toBe(1)
     expect(presented).toBe(0)
