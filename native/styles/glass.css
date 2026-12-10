@@ -17,7 +17,7 @@
 :root[data-android-glass] .gallery-shell .m-chrome-pill,
 :root[data-android-glass] .gallery-shell .stage-arrows > button {
   -webkit-backdrop-filter: url(#manorama-bend) blur(16px) saturate(1.4);
-backdrop-filter: url(#manorama-bend) blur(16px) saturate(1.4);
+  backdrop-filter: url(#manorama-bend) blur(16px) saturate(1.4);
 }
 
 /* Tier 0 — the bend arm must not outlive the shared accessibility arms in
@@ -27,13 +27,13 @@ backdrop-filter: url(#manorama-bend) blur(16px) saturate(1.4);
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :root[data-android-glass] .gallery-shell :is(.m-chrome-pill, .stage-arrows > button) {
     -webkit-backdrop-filter: none;
-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 :root[data-android-glass][data-reduced-transparency] .gallery-shell
   :is(.m-chrome-pill, .stage-arrows > button) {
   -webkit-backdrop-filter: none;
-backdrop-filter: none;
+  backdrop-filter: none;
 }
 /* If the marker is ever set where url() is unsupported — the runtime gate
    should prevent it — the surfaces drop back to the Tier-B frost recipe
@@ -41,6 +41,6 @@ backdrop-filter: none;
 @supports not ((backdrop-filter: url(#a)) or (-webkit-backdrop-filter: url(#a))) {
   :root[data-android-glass] .gallery-shell :is(.m-chrome-pill, .stage-arrows > button) {
     -webkit-backdrop-filter: blur(16px) saturate(1.4);
-backdrop-filter: blur(16px) saturate(1.4);
+    backdrop-filter: blur(16px) saturate(1.4);
   }
 }

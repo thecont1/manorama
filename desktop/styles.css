@@ -457,7 +457,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   background: var(--glass-fill-toast);
   color: rgb(var(--ink));
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 
@@ -483,7 +483,7 @@ backdrop-filter: blur(16px) saturate(1.4);
 :root[data-macos-shell] .desktop-paste:not(.desktop-share--sheet .desktop-paste) {
   background: var(--glass-fill-regular);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 
@@ -494,7 +494,7 @@ backdrop-filter: blur(16px) saturate(1.4);
 :root[data-macos-shell] body.manorama-desktop .stage-arrows > button {
   background: var(--glass-fill-regular);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 :root[data-macos-shell] body.manorama-desktop .stage-arrows > button:hover {
@@ -510,7 +510,7 @@ backdrop-filter: blur(16px) saturate(1.4);
   padding-inline: clamp(24px, 3vw, 40px);
   background: var(--glass-fill-frost);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 
@@ -545,7 +545,7 @@ backdrop-filter: blur(24px) saturate(1.4);
 :root[data-macos-shell] .m-sheet {
   background: var(--glass-fill-frost);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 :root[data-macos-shell] .m-sheet .m-actiongroup {
@@ -611,7 +611,7 @@ backdrop-filter: blur(24px) saturate(1.4);
    catalogue dialog, which keeps a dim-only veil. */
 :root[data-macos-shell] .m-sheet-host:has(.m-owner-panel) .m-scrim:not(.m-scrim--ghost) {
   -webkit-backdrop-filter: none;
-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* Tier 0 — reduced transparency/contrast, a shell-stamped attribute, or
@@ -630,7 +630,7 @@ backdrop-filter: none;
   :root[data-macos-shell] section.web-settings--pane {
     background: var(--glass-solid);
     -webkit-backdrop-filter: none;
-backdrop-filter: none;
+    backdrop-filter: none;
     box-shadow: inset 0 0 0 1px var(--glass-edge);
   }
   :root.light[data-macos-shell] body.manorama-desktop .stage-arrows > button {
@@ -646,7 +646,7 @@ backdrop-filter: none;
 :root[data-macos-shell][data-reduced-transparency] section.web-settings--pane {
   background: var(--glass-solid);
   -webkit-backdrop-filter: none;
-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: inset 0 0 0 1px var(--glass-edge);
 }
 :root.light[data-macos-shell][data-reduced-transparency] body.manorama-desktop .stage-arrows > button {

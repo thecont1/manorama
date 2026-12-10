@@ -438,12 +438,12 @@ a.m-actionrow, button.m-actionrow { cursor: pointer; }
    plain dim veil; reduced transparency drops the frost like every other. */
 .m-sheet-host:has(.m-owner-panel) .m-scrim:not(.m-scrim--ghost) {
   -webkit-backdrop-filter: blur(16px) saturate(1.15);
-backdrop-filter: blur(16px) saturate(1.15);
+  backdrop-filter: blur(16px) saturate(1.15);
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .m-sheet-host:has(.m-owner-panel) .m-scrim:not(.m-scrim--ghost) {
     -webkit-backdrop-filter: none;
-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 /* Action groups inside a sheet read as raised cards on the sheet surface. */
@@ -1233,7 +1233,7 @@ body.magnifier-paused * { cursor: auto !important; }
   inset: 0;
   background: rgba(10, 10, 10, .72);
   -webkit-backdrop-filter: blur(76px) saturate(.16) brightness(.42);
-backdrop-filter: blur(76px) saturate(.16) brightness(.42);
+  backdrop-filter: blur(76px) saturate(.16) brightness(.42);
 }
 .viewer-filmstrip {
   position: fixed;
@@ -1249,7 +1249,7 @@ backdrop-filter: blur(76px) saturate(.16) brightness(.42);
   background: rgba(10, 12, 12, .76);
   box-shadow: 0 18px 42px rgba(0, 0, 0, .25);
   -webkit-backdrop-filter: blur(112px) saturate(.16) brightness(.44);
-backdrop-filter: blur(112px) saturate(.16) brightness(.44);
+  backdrop-filter: blur(112px) saturate(.16) brightness(.44);
   animation: viewer-filmstrip-in 280ms cubic-bezier(.22, 1, .36, 1) both;
 }
 /* The picker is one screen in both modes: a top bar names what a tap
@@ -2162,7 +2162,7 @@ html.light .lib-quiet-toggle[aria-pressed="true"] { color: #e9e5dc; }
   overscroll-behavior-x: contain;
   touch-action: pan-x;
   -webkit-backdrop-filter: none;
-backdrop-filter: none;
+  backdrop-filter: none;
   background: rgba(var(--ink), .035);
   /* The strips pan by drag, wheel, and trackpad — a visible bar only ever
      sits under the photographs. Hidden in both engines: scrollbar-width
@@ -2265,7 +2265,7 @@ body:has(.viewer-stage.has-arrow-bar) .m-chrome--bottom { bottom: calc(env(safe-
   border-radius: var(--m-pill, 999px);
   background: rgba(10, 10, 10, .62);
   -webkit-backdrop-filter: blur(12px);
-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   color: var(--m-ink, #f3f0e8);
   font-family: inherit;
   font-size: 16px;
