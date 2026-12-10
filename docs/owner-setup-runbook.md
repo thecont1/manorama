@@ -8,6 +8,14 @@ now the Paid Apps Agreement, not the membership.
 
 Do the gates in order. Gate 1 blocks Gate 2 blocks the paywall (#18). Gate 3 can run any time.
 
+**Version alignment (decided 2026-12-10).** The release version is `0.6.3` everywhere:
+`src-tauri/tauri.conf.json` is the source of truth (the macOS shell reads it at build time,
+and the website shows it); Android release builds stamp the git tag (`v0.6.3` →
+versionCode 603, monotonic while minor/patch stay under 100); iOS `MARKETING_VERSION` is
+pinned to match in `project.pbxproj`. Bump all of them together when the version moves —
+an iOS-only bump is how 1.0.1 drifted. (If a 1.0.1 build was ever processed by App Store
+Connect, ASC will refuse 0.6.3; confirm in ASC before the first upload.)
+
 ---
 
 ## Gate 1 — App Store Connect foundations (~30 min, blocks everything commercial)
