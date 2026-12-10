@@ -1202,17 +1202,44 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 
 .native-visionary { background: var(--m-ground); color: var(--m-ink); }
 .native-visionary-body { display: grid; gap: 14px; }
-.native-visionary-kv {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 16px;
-  margin: 0;
+.native-visionary-status { display: grid; gap: 4px; }
+.native-visionary-status-title { margin: 0; font-size: 17px; font-weight: 600; }
+.native-visionary-compare {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 15px;
 }
-.native-visionary-kv dt { color: var(--m-secondary); }
-.native-visionary-kv dd { margin: 0; font-weight: 600; text-align: right; }
+.native-visionary-compare th,
+.native-visionary-compare td { padding: 7px 8px 7px 0; text-align: right; white-space: nowrap; }
+.native-visionary-compare tbody th,
+.native-visionary-compare tbody td { border-top: 1px solid rgba(var(--ink), .1); }
+.native-visionary-compare thead th { color: var(--m-secondary); font-size: 12px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; }
+.native-visionary-compare tbody th { font-weight: 500; text-align: left; white-space: normal; }
+.native-visionary-compare td { font-weight: 600; }
 .native-visionary-note { margin: 0; color: var(--m-secondary); font-size: 13px; line-height: 1.5; }
-.native-visionary-more { overflow: hidden; }
+/* One quiet footer line replaces the four-row actions panel (Lane D). */
+.native-visionary-legal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 2px 0 0;
+  color: var(--m-secondary);
+  font-size: 13px;
+}
+.native-visionary-legal button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--ink), .3);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.native-visionary-legal button:disabled { opacity: .5; cursor: default; }
+.native-visionary-legal button:focus-visible { outline: 1.5px solid rgba(var(--ink), .72); outline-offset: 3px; border-radius: 3px; }
 
 /* The Library-load app-update notice — a quiet strip under the heading,
    dismissible per version; the Settings row stays until installed. */

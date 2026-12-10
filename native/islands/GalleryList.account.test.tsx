@@ -2183,7 +2183,7 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Go Visionary') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
     expect(learn).toBeDefined()
     learn.click()
     await settle()
@@ -2214,7 +2214,7 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Go Visionary') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
     learn.click()
     await settle()
     const entry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'See price in the App Store') as HTMLButtonElement
@@ -2242,7 +2242,7 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Go Visionary') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
     learn.click()
     await settle()
     // The store stays closed until the explicit CTA inside Visionary.

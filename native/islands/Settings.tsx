@@ -138,7 +138,13 @@ export default function Settings(props: Props) {
             aria-label={`${galleryCount} of ${galleryLimit} galleries in use`}
           ><i class="m-meter-fill" style={{ width: `${Math.min(100, (galleryCount / Math.max(1, galleryLimit)) * 100)}%` }} /></span>
           <p class="m-note">Visionary keeps up to 99 galleries and gives more room on {nativeDeviceLabel()}.</p>
-          <Button variant="secondary" block onClick={props.onOpenVisionary}>{tier === 'pro' ? 'Manage Visionary' : 'Go Visionary'}</Button>
+          {tier === 'pro' ? (
+            <Button variant="secondary" block onClick={props.onOpenVisionary}>Manage Visionary</Button>
+          ) : (
+            /* Lane D: the quiet desktop upgrade affordance, not a block pill —
+               Settings already carries the plan facts above this line. */
+            <button type="button" class="admin-upgrade-link" onClick={props.onOpenVisionary}><span class="admin-upgrade-label">Upgrade to Visionary?</span></button>
+          )}
         </div>
       </ActionGroup>
 

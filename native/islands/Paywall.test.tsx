@@ -15,6 +15,7 @@ const globals = globalThis as Record<string, unknown>
 let previousWindow: unknown
 let previousDocument: unknown
 let previousHTMLElement: unknown
+let previousSVGElement: unknown
 let previousAnimationFrame: unknown
 let previousCancelAnimationFrame: unknown
 let dom: Window
@@ -35,12 +36,15 @@ beforeAll(() => {
   previousWindow = globals.window
   previousDocument = globals.document
   previousHTMLElement = globals.HTMLElement
+  previousSVGElement = globals.SVGElement
   previousAnimationFrame = globals.requestAnimationFrame
   previousCancelAnimationFrame = globals.cancelAnimationFrame
   globals.window = dom
   globals.document = dom.document
   // The sheet's overlay stack inerts siblings through instanceof checks.
   globals.HTMLElement = dom.HTMLElement
+  // Sheet renders an <svg> close icon; hono's renderer instanceof-checks it.
+  globals.SVGElement = dom.SVGElement
   globals.requestAnimationFrame = ((callback: FrameRequestCallback) => {
     nextFrameId += 1
     frames.push({ id: nextFrameId, callback })
@@ -55,6 +59,7 @@ afterAll(() => {
   globals.window = previousWindow
   globals.document = previousDocument
   globals.HTMLElement = previousHTMLElement
+  globals.SVGElement = previousSVGElement
   globals.requestAnimationFrame = previousAnimationFrame
   globals.cancelAnimationFrame = previousCancelAnimationFrame
 })
@@ -100,6 +105,39 @@ describe('paywall legal links', () => {
       'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/',
       'https://manorama.xyz/privacy',
     ])
+  })
+
+  test('a subscriber gets a calm status, not the sales comparison (Lane D)', async () => {
+    const pro = {
+      currentState: { tier: 'pro', isPro: true, customerInfo: {} },
+      presentPaywallIfNeeded: billing.presentPaywallIfNeeded,
+      presentCustomerCenter: billing.presentCustomerCenter,
+    } as unknown as RevenueCatBilling
+    const container = dom.document.createElement('div') as unknown as HTMLElement
+    dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
+    render(<Paywall billing={pro} onClose={() => {}} />, container)
+    await settle()
+    expect(container.innerHTML).toContain("You're subscribed.")
+    expect(container.innerHTML).not.toContain('Galleries, cloud + local')
+    expect(container.innerHTML).not.toContain('native-visionary-compare')
+    const cta = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Review subscription options')
+    expect(cta).toBeDefined()
+    // The quiet line still carries manage + legal.
+    expect(container.querySelector('.native-visionary-legal')?.textContent).toContain('Manage subscription')
+    expect(container.querySelector('.native-visionary-legal')?.textContent).toContain('Terms of Use')
+  })
+
+  test('a free owner gets the short Free/Visionary comparison (Lane D)', async () => {
+    const container = dom.document.createElement('div') as unknown as HTMLElement
+    dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
+    render(<Paywall billing={billing} onClose={() => {}} />, container)
+    await settle()
+    const table = container.querySelector('.native-visionary-compare')
+    expect(table?.textContent).toContain('Free')
+    expect(table?.textContent).toContain('Visionary')
+    expect(table?.textContent).toContain('Galleries, cloud + local')
+    expect(container.innerHTML).not.toContain("You're subscribed.")
+    expect(container.querySelector('.native-visionary-legal')).not.toBeNull()
   })
 
   test('mounting never opens the store; only the explicit CTA does', async () => {

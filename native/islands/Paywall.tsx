@@ -3,10 +3,8 @@ import { Browser } from '@capacitor/browser'
 import { RevenueCatBilling } from '../lib/billing'
 import { FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT } from '../../packages/core/account'
 import { FREE_VAULT_CAP_BYTES } from '../lib/vault-settings'
-import { nativeDeviceLabel } from '../lib/device-label'
 import { nativeStoreLabel, nativeStorePriceLabel, nativeTermsUrl } from '../lib/platform-copy'
 import { Button } from '../../app/components/ui/Button'
-import { ActionRow } from '../../app/components/ui/ActionRow'
 import { Sheet } from '../../app/components/ui/Sheet'
 
 type Props = {
@@ -15,10 +13,12 @@ type Props = {
   onOpenPrivacy?: () => void
 }
 
-/** Visionary is an introduction first — a sheet, one tap from the store. The
- *  numbers are stated as before-and-after, never a price: that comes from the
- *  store sheet opened by the explicit CTA. Restore, customer center and
- *  legal links stay available alongside it. */
+/** Visionary, distilled (Lane D): one primary action, and the body says
+ *  only what the reader in front of it needs. A subscriber gets a calm
+ *  status, not the sales comparison; a free owner gets the Free → Visionary
+ *  differences as a short table, never a price — that comes from the store
+ *  sheet the CTA opens. Restore, manage and the legal links collapse to one
+ *  quiet line. */
 export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
@@ -84,20 +84,34 @@ export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
         }
       >
         <div class="native-visionary-body">
-          {isPro ? <p class="native-visionary-note" role="status">Your Visionary subscription is active.</p> : null}
-          <dl class="native-visionary-kv">
-            <dt>Cloud and Local galleries</dt><dd>{FREE_GALLERY_LIMIT} → {PAID_GALLERY_LIMIT} shared slots</dd>
-            <dt>Encrypted vault on {nativeDeviceLabel()}</dt><dd>{Math.round(FREE_VAULT_CAP_BYTES / (1024 * 1024))} MB → any size you choose, up to unlimited</dd>
-            <dt>Camera Roll</dt><dd>Visionary, with a one-month free trial from sign-up</dd>
-          </dl>
-          <p class="native-visionary-note">An annual subscription, billed by {nativeStoreLabel()}. Your galleries and photographs are the same on either plan.</p>
+          {isPro ? (
+            <div class="native-visionary-status" role="status">
+              <p class="native-visionary-status-title">You're subscribed.</p>
+              <p class="native-visionary-note">Visionary is active on this account. Use the button below to review or change your subscription.</p>
+            </div>
+          ) : (
+            <>
+              <table class="native-visionary-compare">
+                <thead><tr><th scope="col" aria-label="Feature" /><th scope="col">Free</th><th scope="col">Visionary</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Galleries, cloud + local</th><td>{FREE_GALLERY_LIMIT}</td><td>{PAID_GALLERY_LIMIT}</td></tr>
+                  <tr><th scope="row">Encrypted vault</th><td>{Math.round(FREE_VAULT_CAP_BYTES / (1024 * 1024))} MB</td><td>Any size</td></tr>
+                  <tr><th scope="row">Camera Roll</th><td>—</td><td>Included*</td></tr>
+                </tbody>
+              </table>
+              <p class="native-visionary-note">* One-month free trial from sign-up. Visionary is an annual subscription, billed by {nativeStoreLabel()}.</p>
+            </>
+          )}
           {message ? <p class="m-note" role="status">{message}</p> : null}
-          <div class="m-panel native-visionary-more">
-            <ActionRow label="Restore purchases" onClick={() => void restore()} disabled={busy} />
-            <ActionRow label="Manage subscription" onClick={() => void customerCenter()} disabled={busy} />
-            <ActionRow label="Terms of Use" onClick={() => void Browser.open({ url: nativeTermsUrl() })} />
-            <ActionRow label="Privacy Policy" onClick={onOpenPrivacy ?? (() => void Browser.open({ url: 'https://manorama.xyz/privacy' }))} />
-          </div>
+          <p class="native-visionary-legal">
+            <button type="button" onClick={() => void restore()} disabled={busy}>Restore purchases</button>
+            <span aria-hidden="true">·</span>
+            <button type="button" onClick={() => void customerCenter()} disabled={busy}>Manage subscription</button>
+            <span aria-hidden="true">·</span>
+            <button type="button" onClick={() => void Browser.open({ url: nativeTermsUrl() })}>Terms of Use</button>
+            <span aria-hidden="true">·</span>
+            <button type="button" onClick={onOpenPrivacy ?? (() => void Browser.open({ url: 'https://manorama.xyz/privacy' }))}>Privacy Policy</button>
+          </p>
         </div>
       </Sheet>
     </main>
