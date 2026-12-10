@@ -955,7 +955,7 @@ export const createManoramaApi = () => {
           manifestVersion: submitted ? 2 : 1,
           createdAt: new Date().toISOString(),
           images: orderedImages,
-        }, dbEnv(c))
+        }, dbEnv(c), executionCtx)
         if (result.ok) return c.json({
           gallery: toSummary(result.gallery),
           galleryUrl: galleryUrlFor(session.ownerSlug, result.gallery.slug),
@@ -1025,6 +1025,7 @@ export const createManoramaApi = () => {
         slug = `${baseSlug}-${suffix}`
         suffix += 1
       }
+      const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
       for (let attempt = 0; ; attempt++) {
         const result = await createGalleryWithinLimit(session.accountId, {
           slug,
@@ -1035,7 +1036,7 @@ export const createManoramaApi = () => {
           manifestVersion: source.manifestVersion,
           createdAt: new Date().toISOString(),
           images,
-        }, dbEnv(c))
+        }, dbEnv(c), executionCtx)
         if (result.ok) return c.json({
           gallery: toSummary(result.gallery),
           galleryUrl: galleryUrlFor(session.ownerSlug, result.gallery.slug),

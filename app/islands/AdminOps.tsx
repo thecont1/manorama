@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'hono/jsx'
+import { useCallback, useEffect, useRef, useState } from 'hono/jsx'
 import type { OpsMetrics } from '../lib/admin-metrics'
 import { OpsNorthStar } from '../components/ops/NorthStar'
 import { OpsActionQueues } from '../components/ops/ActionQueues'
@@ -38,17 +38,22 @@ export default function AdminOps({ ownerName, accountId }: Props) {
   const [includeOperators, setIncludeOperators] = useState(false)
   const [drill, setDrill] = useState<DirectoryDrill | null>(null)
   const [focusAccount, setFocusAccount] = useState<{ accountId: string; nonce: number } | null>(null)
+  const [directoryRevision, setDirectoryRevision] = useState(0)
+  const metricsGeneration = useRef(0)
 
   const refresh = useCallback(async () => {
+    const generation = ++metricsGeneration.current
     setStatus('Loading operations data…')
     try {
       const range = rangeDays === 7 ? '7d' : rangeDays === 90 ? '90d' : '28d'
       const res = await fetch(`/api/admin/metrics?range=${range}&includeOperators=${includeOperators ? '1' : '0'}`, { cache: 'no-store' })
       const payload = await res.json() as MetricsResponse
+      if (generation !== metricsGeneration.current) return
       if (!res.ok || payload.error) throw new Error(payload.error || 'The operations metrics could not be loaded')
       setMetrics(payload)
       setStatus('')
     } catch (error) {
+      if (generation !== metricsGeneration.current) return
       setStatus(error instanceof Error ? error.message : 'The operations metrics could not be loaded')
     }
   }, [rangeDays, includeOperators])
@@ -71,6 +76,7 @@ export default function AdminOps({ ownerName, accountId }: Props) {
       const payload = await res.json().catch(() => ({})) as { error?: string }
       if (!res.ok) throw new Error(payload.error || 'The plan could not be changed')
       setStatus(`Comped Visionary to ${name}`)
+      setDirectoryRevision((n) => n + 1)
       await refresh()
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'The plan could not be changed')
@@ -158,6 +164,8 @@ export default function AdminOps({ ownerName, accountId }: Props) {
               includeOperators={includeOperators}
               selfAccountId={accountId}
               focusAccount={focusAccount}
+              refreshKey={directoryRevision}
+              rangeDays={rangeDays}
               onChanged={() => void refresh()}
             />
           </div>

@@ -35,8 +35,10 @@ export const OpsControls = ({ selfAccountId, onChanged }: {
       if (!res.ok) throw new Error(payload.error || 'Controls could not be loaded')
       setSuppressions(payload.suppressions ?? [])
       setMasters((payload.users?.users ?? []).filter((u) => u.isMaster))
+      return true
     } catch (e) {
       setStatus(e instanceof Error ? e.message : 'Controls could not be loaded')
+      return false
     }
   }
   useEffect(() => { if (open) void load() }, [open])
@@ -54,7 +56,7 @@ export const OpsControls = ({ selfAccountId, onChanged }: {
       })
       const payload = await res.json().catch(() => ({})) as { error?: string }
       if (!res.ok) throw new Error(payload.error || 'The suppression could not be changed')
-      await load()
+      if (!(await load())) throw new Error('The suppression was saved, but the refreshed controls could not be loaded')
       setStatus(suppressed ? `Ads suppressed for ${kind} ${value}` : `Ads restored for ${kind} ${value}`)
       onChanged()
     } catch (e) {
@@ -73,7 +75,7 @@ export const OpsControls = ({ selfAccountId, onChanged }: {
       })
       const payload = await res.json().catch(() => ({})) as { error?: string }
       if (!res.ok) throw new Error(payload.error || 'The master grant could not be changed')
-      await load()
+      if (!(await load())) throw new Error('The master grant was saved, but the refreshed controls could not be loaded')
       setStatus(grant ? 'Master access granted' : 'Master access revoked')
       onChanged()
     } catch (e) {

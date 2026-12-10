@@ -41,8 +41,8 @@ import {
 } from './session'
 import { appOriginOf, isSigninHost, sessionCookieDomain } from './signin-host'
 import { setLastSeenLocation, type UserRecord } from './user-repository'
-import { isSignupVia, normalizeCampaign, normalizeReferrerSlug, recordSignupAttribution } from './signup-attribution'
-import { attributionFromCookie } from './attribution-cookie'
+import { recordSignupAttribution } from './signup-attribution'
+import { attributionFromCookie, attributionFromParams } from './attribution-cookie'
 import { activitySurfaceOf, noteAccountActivity } from './account-activity'
 
 /**
@@ -178,6 +178,7 @@ export const startProviderAuth = async (
   intent: { intent: 'signin' | 'link'; accountId?: string; native?: '1' | 'desktop' } = { intent: 'signin' },
 ) => {
   const env = accessEnvOf(c)
+  const requestUrl = new URL(c.req.url)
   const linking = intent.intent === 'link'
   // The verifier lives only in the browser's cookie jar and this hash —
   // the flow row never sees the verifier itself, so a leaked row (or a
@@ -188,6 +189,9 @@ export const startProviderAuth = async (
   // chooser sets when it sees ?via/?o/?utm_campaign. Query wins — it is
   // the more specific touch.
   const cookieTouch = attributionFromCookie(getCookie(c)['manorama_attr'])
+  // One complete touch wins. Mixing a fresh query `via` with an older
+  // cookie campaign would invent a combination neither touch actually made.
+  const touch = attributionFromParams(requestUrl.searchParams) ?? cookieTouch
   const flow = await createAuthFlow({
     provider,
     intent: intent.intent,
@@ -198,9 +202,9 @@ export const startProviderAuth = async (
     native: linking ? intent.native ?? '' : c.req.query('native') ?? '',
     appChallenge: linking ? undefined : c.req.query('code_challenge'),
     next: c.req.query('next'),
-    via: isSignupVia(c.req.query('via')) ? c.req.query('via') : cookieTouch?.via,
-    refOwnerSlug: normalizeReferrerSlug(c.req.query('o')) ?? cookieTouch?.ref,
-    campaign: normalizeCampaign(c.req.query('utm_campaign')) ?? cookieTouch?.campaign,
+    via: touch?.via,
+    refOwnerSlug: touch?.ref,
+    campaign: touch?.campaign,
     stateCookieHash: await pkceChallenge(stateVerifier),
   }, env).catch(() => null)
   if (!flow) return c.redirect('/?error=1')
@@ -426,10 +430,11 @@ export const confirmPendingAccount = async (c: Context) => {
     if (token.provider === 'apple') {
       await deleteAppleOnboarding(token.subject, env).catch(() => undefined)
     }
-    // The pending-confirm path only runs for an identity no account knows,
-    // so a successful upsert here IS the signup — the one moment attribution
-    // may be written. INSERT OR IGNORE keeps a raced double-confirm honest.
-    if (token.via || token.ref || token.campaign) {
+    // The pending-confirm path only runs for an identity no account knew,
+    // but a raced second confirm can arrive after the first created it.
+    // Only the call that inserted the user row may write attribution;
+    // INSERT OR IGNORE is a second belt, not the decision.
+    if (user.created && (token.via || token.ref || token.campaign)) {
       await recordSignupAttribution({
         accountId: user.accountId,
         via: token.via,

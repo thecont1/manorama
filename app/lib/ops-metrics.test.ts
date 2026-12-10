@@ -11,7 +11,7 @@ import { sourceErrorClass } from './source-errors'
 import { bandForActivation, bandForW4Retention, bandForWaoGrowth, bandForPaidShare, bandForStickiness, MIN_JUDGEMENT_N } from './ops-targets'
 
 const DAY = 24 * 60 * 60 * 1000
-const NOW = Date.parse('2026-06-15T12:00:00Z')
+const NOW = Date.parse('2027-06-15T12:00:00Z')
 const iso = (ms: number) => new Date(ms).toISOString()
 const day = (ms: number) => iso(ms).slice(0, 10)
 

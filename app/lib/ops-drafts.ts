@@ -72,7 +72,7 @@ export const opsDraft = (kind: OpsDraftKind, ctx: OpsDraftContext): OpsDraft => 
       return {
         kind,
         subject: 'A source link needs a fresh look',
-        body: `${greeting(name)},\n\nWe've seen repeated read failures${ctx.provider ? ` on your ${ctx.provider} source` : ' on a source'} recently. The usual cause is a link that expired or lost public access.\n\nWhat the scanner reports: ${friendlySourceErrorClass(ctx.errorClass)}\n\nRe-pasting a fresh public link usually fixes it. If not, reply and I'll take a look.\n\n— The manorama team`,
+        body: `${greeting(name)},\n\nWe've seen repeated read failures${ctx.provider ? ` on your ${ctx.provider} source` : ' on a source'} recently. The usual cause is a link that expired or lost public access.\n\nWhat the scanner reports: ${friendlySourceErrorClass(ctx.errorClass, ctx.provider)}\n\nRe-pasting a fresh public link usually fixes it. If not, reply and I'll take a look.\n\n— The manorama team`,
       }
     case 'newPaid':
       return {

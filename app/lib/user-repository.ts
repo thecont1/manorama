@@ -536,29 +536,28 @@ export const setUserTier = async (
     const eventSet = billingEvent ? ', billing_event_timestamp_ms = ?, billing_event_id = ?' : ''
     // The tier_changed owner event rides the same batch and the same
     // billing-freshness guard as the tier write itself — an event can never
-    // claim a transition the guarded UPDATE refused. Recorded only on a
-    // real transition; webhook replays of the same tier stay silent.
-    const tierChanged = current.tier !== tier
-    const tierEvent = tierChanged
-      ? env.DB.prepare(
-        `INSERT INTO owner_events (id, account_id, kind, detail, at)
-         SELECT ?, ?, 'tier_changed', ?, ?
-         WHERE EXISTS (SELECT 1 FROM users WHERE account_id = ?${guard})`,
-      ).bind(
-        `evt_${crypto.randomUUID()}`, accountId,
-        `${current.tier}->${tier}:${billingEvent ? 'webhook' : 'admin'}`, now,
-        accountId, ...guardBinds,
-      )
-      : null
+    // claim a transition the guarded UPDATE refused. The previous tier is
+    // read inside the batch, not from the preflight row: a racing webhook
+    // can otherwise record the same promotion twice, and a same-tier
+    // preflight can miss a real intervening transition.
+    const tierEvent = env.DB.prepare(
+      `INSERT INTO owner_events (id, account_id, kind, detail, at)
+       SELECT ?, ?, 'tier_changed', tier || '->' || ? || ':' || ?, ?
+       FROM users
+       WHERE account_id = ? AND tier != ?${guard}`,
+    ).bind(
+      `evt_${crypto.randomUUID()}`, accountId, tier, billingEvent ? 'webhook' : 'admin', now,
+      accountId, tier, ...guardBinds,
+    )
     // A pro→free demotion past the free cap is also a cap_reached moment —
     // the reconciliation flips the overflow read-only in this same batch.
-    const capEvent = current.tier === 'pro' && tier === 'free'
+    const capEvent = tier === 'free'
       ? env.DB.prepare(
         `INSERT INTO owner_events (id, account_id, kind, detail, at)
          SELECT ?, ?, 'cap_reached', 'demotion', ?
          WHERE (SELECT COUNT(*) FROM galleries WHERE owner_id = ?)
              + (SELECT COUNT(*) FROM device_galleries WHERE owner_id = ?) > 9
-           AND EXISTS (SELECT 1 FROM users WHERE account_id = ?${guard})`,
+           AND EXISTS (SELECT 1 FROM users WHERE account_id = ? AND tier = 'pro'${guard})`,
       ).bind(
         `evt_${crypto.randomUUID()}`, accountId, now,
         accountId, accountId, accountId, ...guardBinds,
@@ -569,7 +568,7 @@ export const setUserTier = async (
     // and batch execution therefore changes neither tier nor gallery flags.
     const results = await env.DB.batch([
       ...accountGalleryReconciliationStatements(accountId, env.DB, { tier, billingEvent }),
-      ...(tierEvent ? [tierEvent] : []),
+      tierEvent,
       ...(capEvent ? [capEvent] : []),
       env.DB.prepare(`UPDATE users SET
         camera_roll_trial_revoked_at = CASE WHEN tier = 'pro' AND ? = 'free'
@@ -701,6 +700,9 @@ export const deleteAccount = async (accountId: string, env?: UserRepositoryEnv):
       env.DB.prepare('DELETE FROM account_activity_days WHERE account_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM owner_events WHERE account_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM signup_attribution WHERE account_id = ?').bind(accountId),
+      // Other accounts keep their own attribution rows, but a deleted
+      // referrer must not survive as a label in acquisition metrics.
+      env.DB.prepare('UPDATE signup_attribution SET referrer_owner_id = NULL WHERE referrer_owner_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM gallery_keys WHERE owner_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM owner_key_vault WHERE owner_id = ?').bind(accountId),
       env.DB.prepare('DELETE FROM master_accounts WHERE account_id = ?').bind(accountId),

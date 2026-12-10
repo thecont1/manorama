@@ -36,10 +36,16 @@ export const resetSignupAttributionStore = () => {
   memoryRows.clear()
 }
 
-/** Drops one account's row — the memory-mode half of deleteAccount's
- *  cascade. D1 relies on the explicit DELETE in the same batch. */
+/** Drops one account's row and clears incoming references to it — the
+ *  memory-mode half of deleteAccount's cascade. D1 relies on the explicit
+ *  DELETE and UPDATE in the same batch. */
 export const dropSignupAttribution = (accountId: string): void => {
   memoryRows.delete(accountId)
+  for (const [rowAccountId, row] of memoryRows) {
+    if (row.referrerOwnerId === accountId) {
+      memoryRows.set(rowAccountId, { ...row, referrerOwnerId: null })
+    }
+  }
 }
 
 /** Campaign slugs are allow-listed by shape, not by table: lowercase

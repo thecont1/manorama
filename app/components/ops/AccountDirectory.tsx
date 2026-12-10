@@ -37,7 +37,7 @@ const EMPTY_FILTERS: Filters = {
 
 const SOURCE_OPTIONS = ['dropbox', 'gdrive', 'icloud', 'gphotos', 'mega', 'ente', 'proton', 'local']
 
-const buildQuery = (f: Filters, drill: DirectoryDrill, cursor: string | null, includeOperators: boolean, limit = 50): string => {
+const buildQuery = (f: Filters, drill: DirectoryDrill, cursor: string | null, includeOperators: boolean, rangeDays: number, limit = 50): string => {
   const p = new URLSearchParams()
   if (f.q.trim()) p.set('q', f.q.trim())
   if (drill.q && !f.q.trim()) p.set('q', drill.q)
@@ -51,6 +51,7 @@ const buildQuery = (f: Filters, drill: DirectoryDrill, cursor: string | null, in
   if (f.lastSeenWithin) p.set('lastSeenWithin', f.lastSeenWithin)
   if (f.lastSeenNever) p.set('lastSeenNever', '1')
   if (drill.metric) p.set('metric', drill.metric)
+  p.set('range', String(rangeDays))
   if (f.sort) p.set('sort', f.sort)
   if (f.dir) p.set('dir', f.dir)
   if (cursor) p.set('cursor', cursor)
@@ -59,7 +60,7 @@ const buildQuery = (f: Filters, drill: DirectoryDrill, cursor: string | null, in
   return p.toString()
 }
 
-export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, focusAccount, refreshKey, onChanged }: {
+export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, focusAccount, refreshKey, rangeDays, onChanged }: {
   drill: DirectoryDrill | null
   includeOperators: boolean
   selfAccountId: string
@@ -67,6 +68,8 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
   focusAccount?: { accountId: string; nonce: number } | null
   /** Bumped by the shell after a mutation outside the drawer (queue actions). */
   refreshKey?: number
+  /** The metrics range drill-through answers must match. */
+  rangeDays: number
   onChanged: () => void
 }) => {
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
@@ -99,8 +102,8 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
   const cursor = cursorStack[cursorStack.length - 1] ?? null
   const effectiveDrill = drill && !drillOff ? drill : null
   const queryString = useMemo(
-    () => buildQuery({ ...filters, q: search }, effectiveDrill ?? {}, cursor, includeOperators),
-    [filters, search, effectiveDrill, cursor, includeOperators],
+    () => buildQuery({ ...filters, q: search }, effectiveDrill ?? {}, cursor, includeOperators, rangeDays),
+    [filters, search, effectiveDrill, cursor, includeOperators, rangeDays],
   )
 
   const load = async () => {

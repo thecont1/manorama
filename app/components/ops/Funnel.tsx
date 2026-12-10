@@ -27,12 +27,13 @@ export const OpsFunnel = ({ funnel }: { funnel: OpsMetrics['funnel'] }) => {
   const [split, setSplit] = useState<'none' | 'provider' | 'via'>('none')
   // Aggregate across cohorts for the conversion row and biggest-drop mark.
   const totals = STEPS.map((s) => funnel.reduce((n, c) => n + (c[s.key as StepKey] as number), 0))
-  const conversions = STEPS.slice(1).map((s, i) => {
-    const prev = totals[i]
-    const cur = totals[i + 1]
-    return { step: s.key, rate: prev ? cur / prev : null, drop: prev ? (prev - cur) / prev : null }
+  const signups = totals[0]
+  const outcomes = STEPS.slice(1).map((s, i) => {
+    const share = signups ? totals[i + 1] / signups : null
+    const priorShare = signups ? totals[i] / signups : null
+    return { step: s.key, share, drop: share !== null && priorShare !== null ? priorShare - share : null }
   })
-  const biggest = conversions.reduce((best, c, i) => (c.drop !== null && (best === -1 || c.drop! > conversions[best].drop!) ? i : best), -1)
+  const biggest = outcomes.reduce((best, c, i) => (c.drop !== null && (best === -1 || c.drop! > outcomes[best].drop!) ? i : best), -1)
 
   const splitTotals = (() => {
     const map = new Map<string, number>()
@@ -89,10 +90,10 @@ export const OpsFunnel = ({ funnel }: { funnel: OpsMetrics['funnel'] }) => {
         {STEPS.map((s) => <span key={s.key} class="ops-funnel-key">{s.label}</span>)}
       </div>
       <p class="ops-funnel-note">
-        Step conversion across all {funnel.reduce((n, c) => n + c.signedUp, 0)} signups:{' '}
-        {conversions.map((cv, i) => (
+        Outcomes as shares of all {signups} signups:{' '}
+        {outcomes.map((cv, i) => (
           <span key={cv.step}>
-            {i > 0 ? ' → ' : ''}{cv.rate === null ? '—' : `${Math.round(cv.rate * 100)}%`}
+            {i > 0 ? ' → ' : ''}{cv.share === null ? '—' : `${Math.round(cv.share * 100)}%`}
           </span>
         ))}
         {biggest >= 0 ? <strong class="ops-drop-mark"> biggest drop: {STEPS[biggest + 1].label}</strong> : null}

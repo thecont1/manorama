@@ -9,6 +9,7 @@ import { deleteAccount, getUserByAccountId, OwnerSlugError, resetUserStore, upda
 import { upsertIdentitySignIn } from './lib/identity-repository'
 import { createGallery, listGalleries, resetGalleryStore } from './lib/gallery-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from './lib/test-fixtures'
+import { listSignupAttributions, recordSignupAttribution, resetSignupAttributionStore } from './lib/signup-attribution'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
@@ -103,6 +104,10 @@ describe('deleteAccount', () => {
       `INSERT INTO gallery_keys (owner_id, gallery_id, wrapped_source, nonce, updated_at)
        VALUES (?, 'gal-1', 'cipher', 'nonce', '2026-10-01 00:00:00')`,
     ).bind(OWNER_A).run()
+    await db().prepare(
+      `INSERT INTO signup_attribution (account_id, via, campaign, referrer_owner_id)
+       VALUES (?, 'direct', NULL, NULL), (?, 'gallery', NULL, ?)`,
+    ).bind(OWNER_A, OWNER_B, OWNER_A).run()
     expect(await deleteAccount(OWNER_A, { DB: db() })).toBe(true)
     for (const [table, column] of [
       ['users', 'account_id'],
@@ -118,6 +123,11 @@ describe('deleteAccount', () => {
     expect(await countRows(db(), 'users', 'account_id', OWNER_B)).toBe(1)
     expect(await countRows(db(), 'auth_identities', 'account_id', OWNER_B)).toBe(1)
     expect(await countRows(db(), 'galleries', 'owner_id', OWNER_B)).toBe(1)
+    expect(await countRows(db(), 'signup_attribution', 'account_id', OWNER_A)).toBe(0)
+    const survivingAttribution = await db().prepare(
+      'SELECT via, referrer_owner_id FROM signup_attribution WHERE account_id = ?',
+    ).bind(OWNER_B).first<{ via: string; referrer_owner_id: string | null }>()
+    expect(survivingAttribution).toEqual({ via: 'gallery', referrer_owner_id: null })
   })
 
   test('is idempotent: a second call or a missing account returns false', async () => {
@@ -183,6 +193,25 @@ describe('deleteAccount', () => {
     expect(await listGalleries(TEST_OWNER.accountId)).toEqual([])
     expect(await deleteAccount(TEST_OWNER.accountId)).toBe(false)
     expect(user.ownerSlug).toBeTruthy()
+  })
+
+  test('the in-memory fallback clears a deleted referrer without deleting the referred row', async () => {
+    resetUserStore()
+    resetGalleryStore()
+    resetSignupAttributionStore()
+    const referrer = await seedTestUser({ accountId: 'dbid:memoryReferrer', displayName: 'Memory Referrer' })
+    const referred = await seedTestUser({ accountId: 'dbid:memoryReferred', displayName: 'Memory Referred' })
+    await recordSignupAttribution({
+      accountId: referred.accountId,
+      via: 'gallery',
+      referrerSlug: referrer.ownerSlug,
+    })
+    expect((await listSignupAttributions()).find((row) => row.accountId === referred.accountId)?.referrerOwnerId)
+      .toBe(referrer.accountId)
+    expect(await deleteAccount(referrer.accountId)).toBe(true)
+    const surviving = (await listSignupAttributions()).find((row) => row.accountId === referred.accountId)
+    expect(surviving?.via).toBe('gallery')
+    expect(surviving?.referrerOwnerId).toBeNull()
   })
 })
 

@@ -247,10 +247,13 @@ const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number
     list.push(e)
     eventsByAccount.set(e.accountId, list)
   }
-  // The collection floor is the read horizon the loaders guarantee — a
-  // stable boundary. Deriving it from the oldest visible event let one
-  // owner's history shift another owner's never-shared verdict.
-  const eventFloorMs = now - Math.max(opts.rangeDays, OPS_EVENTS_HORIZON_MIN_DAYS) * DAY_MS
+  // The collection floor is the later of instrumentation start and the
+  // readable-history boundary. The read horizon alone is not evidence
+  // collection existed throughout it; neither is the oldest visible event.
+  const eventFloorMs = Math.max(
+    OPS_EVENTS_COLLECTION_START_MS,
+    now - opsEventHistoryDays(opts.rangeDays) * DAY_MS,
+  )
   const owners = accounts.map((account) =>
     computeOwnerFlags(account, daysByAccount.get(account.accountId) ?? new Set(),
       eventsByAccount.get(account.accountId) ?? [], now, eventFloorMs))
@@ -958,7 +961,10 @@ const loadOpsAccountsD1 = async (env: OpsEnv & { DB: D1Database }, bootstrapAcco
       mediaCount: act.mediaCount,
       hiddenGalleryCount: act.hiddenGalleryCount + (dg?.hidden ?? 0),
       readOnlyGalleryCount: act.readOnlyGalleryCount + (dg?.readOnly ?? 0),
-      sources: act.sources,
+      sources: [
+        ...act.sources,
+        ...(dg?.count ? [{ provider: 'local', count: dg.count }] : []),
+      ],
       devices: act.devices,
       ...(firstGalleryAt ? { firstGalleryAt } : {}),
     }]
@@ -1000,6 +1006,7 @@ const loadOpsAccountsMemory = async (env: OpsEnv): Promise<OpsAccount[]> => {
       if (dg.readOnly) readOnly += 1
       if (dg.createdAt && (!firstAt || dg.createdAt < firstAt)) firstAt = dg.createdAt
     }
+    if (deviceGalleries.length) sources.set('local', deviceGalleries.length)
     out.push({
       accountId: u.accountId,
       ownerSlug: u.ownerSlug,
@@ -1032,6 +1039,14 @@ const loadOpsAccountsMemory = async (env: OpsEnv): Promise<OpsAccount[]> => {
  *  funnel's eight signup weeks plus the twelve-week sparklines. */
 export const OPS_ACTIVITY_HORIZON_DAYS = 200
 export const OPS_EVENTS_HORIZON_MIN_DAYS = 91
+/** owner_events begins with migration 0029. Readable history before that
+ *  is impossible even when the query reaches further back. */
+export const OPS_EVENTS_COLLECTION_START_MS = Date.parse('2026-12-10T00:00:00Z')
+/** Event reads must cover the longest consumer: activation compares two
+ *  ranges and then looks seven days before the earlier closer; funnel and
+ *  sparklines retain their own minimum horizon. */
+export const opsEventHistoryDays = (rangeDays: number): number =>
+  Math.max(rangeDays, 2 * rangeDays + 7, OPS_EVENTS_HORIZON_MIN_DAYS)
 
 export const loadOpsAccounts = async (env: OpsEnv | undefined, bootstrapAccountId = ''): Promise<OpsAccount[]> => {
   if (d1Configured(env)) return loadOpsAccountsD1(env, bootstrapAccountId)
@@ -1064,7 +1079,7 @@ export const loadOpsMetrics = async (
   const rangeDays = opts.rangeDays ?? 28
   const now = opts.now ?? Date.now()
   const sinceDay = opsDayString(now - 200 * DAY_MS)
-  const sinceIso = new Date(now - Math.max(rangeDays, OPS_EVENTS_HORIZON_MIN_DAYS) * DAY_MS).toISOString()
+  const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
   const [accounts, activityDays, events, attributions] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     listActivityDaysSince(sinceDay, env),
@@ -1140,7 +1155,7 @@ export const listOpsAccounts = async (
   const now = opts.now ?? Date.now()
   const rangeDays = [7, 28, 90].includes(query.rangeDays ?? 0) ? query.rangeDays! : 90
   const sinceDay = opsDayString(now - 200 * DAY_MS)
-  const sinceIso = new Date(now - Math.max(rangeDays, OPS_EVENTS_HORIZON_MIN_DAYS) * DAY_MS).toISOString()
+  const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
   const needsFlags = Boolean(query.metric)
   const [accounts, activityDays, events, attributions] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),

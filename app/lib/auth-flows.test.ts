@@ -135,6 +135,32 @@ describe('createAuthFlow / consumeAuthFlow on the memory fallback', () => {
     expect(await consumeAuthFlow(state)).toBeNull()
   })
 
+  test('signup attribution round-trips as one normalized touch', async () => {
+    const { state } = await createAuthFlow({
+      provider: 'google',
+      intent: 'signin',
+      via: 'gallery',
+      refOwnerSlug: 'Owner-Name',
+      campaign: 'Spring_2026',
+    })
+    const flow = await consumeAuthFlow(state)
+    expect(flow?.via).toBe('gallery')
+    expect(flow?.refOwnerSlug).toBe('owner-name')
+    expect(flow?.campaign).toBe('spring_2026')
+
+    const invalid = await createAuthFlow({
+      provider: 'google',
+      intent: 'signin',
+      via: 'gallery',
+      refOwnerSlug: 'not a slug!',
+      campaign: 'bad campaign!',
+    })
+    const invalidFlow = await consumeAuthFlow(invalid.state)
+    expect(invalidFlow?.via).toBe('gallery')
+    expect(invalidFlow?.refOwnerSlug).toBeUndefined()
+    expect(invalidFlow?.campaign).toBeUndefined()
+  })
+
   test('link flows round-trip the bound account id', async () => {
     const { state } = await createAuthFlow({ provider: 'apple', intent: 'link', accountId: 'acct_link-me' })
     const flow = await consumeAuthFlow(state)

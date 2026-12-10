@@ -51,6 +51,17 @@ const SOURCE_ERROR_RULES: readonly SourceErrorRule[] = [
   { cls: 'not_configured', pattern: /not configured|credentials are not configured/i, copy: 'Manorama is temporarily unable to reach that service. Please try again later.' },
 ]
 
+
+const WRONG_LINK_KIND_COPY: Record<string, string> = {
+  dropbox: 'Paste a public Dropbox folder link, not a file link.',
+  gdrive: 'Paste a Google Drive folder link, not a file link.',
+  icloud: 'Paste a public iCloud Shared Album link (icloud.com/sharedalbum or share.icloud.com/photos).',
+  gphotos: 'Paste a public Google Photos shared album link (photos.google.com/share/… or photos.app.goo.gl/…).',
+  mega: 'Paste a public MEGA folder or collection link (mega.nz/folder/… or mega.nz/collection/…) with its #key fragment.',
+  proton: 'Paste a public Proton Drive link (drive.proton.me/urls/…) with its #password fragment.',
+  ente: 'Paste a public Ente album link (albums.ente.io/…) with its #key fragment.',
+}
+
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : typeof error === 'string' ? error : ''
 
@@ -79,8 +90,12 @@ export const friendlySourceError = (error: unknown) => {
 /** The canonical visitor-facing sentence for a stored error class — the
  *  ops console's drafts quote this so an operator's email says exactly
  *  what the owner would have seen. 'other' gets the generic fallback. */
-export const friendlySourceErrorClass = (cls: string | null | undefined): string => {
+export const friendlySourceErrorClass = (cls: string | null | undefined, provider?: string | null): string => {
   if (!cls) return 'We could not read that link. Check the URL and try again.'
+  if (cls === 'wrong_link_kind') {
+    return (provider && WRONG_LINK_KIND_COPY[provider])
+      ?? 'Paste a public folder or album link, not a file link.'
+  }
   for (const rule of SOURCE_ERROR_RULES) {
     if (rule.cls === cls && rule.copy) return rule.copy
   }

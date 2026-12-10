@@ -250,6 +250,7 @@ export const createGalleryWithinLimit = async (
   ownerId: string,
   gallery: GalleryRecord,
   env?: GalleryEnv,
+  executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void },
 ): Promise<CreateWithinLimitResult> => {
   const row = recordToRow(gallery)
   try {
@@ -290,7 +291,7 @@ export const createGalleryWithinLimit = async (
     kind: 'gallery_created',
     provider: eventProviderFor(gallery.sourceUrl),
     detail: gallery.manifestVersion === 2 ? 'v2' : 'v1',
-  }, env)
+  }, env, executionCtx)
   return { ok: true, gallery: inserted }
 }
 

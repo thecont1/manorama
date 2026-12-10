@@ -12,7 +12,7 @@ import { OpsMetric } from './Metric'
 /** Mean of the last four week-over-week growth rates of the WAO sparkline,
  *  in %/week. Comparing two four-week means instead would read compounding
  *  as a one-week rate — a steady 10%/wk series shows as ~46%. */
-const waoGrowthPct = (spark: number[]): number | null => {
+export const waoGrowthPct = (spark: number[]): number | null => {
   if (spark.length < 5) return null
   const tail = spark.slice(-5)
   const rates: number[] = []

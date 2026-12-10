@@ -489,6 +489,36 @@ const interceptBatch = (db: D1Database, before: () => Promise<void>): D1Database
   },
 })
 
+const tierEventDetails = async (db: D1Database, accountId = OWNER) => (
+  (await db.prepare(
+    'SELECT detail FROM owner_events WHERE account_id = ? AND kind = \'tier_changed\' ORDER BY at ASC, id ASC',
+  ).bind(accountId).all<{ detail: string }>()).results ?? []
+).map((row) => row.detail)
+
+test('D1 same-direction webhook races record only the actual tier transition', withBackend('d1', async (b) => {
+  await seedUser(b)
+  const db = b.env!.DB!
+  const outer = { DB: interceptBatch(db, async () => {
+    await setUserTier(OWNER, 'pro', b.env, '2026-01-01', { timestampMs: 100, eventId: 'inner-older' })
+  }) }
+  const promoted = await setUserTier(OWNER, 'pro', outer, '2026-01-02', { timestampMs: 200, eventId: 'outer-newer' })
+  expect(promoted?.tier).toBe('pro')
+  expect(promoted?.billingEventTimestampMs).toBe(200)
+  expect(promoted?.billingEventId).toBe('outer-newer')
+  expect(await tierEventDetails(db)).toEqual(['free->pro:webhook'])
+}))
+
+test('D1 a same-tier preflight still records an intervening transition', withBackend('d1', async (b) => {
+  await seedUser(b)
+  const db = b.env!.DB!
+  const outer = { DB: interceptBatch(db, async () => {
+    await setUserTier(OWNER, 'pro', b.env, '2026-01-01', { timestampMs: 100, eventId: 'inner-promotion' })
+  }) }
+  const demoted = await setUserTier(OWNER, 'free', outer, '2026-01-02', { timestampMs: 200, eventId: 'outer-demotion' })
+  expect(demoted?.tier).toBe('free')
+  expect(await tierEventDetails(db)).toEqual(['free->pro:webhook', 'pro->free:webhook'])
+}))
+
 test('D1 stale promotions, stale demotions, and same-event races cannot change flags after preflight', withBackend('d1', async (b) => {
   await seedCombined(b)
   const db = b.env!.DB!
