@@ -78,15 +78,18 @@ export const opsDraft = (kind: OpsDraftKind, ctx: OpsDraftContext): OpsDraft => 
       return {
         kind,
         subject: 'Welcome to Visionary — thank you',
-        body: `${greeting(name)},\n\nThank you for upgrading to Visionary. Your ${galleries} all keep full life, and the gallery cap is gone.\n\nIf anything about the upgrade felt unclear, or you have a feature request, reply here — it lands with me.\n\n— The manorama team`,
+        body: `${greeting(name)},\n\nThank you for upgrading to Visionary. Your ${galleries} all keep full life, and you now have room for 99 galleries across cloud and local.\n\nIf anything about the upgrade felt unclear, or you have a feature request, reply here — it lands with me.\n\n— The manorama team`,
       }
   }
 }
 
 /** mailto: link prefilled with the owner's address, when we have one. */
 export const opsMailto = (email: string | null | undefined, draft: OpsDraft): string => {
+  // RFC 6068: mailto fields are percent-encoded, not form-encoded — spaces
+  // must be %20 (a '+' is ambiguous), while a literal plus stays %2B.
   const params = new URLSearchParams({ subject: draft.subject, body: draft.body })
-  return email ? `mailto:${encodeURIComponent(email)}?${params.toString()}` : `mailto:?${params.toString()}`
+    .toString().replace(/\+/g, '%20')
+  return email ? `mailto:${encodeURIComponent(email)}?${params}` : `mailto:?${params}`
 }
 
 /** Clipboard payload — subject and body as one block, per the plan. */

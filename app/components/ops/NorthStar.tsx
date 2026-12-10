@@ -9,17 +9,19 @@ import { OpsMetric } from './Metric'
  * Every tile drills into the directory filtered to exactly its accounts.
  */
 
-/** 4-week average week-over-week growth of the WAO sparkline, in %/week. */
+/** Mean of the last four week-over-week growth rates of the WAO sparkline,
+ *  in %/week. Comparing two four-week means instead would read compounding
+ *  as a one-week rate — a steady 10%/wk series shows as ~46%. */
 const waoGrowthPct = (spark: number[]): number | null => {
   if (spark.length < 5) return null
-  const recent = spark.slice(-4)
-  const prior = spark.slice(-8, -4)
-  if (!prior.length) return null
-  const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
-  const r = avg(recent)
-  const p = avg(prior)
-  if (p <= 0) return r > 0 ? 100 : null
-  return ((r - p) / p) * 100
+  const tail = spark.slice(-5)
+  const rates: number[] = []
+  for (let i = 1; i < tail.length; i += 1) {
+    const prev = tail[i - 1]
+    if (prev <= 0) return null // a zero week makes the rate meaningless
+    rates.push((tail[i] - prev) / prev)
+  }
+  return (rates.reduce((a, b) => a + b, 0) / rates.length) * 100
 }
 
 export const OpsNorthStar = ({ metrics, onDrill }: {

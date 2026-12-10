@@ -508,7 +508,11 @@ export const createManoramaApi = () => {
         q: c.req.query('q')?.trim() || undefined,
         tier: pick('tier', ['free', 'pro', 'master'] as const),
         disabled: pick('disabled', ['yes', 'no'] as const),
-        country: c.req.query('country')?.trim().toUpperCase() || undefined,
+        country: (() => {
+          const raw = c.req.query('country')?.trim() ?? ''
+          if (!raw) return undefined
+          return raw.toLowerCase() === '__none__' ? '__none__' : raw.toUpperCase()
+        })(),
         device: pick('device', ['yes', 'no'] as const),
         source: c.req.query('source')?.trim() || undefined,
         cap: pick('cap', ['near', 'at'] as const),
@@ -516,6 +520,7 @@ export const createManoramaApi = () => {
         lastSeenWithinDays: num('lastSeenWithin'),
         lastSeenNever: flag('lastSeenNever') ? true : undefined,
         metric: c.req.query('metric')?.trim() || undefined,
+        rangeDays: num('range'),
         sort: pick('sort', ['created', 'lastSeen', 'name', 'galleries'] as const),
         dir: pick('dir', ['asc', 'desc'] as const),
         cursor: c.req.query('cursor') || undefined,
@@ -629,7 +634,9 @@ export const createManoramaApi = () => {
    *  but a link_shared row. */
   api.post('/api/account/events', async (c) => {
     const session = c.get('manoramaSession')
-    const payload = await c.req.json<{ kind?: string }>().catch((): { kind?: string } => ({}))
+    const parsed = await c.req.json<unknown>().catch(() => null)
+    const payload = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as { kind?: unknown } : {}
     if (payload.kind !== 'link_shared') return c.json({ error: 'Unsupported event kind' }, 400)
     const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
     noteOwnerEvent({ accountId: session.accountId, kind: 'link_shared' }, dbEnv(c), executionCtx)

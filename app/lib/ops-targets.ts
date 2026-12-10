@@ -22,15 +22,20 @@ export type OpsBandResult = {
 const bandLabel = (band: OpsBand): string =>
   band === 'below' ? 'below band' : band === 'healthy' ? 'in band' : 'above band'
 
-const judge = (n: number, ratio: number | null, below: number, healthy: number): OpsBandResult => {
-  if (n < MIN_JUDGEMENT_N || ratio === null || !Number.isFinite(ratio)) {
+/** Judge a percent-scale value against the band. Callers convert — the
+ *  unit is explicit here because inferring it from magnitude inverts the
+ *  verdict for any honest input below 1% or above 100%. */
+const judge = (n: number, pctValue: number | null, below: number, healthy: number): OpsBandResult => {
+  if (n < MIN_JUDGEMENT_N || pctValue === null || !Number.isFinite(pctValue)) {
     return { band: 'unknown', label: 'too few to judge' }
   }
-  const pct = ratio <= 1 ? ratio * 100 : ratio
-  if (pct < below) return { band: 'below', label: bandLabel('below') }
-  if (pct <= healthy) return { band: 'healthy', label: bandLabel('healthy') }
+  if (pctValue < below) return { band: 'below', label: bandLabel('below') }
+  if (pctValue <= healthy) return { band: 'healthy', label: bandLabel('healthy') }
   return { band: 'strong', label: bandLabel('strong') }
 }
+
+/** ratio 0..1 → percent, preserving null. */
+const toPct = (rate: number | null): number | null => (rate === null ? null : rate * 100)
 
 /** Weekly active owners, 4-week average growth — percent per week. */
 export const bandForWaoGrowth = (n: number, growthPctPerWeek: number | null): OpsBandResult =>
@@ -38,16 +43,16 @@ export const bandForWaoGrowth = (n: number, growthPctPerWeek: number | null): Op
 
 /** Activation: first gallery within 7 days of signup — a ratio 0..1. */
 export const bandForActivation = (n: number, rate: number | null): OpsBandResult =>
-  judge(n, rate, 40, 60)
+  judge(n, toPct(rate), 40, 60)
 
 /** Week-4 retention — a ratio 0..1. */
 export const bandForW4Retention = (n: number, rate: number | null): OpsBandResult =>
-  judge(n, rate, 20, 35)
+  judge(n, toPct(rate), 20, 35)
 
 /** Paid owners as a share of active owners — a ratio 0..1. */
 export const bandForPaidShare = (n: number, rate: number | null): OpsBandResult =>
-  judge(n, rate, 2, 5)
+  judge(n, toPct(rate), 2, 5)
 
 /** Stickiness: DAU ÷ WAU over 28 days — a ratio 0..1 (displayed as %). */
 export const bandForStickiness = (n: number, rate: number | null): OpsBandResult =>
-  judge(n, rate, 10, 20)
+  judge(n, toPct(rate), 10, 20)

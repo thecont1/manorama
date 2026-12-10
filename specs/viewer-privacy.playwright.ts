@@ -36,7 +36,9 @@ test('a visitor session emits no tracking requests and the end card carries only
   const cookies: string[] = []
   page.on('request', (req) => requests.push(req.url()))
   page.on('response', (res) => {
-    const setCookie = res.headers()['set-cookie'] ?? ''
+    // Response.headers() drops cookie headers in current Playwright — the
+    // complete-header array is the only honest read for this assertion.
+    const setCookie = res.headersArray().filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => h.value).join('\n')
     if (/manorama_attr/.test(setCookie)) cookies.push(`${res.url()} -> ${setCookie}`)
   })
 

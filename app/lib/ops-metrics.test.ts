@@ -59,11 +59,12 @@ describe('computeOpsMetrics', () => {
         firstGalleryAt: iso(NOW - 9 * DAY), galleryCount: 1, mediaCount: 12,
         attribution: { via: 'gallery', campaign: null, referrerSlug: 'healthy' },
       }),
-      // Signed up 60 days ago but BEFORE the event floor — neverShared
-      // must not fire on accounts whose history predates the table.
+      // Signed up 100 days ago, BEFORE the 91-day event read horizon —
+      // neverShared must not fire on accounts whose early history the
+      // loaders cannot see.
       account({
-        accountId: 'pre-history', ownerSlug: 'old', createdAt: iso(NOW - 60 * DAY),
-        firstGalleryAt: iso(NOW - 59 * DAY), galleryCount: 3, mediaCount: 30,
+        accountId: 'pre-history', ownerSlug: 'old', createdAt: iso(NOW - 100 * DAY),
+        firstGalleryAt: iso(NOW - 99 * DAY), galleryCount: 3, mediaCount: 30,
       }),
       // Master, excluded unless operators are included.
       account({ accountId: 'boss', ownerSlug: 'boss', isMaster: true, createdAt: iso(NOW - 5 * DAY) }),

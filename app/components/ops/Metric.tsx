@@ -61,7 +61,7 @@ export const OpsMetric = ({ def, metric, bandLabel, bandTone, onOpen, sparkNote 
         {bandLabel ? <span class={`ops-band ops-band-${bandTone ?? 'unknown'}`}>{bandLabel}</span> : null}
       </div>
       <div class="ops-metric-value">
-        {def.unit === 'ratio' && lowN
+        {def.unit === 'ratio' && lowN && metric.key !== 'stickiness'
           ? <>{Math.round(metric.value * metric.n)} <span class="ops-metric-of">of {metric.n}</span> <span class="ops-metric-pct-dim">{fmtRatio(metric.value)}</span></>
           : def.unit === 'ratio' ? fmtRatio(metric.value)
           : fmtCount(metric.value)}

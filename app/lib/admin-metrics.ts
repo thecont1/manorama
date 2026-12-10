@@ -140,7 +140,16 @@ export const computeOwnerFlags = (
   const atCap = !paid && galleryTotal >= FREE_CAP
   const nearCap = !paid && galleryTotal >= FREE_CAP - 2 && galleryTotal < FREE_CAP
 
-  const firstGalleryMs = opsTimeMs(account.firstGalleryAt)
+  // Activation is a completed historical fact: prefer the immutable
+  // gallery_created event over the earliest surviving gallery, which a
+  // delete-and-recreate would otherwise move later. The surviving-gallery
+  // value stays as the fallback for accounts older than the event table.
+  let firstGalleryMs = opsTimeMs(account.firstGalleryAt)
+  for (const e of accountEvents) {
+    if (e.kind !== 'gallery_created') continue
+    const at = opsTimeMs(e.at)
+    if (Number.isFinite(at) && (!Number.isFinite(firstGalleryMs) || at < firstGalleryMs)) firstGalleryMs = at
+  }
   const activated7d = Number.isFinite(createdMs) && Number.isFinite(firstGalleryMs)
     && firstGalleryMs - createdMs <= 7 * DAY_MS && firstGalleryMs >= createdMs
 
@@ -233,15 +242,15 @@ const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number
   const events = bundle.events.filter((e) => visibleIds.has(e.accountId))
   const attributions = bundle.attributions.filter((a) => visibleIds.has(a.accountId))
   const eventsByAccount = new Map<string, OwnerEventRow[]>()
-  let eventFloorMs = now
   for (const e of events) {
     const list = eventsByAccount.get(e.accountId) ?? []
     list.push(e)
     eventsByAccount.set(e.accountId, list)
-    const at = opsTimeMs(e.at)
-    if (Number.isFinite(at) && at < eventFloorMs) eventFloorMs = at
   }
-  if (!events.length) eventFloorMs = now
+  // The collection floor is the read horizon the loaders guarantee — a
+  // stable boundary. Deriving it from the oldest visible event let one
+  // owner's history shift another owner's never-shared verdict.
+  const eventFloorMs = now - Math.max(opts.rangeDays, OPS_EVENTS_HORIZON_MIN_DAYS) * DAY_MS
   const owners = accounts.map((account) =>
     computeOwnerFlags(account, daysByAccount.get(account.accountId) ?? new Set(),
       eventsByAccount.get(account.accountId) ?? [], now, eventFloorMs))
@@ -302,11 +311,14 @@ const cohortSparkline = (ctx: OpsContext, eligible: (o: OwnerComputation) => boo
   const thisWeek = dayMs(opsWeekStart(ctx.today))
   for (const o of ctx.owners) {
     if (!o.cohortWeek || !eligible(o)) continue
-    const idx = Math.min(11, Math.max(0, Math.floor((thisWeek - dayMs(o.cohortWeek)) / (7 * DAY_MS))))
+    const idx = Math.floor((thisWeek - dayMs(o.cohortWeek)) / (7 * DAY_MS))
+    if (idx < 0 || idx > 11) continue
     buckets[idx].e += 1
     if (hit(o)) buckets[idx].h += 1
   }
-  return buckets.map((b) => (b.e ? b.h / b.e : 0))
+  // idx 0 is the current week; the sparkline reads oldest-first, left to
+  // right, like the WAO series it sits beside.
+  return buckets.map((b) => (b.e ? b.h / b.e : 0)).reverse()
 }
 
 export const computeNorthStar = (ctx: OpsContext) => {
@@ -315,29 +327,38 @@ export const computeNorthStar = (ctx: OpsContext) => {
   const priorWao = ownersActiveIn(ctx, addDays(ctx.today, -13), addDays(ctx.today, -7)).size
   const waoSpark = sparklineWeekly(ctx, () => true)
 
-  // Activation (7d): owners created ≥7d ago who made a first gallery in time.
+  // Activation (7d): owners whose seven-day activation window closed inside
+  // the range, measured against the prior range's closers — the same
+  // population model in both periods, so the delta compares like with like.
+  const activationClosed = (o: OwnerComputation, fromMs: number, toMs: number) =>
+    Number.isFinite(o.createdMs) && o.createdMs + 7 * DAY_MS > fromMs && o.createdMs + 7 * DAY_MS <= toMs
   const activationEligible = ctx.owners.filter((o) =>
-    Number.isFinite(o.createdMs) && ctx.now - o.createdMs >= 7 * DAY_MS)
+    activationClosed(o, ctx.now - ctx.rangeDays * DAY_MS, ctx.now))
   const activatedIds = activationEligible.filter((o) => o.activated7d).map((o) => o.account.accountId)
   const activationValue = activationEligible.length ? activatedIds.length / activationEligible.length : null
-  // Prior-period activation: same measure for owners created 7d..(range+7)d ago.
   const priorEligible = ctx.owners.filter((o) =>
-    Number.isFinite(o.createdMs) && ctx.now - o.createdMs >= 7 * DAY_MS
-      && ctx.now - o.createdMs <= (ctx.rangeDays + 7) * DAY_MS)
+    activationClosed(o, ctx.now - 2 * ctx.rangeDays * DAY_MS, ctx.now - ctx.rangeDays * DAY_MS))
   const priorActivated = priorEligible.filter((o) => o.activated7d).length
   const priorActivation = priorEligible.length ? priorActivated / priorEligible.length : null
   const activationSpark = cohortSparkline(ctx,
     (o) => ctx.now - o.createdMs >= 7 * DAY_MS,
     (o) => o.activated7d)
 
-  // Week-4 retention: owners created ≥28d ago active in days 21–27.
+  // Week-4 retention: owners whose day-28 window closed inside the range,
+  // prior range for the comparison. Owners whose return window predates
+  // the readable activity horizon are excluded rather than counted as
+  // non-retained — their history is unavailable, not negative.
+  const activityHorizonMs = ctx.now - OPS_ACTIVITY_HORIZON_DAYS * DAY_MS
+  const w4Observable = (o: OwnerComputation) =>
+    Number.isFinite(o.createdMs) && o.createdMs + 21 * DAY_MS >= activityHorizonMs
+  const w4Closed = (o: OwnerComputation, fromMs: number, toMs: number) =>
+    w4Observable(o) && o.createdMs + 28 * DAY_MS > fromMs && o.createdMs + 28 * DAY_MS <= toMs
   const w4Eligible = ctx.owners.filter((o) =>
-    Number.isFinite(o.createdMs) && ctx.now - o.createdMs >= 28 * DAY_MS)
+    w4Closed(o, ctx.now - ctx.rangeDays * DAY_MS, ctx.now))
   const w4Ids = w4Eligible.filter((o) => o.retainedW4).map((o) => o.account.accountId)
   const w4Value = w4Eligible.length ? w4Ids.length / w4Eligible.length : null
   const priorW4Eligible = ctx.owners.filter((o) =>
-    Number.isFinite(o.createdMs) && ctx.now - o.createdMs >= (28 + ctx.rangeDays) * DAY_MS
-      && ctx.now - o.createdMs <= (56 + ctx.rangeDays) * DAY_MS)
+    w4Closed(o, ctx.now - 2 * ctx.rangeDays * DAY_MS, ctx.now - ctx.rangeDays * DAY_MS))
   const priorW4 = priorW4Eligible.length
     ? priorW4Eligible.filter((o) => o.retainedW4).length / priorW4Eligible.length
     : null
@@ -354,9 +375,11 @@ export const computeNorthStar = (ctx: OpsContext) => {
     if (e.kind !== 'tier_changed' || !e.detail?.startsWith('free->pro')) continue
     const at = opsTimeMs(e.at)
     if (!Number.isFinite(at)) continue
-    const idx = Math.min(11, Math.max(0, Math.floor((thisWeekMs - dayMs(opsWeekStart(opsDayString(at)))) / (7 * DAY_MS))))
+    const idx = Math.floor((thisWeekMs - dayMs(opsWeekStart(opsDayString(at)))) / (7 * DAY_MS))
+    if (idx < 0 || idx > 11) continue
     promotionWeeks[idx] += 1
   }
+  promotionWeeks.reverse()
 
   return {
     weeklyActiveOwners: {
@@ -529,15 +552,14 @@ export const computeSourceHealth = (ctx: OpsContext) => {
   }
   const rows = [...new Set([...providerOwners.keys(), ...byProvider.keys()])].map((provider) => {
     const events = byProvider.get(provider) ?? []
-    const day24 = opsDayString(ctx.now - DAY_MS)
-    const failures24h = events.filter((e) => e.at.slice(0, 10) >= day24).length
+    const failures24h = events.filter((e) => opsTimeMs(e.at) >= ctx.now - DAY_MS).length
     const failures7d = events.filter((e) => opsTimeMs(e.at) >= ctx.now - 7 * DAY_MS).length
     const failures28d = events.filter((e) => opsTimeMs(e.at) >= ctx.now - 28 * DAY_MS).length
     const baselineDaily = failures28d / 28
     // MEGA's rate-limit class is expected noise — it never marks degraded.
     const hardFailures7d = events.filter((e) =>
       opsTimeMs(e.at) >= ctx.now - 7 * DAY_MS && e.detail !== 'rate_limited').length
-    const degraded = provider !== 'mega' && hardFailures7d > Math.max(3, baselineDaily * 7 * 2)
+    const degraded = hardFailures7d > Math.max(3, baselineDaily * 7 * 2)
     const classCounts = new Map<string, number>()
     for (const e of events) classCounts.set(e.detail ?? 'other', (classCounts.get(e.detail ?? 'other') ?? 0) + 1)
     const topErrorClass = [...classCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
@@ -749,8 +771,8 @@ export const computePulse = (ctx: OpsContext) => {
     spark.push(windowStickiness(ctx, addDays(weekEnd, -6), weekEnd) ?? 0)
   }
   const active28 = ctx.owners.filter((o) => o.active28d).length
-  const paid = ctx.owners.filter((o) => o.paid).length
-  const paidShare = active28 ? paid / active28 : null
+  const paidActive = ctx.owners.filter((o) => o.paid && o.active28d).length
+  const paidShare = active28 ? paidActive / active28 : null
   const priorWindowActive = ownersActiveIn(ctx, addDays(ctx.today, -55), addDays(ctx.today, -28))
   const priorPaidActive = ctx.owners.filter((o) => o.paid
     && [...o.days].some((d) => d >= addDays(ctx.today, -55) && d <= addDays(ctx.today, -28))).length
@@ -1004,6 +1026,13 @@ const loadOpsAccountsMemory = async (env: OpsEnv): Promise<OpsAccount[]> => {
   return out
 }
 
+/** The metrics loaders read this much activity/event history. Activity
+ *  retention is 400 days; the read window is what the folds can see, and
+ *  eligibility windows must stay inside it. Event history covers the
+ *  funnel's eight signup weeks plus the twelve-week sparklines. */
+export const OPS_ACTIVITY_HORIZON_DAYS = 200
+export const OPS_EVENTS_HORIZON_MIN_DAYS = 91
+
 export const loadOpsAccounts = async (env: OpsEnv | undefined, bootstrapAccountId = ''): Promise<OpsAccount[]> => {
   if (d1Configured(env)) return loadOpsAccountsD1(env, bootstrapAccountId)
   return loadOpsAccountsMemory(env ?? {})
@@ -1035,7 +1064,7 @@ export const loadOpsMetrics = async (
   const rangeDays = opts.rangeDays ?? 28
   const now = opts.now ?? Date.now()
   const sinceDay = opsDayString(now - 200 * DAY_MS)
-  const sinceIso = new Date(now - Math.max(rangeDays, 40) * DAY_MS).toISOString()
+  const sinceIso = new Date(now - Math.max(rangeDays, OPS_EVENTS_HORIZON_MIN_DAYS) * DAY_MS).toISOString()
   const [accounts, activityDays, events, attributions] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     listActivityDaysSince(sinceDay, env),
@@ -1064,6 +1093,9 @@ export type OpsAccountQuery = {
   lastSeenWithinDays?: number
   lastSeenNever?: boolean
   metric?: string
+  /** Drill-throughs carry the console's selected range so the directory
+   *  counts match the tile the operator clicked. */
+  rangeDays?: number
   sort?: 'created' | 'lastSeen' | 'name' | 'galleries'
   dir?: 'asc' | 'desc'
   cursor?: string
@@ -1081,10 +1113,10 @@ const metricPredicate = (metric: string): ((o: OwnerComputation) => boolean) | n
   switch (metric) {
     case 'active7d': return (o) => o.active7d
     case 'active28d': return (o) => o.active28d
-    case 'activated': return (o) => o.activated7d
+    case 'activated': return null // range-dependent — refined below
     case 'shared7d': return (o) => o.shared7d
     case 'returnedW2': return (o) => o.returnedW2
-    case 'retainedW4': return (o) => o.retainedW4
+    case 'retainedW4': return null // range-dependent — refined below
     case 'onNative': return (o) => o.onNative
     case 'paid': return (o) => o.paid
     case 'nearCap': return (o) => o.nearCap || o.atCap
@@ -1106,9 +1138,9 @@ export const listOpsAccounts = async (
   opts: { bootstrapAccountId?: string; now?: number } = {},
 ): Promise<OpsAccountPage> => {
   const now = opts.now ?? Date.now()
-  const rangeDays = 90
+  const rangeDays = [7, 28, 90].includes(query.rangeDays ?? 0) ? query.rangeDays! : 90
   const sinceDay = opsDayString(now - 200 * DAY_MS)
-  const sinceIso = new Date(now - Math.max(rangeDays, 40) * DAY_MS).toISOString()
+  const sinceIso = new Date(now - Math.max(rangeDays, OPS_EVENTS_HORIZON_MIN_DAYS) * DAY_MS).toISOString()
   const needsFlags = Boolean(query.metric)
   const [accounts, activityDays, events, attributions] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
@@ -1116,17 +1148,7 @@ export const listOpsAccounts = async (
     needsFlags ? listOwnerEventsSince(sinceIso, env) : Promise.resolve([]),
     listSignupAttributions(env),
   ])
-  const slugById = new Map(accounts.map((a) => [a.accountId, a.ownerSlug]))
-  const attrByAccount = new Map(attributions.map((a) => [a.accountId, a]))
-  for (const account of accounts) {
-    const attr = attrByAccount.get(account.accountId)
-    if (attr) {
-      account.attribution = {
-        via: attr.via, campaign: attr.campaign,
-        referrerSlug: attr.referrerOwnerId ? slugById.get(attr.referrerOwnerId) ?? null : null,
-      }
-    }
-  }
+  attachAttributions(accounts, attributions)
 
   // Flags are only computed when a metric filter needs them.
   const flagsById = new Map<string, OwnerComputation>()
@@ -1181,6 +1203,14 @@ export const listOpsAccounts = async (
       if (!flag) return false
       if (query.metric === 'newInRange') {
         if (!(flag.createdMs >= now - rangeDays * DAY_MS)) return false
+      } else if (query.metric === 'activated') {
+        const closeMs = flag.createdMs + 7 * DAY_MS
+        if (!(Number.isFinite(flag.createdMs) && closeMs > now - rangeDays * DAY_MS && closeMs <= now && flag.activated7d)) return false
+      } else if (query.metric === 'retainedW4') {
+        const closeMs = flag.createdMs + 28 * DAY_MS
+        const horizonMs = now - OPS_ACTIVITY_HORIZON_DAYS * DAY_MS
+        if (!(Number.isFinite(flag.createdMs) && flag.createdMs + 21 * DAY_MS >= horizonMs
+          && closeMs > now - rangeDays * DAY_MS && closeMs <= now && flag.retainedW4)) return false
       } else {
         const pred = metricPredicate(query.metric)
         if (pred && !pred(flag)) return false
