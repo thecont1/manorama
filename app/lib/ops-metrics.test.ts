@@ -148,6 +148,45 @@ describe('computeOpsMetrics', () => {
     const m = computeOpsMetrics(bundle({ accounts: [disabled, boss] }), { now: NOW })
     expect(m.totals.accounts).toBe(0)
   })
+
+  test('masters and disabled accounts cannot leak into event-derived folds', () => {
+    // The master is the ONLY account with a tier_changed event: if the
+    // bundle arrays are not filtered by the visible owner set, promotions
+    // and new-paid counts credit an operator the console cannot see.
+    const master = account({ accountId: 'boss', ownerSlug: 'boss', isMaster: true, tier: 'pro', createdAt: iso(NOW - 90 * DAY) })
+    const plain = account({ accountId: 'plain', ownerSlug: 'plain', createdAt: iso(NOW - 90 * DAY), firstGalleryAt: iso(NOW - 89 * DAY) })
+    const events: OwnerEventRow[] = [
+      { id: 'm1', accountId: 'boss', kind: 'tier_changed', provider: null, detail: 'free->pro:webhook', at: iso(NOW - 2 * DAY) },
+      { id: 'm2', accountId: 'boss', kind: 'link_shared', provider: null, detail: null, at: iso(NOW - DAY) },
+    ]
+    const m = computeOpsMetrics(bundle({ accounts: [master, plain], events }), { now: NOW })
+    expect(m.plans.conversions.promotions).toBe(0)
+    expect(m.queues.newPaid).toEqual([])
+    expect(m.acquisition.sharersInRange).toBe(0)
+    // With operators included the plan fold counts them — the filter
+    // follows the toggle. (The action queues never list masters, whoever
+    // is included: you do not send yourself a nudge email.)
+    const withOps = computeOpsMetrics(bundle({ accounts: [master, plain], events }), { now: NOW, includeOperators: true })
+    expect(withOps.plans.conversions.promotions).toBe(1)
+  })
+
+  test('freeAtStart excludes owners who signed up inside the range', () => {
+    // One 8-minute-old free signup plus nothing else: there was no free
+    // base at period start, so the conversion rate must be null, not 50%.
+    const newborn = account({ accountId: 'new', ownerSlug: 'new', createdAt: iso(NOW - 8 * 60000), galleryCount: 0 })
+    const m = computeOpsMetrics(bundle({ accounts: [newborn] }), { now: NOW, rangeDays: 28 })
+    expect(m.plans.conversions.rate).toBeNull()
+    // An old free owner with one in-range promotion converts against a real base.
+    const old = account({ accountId: 'old', ownerSlug: 'old', createdAt: iso(NOW - 90 * DAY), firstGalleryAt: iso(NOW - 89 * DAY) })
+    const convert = account({ accountId: 'conv', ownerSlug: 'conv', tier: 'pro', createdAt: iso(NOW - 90 * DAY), firstGalleryAt: iso(NOW - 89 * DAY) })
+    const events: OwnerEventRow[] = [
+      { id: 'p1', accountId: 'conv', kind: 'tier_changed', provider: null, detail: 'free->pro:webhook', at: iso(NOW - 2 * DAY) },
+    ]
+    const m2 = computeOpsMetrics(bundle({ accounts: [old, convert], events }), { now: NOW, rangeDays: 28 })
+    expect(m2.plans.conversions.promotions).toBe(1)
+    // free base at start = 2 (both existed, both free then) → 1/2.
+    expect(m2.plans.conversions.rate).toBe(0.5)
+  })
 })
 
 describe('computeOwnerFlags edge cases', () => {

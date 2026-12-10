@@ -206,16 +206,23 @@ export type OpsContext = {
   /** Owners the metrics speak about: masters only when included, disabled never. */
   owners: OwnerComputation[]
   dayOwners: Map<string, Set<string>>
+  /** Bundle events and attributions restricted to the visible owner set —
+   *  every fold reads these, so masters and disabled accounts cannot leak
+   *  into plans, source health, acquisition or the pulse. */
+  events: OwnerEventRow[]
+  attributions: SignupAttributionRow[]
 }
 
 const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number; includeOperators: boolean }): OpsContext => {
   const now = opts.now ?? Date.now()
   const today = opsDayString(now)
   const accounts = bundle.accounts.filter((a) => !a.disabledAt && (opts.includeOperators || !a.isMaster))
+  const visibleIds = new Set(accounts.map((a) => a.accountId))
   // day → set of active account ids, for every recorded day.
   const dayOwners = new Map<string, Set<string>>()
   const daysByAccount = new Map<string, Set<string>>()
   for (const row of bundle.activityDays) {
+    if (!visibleIds.has(row.accountId)) continue
     let owners = dayOwners.get(row.day)
     if (!owners) { owners = new Set(); dayOwners.set(row.day, owners) }
     owners.add(row.accountId)
@@ -223,16 +230,18 @@ const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number
     if (!set) { set = new Set(); daysByAccount.set(row.accountId, set) }
     set.add(row.day)
   }
+  const events = bundle.events.filter((e) => visibleIds.has(e.accountId))
+  const attributions = bundle.attributions.filter((a) => visibleIds.has(a.accountId))
   const eventsByAccount = new Map<string, OwnerEventRow[]>()
   let eventFloorMs = now
-  for (const e of bundle.events) {
+  for (const e of events) {
     const list = eventsByAccount.get(e.accountId) ?? []
     list.push(e)
     eventsByAccount.set(e.accountId, list)
     const at = opsTimeMs(e.at)
     if (Number.isFinite(at) && at < eventFloorMs) eventFloorMs = at
   }
-  if (!bundle.events.length) eventFloorMs = now
+  if (!events.length) eventFloorMs = now
   const owners = accounts.map((account) =>
     computeOwnerFlags(account, daysByAccount.get(account.accountId) ?? new Set(),
       eventsByAccount.get(account.accountId) ?? [], now, eventFloorMs))
@@ -240,7 +249,7 @@ const buildContext = (bundle: OpsBundle, opts: { now?: number; rangeDays: number
     now, today, rangeDays: opts.rangeDays,
     rangeStartMs: now - opts.rangeDays * DAY_MS,
     eventFloorMs,
-    owners, dayOwners,
+    owners, dayOwners, events, attributions,
   }
 }
 
@@ -369,8 +378,7 @@ export const computeNorthStar = (ctx: OpsContext) => {
   }
 }
 
-const ctxEvents = (ctx: OpsContext): OwnerEventRow[] =>
-  (ctx as OpsContext & { events?: OwnerEventRow[] }).events ?? []
+const ctxEvents = (ctx: OpsContext): OwnerEventRow[] => ctx.events
 
 /* ------------------------------------------------------------------ */
 /* Funnel + retention cohorts                                           */
@@ -450,9 +458,14 @@ export const computePlans = (ctx: OpsContext) => {
     else if (source === 'admin') downgradeBySource.admin += 1
     else downgradeBySource.other += 1
   }
-  // Free owners at period start ≈ current free + promotions - demotions.
+  // Free owners at period start ≈ current free + promotions - demotions,
+  // minus owners who signed up inside the range — they existed at neither
+  // end of the equation, and counting them invents a free base that was
+  // never there (a minutes-old account must not produce a 50% rate).
   const freeNow = ctx.owners.filter((o) => !o.paid).length
-  const freeAtStart = freeNow + promotions.length - demotions.length
+  const createdInRange = ctx.owners.filter((o) =>
+    Number.isFinite(o.createdMs) && o.createdMs >= ctx.rangeStartMs && o.createdMs <= ctx.now).length
+  const freeAtStart = Math.max(0, freeNow + promotions.length - demotions.length - createdInRange)
   const nearCapHist = new Array(FREE_CAP + 1).fill(0) as number[]
   let atCap = 0
   let readOnlyGalleries = 0
@@ -551,8 +564,7 @@ export const computeSourceHealth = (ctx: OpsContext) => {
 export const computeAcquisition = (ctx: OpsContext) => {
   const slugById = new Map(ctx.owners.map((o) => [o.account.accountId, o.account.ownerSlug]))
   const attrById = new Map(
-    ((ctx as OpsContext & { attributions?: SignupAttributionRow[] }).attributions ?? [])
-      .map((a) => [a.accountId, a]),
+    ctx.attributions.map((a) => [a.accountId, a]),
   )
   const inRange = ctx.owners.filter((o) => o.createdMs >= ctx.rangeStartMs)
   const byVia = new Map<string, { signups: number; activated: number }>()
@@ -743,17 +755,6 @@ export const computePulse = (ctx: OpsContext) => {
   const priorPaidActive = ctx.owners.filter((o) => o.paid
     && [...o.days].some((d) => d >= addDays(ctx.today, -55) && d <= addDays(ctx.today, -28))).length
   const priorPaidShare = priorWindowActive.size ? priorPaidActive / priorWindowActive.size : null
-  // The sparkline is new promotions per week — the only paid-history the
-  // event table holds; the tile's own definition covers current state.
-  const promotionSpark = Array(12).fill(0) as number[]
-  const thisWeekMs = dayMs(opsWeekStart(ctx.today))
-  for (const e of ctxEvents(ctx)) {
-    if (e.kind !== 'tier_changed' || !e.detail?.startsWith('free->pro')) continue
-    const at = opsTimeMs(e.at)
-    if (!Number.isFinite(at)) continue
-    const idx = Math.min(11, Math.max(0, Math.floor((thisWeekMs - dayMs(opsWeekStart(opsDayString(at)))) / (7 * DAY_MS))))
-    promotionSpark[idx] += 1
-  }
   return {
     stickiness: {
       key: 'stickiness', value: stickiness ?? 0, prior: priorStickiness, unit: 'ratio' as const,
@@ -761,7 +762,10 @@ export const computePulse = (ctx: OpsContext) => {
     },
     paidShare: {
       key: 'paidShare', value: paidShare ?? 0, prior: priorPaidShare, unit: 'ratio' as const,
-      sparkline: promotionSpark, n: active28,
+      // No sparkline: weekly paid-share history is not derivable from the
+      // event table, and borrowing the promotions shape (which belongs to
+      // the paid-owners tile) would dress a count up as a rate.
+      sparkline: [], n: active28,
     },
   }
 }
@@ -797,9 +801,7 @@ export type OpsMetrics = {
 
 export const computeOpsMetrics = (bundle: OpsBundle, opts: { rangeDays?: number; includeOperators?: boolean; now?: number } = {}): OpsMetrics => {
   const rangeDays = opts.rangeDays ?? 28
-  const ctx = buildContext(bundle, { now: opts.now, rangeDays, includeOperators: opts.includeOperators ?? false }) as OpsContext & { events: OwnerEventRow[]; attributions: SignupAttributionRow[] }
-  ctx.events = bundle.events
-  ctx.attributions = bundle.attributions
+  const ctx = buildContext(bundle, { now: opts.now, rangeDays, includeOperators: opts.includeOperators ?? false })
 
   const sourceMap = new Map<string, { galleries: number; owners: Set<string> }>()
   const countryMap = new Map<string, number>()

@@ -1216,8 +1216,15 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // sign-in surface carrying ?via=gallery&o={ownerSlug}. No beacon, no
   // cookie, no request: attribution is only written if the visitor
   // completes sign-up, which is what keeps the no-view-history promise.
+  // In a native shell a bare `/` resolves to the app's local bundle, so
+  // the link goes absolute — the web keeps the relative form.
+  const inNativeShell = typeof window !== 'undefined' && (
+    'Capacitor' in window || '__TAURI_INTERNALS__' in window
+      || ['capacitor:', 'tauri:', 'manorama:'].includes(window.location.protocol)
+      || (window.location.protocol === 'https:' && window.location.hostname === 'localhost')
+  )
   const makeYourOwnHref = viewerRole !== 'owner' && galleryOwner
-    ? `/?via=gallery&o=${encodeURIComponent(galleryOwner)}`
+    ? `${inNativeShell ? 'https://manorama.xyz' : ''}/?via=gallery&o=${encodeURIComponent(galleryOwner)}`
     : null
 
   // The Settings popover's role-bound section. A shell that passes

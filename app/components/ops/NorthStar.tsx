@@ -82,7 +82,6 @@ export const OpsNorthStar = ({ metrics, onDrill }: {
           metric={metrics.pulse.paidShare}
           bandLabel={bandForPaidShare(paidShareN, paidShareValue).label}
           bandTone={bandForPaidShare(paidShareN, paidShareValue).band}
-          sparkNote="new paid / week"
         />
         <span class="ops-pulse-note">paid share = pro ÷ {active28} owners active in 28d{paidShareN < MIN_JUDGEMENT_N ? ' · too few to judge' : ''}</span>
       </div>

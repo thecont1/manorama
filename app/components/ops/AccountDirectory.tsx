@@ -246,7 +246,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
                   </th>
                   <td>{a.tier === 'pro' ? 'Visionary' : 'Free'}</td>
                   <td class="ops-cell-wrap">
-                    {total}<span class="ops-cell-sub">{total}/{galleryCap(a.tier)} cap{subs.length ? ` · ${subs.join(' · ')}` : ''}</span>
+                    {total}/{galleryCap(a.tier)}{subs.length ? <span class="ops-cell-sub">{subs.join(' · ')}</span> : null}
                   </td>
                   <td class="ops-cell-wrap">{a.sources.length ? a.sources.map((s) => PROVIDER_LABEL[s.provider] ?? s.provider).join(' · ') : '—'}</td>
                   <td class="ops-cell-wrap">{a.devices.length ? a.devices.map((d) => DEVICE_KIND_LABEL[d.kind] ?? d.kind).join(' · ') : <span class="ops-cell-dim">web</span>}</td>

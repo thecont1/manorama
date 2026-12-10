@@ -54,7 +54,7 @@ export const OpsActionQueues = ({ queues, onOpenAccount, onComp }: {
   return (
     <section class="ops-panel" aria-label="action queues">
       <div class="ops-panel-head">
-        <h2>Where do owners stall?</h2>
+        <h2>Who needs attention?</h2>
         <span class="ops-panel-note">drafts only — nothing sends itself</span>
       </div>
       <div class="ops-queue-tabs" role="tablist">
@@ -67,7 +67,7 @@ export const OpsActionQueues = ({ queues, onOpenAccount, onComp }: {
         ))}
       </div>
       {rows.length === 0 ? (
-        <p class="ops-empty-line">Nothing in this queue{tab !== 'stalled' ? ' right now' : ''}.</p>
+        <p class="ops-empty-line">{`Nothing in this queue${tab !== 'stalled' ? ' right now' : ''}.`}</p>
       ) : (
         <ul class="ops-queue-list">
           {rows.map((row) => (

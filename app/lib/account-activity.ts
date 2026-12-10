@@ -36,6 +36,7 @@ const memoryKey = (accountId: string, day: string, surface: string) => `${accoun
 /** Test seam: reset the in-memory fallback. Production never calls this. */
 export const resetAccountActivityStore = () => {
   memoryDays.clear()
+  writeThrottle.clear()
   lastSweepAt = 0
 }
 
@@ -67,6 +68,14 @@ export const activitySurfaceOf = (request: Request): ActivitySurface => {
 let lastSweepAt = 0
 const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
 
+// Repeat-write throttle: the account+day+surface triple is the row's
+// primary key, so a second write of the same triple inside one isolate
+// cannot add anything — skip the D1 roundtrip entirely. Cold isolates
+// still write (INSERT OR IGNORE keeps them honest), and a long-lived
+// isolate resets at UTC midnight because the day rolls into the key.
+const writeThrottle = new Set<string>()
+const THROTTLE_HARD_CAP = 5000
+
 /** Records today for this account+surface. Idempotent by primary key; the
  *  in-memory throttle keeps repeat calls inside one isolate cheap, and the
  *  INSERT OR IGNORE keeps cold isolates honest. Never throws. */
@@ -79,6 +88,10 @@ export const recordAccountActivity = async (
   try {
     if (!accountId || !(ACTIVITY_SURFACES as readonly string[]).includes(surface)) return
     const day = utcDay()
+    const key = memoryKey(accountId, day, surface)
+    if (writeThrottle.has(key)) return
+    if (writeThrottle.size >= THROTTLE_HARD_CAP) writeThrottle.clear()
+    writeThrottle.add(key)
     if (d1Configured(env)) {
       const write = env.DB.prepare(
         `INSERT OR IGNORE INTO account_activity_days (account_id, day, surface) VALUES (?, ?, ?)`,
