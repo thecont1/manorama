@@ -807,8 +807,8 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
    switch, not as a far-edge action. */
 .native-library-heading { justify-content: flex-start; gap: 12px; flex-wrap: nowrap; }
 .native-library-heading .library-mode-toggle { flex: none; }
-.library-mode-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
-.library-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 11px; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12px; letter-spacing: .01em; cursor: pointer; min-height: 32px; }
+.library-mode-toggle { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
+.library-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 11px; width: 100%; white-space: nowrap; text-align: center; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12px; letter-spacing: .01em; cursor: pointer; min-height: 32px; }
 .library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
 .library-mode-toggle button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
 .native-library-heading h1,
@@ -878,8 +878,11 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   min-width: 0;
   min-height: 44px;
   margin: 0;
-  padding: 0;
+  /* E2: the account line sits inside its band with air at the edges —
+     12px horizontal inset and a card radius to match. */
+  padding: 0 12px;
   border: 0;
+  border-radius: 12px;
   background: none;
   color: inherit;
   font: inherit;

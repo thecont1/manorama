@@ -4,6 +4,7 @@ import { closeTopOverlay, overlayDepth } from '../../app/lib/overlay-stack'
 import { decideBack } from '../lib/back-decision'
 import { nativeDeviceLabel } from '../lib/device-label'
 import { nativeSubscriptionCancelPath } from '../lib/platform-copy'
+import { galleryDisplayName } from '../lib/gallery-title'
 import { formatBytes } from './VaultSettings'
 import type { GalleryManifest, GalleryMediaItem, VideoItem } from '../../app/lib/imagesource'
 import { formatMediaCount, isVideoItem, mediaCountOf, summaryMediaCount } from '../../app/lib/imagesource'
@@ -115,10 +116,10 @@ type Props = {
 }
 
 /** What a gallery calls itself in labels and confirmations. The card shows
- *  the slug when a title is missing, and every control that speaks about the
- *  gallery says the same thing. */
-const galleryName = (gallery: { title?: string; slug: string }): string =>
-  gallery.title || gallery.slug
+ *  the humanised slug when a title is missing, and every control that
+ *  speaks about the gallery says the same thing. The fallback itself lives
+ *  in lib/gallery-title so Details and the picker share it. */
+const galleryName = galleryDisplayName
 
 /** A saved copy counts as complete only when its committed manifest covers
  *  every published item. `imageCount` counts concealed photographs too, and
@@ -2449,7 +2450,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // keeps a compact card back in "Cloud galleries", where it must take
   // the cover form like every other home card.
   const accountGalleryRow = (gallery: GallerySummary, rail = false) => {
-    const title = gallery.title || gallery.slug
+    const title = galleryName(gallery)
     const caption = gallery.caption?.trim() ?? ''
     const galleryId = galleryIds[gallery.slug] ?? ''
     const vaultSummary = galleryId ? vaultGalleries.get(galleryId) : undefined
@@ -2517,12 +2518,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             placeholder: '',
           }))}
           loader={libraryLoader}
-          title={gallery.title}
+          title={galleryName(gallery)}
           onOpen={(index) => openSelectionAt(gallery.owner, gallery.slug, index)}
         />
         <div class="lib-card-head">
-          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}>{gallery.title}</button>
-          <button type="button" class="lib-card-menu" aria-label={`${gallery.title} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}>···</button>
+          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}>{galleryName(gallery)}</button>
+          <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}>···</button>
         </div>
         <p class="lib-card-sub">{formatMediaCount({ stills: gallery.frames.length - gallery.frames.filter((frame) => frame.video).length, videos: gallery.frames.filter((frame) => frame.video).length })} · Saved on this device{accountListFailed ? ' · account list unavailable' : accountGalleries ? ' · not in the online account list' : ' · account list pending'}</p>
       </article>

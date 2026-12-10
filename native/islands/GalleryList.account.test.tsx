@@ -1672,6 +1672,17 @@ describe('signed-in account area', () => {
     expect(container.querySelector('[aria-labelledby="native-hidden-title"]')?.textContent).toContain('Secret')
   })
 
+  test('an untitled gallery shows its humanised slug, never the raw slug (Lane E3)', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'inlet-opal-coral', title: '' })] }) })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    expect(container.querySelector('.lib-card-title')?.textContent).toBe('Inlet Opal Coral')
+    expect(container.querySelector('.lib-card-menu')?.getAttribute('aria-label')).toBe('Inlet Opal Coral actions')
+    expect(container.querySelector('.native-gallery-list')?.textContent).not.toContain('inlet-opal-coral')
+  })
+
   test('names read-only galleries without a shortened internal label', async () => {
     installLocalStorage()
     signInStorage()
