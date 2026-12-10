@@ -1306,7 +1306,18 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             url: `https://${galleryAddressWithKey(shareGallery)}`,
           }}
           onClose={() => setShareSlug(null)}
-          onCopy={copyText}
+          onCopy={async (url: string) => {
+            const copied = await copyText(url)
+            if (copied) {
+              // Owner-side lifecycle ping — metadata only, fire-and-forget.
+              void fetch('/api/account/events', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ kind: 'link_shared' }),
+              }).catch(() => {})
+            }
+            return copied
+          }}
           shareDisabled={Boolean(shareGallery.manifestVersion === 2 && shareGallery.id && !galleryHashes[shareGallery.id])}
           shareWarning="This tab does not hold the key. Open the full gallery link before sharing; a keyless address opens locked."
         />
