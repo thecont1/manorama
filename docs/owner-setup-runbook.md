@@ -16,15 +16,18 @@ pinned to match in `project.pbxproj`. Bump all of them together when the version
 an iOS-only bump is how 1.0.1 drifted. (If a 1.0.1 build was ever processed by App Store
 Connect, ASC will refuse 0.6.3; confirm in ASC before the first upload.)
 
-Two release mechanics the bump has to respect:
+Two release mechanics to respect:
 
-- **These changes ship under a NEW version and tag, created after merge.** The `v0.6.3`
-  tag already exists and points at pre-parity `main`, so it cannot be reused: first land
-  the version bump as its own commit (tauri.conf.json, iOS MARKETING_VERSION), then tag
-  THAT commit (e.g. `v0.6.4`) — not the merge commit, which predates the bump. The
-  Android and desktop release dispatches run from the tag, so tagging the bump commit
-  is what makes them include the parity PR. Android versions derive from the tag, so
-  no Gradle edit is needed for the bump itself.
+- **The parity changes ship AS `v0.6.3` — by moving the tag, not by bumping the
+  version.** The `v0.6.3` GitHub release is a never-published Draft and nothing
+  distributed identifies as 0.6.3, so after the parity PR merges: move the `v0.6.3`
+  tag to the merge commit on `main` (force-push — owner-confirmed hand-over step,
+  never a silent rewrite) and publish the existing Draft. The Android and desktop
+  release dispatches run from the tag, so the moved tag is what makes them include
+  the parity changes. Android versions derive from the tag, so no Gradle edit is
+  needed. Before publishing, settle the open `0.6.99` question: if a
+  versionCode-699 Android build ever reached a Play track, a versionCode-603
+  (0.6.3) release cannot upgrade it and this decision must be revisited.
 - **The downloads page does not read `tauri.conf.json`.** It serves the mutable
   `latest.json` pointer from the downloads bucket, which the desktop release workflow
   repoints using the release tag when a release dispatches. Changing tauri.conf.json
