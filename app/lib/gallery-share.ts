@@ -49,3 +49,20 @@ export const copyText = async (value: string): Promise<boolean> => {
     field.remove()
   }
 }
+
+/** Copy a gallery link and emit the owner-side lifecycle ping only when the
+ * copy succeeded. The event request is deliberately best-effort: its failure
+ * must not turn a successful copy into a failure. */
+export const copyGalleryLinkAndRecord = async (
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> => {
+  const copied = await copyText(url)
+  if (!copied) return false
+  void fetchImpl('/api/account/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'link_shared' }),
+  }).catch(() => {})
+  return true
+}

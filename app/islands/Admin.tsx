@@ -21,7 +21,7 @@ import { WebSettings, type AccountIdentityWeb } from '../components/WebSettings'
 import { QuietIcon, SettingsIcon } from '../components/admin-icons'
 import { syncQuietFade } from '../components/library/quiet'
 import GallerySettingsSheet from '../components/GallerySettingsSheet'
-import { copyText } from '../lib/gallery-share'
+import { copyGalleryLinkAndRecord } from '../lib/gallery-share'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../lib/imagesource'
 import { houseAdFrameFor, type AdFrame } from '../lib/adframe'
 import { libraryLayout } from '../../packages/core/library-layout'
@@ -1306,18 +1306,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             url: `https://${galleryAddressWithKey(shareGallery)}`,
           }}
           onClose={() => setShareSlug(null)}
-          onCopy={async (url: string) => {
-            const copied = await copyText(url)
-            if (copied) {
-              // Owner-side lifecycle ping — metadata only, fire-and-forget.
-              void fetch('/api/account/events', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ kind: 'link_shared' }),
-              }).catch(() => {})
-            }
-            return copied
-          }}
+          onCopy={(url: string) => copyGalleryLinkAndRecord(url)}
           shareDisabled={Boolean(shareGallery.manifestVersion === 2 && shareGallery.id && !galleryHashes[shareGallery.id])}
           shareWarning="This tab does not hold the key. Open the full gallery link before sharing; a keyless address opens locked."
         />

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { copyText, galleryShareText, shareGalleryOnWeb } from './gallery-share'
+import { copyGalleryLinkAndRecord, copyText, galleryShareText, shareGalleryOnWeb } from './gallery-share'
 
 const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
 const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
@@ -46,5 +46,32 @@ describe('gallery sharing', () => {
     })
     expect(await copyText(payload.url)).toBe(true)
     expect(field.value).toBe(payload.url)
+  })
+
+
+  test('copy-to-event fires only after a successful copy and never changes its result', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init })
+      throw new Error('offline')
+    }) as typeof fetch
+    installNavigator({ clipboard: { writeText: async () => true } })
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {} })
+    expect(await copyGalleryLinkAndRecord(payload.url, fetchImpl)).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe('/api/account/events')
+    expect(calls[0].init?.method).toBe('POST')
+    expect(String(calls[0].init?.body)).toBe('{"kind":"link_shared"}')
+
+    calls.length = 0
+    installNavigator({ clipboard: { writeText: async () => { throw new Error('denied') } } })
+    const field = { style: {}, select() {}, remove() {}, value: '' }
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      createElement: () => field,
+      body: { appendChild: () => {} },
+      execCommand: () => false,
+    } })
+    expect(await copyGalleryLinkAndRecord(payload.url, fetchImpl)).toBe(false)
+    expect(calls).toEqual([])
   })
 })
