@@ -108,10 +108,12 @@ describe('paywall legal links', () => {
   })
 
   test('a subscriber gets a calm status, not the sales comparison (Lane D)', async () => {
+    let presented = 0
+    let manageOpened = 0
     const pro = {
       currentState: { tier: 'pro', isPro: true, customerInfo: {} },
-      presentPaywallIfNeeded: billing.presentPaywallIfNeeded,
-      presentCustomerCenter: billing.presentCustomerCenter,
+      presentPaywallIfNeeded: async () => { presented += 1; return billing.presentPaywallIfNeeded() },
+      presentCustomerCenter: async () => { manageOpened += 1; return { tier: 'pro', isPro: true, customerInfo: {} } },
     } as unknown as RevenueCatBilling
     const container = dom.document.createElement('div') as unknown as HTMLElement
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
@@ -120,8 +122,15 @@ describe('paywall legal links', () => {
     expect(container.innerHTML).toContain("You're subscribed.")
     expect(container.innerHTML).not.toContain('Galleries, cloud + local')
     expect(container.innerHTML).not.toContain('native-visionary-compare')
-    const cta = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Review subscription options')
-    expect(cta).toBeDefined()
+    // The primary action manages the live subscription through Customer
+    // Center — re-presenting the paywall to a subscriber (present()) can
+    // show no options for an active subscription.
+    const ctas = [...container.querySelectorAll('button')].filter((button) => button.textContent === 'Manage subscription')
+    expect(ctas.length).toBeGreaterThanOrEqual(1)
+    ;(ctas[0] as HTMLButtonElement).click()
+    await settle()
+    expect(manageOpened).toBe(1)
+    expect(presented).toBe(0)
     // The quiet line still carries manage + legal.
     expect(container.querySelector('.native-visionary-legal')?.textContent).toContain('Manage subscription')
     expect(container.querySelector('.native-visionary-legal')?.textContent).toContain('Terms of Use')

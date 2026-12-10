@@ -5,6 +5,10 @@
 #   bash scripts/capture-android.sh                 # first attached device
 #   bash scripts/capture-android.sh --device <serial>
 #   bash scripts/capture-android.sh --skip-build    # reuse /tmp APKs + bundle
+#   bash scripts/capture-android.sh --fresh-install # state 01 via uninstall
+#                                                   # (DESTRUCTIVE: removes the
+#                                                   # installed app + its data;
+#                                                   # disposable installs only)
 #
 # Produces the same six states as scripts/capture-screens.sh, into
 # demo-captures/android/:
@@ -34,6 +38,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT=4181
 OUT="$REPO/demo-captures/android"
 SKIP_BUILD=0
+FRESH_INSTALL=0
 REQUESTED_SERIAL=""
 CAPTURE_QUERY="${CAPTURE_QUERY:-owner=thecontrarian&slug=italy}"
 PKG=in.thecontrarian.manorama
@@ -49,7 +54,8 @@ while [[ $# -gt 0 ]]; do
     --device) REQUESTED_SERIAL="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
-    -h|--help) sed -n '2,33p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --fresh-install) FRESH_INSTALL=1; shift ;;
+    -h|--help) sed -n '2,36p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -66,7 +72,12 @@ cleanup() {
   if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
   if [[ -n "$SERIAL" ]]; then adb -s "$SERIAL" reverse --remove "tcp:$PORT" >/dev/null 2>&1 || true; fi
 }
-trap cleanup EXIT INT TERM
+# Cleanup runs on EXIT (normal, error, or signal-driven exit alike).
+# INT/TERM must exit nonzero themselves: a trap that only cleans up would
+# let the script CONTINUE into later steps after Ctrl-C.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 CONFIG="$REPO/capacitor.config.ts"
 
@@ -194,7 +205,15 @@ log "01 opening screen"
 # A reinstall preserves data and would open the signed-in Library, not the
 # sign-in door the simulator's fresh install shows (pm clear is denied to
 # the shell on non-root devices, so uninstall is the fresh-install path).
-adb -s "$SERIAL" uninstall "$PKG" >/dev/null 2>&1 || true
+# Uninstalling deletes the installed app AND its data, so it is opt-in
+# only: the default run never removes an existing (possibly production)
+# installation — state 01 then reflects whatever the current install
+# shows, and --fresh-install is reserved for disposable installs.
+if [[ "$FRESH_INSTALL" == 1 ]]; then
+  adb -s "$SERIAL" uninstall "$PKG" >/dev/null 2>&1 || true
+else
+  log "keeping the existing install (--fresh-install uninstalls first)"
+fi
 adb -s "$SERIAL" install "$PLAIN_APK" >/dev/null
 launch
 # A cold device takes longer than 5s to paint the bundled door, and a

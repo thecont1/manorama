@@ -364,17 +364,32 @@ test.describe('native ad plate rules', () => {
   })
 
   test('arms a cadence plate only after it is centered and settled', async ({ page }) => {
-    await openApp(page, 60)
+    const opened = await openApp(page, 60)
 
-    // Two cadence plates ride the strip; the first starts inert and arms
-    // only once dragged dead-center.
+    // Two cadence plates ride the strip; each starts inert and arms only
+    // once dragged dead-center — and disarms again when the strip moves on.
     const expected = singlePlatePositionsFor(60, `ads-fixture:${todayKey()}`)
+    expect(expected.length).toBeGreaterThanOrEqual(2)
     await expect(page.locator('[data-ad-frame]')).toHaveCount(expected.length)
-    const cta = plateCta(page, 0)
-    await expect(cta).toHaveAttribute('tabindex', '-1')
+    const firstCta = plateCta(page, 0)
+    const secondCta = plateCta(page, 1)
+    await expect(firstCta).toHaveAttribute('tabindex', '-1')
+    await expect(secondCta).toHaveAttribute('tabindex', '-1')
 
     await centerPlate(page, 0)
-    await expect(cta).toHaveAttribute('tabindex', '0', { timeout: 5000 })
+    await expect(firstCta).toHaveAttribute('tabindex', '0', { timeout: 5000 })
+
+    await centerPlate(page, 1)
+    await expect(secondCta).toHaveAttribute('tabindex', '0', { timeout: 5000 })
+    // The first plate left the stage center: it leaves the tab order too.
+    await expect(firstCta).toHaveAttribute('tabindex', '-1', { timeout: 5000 })
+
+    // Click safety is per-plate: activating the disarmed first CTA (now
+    // offstage — dispatch the click the handler would receive) opens
+    // nothing.
+    await firstCta.evaluate((element) => (element as HTMLElement).click())
+    await page.waitForTimeout(250)
+    expect(await openedUrls(opened)).toHaveLength(0)
   })
 
   test('pro sees the house plate at the seeded position, never third-party inventory', async ({ page }) => {

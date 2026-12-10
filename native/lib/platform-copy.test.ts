@@ -12,8 +12,11 @@ describe('native platform copy (Android parity C1/C4)', () => {
     expect(nativeStoreLabel('android')).toBe('Google Play')
     expect(nativeStorePriceLabel('android')).toBe('See price in Google Play')
     expect(nativeTermsUrl('android')).toBe('https://play.google.com/intl/ALL_us/about/play-terms/')
+    // Both store paths: a subscription bought on iPhone follows the owner
+    // to Android, and billing origin is not plumbed to the call sites —
+    // Google Play alone would strand Apple-billed owners.
     expect(nativeSubscriptionCancelPath('android')).toBe(
-      'Google Play: Play Store app › Payments & subscriptions › Subscriptions',
+      'Google Play: Play Store app › Payments & subscriptions › Subscriptions — or, if you subscribed on iPhone, the App Store: Settings › Subscriptions',
     )
     expect(nativeFirstSignInProvider('android')).toBe('google')
   })

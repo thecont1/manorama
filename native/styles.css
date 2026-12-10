@@ -1231,11 +1231,18 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   font-size: 13px;
 }
 .native-visionary-legal button {
+  /* Text-link look, touch-target size: the legal line is the only route to
+     Restore / Manage, so its buttons keep the --m-touch minimum block size
+     while wrapping to two lines on narrow screens. */
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--m-touch);
   padding: 0;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
+  text-align: left;
   text-decoration: underline;
   text-decoration-color: rgba(var(--ink), .3);
   text-underline-offset: 3px;

@@ -25,10 +25,17 @@ export const nativeTermsUrl = (platform: string = Capacitor.getPlatform()) =>
     ? 'https://play.google.com/intl/ALL_us/about/play-terms/'
     : 'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/'
 
-/** Where a subscriber cancels, in the words of the store that bills them. */
+/** Where a subscriber cancels, in the words of the store that bills them.
+ *  Android shows BOTH paths: a subscription bought on iPhone follows the
+ *  owner across devices, and the billing origin is not plumbed to either
+ *  call site yet — directing an Apple-billed owner only to Google Play
+ *  strands them. iOS keeps the single App Store path: subscriptions
+ *  bought on Android can be managed at play.google.com, but the owner
+ *  standing in the iOS app overwhelmingly billed through Apple, and the
+ *  Customer Center (Settings/Paywall) routes by origin regardless. */
 export const nativeSubscriptionCancelPath = (platform: string = Capacitor.getPlatform()) =>
   isAndroid(platform)
-    ? 'Google Play: Play Store app › Payments & subscriptions › Subscriptions'
+    ? 'Google Play: Play Store app › Payments & subscriptions › Subscriptions — or, if you subscribed on iPhone, the App Store: Settings › Subscriptions'
     : 'App Store: Settings › Subscriptions'
 
 /** The sign-in provider that leads the Welcome list on this platform. */

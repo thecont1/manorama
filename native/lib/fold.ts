@@ -101,6 +101,11 @@ export const foldInputFromRuntime = (runtime: FoldRuntimeEnvironment): FoldDetec
   const nativeInsets = ios?.safeAreaInsets
   return {
     viewport: runtime.viewport,
+    // Probe insets for the non-iOS path (Android): without this the core
+    // layout pinned safeAreaInsets to zero off-iOS and the Library scrim
+    // guard (`top > 0`) could never render there. The iOS branch below
+    // still prefers the scaled native insets when present.
+    safeAreaInsets: runtime.safeAreaInsets,
     chromium: {
       mediaQueryMatches: runtime.chromiumMediaQueryMatches,
       segments: [0, 1].map((index) => segmentFromCss(runtime.cssValue, index, runtime.viewport)),

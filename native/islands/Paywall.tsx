@@ -78,16 +78,22 @@ export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
         title="manorama Visionary"
         onClose={onClose}
         footer={
-          <Button variant="primary" block onClick={() => void present()} disabled={busy}>
-            {busy ? 'Opening…' : isPro ? 'Review subscription options' : nativeStorePriceLabel()}
-          </Button>
+          isPro ? (
+            <Button variant="primary" block onClick={() => void customerCenter()} disabled={busy}>
+              {busy ? 'Opening…' : 'Manage subscription'}
+            </Button>
+          ) : (
+            <Button variant="primary" block onClick={() => void present()} disabled={busy}>
+              {busy ? 'Opening…' : nativeStorePriceLabel()}
+            </Button>
+          )
         }
       >
         <div class="native-visionary-body">
           {isPro ? (
             <div class="native-visionary-status" role="status">
               <p class="native-visionary-status-title">You're subscribed.</p>
-              <p class="native-visionary-note">Visionary is active on this account. Use the button below to review or change your subscription.</p>
+              <p class="native-visionary-note">Visionary is active on this account. Use “Manage subscription” below to review or change it.</p>
             </div>
           ) : (
             <>

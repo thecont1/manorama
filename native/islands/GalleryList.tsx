@@ -1085,9 +1085,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // Immersive viewing on Android (A3): photographs fill the screen while a
   // gallery is open; the system bars return with the Library. The helper is
   // Android-gated and swallows native failures — iOS and web are untouched.
+  // The referenced (linked Camera Roll) gallery mounts its own viewer
+  // outside `manifest`/`settings`, so `galleryOpen` alone missed it — the
+  // linked viewer is the other full-bleed photograph surface.
+  const referencedViewerOpen = Boolean(referencedRecord && nav.screen.kind === 'viewer')
   useEffect(() => {
-    void setAndroidImmersiveViewing(galleryOpen)
-  }, [galleryOpen])
+    void setAndroidImmersiveViewing(galleryOpen || referencedViewerOpen)
+  }, [galleryOpen, referencedViewerOpen])
   // Fail-open *and stable*. `fetchAdVisibility` always answers, so an
   // unresolved visibility is not a third state — treating it as `undefined`
   // made the answer landing (undefined -> true) look like a change of

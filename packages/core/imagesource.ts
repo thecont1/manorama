@@ -203,7 +203,7 @@ export type GalleryManifest = {
 }
 
 import type { AdFrame, RuntimeGalleryItem } from './adframe'
-import { composePlate, platePositionsFor } from './adframe'
+import { composePlate, plateMediaPositionsFor } from './adframe'
 
 export interface ImageSource {
   list(): readonly GalleryMediaItem[]
@@ -234,7 +234,10 @@ export class BundledSource implements ImageSource {
    *  `seedKey` decides where the cadence lands (callers pass gallery+day so a
    *  re-opened gallery keeps yesterday's layout). */
   listWithPlate(adFrame: AdFrame | null | undefined, seedKey = ''): readonly RuntimeGalleryItem[] {
-    return composePlate(this.manifest.images, adFrame, platePositionsFor(this.manifest.images.length, seedKey))
+    // Invariant 3 counts photographs: filter video indexes out before the
+    // policy runs, then compose at the mapped media indexes.
+    const photoIndexes = this.manifest.images.flatMap((item, index) => (isVideoItem(item) ? [] : [index]))
+    return composePlate(this.manifest.images, adFrame, plateMediaPositionsFor(photoIndexes, seedKey))
   }
 
   url(id: string, variant: number | 'original' = 'original') {

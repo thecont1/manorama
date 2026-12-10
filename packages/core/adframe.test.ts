@@ -6,11 +6,12 @@ import {
   houseAdCreativeFor,
   houseAdFrameFor,
   PLATE_CADENCE,
+  plateMediaPositionsFor,
   platePositionsFor,
   singlePlatePositionsFor,
   type AdFrame,
 } from './adframe'
-import { BundledSource, type GalleryImage } from './imagesource'
+import { BundledSource, isVideoItem, type GalleryImage, type GalleryMediaItem, type VideoItem } from './imagesource'
 
 const photo = (id: string): GalleryImage => ({
   id, filename: `${id}.jpg`, src: `https://example.test/${id}.jpg`, width: 1000,
@@ -22,6 +23,35 @@ const plate: AdFrame = {
 }
 
 const photos = (count: number) => Array.from({ length: count }, (_, index) => photo(String(index)))
+
+const video = (id: string): VideoItem => ({
+  type: 'video', id, filename: `${id}.mp4`, src: `https://example.test/${id}.mp4`,
+  mimeType: 'video/mp4', width: 1920, height: 1080,
+  poster: { src: `https://example.test/${id}-poster.jpg`, width: 640, height: 360 },
+  alt: id, c2pa: false, placeholder: '',
+})
+
+/** Interleave `videoCount` videos through `photoCount` photographs. */
+const mixedStrip = (photoCount: number, videoCount: number): GalleryMediaItem[] => {
+  const items: GalleryMediaItem[] = []
+  const videosPerPhoto = photoCount > 0 ? videoCount / photoCount : 0
+  let videosPlaced = 0
+  for (let i = 0; i < photoCount; i += 1) {
+    items.push(photo(`p${i}`))
+    while (videosPlaced < Math.round((i + 1) * videosPerPhoto)) {
+      items.push(video(`v${videosPlaced}`))
+      videosPlaced += 1
+    }
+  }
+  while (videosPlaced < videoCount) {
+    items.push(video(`v${videosPlaced}`))
+    videosPlaced += 1
+  }
+  return items
+}
+
+const photoIndexesOf = (items: readonly GalleryMediaItem[]): number[] =>
+  items.flatMap((item, index) => (isVideoItem(item) ? [] : [index]))
 
 describe('seeded plate cadence', () => {
   test('lands around every 25th photograph with seeded jitter', () => {
@@ -65,6 +95,52 @@ describe('seeded plate cadence', () => {
     expect(short).toHaveLength(1)
     expect(short[0]).toBeGreaterThanOrEqual(7)
     expect(short[0]).toBeLessThanOrEqual(18)
+  })
+
+  test('counts photographs, not media items: videos never move the cadence (invariant 3)', () => {
+    // All-still identity: photo indexes 0..n-1 map straight through.
+    const identity = Array.from({ length: 60 }, (_, i) => i)
+    expect(plateMediaPositionsFor(identity, 'x:1')).toEqual(platePositionsFor(60, 'x:1'))
+
+    // 20 photographs + 5 videos is a SHORT gallery (one plate), even
+    // though the media count (25) would trip the cadence threshold.
+    const short = mixedStrip(20, 5)
+    const shortPositions = plateMediaPositionsFor(photoIndexesOf(short), 'mix:1')
+    expect(shortPositions).toHaveLength(1)
+    expect(shortPositions).toEqual([photoIndexesOf(short)[platePositionsFor(20, 'mix:1')[0]]])
+    // The plate sits before a photograph, never before a video.
+    expect(isVideoItem(short[shortPositions[0]])).toBe(false)
+
+    // Four photographs among videos still carry exactly one plate.
+    const fourPhotos = mixedStrip(4, 3)
+    const fourPositions = plateMediaPositionsFor(photoIndexesOf(fourPhotos), 'mix:2')
+    expect(fourPositions).toHaveLength(1)
+    expect(isVideoItem(fourPhotos[fourPositions[0]])).toBe(false)
+
+    // Three photographs among many videos: no plate at all.
+    const threePhotos = mixedStrip(3, 10)
+    expect(plateMediaPositionsFor(photoIndexesOf(threePhotos), 'mix:3')).toEqual([])
+
+    // Long mixed gallery: cadence over photographs, mapped to media indexes.
+    const long = mixedStrip(60, 12)
+    const longPositions = plateMediaPositionsFor(photoIndexesOf(long), 'mix:4')
+    expect(longPositions).toEqual(platePositionsFor(60, 'mix:4').map((pos) => photoIndexesOf(long)[pos]))
+    expect(longPositions.length).toBeGreaterThan(1)
+    for (const pos of longPositions) expect(isVideoItem(long[pos])).toBe(false)
+  })
+
+  test('BundledSource.listWithPlate composes by photograph count end to end', () => {
+    const items = mixedStrip(20, 5)
+    const source = new BundledSource({ slug: 'mix', title: 'Mix', caption: '', date: '', images: items })
+    const composed = source.listWithPlate(plate, 'mix:1')
+    const plates = composed.filter((item) => 'provider' in item)
+    expect(plates).toHaveLength(1)
+    const plateAt = composed.indexOf(plate)
+    expect(plateAt).toBeGreaterThan(0)
+    expect(plateAt).toBeLessThan(composed.length - 1)
+    const after = composed[plateAt + 1]
+    expect('provider' in after).toBe(false)
+    expect(isVideoItem(after as GalleryMediaItem)).toBe(false)
   })
 
   test('composePlate inserts one frame at each seeded position without mutating input', () => {

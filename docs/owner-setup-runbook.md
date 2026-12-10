@@ -9,12 +9,25 @@ now the Paid Apps Agreement, not the membership.
 Do the gates in order. Gate 1 blocks Gate 2 blocks the paywall (#18). Gate 3 can run any time.
 
 **Version alignment (decided 2026-12-10).** The release version is `0.6.3` everywhere:
-`src-tauri/tauri.conf.json` is the source of truth (the macOS shell reads it at build time,
-and the website shows it); Android release builds stamp the git tag (`v0.6.3` →
+`src-tauri/tauri.conf.json` is the source of truth (the macOS shell reads it at build time);
+Android release builds stamp the git tag (`v0.6.3` →
 versionCode 603, monotonic while minor/patch stay under 100); iOS `MARKETING_VERSION` is
 pinned to match in `project.pbxproj`. Bump all of them together when the version moves —
 an iOS-only bump is how 1.0.1 drifted. (If a 1.0.1 build was ever processed by App Store
 Connect, ASC will refuse 0.6.3; confirm in ASC before the first upload.)
+
+Two release mechanics the bump has to respect:
+
+- **These changes ship under a NEW version and tag, created after merge.** The `v0.6.3`
+  tag already exists and points at pre-parity `main`, so it cannot be reused: bump the
+  version (tauri.conf.json, iOS MARKETING_VERSION) and tag the merge commit (e.g.
+  `v0.6.4`) so the Android and desktop release dispatches include the parity PR. Android
+  versions derive from the tag, so no Gradle edit is needed for the bump itself.
+- **The downloads page does not read `tauri.conf.json`.** It serves the mutable
+  `latest.json` pointer from the downloads bucket, which the desktop release workflow
+  repoints using the release tag when a release dispatches. Changing tauri.conf.json
+  alone publishes nothing on the website — the version moves only when a tagged release
+  actually runs.
 
 ---
 

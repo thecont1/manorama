@@ -110,6 +110,23 @@ export const AD_BANNER_HEIGHT = 250
 export const singlePlatePositionsFor = (photoCount: number, seedKey: string): readonly number[] =>
   platePositionsFor(photoCount, seedKey)
 
+/** The same policy over a mixed-media strip. Invariant 3 counts
+ *  *photographs* — videos are not photographs — so the cadence thresholds
+ *  and the first-third window apply to the photograph indexes, and the
+ *  selected photograph positions map back to media indexes (the index of
+ *  the photograph the plate sits before) for `composePlate`. For an
+ *  all-still gallery the photo indexes are 0..n-1 and the result is
+ *  exactly `platePositionsFor`. Callers derive `photoIndexes` with
+ *  `isVideoItem`; this function stays free of item types. */
+export const plateMediaPositionsFor = (
+  photoIndexes: readonly number[],
+  seedKey: string,
+): readonly number[] =>
+  platePositionsFor(photoIndexes.length, seedKey).flatMap((pos) => {
+    const mediaIndex = photoIndexes[pos]
+    return mediaIndex === undefined ? [] : [mediaIndex]
+  })
+
 export type AdCreative = { src: string; width: number; height: number }
 
 /** Owner-supplied stand-in creatives, served from /ads on every surface

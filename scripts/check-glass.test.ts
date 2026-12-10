@@ -312,6 +312,30 @@ describe('glass gate — backdrop-filter spelling order (Android parity B1)', ()
     expect(bad).toEqual([])
   })
 
+  test('the compiled native bundle keeps the unprefixed backdrop-filter spelling', () => {
+    // The source-order check above is necessary but not sufficient: the
+    // bundler, not the source, decides which spelling survives. After a
+    // native build the emitted CSS must carry the unprefixed property at
+    // least as often as the prefixed one — with only the prefixed form
+    // surviving, Android WebView drops every blur again (B1). No bundle
+    // in this checkout (CI's verify job tests before building) → the
+    // source-order guard above is the floor and this test stands down.
+    const assetsDir = join(repo, 'native/dist/assets')
+    let css = ''
+    try {
+      for (const name of readdirSync(assetsDir)) {
+        if (name.endsWith('.css')) css += readFileSync(join(assetsDir, name), 'utf8')
+      }
+    } catch {
+      return
+    }
+    if (!css) return
+    const unprefixed = css.match(/(?<![-\w])backdrop-filter\s*:/g) ?? []
+    const prefixed = css.match(/-webkit-backdrop-filter\s*:/g) ?? []
+    expect(unprefixed.length).toBeGreaterThan(0)
+    expect(unprefixed.length).toBeGreaterThanOrEqual(prefixed.length)
+  })
+
   // B2: the shell frost card behind "The End." (and the ad plate wearing
   // .viewer-endcap) is retired — no fill, no blur, no rim in any arm.
   // Legibility on light canvases comes from the base stylesheet's --ink,
