@@ -25,7 +25,7 @@ android {
         // monotonic while minor and patch stay under 100; the workflow
         // rejects tags that break the bound).
         versionCode Integer.parseInt(releaseProp('MANORAMA_VERSION_CODE') ?: '1')
-        versionName releaseProp('MANORAMA_VERSION_NAME') ?: '0.6.3'
+        versionName releaseProp('MANORAMA_VERSION_NAME') ?: '1.0.1'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // The Android AdMob app id is a separate id from the iOS one and only
         // exists once the owner creates the Android app in the AdMob console;
