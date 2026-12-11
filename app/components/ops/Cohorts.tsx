@@ -1,4 +1,6 @@
 import type { OpsMetrics } from '../../lib/admin-metrics'
+import { OpsPanelHead } from './InfoNote'
+import { CohortsInfo } from './info-copy'
 
 /**
  * Retention cohorts — signup weeks as rows, weeks 1–12 as columns, one-hue
@@ -17,10 +19,12 @@ export const OpsCohorts = ({ cohorts }: { cohorts: OpsMetrics['cohorts'] }) => {
   const maxRate = Math.max(...cohorts.flatMap((c) => c.cells.filter((v): v is number => v !== null)), 0.01)
   return (
     <section class="ops-panel" aria-label="retention cohorts">
-      <div class="ops-panel-head">
-        <h2>Do owners come back?</h2>
-        <span class="ops-panel-note">share of each signup week active in week N · hatched = under {HATCH_MIN} owners</span>
-      </div>
+      <OpsPanelHead
+        title="Do owners come back?"
+        infoId="ops-info-cohorts"
+        info={<CohortsInfo />}
+        aside={<span class="ops-panel-note">share of each signup week active in week N · hatched = under {HATCH_MIN} owners</span>}
+      />
       <div class="ops-cohort-scroll">
         <table class="ops-cohort-table">
           <thead>

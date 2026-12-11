@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'hono/jsx'
 import { OpsConfirmSheet } from './ConfirmSheet'
+import { OpsInfoButton, OpsInfoNote } from './InfoNote'
+import { ControlsInfo } from './info-copy'
 
 /**
  * Controls — ad-suppression switches by day and region (the data the
@@ -16,6 +18,7 @@ export const OpsControls = ({ selfAccountId, onChanged }: {
   onChanged: () => void
 }) => {
   const [open, setOpen] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(false)
   const [suppressions, setSuppressions] = useState<Suppression[]>([])
   const [masters, setMasters] = useState<OverviewUser[]>([])
   const [status, setStatus] = useState('')
@@ -90,11 +93,15 @@ export const OpsControls = ({ selfAccountId, onChanged }: {
 
   return (
     <section class="ops-panel ops-controls" aria-label="controls">
-      <button type="button" class="ops-collapse-bar ops-controls-bar" aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}>
-        <span>Controls</span>
-        <span class="ops-summary-note">{open ? 'ad suppression · master access' : 'collapsed — ads and operators'}</span>
-      </button>
+      <div class="ops-controls-bar-row">
+        <button type="button" class="ops-collapse-bar ops-controls-bar" aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}>
+          <span>Controls</span>
+          <span class="ops-summary-note">{open ? 'ad suppression · master access' : 'collapsed — ads and operators'}</span>
+        </button>
+        <OpsInfoButton open={infoOpen} controls="ops-info-controls" onToggle={() => setInfoOpen((o) => !o)} />
+      </div>
+      {infoOpen ? <OpsInfoNote id="ops-info-controls"><ControlsInfo /></OpsInfoNote> : null}
       {open ? (
         <div class="ops-controls-body">
           {status ? <p class="ops-status" role="status">{status}</p> : null}

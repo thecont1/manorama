@@ -3071,6 +3071,32 @@ html.light {
 .ops-panel-head h2 { margin: 0; font-family: 'Bricolage Grotesque', 'Manrope', ui-sans-serif, system-ui, sans-serif; font-size: clamp(19px, 2.4vw, 26px); font-weight: 700; letter-spacing: -.03em; }
 .ops-panel-note { font-family: 'DM Mono', ui-monospace, monospace; font-size: 10px; color: rgba(var(--ink), .56); }
 
+/* Card explainer — a quiet circled mono "i" beside each panel title that
+   unfolds the plain-language reading guide beneath the head. The note is
+   prose in the sans face, not mono, because it is meant to be read. */
+.ops-info-btn { position: relative; inline-size: 20px; block-size: 20px; margin-inline-start: 10px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid rgba(var(--ink), .3); border-radius: 50%; background: transparent; color: rgba(var(--ink), .62); font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; line-height: 1; vertical-align: middle; cursor: pointer; transition: border-color 150ms ease, color 150ms ease; }
+.ops-info-btn:hover { border-color: rgba(var(--ink), .72); color: rgb(var(--ink)); }
+.ops-info-btn:focus-visible { outline: 1px solid rgba(var(--ink), .65); outline-offset: 2px; border-color: rgba(var(--ink), .72); color: rgb(var(--ink)); }
+.ops-info-btn-on, .ops-info-btn-on:hover { border-color: rgb(252, 15, 192); color: rgb(252, 15, 192); }
+@media (pointer: coarse) {
+  .ops-info-btn::after { content: ''; position: absolute; inset: -12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ops-info-btn { transition: none; }
+}
+.ops-info-note { margin: -6px 0 18px; padding: 13px 18px 15px; border: 1px solid rgba(var(--ink), .12); background: rgba(var(--ink), .03); }
+.ops-info-note > .ops-mini-label { display: block; margin-bottom: 8px; color: rgba(var(--ink), .56); }
+.ops-info-body { max-inline-size: 74ch; font-size: 13px; line-height: 1.65; color: rgba(var(--ink), .82); }
+.ops-info-body p { margin: 0 0 10px; }
+.ops-info-body ul { margin: 0 0 10px; padding-inline-start: 18px; }
+.ops-info-body li { margin: 5px 0; }
+.ops-info-body li::marker { color: rgba(var(--ink), .4); }
+.ops-info-body p:last-child, .ops-info-body ul:last-child { margin-bottom: 0; }
+.ops-info-body strong { color: rgb(var(--ink)); font-weight: 600; }
+.ops-controls-bar-row { display: flex; align-items: center; gap: 12px; }
+.ops-controls-bar-row .ops-collapse-bar { flex: 1; min-width: 0; }
+.ops-controls-bar-row .ops-info-btn { flex: none; margin-inline-start: 0; }
+
 .ops-empty-line { margin: 8px 0 0; color: rgba(var(--ink), .56); font-size: 12px; }
 .ops-inline-link { color: rgba(var(--ink), .72); }
 .ops-inline-link:hover { color: rgb(var(--ink)); }

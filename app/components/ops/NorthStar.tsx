@@ -2,6 +2,8 @@ import type { OpsMetrics } from '../../lib/admin-metrics'
 import { OPS_METRIC_DEFS } from '../../lib/ops-metric-defs'
 import { bandForActivation, bandForPaidShare, bandForStickiness, bandForW4Retention, bandForWaoGrowth, MIN_JUDGEMENT_N } from '../../lib/ops-targets'
 import { OpsMetric } from './Metric'
+import { OpsPanelHead } from './InfoNote'
+import { NorthStarInfo } from './info-copy'
 
 /**
  * The north-star strip: WAO, activation (7d), week-4 retention, paid
@@ -37,10 +39,12 @@ export const OpsNorthStar = ({ metrics, onDrill }: {
 
   return (
     <section class="ops-panel" aria-label="north star">
-      <div class="ops-panel-head">
-        <h2>Are owners coming back, and does anyone pay?</h2>
-        <span class="ops-panel-note">range {metrics.range.days}d{metrics.includeOperators ? ' · operators included' : ''}</span>
-      </div>
+      <OpsPanelHead
+        title="Are owners coming back, and does anyone pay?"
+        infoId="ops-info-northstar"
+        info={<NorthStarInfo />}
+        aside={<span class="ops-panel-note">range {metrics.range.days}d{metrics.includeOperators ? ' · operators included' : ''}</span>}
+      />
       <div class="ops-metric-grid">
         <OpsMetric
           def={OPS_METRIC_DEFS.wao}

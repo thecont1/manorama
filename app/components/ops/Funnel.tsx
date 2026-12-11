@@ -1,5 +1,7 @@
 import { useState } from 'hono/jsx'
 import type { OpsMetrics } from '../../lib/admin-metrics'
+import { OpsPanelHead } from './InfoNote'
+import { FunnelInfo } from './info-copy'
 
 /**
  * Activation funnel — weekly signup cohorts, last 8 weeks. Rows are the
@@ -49,17 +51,21 @@ export const OpsFunnel = ({ funnel }: { funnel: OpsMetrics['funnel'] }) => {
 
   return (
     <section class="ops-panel" aria-label="activation funnel">
-      <div class="ops-panel-head">
-        <h2>Where do new owners stall?</h2>
-        <div class="ops-split-tabs" role="group" aria-label="Cohort split">
-          {(['none', 'provider', 'via'] as const).map((s) => (
-            <button key={s} type="button" class={`ops-split-tab${split === s ? ' ops-split-tab-on' : ''}`}
-              aria-pressed={split === s} onClick={() => setSplit(s)}>
-              {s === 'none' ? 'All signups' : s === 'provider' ? 'By sign-in provider' : 'By source'}
-            </button>
-          ))}
-        </div>
-      </div>
+      <OpsPanelHead
+        title="Where do new owners stall?"
+        infoId="ops-info-funnel"
+        info={<FunnelInfo />}
+        aside={(
+          <div class="ops-split-tabs" role="group" aria-label="Cohort split">
+            {(['none', 'provider', 'via'] as const).map((s) => (
+              <button key={s} type="button" class={`ops-split-tab${split === s ? ' ops-split-tab-on' : ''}`}
+                aria-pressed={split === s} onClick={() => setSplit(s)}>
+                {s === 'none' ? 'All signups' : s === 'provider' ? 'By sign-in provider' : 'By source'}
+              </button>
+            ))}
+          </div>
+        )}
+      />
       {split !== 'none' ? (
         <div class="ops-split-row">
           {splitTotals.length ? splitTotals.map(([k, v]) => (

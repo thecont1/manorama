@@ -1,4 +1,6 @@
 import type { OpsMetrics } from '../../lib/admin-metrics'
+import { OpsPanelHead } from './InfoNote'
+import { AcquisitionInfo } from './info-copy'
 
 /**
  * Acquisition — signups by via and campaign, activation rate per channel
@@ -21,10 +23,12 @@ export const OpsAcquisition = ({ acquisition, rangeDays }: { acquisition: OpsMet
   const maxPlatform = Math.max(...acquisition.platformMix.map((p) => p.owners), 1)
   return (
     <section class="ops-panel" aria-label="acquisition">
-      <div class="ops-panel-head">
-        <h2>Where do new owners come from?</h2>
-        <span class="ops-panel-note">last {rangeDays}d · viewer-referred = "Make your own" sign-ups</span>
-      </div>
+      <OpsPanelHead
+        title="Where do new owners come from?"
+        infoId="ops-info-acquisition"
+        info={<AcquisitionInfo />}
+        aside={<span class="ops-panel-note">last {rangeDays}d · viewer-referred = "Make your own" sign-ups</span>}
+      />
       <div class="ops-acq-grid">
         <div class="ops-acq-block">
           <span class="ops-mini-label">signups by source</span>

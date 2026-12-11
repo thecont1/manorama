@@ -1,6 +1,8 @@
 import { useState } from 'hono/jsx'
 import type { OpsMetrics } from '../../lib/admin-metrics'
 import { opsDraft, opsDraftText, opsMailto, type OpsDraftKind } from '../../lib/ops-drafts'
+import { OpsPanelHead } from './InfoNote'
+import { QueuesInfo } from './info-copy'
 
 /**
  * Action queues — a daily to-do list, not a workflow tool. Queues prepare
@@ -53,10 +55,12 @@ export const OpsActionQueues = ({ queues, onOpenAccount, onComp }: {
 
   return (
     <section class="ops-panel" aria-label="action queues">
-      <div class="ops-panel-head">
-        <h2>Who needs attention?</h2>
-        <span class="ops-panel-note">drafts only — nothing sends itself</span>
-      </div>
+      <OpsPanelHead
+        title="Who needs attention?"
+        infoId="ops-info-queues"
+        info={<QueuesInfo />}
+        aside={<span class="ops-panel-note">drafts only — nothing sends itself</span>}
+      />
       <div class="ops-queue-tabs" role="tablist">
         {QUEUE_DEFS.map((q) => (
           <button key={q.key} type="button" role="tab" aria-selected={tab === q.key}

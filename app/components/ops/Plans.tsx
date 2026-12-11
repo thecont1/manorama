@@ -1,4 +1,6 @@
 import type { OpsMetrics } from '../../lib/admin-metrics'
+import { OpsPanelHead } from './InfoNote'
+import { PlansInfo } from './info-copy'
 
 /**
  * Plans and revenue — tier split, conversions and downgrades in the period
@@ -17,10 +19,12 @@ export const OpsPlans = ({ plans, rangeDays }: { plans: OpsMetrics['plans']; ran
 
   return (
     <section class="ops-panel" aria-label="plans and revenue">
-      <div class="ops-panel-head">
-        <h2>Who pays, and who is about to?</h2>
-        <span class="ops-panel-note">last {rangeDays} days · price: $12 first year, then $20 a year</span>
-      </div>
+      <OpsPanelHead
+        title="Who pays, and who is about to?"
+        infoId="ops-info-plans"
+        info={<PlansInfo />}
+        aside={<span class="ops-panel-note">last {rangeDays} days · price: $12 first year, then $20 a year</span>}
+      />
       <div class="ops-plans-grid">
         <div class="ops-plan-block">
           <span class="ops-mini-label">tier split</span>

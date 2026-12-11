@@ -1,4 +1,6 @@
 import type { OpsMetrics } from '../../lib/admin-metrics'
+import { OpsPanelHead } from './InfoNote'
+import { SourceHealthInfo } from './info-copy'
 
 /**
  * Source health — one row per provider: owners, galleries, scan failures
@@ -22,10 +24,12 @@ const CLASS_LABEL: Record<string, string> = {
 
 export const OpsSourceHealth = ({ rows }: { rows: OpsMetrics['sourceHealth'] }) => (
   <section class="ops-panel" aria-label="source health">
-    <div class="ops-panel-head">
-      <h2>Which sources are failing?</h2>
-      <span class="ops-panel-note">scan failures by provider · degraded = above the 28-day baseline</span>
-    </div>
+    <OpsPanelHead
+      title="Which sources are failing?"
+      infoId="ops-info-sourcehealth"
+      info={<SourceHealthInfo />}
+      aside={<span class="ops-panel-note">scan failures by provider · degraded = above the 28-day baseline</span>}
+    />
     {rows.length === 0 ? (
       <p class="ops-empty-line">No source galleries yet.</p>
     ) : (
