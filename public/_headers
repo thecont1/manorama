@@ -1,0 +1,5 @@
+# Vite emits content-hashed assets under /static/ — a file's bytes can never
+# change without its name changing, so they are safe to cache forever and
+# revalidation round-trips are pure waste on mobile connections.
+/static/*
+  Cache-Control: public, max-age=31536000, immutable
