@@ -343,11 +343,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // the toggle; everyone else just gets the visibility answer applied.
   const [suppressions, setSuppressions] = useState<AdSuppression[] | null>(null)
   const [foldLayout, setFoldLayout] = useState<FoldLayout | null>(null)
-  // Below this content width a compact cover is a postage stamp — every
-  // card carries its own filmstrip instead (the miniature of the viewer it
-  // opens into). The grid collapses with it in CSS at the same measure.
-  const [narrowLibrary, setNarrowLibrary] = useState(false)
-  const libraryPaneObserverRef = useRef<ResizeObserver | null>(null)
+  // The phone grid collapses in CSS, but narrowness no longer turns every
+  // card into a filmstrip: strips remain the pin's display choice while
+  // home cards keep their compact covers.
   const [status, setStatus] = useState<GalleryStatus>('idle')
   const [error, setError] = useState<string | null>(null)
   // A gallery already open at mount (props or a restored URL selection)
@@ -533,6 +531,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         entryId: cell.coverId,
         remote: cell.remote,
         mimeType: cell.mimeType,
+        identity: cell.identity,
       }).catch(() => {})
     },
   }), [offlineStore])
@@ -1128,35 +1127,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return subscribeToRuntimeFoldLayout(sync)
   }, [])
 
-  // The rail swap measures the same box the container queries read — the
-  // gallery pane's content width — so a narrow pane (a phone, or one half
-  // of a divided fold layout) gets the same filmstrip treatment without
-  // guessing from the whole viewport. A callback ref: hono re-invokes it on
-  // every prop application, so a stale observer is dropped and re-armed
-  // only when the element actually changes.
+  // The Library pane ref survives surface swaps so its scroll position can
+  // be restored; width measurement no longer changes which preview a card
+  // carries.
   const libraryPaneElementRef = useRef<HTMLElement | null>(null)
-  const observeLibraryPane = (element: HTMLElement | null) => {
-    if (element === libraryPaneElementRef.current) return
+  const trackLibraryPane = (element: HTMLElement | null) => {
     libraryPaneElementRef.current = element
-    libraryPaneObserverRef.current?.disconnect()
-    libraryPaneObserverRef.current = null
-    if (!element || typeof ResizeObserver === 'undefined') return
-    const measure = () => {
-      const style = getComputedStyle(element)
-      const inner = element.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
-      // Zero is an unlaid-out DOM (hidden pane, non-layout mount) — hold
-      // the wide cover treatment until a real measure arrives.
-      if (inner > 0) setNarrowLibrary(inner <= 560)
-    }
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    libraryPaneObserverRef.current = observer
   }
-  useEffect(() => () => {
-    libraryPaneObserverRef.current?.disconnect()
-    libraryPaneObserverRef.current = null
-    libraryPaneElementRef.current = null
-  }, [])
 
   // The Library remembers where it was: a live ref tracks the scrolling
   // regions and the last focused control while it is on screen, a saved
@@ -2462,7 +2439,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       ? (galleryPolicies?.[galleryPolicyKey(ownerSlug, gallery.slug)] ?? DEFAULT_VAULT_LOAD_POLICY) === 'stream'
       : false
     const mediaCount = summaryMediaCount(gallery)
-    const useRail = narrowLibrary || rail
+    const useRail = rail
     const GalleryPreview = useRail ? LibraryRail : LibraryCover
     return (
       <article class={useRail ? 'lib-card' : 'lib-card native-library-compact-card'} data-lib-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
@@ -2507,9 +2484,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     )
   }
   const cachedGalleryRow = (gallery: OfflineGridGallery) => {
-    const GalleryPreview = narrowLibrary ? LibraryRail : LibraryCover
+    const GalleryPreview = LibraryCover
     return (
-      <article class={narrowLibrary ? 'lib-card' : 'lib-card native-library-compact-card'} data-cached-gallery={gallery.slug}>
+      <article class="lib-card native-library-compact-card" data-cached-gallery={gallery.slug}>
         <GalleryPreview
           galleryId={gallery.galleryId}
           images={gallery.frames.map((frame) => ({
@@ -2818,7 +2795,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {accountAdAside}
         </div>
       </aside>
-      <section ref={observeLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
+      <section ref={trackLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
         {cameraRollOpen && cameraRollAllowed && nav.screen.kind === 'library' ? <CameraRoll actionsRef={cameraRollActions} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
         {pendingUpdate ? (
           <div class="app-update-banner" role="status">

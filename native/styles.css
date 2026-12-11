@@ -1047,7 +1047,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-library-layout .native-library-compact-card .lib-card-sub { font-size: 13px; line-height: 1.5; }
 .native-library-layout .native-library-compact-card .native-gallery-caption { font-size: 13px; }
 .native-library-layout .native-library-cover-slot { width: 100%; min-width: 0; }
-.native-library-layout .native-library-cover {
+.native-library-layout .native-gallery-list .lib-card .native-library-cover {
   position: relative;
   display: grid;
   width: 100%;
@@ -1080,12 +1080,10 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 @container native-galleries (min-width: 760px) {
   .native-library-layout .native-library-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-/* At phone width the cover grid is a wall of postage stamps — the island
-   swaps every card's cover for its own filmstrip at this same measure
-   (560px content width), so the list reads as one column of scrollable
-   gallery previews, each strip bleeding to the pane edges like the viewer
-   it miniaturises. Later in source than the min-width rules so it decides
-   the 380–560px band too. */
+/* At phone width the home cards read as one column of large covers. Only
+   pinned galleries carry strips; those strips still bleed to the pane edges
+   like the viewer they miniaturise. Later in source than the min-width rules
+   so it decides the 380–560px band too. */
 @container native-galleries (max-width: 560px) {
   .native-library-layout .native-library-grid { grid-template-columns: minmax(0, 1fr); }
   .native-library-layout .lib-rail { margin-inline: -20px; height: clamp(240px, 68cqw, 330px); }

@@ -53,6 +53,15 @@ describe('native platform adaptations', () => {
     expect(main).toContain('StatusBar.setOverlaysWebView({ overlay: true })')
   })
 
+  test('compact Library covers outrank the rail cell sizing rule', () => {
+    const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    const start = css.indexOf('.native-library-layout .native-gallery-list .lib-card .native-library-cover')
+    expect(start).toBeGreaterThan(-1)
+    const rule = css.slice(start, css.indexOf('}', start))
+    expect(rule).toContain('width: 100%')
+    expect(rule).toContain('height: auto')
+  })
+
   test('the native body ground behind welcome/library matches the splash ground', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     expect(css).toContain('body.manorama-native:has(.native-list-shell) { background: var(--m-ground); }')

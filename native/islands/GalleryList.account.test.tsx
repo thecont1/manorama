@@ -688,7 +688,7 @@ describe('signed-in account area', () => {
     expect(settingsHtml).not.toContain('Open photo picker')
   })
 
-  test('a narrow gallery pane swaps compact covers for the filmstrip rail', async () => {
+  test('a narrow gallery pane keeps unpinned galleries as compact covers', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({ galleries: json({ galleries: [accountSummary({
@@ -718,8 +718,9 @@ describe('signed-in account area', () => {
     try {
       const { container } = mountAccount({ billing: entitlement('free') })
       await settle()
-      // An unlaid-out pane reports no width and keeps the wide treatment —
-      // a single cover cell on a compact card.
+      // An unlaid-out pane reports no width and uses the same compact card
+      // it keeps at phone width — narrowness is a grid concern, not a reason
+      // to download a whole filmstrip for every gallery.
       let card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
       expect(card.className).toContain('native-library-compact-card')
       expect(card.querySelector('.native-library-cover')).not.toBeNull()
@@ -727,20 +728,45 @@ describe('signed-in account area', () => {
 
       const pane = container.querySelector('.native-list-card') as HTMLElement
       const watcher = observed.find((instance) => instance.elements.includes(pane))
-      expect(watcher).toBeTruthy()
       Object.defineProperty(pane, 'clientWidth', { value: 400, configurable: true })
-      watcher!.callback([], watcher as unknown as ResizeObserver)
+      watcher?.callback([], watcher as unknown as ResizeObserver)
       await settle()
 
-      // Phone width: the card carries the gallery's own filmstrip, the same
-      // component the pinned strips and the viewer's strip share.
+      // Phone width: the unpinned card remains one cover. A future narrow-
+      // width rail swap would fail here whether or not it reintroduces the
+      // pane ResizeObserver.
       card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
-      expect(card.className).not.toContain('native-library-compact-card')
-      expect(card.querySelector('.native-library-cover')).toBeNull()
-      expect(card.querySelectorAll('.lib-rail .lib-th')).toHaveLength(2)
+      expect(card.className).toContain('native-library-compact-card')
+      expect(card.querySelector('.native-library-cover')).not.toBeNull()
+      expect(card.querySelector('.lib-rail')).toBeNull()
     } finally {
       globals.ResizeObserver = previousObserver
     }
+  })
+
+  test('a compact Dropbox cover fill carries the upgraded rendition in its cache identity', async () => {
+    installLocalStorage()
+    signInStorage()
+    const original = 'https://manorama.xyz/api/dropbox/file?sourceUrl=x&filename=a%20b.jpg'
+    const legacyThumb = 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg'
+    stubFetch({ galleries: json({ galleries: [accountSummary({
+      images: [{ id: 'first', filename: 'a b.jpg', src: original, width: 1200, height: 800, variants: [{ width: 256, src: legacyThumb, format: 'jpeg' }] }],
+    })] }) })
+    const covers: { galleryId?: string; entryId?: string; remote?: string; identity?: string }[] = []
+    const galleryId = await offlineGalleryId({ owner: 'quiet-owner', slug: 'kashmir' })
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: { galleryId: string; entryId: string; remote?: string; identity?: string }) => { covers.push(options) },
+    } as unknown as OfflineGalleryStore
+    mountAccount({ store })
+    await settle()
+
+    const upgraded = 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg&size=w2048h1536'
+    expect(covers).toHaveLength(1)
+    expect(covers[0]).toMatchObject({ galleryId, entryId: 'cover:first', remote: upgraded })
+    expect(covers[0]?.identity).toBe(`src:${original}\nrendition:${upgraded}`)
   })
 
   test('the Library keeps its scroll position and focus through Settings and a gallery', async () => {
