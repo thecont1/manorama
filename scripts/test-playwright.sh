@@ -186,4 +186,13 @@ export GALLERY_VIDEO_SLUG="${GALLERY_VIDEO_SLUG:-mixed-album}"
 unset CAPTURE_URL
 
 echo "running Playwright with GALLERY_URL=$GALLERY_URL NATIVE_GALLERY_URL=$NATIVE_GALLERY_URL DESKTOP_URL=$DESKTOP_URL GALLERY_VIDEO_SLUG=$GALLERY_VIDEO_SLUG"
-bunx playwright test "$@"
+# Specs mint their own session cookies in the Playwright process, so the env
+# file has to reach that process too — not only the seeded web server. Run
+# the Playwright entrypoint through Bun rather than the bunx shim; the shim
+# resolves the package without applying --env-file in a linked worktree.
+playwright_command=(bun)
+if [[ -f "$env_file" ]]; then
+  playwright_command+=("--env-file=$env_file")
+fi
+playwright_command+=("$ROOT/node_modules/.bin/playwright" test)
+"${playwright_command[@]}" "$@"
