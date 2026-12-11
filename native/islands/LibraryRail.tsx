@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import {
   mimeTypeForItem,
+  railCoverIdentityFor,
   railPreviewSrcFor,
   type LibraryMediaCell,
   type LibraryMediaLease,
@@ -9,6 +10,7 @@ import {
 } from '../lib/library-media'
 import { coverEntryId, thumbnailEntryId } from '../lib/thumbs'
 import { deviceImageDpr } from '../../packages/core/image-staging'
+import type { MediaReference } from '../../packages/core/encrypted-source'
 
 export type RailImage = {
   id: string
@@ -19,6 +21,8 @@ export type RailImage = {
   alt: string
   placeholder?: string
   variants?: readonly { src: string; format?: string }[]
+  contentVersion?: string
+  media?: MediaReference
   type?: 'video'
   poster?: { src: string }
 }
@@ -77,12 +81,14 @@ const RailCell = ({
   const [src, setSrc] = useState<string | undefined>(undefined)
   const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(null)
   const leaseRef = useRef<LibraryMediaLease | null>(null)
+  const remote = railPreviewSrcFor(image)
   const cell: LibraryMediaCell = {
     galleryId,
     entryId: thumbnailEntryId(image.id),
     coverId: coverEntryId(image.id),
     mimeType: mimeTypeForItem(image),
-    remote: railPreviewSrcFor(image),
+    remote,
+    identity: railCoverIdentityFor(image, remote),
   }
 
   useEffect(() => {
@@ -202,7 +208,7 @@ const firstOffsetAt = (offsets: readonly number[], target: number) => {
 export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview = false }: Props) => {
   const railRef = useRef<HTMLDivElement>(null)
   const [rowHeight, setRowHeight] = useState(fallbackRowHeight)
-  const [visible, setVisible] = useState<ReadonlySet<number>>(() => new Set())
+  const [railOnscreen, setRailOnscreen] = useState(() => typeof IntersectionObserver === 'undefined')
   // Ids whose bytes have decoded this session, with the bitmap's own size.
   // Cells reserve no space before that — the strip is always a contiguous
   // cluster of real photographs at their honest rendition size, the same
@@ -230,6 +236,11 @@ export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview 
     }
     return { widths, offsets, totalWidth, estTotal }
   }, [images, rowHeight, loaded])
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+  const rowHeightRef = useRef(rowHeight)
+  rowHeightRef.current = rowHeight
+  const scheduleLayoutUpdateRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     const rail = railRef.current
@@ -237,8 +248,9 @@ export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview 
     let frame = 0
     const update = () => {
       frame = 0
+      const currentLayout = layoutRef.current
       const measuredHeight = rail.clientHeight
-      if (measuredHeight > 0 && Math.abs(measuredHeight - rowHeight) > .5) {
+      if (measuredHeight > 0 && Math.abs(measuredHeight - rowHeightRef.current) > .5) {
         setRowHeight(measuredHeight)
         return
       }
@@ -249,87 +261,59 @@ export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview 
       const left = preview ? 0 : rail.scrollLeft
       // A cell straddling the overscan boundary starts before it but still
       // paints inside it — keep it mounted or the strip shows a gap.
-      const first = firstOffsetAt(layout.offsets, left - viewport)
-      const straddler = first > 0 && layout.offsets[first - 1]! + (layout.widths[first - 1] ?? 0) > left - viewport
+      const first = firstOffsetAt(currentLayout.offsets, left - viewport)
+      const straddler = first > 0 && currentLayout.offsets[first - 1]! + (currentLayout.widths[first - 1] ?? 0) > left - viewport
       const start = preview ? 0 : Math.max(0, straddler ? first - 1 : first)
       // A preview mounts only what the frame can show — one viewport of strip,
       // no overscan. The scrollable rail reads a viewport further ahead.
-      let end = firstOffsetAt(layout.offsets, preview ? viewport : left + viewport * 2)
+      let end = firstOffsetAt(currentLayout.offsets, preview ? viewport : left + viewport * 2)
       // Every unloaded cell collapses onto the cluster's end offset, so a
       // target past it finds the last index — cap the lookahead to a handful
       // of cells waiting there instead. Never below start: a scroll beyond
       // the cluster still owns its window.
-      if (layout.offsets[end]! >= layout.totalWidth && layout.totalWidth < layout.estTotal) {
-        end = Math.max(start, Math.min(end, firstOffsetAt(layout.offsets, layout.totalWidth) + 7))
+      if (currentLayout.offsets[end]! >= currentLayout.totalWidth && currentLayout.totalWidth < currentLayout.estTotal) {
+        end = Math.max(start, Math.min(end, firstOffsetAt(currentLayout.offsets, currentLayout.totalWidth) + 7))
       }
-      end = Math.min(images.length - 1, end)
+      end = Math.min(currentLayout.offsets.length - 1, end)
       setRange((previous) => previous.start === start && previous.end === end ? previous : { start, end })
     }
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(update)
     }
+    scheduleLayoutUpdateRef.current = schedule
     update()
     rail.addEventListener('scroll', schedule, { passive: true })
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
     observer?.observe(rail)
     window.addEventListener('resize', schedule)
     return () => {
+      if (scheduleLayoutUpdateRef.current === schedule) scheduleLayoutUpdateRef.current = null
       if (frame) cancelAnimationFrame(frame)
       rail.removeEventListener('scroll', schedule)
       observer?.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [galleryId, images.length, layout, rowHeight, preview])
+  }, [galleryId, preview])
+
+  useEffect(() => {
+    scheduleLayoutUpdateRef.current?.()
+  }, [layout])
 
   useEffect(() => {
     const rail = railRef.current
-    if (!rail) return
-    const mounted = images.slice(range.start, range.end + 1).map((_, index) => range.start + index)
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(new Set(mounted))
-      return
-    }
-    const cells = [...rail.querySelectorAll<HTMLElement>('[data-rail-cell]')]
-    // root: rail only knows the strip. An offscreen card's cells still
-    // intersect that strip, so the page gate has to open the cell watcher.
-    // The gate is constructed first so a callback can close over the cell
-    // observer, and tests can tell the two apart by construction order.
-    let observer!: IntersectionObserver
-    // Cell entries already queued when the rail leaves would land after the
-    // exit clears the set and reacquire media offscreen. The gate flag drops
-    // whatever is still in flight; takeRecords() empties the queue it can.
-    let gateOpen = false
+    if (!rail || typeof IntersectionObserver === 'undefined') return
     const gate = new IntersectionObserver((entries) => {
-      // Batches arrive oldest-first — the last entry is the rail's state
-      // now, so a rapid exit-and-return re-watches its cells.
-      gateOpen = Boolean(entries.at(-1)?.isIntersecting)
-      if (gateOpen) for (const cell of cells) observer.observe(cell)
-      else {
-        observer.takeRecords()
-        observer.disconnect()
-        setVisible(new Set())
-      }
+      setRailOnscreen(Boolean(entries.at(-1)?.isIntersecting))
     })
-    observer = new IntersectionObserver(
-      (entries) => {
-        if (!gateOpen) return
-        setVisible((previous) => {
-          let next: Set<number> | undefined
-          for (const entry of entries) {
-            const at = Number((entry.target as HTMLElement).dataset.at)
-            if (entry.isIntersecting === previous.has(at)) continue
-            next ??= new Set(previous)
-            if (entry.isIntersecting) next.add(at)
-            else next.delete(at)
-          }
-          return next ?? previous
-        })
-      },
-      { root: rail, rootMargin: '0px 100%' },
-    )
     gate.observe(rail)
-    return () => { gate.disconnect(); observer.disconnect() }
-  }, [galleryId, images, range.start, range.end])
+    return () => gate.disconnect()
+  }, [galleryId])
+
+  const visible = useMemo(() => {
+    const mounted = new Set<number>()
+    if (railOnscreen) for (let index = range.start; index <= range.end; index += 1) mounted.add(index)
+    return mounted
+  }, [railOnscreen, range.start, range.end])
 
   const onPointerDown = (event: PointerEvent) => {
     if (preview || event.pointerType !== 'mouse' || event.button !== 0) return

@@ -64,17 +64,40 @@ export const previewSrcFor = (item: {
   poster?: { src: string }
 }): string => item.variants?.[0]?.src ?? item.poster?.src ?? item.src
 
+/** Rewrites one proxy's rendition parameter without depending on the URL
+ *  being relative — account summaries reach the native shell already
+ *  absolutized against the API origin. `add` is for Dropbox, whose legacy
+ *  manifests often carry no size parameter at all; the other providers keep
+ *  the scanner's URL when the parameter was never present. */
+const rewriteProxyRendition = (src: string, path: string, parameter: string, value: string, add = false): string | undefined => {
+  let pathname: string
+  try { pathname = new URL(src, 'https://manorama.invalid').pathname } catch { return undefined }
+  if (pathname !== path) return undefined
+  const hashAt = src.indexOf('#')
+  const beforeHash = hashAt >= 0 ? src.slice(0, hashAt) : src
+  const hash = hashAt >= 0 ? src.slice(hashAt) : ''
+  const queryAt = beforeHash.indexOf('?')
+  const base = queryAt >= 0 ? beforeHash.slice(0, queryAt) : beforeHash
+  const query = queryAt >= 0 ? beforeHash.slice(queryAt + 1) : ''
+  const pattern = new RegExp(`(^|&)${parameter}=([^&]*)`)
+  if (pattern.test(query)) return `${base}?${query.replace(pattern, `$1${parameter}=${value}`)}${hash}`
+  if (!add) return undefined
+  return `${base}?${query ? `${query}&` : ''}${parameter}=${value}${hash}`
+}
+
 /** The rail's rendition upgrade: providers whose proxy carries a size
  *  parameter are asked for the bigger preview the taller rail needs —
  *  the same URL-rewrite trick the OG card already runs on Drive and
- *  Dropbox. Checksum-bound (iCloud) and vault-held (MEGA/Ente/Proton)
- *  renditions keep what the scan recorded. */
+ *  Dropbox. Dropbox's legacy manifests predate the size parameter and would
+ *  otherwise fall back to w256 on the proxy. Checksum-bound (iCloud) and
+ *  vault-held (MEGA/Ente/Proton) renditions keep what the scan recorded. */
 export const railPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): string => {
   const src = previewSrcFor(item)
-  if (src.startsWith('/api/gphotos/image')) return src.replace(/([?&])r=h\d+/, '$1r=h768')
-  if (src.startsWith('/api/drive/thumbnail')) return src.replace(/([?&])size=w256/, '$1size=w2048')
-  if (src.startsWith('/api/local/file')) return src.replace(/([?&])w=\d+/, '$1w=768')
-  return src
+  return rewriteProxyRendition(src, '/api/gphotos/image', 'r', 'h768')
+    ?? rewriteProxyRendition(src, '/api/drive/thumbnail', 'size', 'w2048')
+    ?? rewriteProxyRendition(src, '/api/local/file', 'w', '768')
+    ?? rewriteProxyRendition(src, '/api/dropbox/thumbnail', 'size', 'w2048h1536', true)
+    ?? src
 }
 
 /** The provider word moved to packages/core (the gallery route labels the
@@ -95,6 +118,22 @@ export const coverSourceIdentity = (item: { src?: string; contentVersion?: strin
   if ('nodeId' in media) return `enc:${media.provider}:${media.sourceId}:${media.nodeId}:${media.previewId ?? ''}`
   if ('entryId' in media) return `enc:vault:${media.entryId}`
   return undefined
+}
+
+/** A lazy cover is bytes for one rendition as much as for one source. The
+ *  rendition rides in the stamp so upgrading a provider preview — a legacy
+ *  Dropbox w256 becoming w2048, for example — refills the cover instead of
+ *  letting the softer cache hit win forever. */
+export const railCoverIdentityFor = (item: {
+  src: string
+  variants?: readonly { src: string }[]
+  poster?: { src: string }
+  contentVersion?: string
+  media?: MediaReference
+}, rendition = railPreviewSrcFor(item)): string | undefined => {
+  const source = coverSourceIdentity(item)
+  if (!source) return undefined
+  return rendition ? `${source}\nrendition:${rendition}` : source
 }
 
 export const mimeTypeForItem = (item: {

@@ -5,6 +5,7 @@ import {
   LibraryMediaLoader,
   mimeTypeForItem,
   previewSrcFor,
+  railCoverIdentityFor,
   railPreviewSrcFor,
   type LibraryMediaCell,
 } from './library-media'
@@ -453,12 +454,32 @@ describe('gallery presentation helpers', () => {
     expect(railPreviewSrcFor(drive)).toBe('/api/drive/thumbnail?id=abc&size=w2048')
     const local = still({ variants: [{ width: 256, src: '/api/local/file?path=%2Ftmp%2Fone.jpg&w=256', format: 'webp' }] })
     expect(railPreviewSrcFor(local)).toBe('/api/local/file?path=%2Ftmp%2Fone.jpg&w=768')
-    // Dropbox previews already arrive at the largest box; checksum-bound
-    // iCloud renditions and remote URLs keep what the scan recorded.
+    // Native account summaries absolutize proxy URLs against the API origin —
+    // the upgrade must survive that form too.
+    const absoluteDrive = still({ variants: [{ width: 256, src: 'https://manorama.xyz/api/drive/thumbnail?id=abc&size=w256', format: 'jpeg' }] })
+    expect(railPreviewSrcFor(absoluteDrive)).toBe('https://manorama.xyz/api/drive/thumbnail?id=abc&size=w2048')
+    // Legacy Dropbox manifests carry no size parameter, and older ones carry
+    // w256: both are lifted to the largest real box without disturbing the
+    // nested source URL or filename escaping.
+    const dropboxLegacy = still({ variants: [{ width: 256, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg', format: 'jpeg' }] })
+    expect(railPreviewSrcFor(dropboxLegacy)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg&size=w2048h1536')
+    const dropboxSmall = still({ variants: [{ width: 256, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w256h256', format: 'jpeg' }] })
+    expect(railPreviewSrcFor(dropboxSmall)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536')
     const dropbox = still({ variants: [{ width: 2048, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536', format: 'jpeg' }] })
     expect(railPreviewSrcFor(dropbox)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536')
     const icloud = still({ variants: [{ width: 256, src: '/api/icloud/image?token=t&guid=g&checksum=c', format: 'jpeg' }] })
     expect(railPreviewSrcFor(icloud)).toBe('/api/icloud/image?token=t&guid=g&checksum=c')
     expect(railPreviewSrcFor(still({}))).toBe('https://provider.test/original.heic')
+  })
+
+  test('cover identity follows the rendition as well as the source', () => {
+    const item = still({
+      src: 'https://manorama.xyz/api/dropbox/file?sourceUrl=x&filename=a.jpg',
+      variants: [{ width: 256, src: 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg', format: 'jpeg' }],
+    })
+    const rendition = railPreviewSrcFor(item)
+    expect(rendition).toBe('https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536')
+    expect(railCoverIdentityFor(item, rendition)).toBe(`src:${item.src}\nrendition:${rendition}`)
+    expect(railCoverIdentityFor(item, rendition)).not.toBe(railCoverIdentityFor(item, 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w256h256'))
   })
 })
