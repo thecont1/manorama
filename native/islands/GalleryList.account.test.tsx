@@ -70,6 +70,14 @@ beforeAll(() => {
   globals.HTMLElement = dom.HTMLElement
   // Sheets also observe their host leaving the document.
   globals.MutationObserver = dom.MutationObserver
+  // The cover warm-up yields through the browser's idle callback when it
+  // exists; happy-dom has none, and the production fallback is a real 32ms
+  // timer — far too slow for a settle()-stepped suite. This polyfill keeps
+  // the idle path itself under test at macrotask speed.
+  ;(dom as unknown as Record<string, unknown>).requestIdleCallback = (callback: () => void) => {
+    setTimeout(callback, 0)
+    return 1
+  }
   globals.requestAnimationFrame = ((callback: FrameRequestCallback) => {
     nextFrameId += 1
     frames.push({ id: nextFrameId, callback })
@@ -880,11 +888,20 @@ describe('signed-in account area', () => {
     })] }) })
     const covers: { galleryId?: string; entryId?: string; remote?: string; identity?: string }[] = []
     const galleryId = await offlineGalleryId({ owner: 'quiet-owner', slug: 'kashmir' })
+    // The store dedupes a cover per session, so the lazy cell fill and the
+    // warm-up walk are the same single fill — the mock mirrors that contract
+    // or it would count the two seams as two fills.
+    const fillKeys = new Set<string>()
     const store = {
       listGalleries: async () => [],
       listGridGalleries: async () => [],
       readThumbnail: async () => undefined,
-      ensureCover: async (options: { galleryId: string; entryId: string; remote?: string; identity?: string }) => { covers.push(options) },
+      ensureCover: async (options: { galleryId: string; entryId: string; remote?: string; identity?: string }) => {
+        const key = `${options.galleryId} ${options.entryId} ${options.identity ?? ''}`
+        if (fillKeys.has(key)) return
+        fillKeys.add(key)
+        covers.push(options)
+      },
     } as unknown as OfflineGalleryStore
     mountAccount({ store })
     await settle()
@@ -979,6 +996,134 @@ describe('signed-in account area', () => {
       URL.createObjectURL = priorCreateObjectURL
       URL.revokeObjectURL = priorRevokeObjectURL
     }
+  })
+
+  test('cover warm-up reaches covers no cell has painted, in feed order', async () => {
+    installLocalStorage()
+    signInStorage()
+    // charlie is hidden: its card lives behind the collapsed Hidden section,
+    // so no visible cell can ever lazy-fill it — a fill for it is the
+    // warm-up queue's own work.
+    const coverImage = (id: string) => ({ id, filename: `${id}.jpg`, src: `https://cdn.example/${id}.jpg`, width: 1200, height: 800 })
+    stubFetch({ galleries: json({ galleries: [
+      accountSummary({ slug: 'alpha', title: 'Alpha', images: [coverImage('alpha-cover')] }),
+      accountSummary({ slug: 'bravo', title: 'Bravo', images: [coverImage('bravo-cover')] }),
+      accountSummary({ slug: 'charlie', title: 'Charlie', hiddenAt: '2026-10-02T00:00:00.000Z', images: [coverImage('charlie-cover')] }),
+    ] }) })
+    const fills = new Map<string, { entryId?: string; galleryId?: string }>()
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: { galleryId: string; entryId: string; identity?: string }) => {
+        const key = `${options.galleryId} ${options.entryId} ${options.identity ?? ''}`
+        if (!fills.has(key)) fills.set(key, options)
+      },
+    } as unknown as OfflineGalleryStore
+    mountAccount({ store })
+    // The walk admits one cover per idle macrotask — three galleries and the
+    // digest round-trip ask for several drains.
+    await settle()
+    await settle()
+    await settle()
+
+    const order = [...fills.values()].map((fill) => fill.entryId)
+    expect(order).toContain('cover:grid:charlie-cover')
+    expect(order).toContain('cover:grid:alpha-cover')
+    expect(order).toContain('cover:grid:bravo-cover')
+    // Feed order: the visible home cards before the hidden section's.
+    expect(order.indexOf('cover:grid:alpha-cover')).toBeLessThan(order.indexOf('cover:grid:bravo-cover'))
+    expect(order.indexOf('cover:grid:bravo-cover')).toBeLessThan(order.indexOf('cover:grid:charlie-cover'))
+    // Every warm-up fill rides the grid rendition and the compact cover id.
+    const alphaId = await offlineGalleryId({ owner: 'quiet-owner', slug: 'alpha' })
+    expect(fills.size).toBe(3)
+    expect([...fills.keys()][0]?.startsWith(alphaId)).toBe(true)
+  })
+
+  test('opening a gallery pauses cover warm-up and returning to the Library resumes it', async () => {
+    installLocalStorage()
+    signInStorage()
+    const coverImage = (id: string) => ({ id, filename: `${id}.jpg`, src: `https://cdn.example/${id}.jpg`, width: 1200, height: 800 })
+    const hiddenSummary = (slug: string) => accountSummary({
+      slug,
+      title: slug,
+      hiddenAt: '2026-10-02T00:00:00.000Z',
+      images: [coverImage(`${slug}-cover`)],
+    })
+    const photo = (id: string) => ({
+      id,
+      filename: `${id}.svg`,
+      src: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+      width: 64,
+      height: 90,
+      alt: `${id} photograph`,
+      c2pa: false,
+      placeholder: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+    })
+    stubFetch({
+      galleries: json({ galleries: [
+        accountSummary({ slug: 'alpha', title: 'Alpha', images: [coverImage('alpha-cover')] }),
+        hiddenSummary('hidden-one'),
+        hiddenSummary('hidden-two'),
+        hiddenSummary('hidden-three'),
+      ] }),
+      fallback: (url) => url.includes('/api/gallery/')
+        ? new Response(JSON.stringify({
+            manifest: { slug: 'alpha', title: 'Alpha', caption: '', date: '', images: [photo('first'), photo('second')] },
+            settings: { title: 'Alpha', caption: '', date: '', curtainKicker: '', curtainPrompt: '', defaultMode: 'strip', defaultShowArrows: false, defaultShowCaptions: false, imageCaptions: {}, imageAlts: {} },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response('{}', { status: 404 }),
+    })
+    // Covers the queue admits stay in flight until the test releases them —
+    // the pause has to be observable in what does not start next.
+    const started: string[] = []
+    const releases = new Map<string, () => void>()
+    const seen = new Set<string>()
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: { galleryId: string; entryId: string; identity?: string }) => {
+        const key = `${options.galleryId} ${options.entryId} ${options.identity ?? ''}`
+        if (seen.has(key)) return
+        seen.add(key)
+        started.push(options.entryId)
+        await new Promise<void>((resolve) => { releases.set(options.entryId, resolve) })
+      },
+    } as unknown as OfflineGalleryStore
+    const { container } = mountAccount({ store })
+    // The walk admits one cover per idle macrotask — the first two hidden
+    // covers must be in flight before anything else can be asserted.
+    await settle()
+    await settle()
+    await settle()
+
+    // The alpha card's own cell lazy-fills it regardless of the queue; what
+    // the queue alone can admit is the hidden covers, at most two at a time.
+    expect(started).toContain('cover:grid:hidden-one-cover')
+    expect(started).toContain('cover:grid:hidden-two-cover')
+    expect(started).not.toContain('cover:grid:hidden-three-cover')
+
+    // The viewer owns bandwidth now: even with both admissions released, the
+    // third hidden cover must not start while the gallery is open.
+    ;(container.querySelector('[data-lib-card="alpha"] .lib-card-title') as HTMLButtonElement).click()
+    await settle()
+    expect(container.querySelector('.native-list-card')).toBeNull()
+    for (const release of [...releases.values()]) release()
+    releases.clear()
+    await settle()
+    await settle()
+    expect(started).not.toContain('cover:grid:hidden-three-cover')
+
+    // Back at the Library the walk resumes where it paused.
+    ;(container.querySelector('[data-curtain]') as HTMLElement).click()
+    await settle()
+    const libraryButton = container.querySelector('[data-chrome-library]') as HTMLElement
+    expect(libraryButton).not.toBeNull()
+    libraryButton.click()
+    await settle()
+    await settle()
+    expect(started).toContain('cover:grid:hidden-three-cover')
   })
 
   test('the Library keeps its scroll position and focus through Settings and a gallery', async () => {

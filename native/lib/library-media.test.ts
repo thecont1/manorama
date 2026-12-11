@@ -411,6 +411,67 @@ describe('LibraryMediaLoader', () => {
     expect(lease?.src).toBe('blob:lib-0')
     lease?.release()
   })
+
+  test('whenIdle resolves immediately while nothing is running or queued', async () => {
+    const loader = new LibraryMediaLoader({ read: async () => undefined, objectUrls: countingUrls() })
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(true)
+  })
+
+  test('whenIdle parks while a read is in flight and wakes when it settles', async () => {
+    const gate = deferred<Uint8Array | undefined>()
+    const loader = new LibraryMediaLoader({ read: async () => gate.promise, objectUrls: countingUrls() })
+    const leasePromise = loader.acquire(cell({ entryId: 'thumb:one', remote: 'https://provider.test/p.jpg' }))
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    gate.resolve(undefined)
+    const lease = await leasePromise
+    lease?.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(true)
+  })
+
+  test('whenIdle waits out the queue, not just the running job', async () => {
+    const gates: Array<() => void> = []
+    const loader = new LibraryMediaLoader({
+      read: async () => new Promise<Uint8Array | undefined>((resolve) => { gates.push(() => resolve(undefined)) }),
+      objectUrls: countingUrls(),
+      maxConcurrent: 1,
+    })
+    const first = loader.acquire(cell({ entryId: 'thumb:one' }))
+    const second = loader.acquire(cell({ entryId: 'thumb:two' }))
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    // Let both jobs reach their read: one running, one queued behind it.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(gates.length).toBe(1)
+    gates.shift()?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The first read finished but the second is now running — still not idle.
+    expect(settled).toBe(false)
+    gates.shift()?.()
+    await Promise.all([first, second])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(true)
+  })
+
+  test('release wakes parked idle waiters instead of stranding them', async () => {
+    const gate = deferred<Uint8Array | undefined>()
+    const loader = new LibraryMediaLoader({ read: async () => gate.promise, objectUrls: countingUrls() })
+    void loader.acquire(cell({ entryId: 'thumb:one' }))
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    loader.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(true)
+  })
 })
 
 describe('cache fill registry', () => {

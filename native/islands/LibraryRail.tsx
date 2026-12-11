@@ -13,6 +13,7 @@ import { coverEntryId, thumbnailEntryId } from '../lib/thumbs'
 import { deviceImageDpr } from '../../packages/core/image-staging'
 import type { MediaReference } from '../../packages/core/encrypted-source'
 import { HeicImg } from '../../app/components/ui/HeicImg'
+import { libraryPaintMetrics } from '../lib/library-metrics'
 
 export type RailImage = {
   id: string
@@ -103,19 +104,38 @@ const RailCell = ({
   const [encryptedPaint, setEncryptedPaint] = useState<{ ref: string; url: string } | undefined>(undefined)
   const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(null)
   const leaseRef = useRef<LibraryMediaLease | null>(null)
-  const remote = compact ? gridPreviewSrcFor(image) : railPreviewSrcFor(image)
+  const paintPendingRef = useRef(false)
+  const paintSettleRef = useRef<((kind: 'vault' | 'remote' | 'failed' | 'abandoned') => void) | null>(null)
+  const encryptedCell = image.media?.kind === 'encrypted' || image.variants?.[0]?.media?.kind === 'encrypted'
+  const rendition = compact ? gridPreviewSrcFor(image) : railPreviewSrcFor(image)
   const cell: LibraryMediaCell = {
     galleryId,
     entryId: thumbnailEntryId(image.id),
     coverId: coverEntryId(image.id, compact ? 'grid' : undefined),
     mimeType: mimeTypeForItem(image),
-    remote,
-    identity: railCoverIdentityFor(image, remote),
+    // An encrypted item's rendition is a dead URL — it cannot paint in an
+    // <img> and a plain fetch of it can never succeed, so handing it to the
+    // loader would only burn the per-session cover attempt the decrypted
+    // byte write (ensureCoverBytes) shares. The identity keeps the rendition
+    // stamp regardless: it is a version marker, not a fetchable address.
+    remote: encryptedCell ? undefined : rendition,
+    identity: railCoverIdentityFor(image, rendition),
   }
 
   useEffect(() => {
     if (!visible) { setSrc(undefined); setLeaseKind(undefined); return }
     let cancelled = false
+    // One pending paint per visibility epoch: the settle lands exactly once —
+    // in markLoaded, in markError, or here when the cell leaves the viewport
+    // or the vault proves it holds nothing before anything painted.
+    paintPendingRef.current = true
+    libraryPaintMetrics.tileRequested()
+    const settlePaint = (kind: 'vault' | 'remote' | 'failed' | 'abandoned') => {
+      if (!paintPendingRef.current) return
+      paintPendingRef.current = false
+      libraryPaintMetrics.tileSettled(kind)
+    }
+    paintSettleRef.current = settlePaint
     const acquire = async () => {
       const lease = await loader.acquire(cell)
       if (cancelled) {
@@ -126,6 +146,9 @@ const RailCell = ({
       leaseRef.current = lease ?? null
       setSrc(lease?.src)
       setLeaseKind(lease?.kind)
+      // No bytes anywhere and no encrypted session to paint through means no
+      // <img> ever mounts — the paint cannot be waited on forever.
+      if (!encryptedCell && (lease === undefined || lease.kind === 'none')) settlePaint('failed')
     }
     void acquire()
     const off = cacheFillRegistry.subscribe(galleryId, (item) => {
@@ -136,6 +159,8 @@ const RailCell = ({
     return () => {
       cancelled = true
       off()
+      settlePaint('abandoned')
+      paintSettleRef.current = null
       leaseRef.current?.release()
       leaseRef.current = null
     }
@@ -175,11 +200,16 @@ const RailCell = ({
     if (img.naturalWidth && img.naturalHeight) {
       const painted = img.currentSrc || img.src
       setNatural({ src: painted, width: img.naturalWidth, height: img.naturalHeight })
+      // The vault-share measurement cares about where the painted bytes came
+      // from, not how the cell was asking when it started: a blob the vault
+      // minted is a device paint, everything else cost the network.
+      paintSettleRef.current?.(vaultSrc !== undefined && painted === vaultSrc ? 'vault' : 'remote')
       onLoaded?.(index, { width: img.naturalWidth, height: img.naturalHeight })
     }
   }
   const markError = () => {
     setSrc(undefined)
+    paintSettleRef.current?.('failed')
     // A failed thumb still resolves the cell at its manifest size —
     // the window calculation advances past it instead of pinning the
     // lookahead cluster on a zero-width gap.

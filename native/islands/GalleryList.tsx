@@ -50,8 +50,11 @@ import {
   type OfflineGalleryStore,
 } from '../lib/offline-gallery'
 import { computeCachedGallery, OnDeviceLocalCompute, readImageFeatures } from '../lib/local-compute'
-import { isCoverEntryId, thumbnailEntryId } from '../lib/thumbs'
-import { mimeTypeForItem, LibraryMediaLoader } from '../lib/library-media'
+import { isCoverEntryId, coverEntryId, thumbnailEntryId } from '../lib/thumbs'
+import { gridPreviewSrcFor, mimeTypeForItem, railCoverIdentityFor, LibraryMediaLoader } from '../lib/library-media'
+import { startCoverWarmup, type CoverWarmup, type CoverWarmupCell } from '../lib/library-cover-warmup'
+import { networkConstrained } from '../lib/network-status'
+import { libraryPaintMetrics } from '../lib/library-metrics'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import { copyText, type GallerySharePayload } from '../../app/lib/gallery-share'
 import type { EncryptedClientSession } from '../../app/lib/encrypted-resolver'
@@ -177,6 +180,15 @@ const CompactCoverLongPress = ({ onMenu, children }: { onMenu(): void; children?
     >{children}</div>
   )
 }
+
+/** Warm-up admissions yield a macrotask (or the browser's own idle slot)
+ *  before every fill — visible work scheduling ahead of the queue is the
+ *  reason the queue exists, so the yield itself must never be a microtask. */
+const libraryWarmupYield = (): Promise<void> => new Promise((resolve) => {
+  const ric = (window as { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number } | undefined)?.requestIdleCallback
+  if (typeof ric === 'function') ric(() => resolve(), { timeout: 400 })
+  else setTimeout(resolve, 32)
+})
 
 const vaultResolvedEncryptedCover = (
   offlineStore: OfflineGalleryStore,
@@ -1183,6 +1195,69 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   useEffect(() => {
     void setAndroidImmersiveViewing(galleryOpen || referencedViewerOpen)
   }, [galleryOpen, referencedViewerOpen])
+
+  // Proactive cover warm-up: once the account list and every card's vault
+  // identity are known, the queue walks the feed's compact covers in display
+  // order so the next launch paints them from the device. It is the shell's
+  // lowest-priority network consumer — at most two fills in flight, each
+  // admitted only behind the visible cells' loader, paused while the viewer
+  // owns bandwidth, abandoned outright on a metered or Low Data connection —
+  // and it reuses the store's ensureCover, so a cover the vault already
+  // holds costs one probe and no bytes. Encrypted covers are left to the
+  // paint-time decrypted-byte write: their rendition is a dead URL a plain
+  // fetch can never satisfy, and the two fills share one attempt per session.
+  const coverWarmupRef = useRef<CoverWarmup | null>(null)
+  const galleryOpenRef = useRef(false)
+  galleryOpenRef.current = galleryOpen
+  useEffect(() => {
+    if (!ownerSlug || !accountGalleries?.length) return
+    const ordered = [
+      ...libraryLayout(accountGalleries.filter((gallery) => !gallery.hiddenAt), effectiveTier).compact,
+      ...accountGalleries.filter((gallery) => gallery.hiddenAt).map((gallery) => gallery.slug),
+    ]
+    const bySlug = new Map(accountGalleries.map((gallery) => [gallery.slug, gallery]))
+    const cells: CoverWarmupCell[] = []
+    for (const slug of ordered) {
+      const gallery = bySlug.get(slug)
+      const galleryId = galleryIds[slug]
+      if (!gallery || !galleryId) continue
+      const cover = gallery.images.filter((image) => !image.hidden)[0]
+      if (!cover) continue
+      if (cover.media?.kind === 'encrypted' || cover.variants?.[0]?.media?.kind === 'encrypted') continue
+      const remote = gridPreviewSrcFor(cover)
+      if (!remote) continue
+      cells.push({
+        galleryId,
+        entryId: coverEntryId(cover.id, 'grid'),
+        remote,
+        mimeType: mimeTypeForItem(cover),
+        identity: railCoverIdentityFor(cover, remote),
+      })
+    }
+    if (!cells.length) return
+    const warmup = startCoverWarmup(cells, {
+      ensureCover: (cell) => offlineStore.ensureCover(cell),
+      waitForIdle: () => libraryLoader.whenIdle(),
+      metered: () => networkConstrained(),
+      online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
+      yieldControl: libraryWarmupYield,
+    })
+    // A deep link can land inside a gallery before the list resolves — the
+    // transition effect below has long run, so the initial state is applied
+    // here at creation rather than rediscovered.
+    if (galleryOpenRef.current) warmup.pause()
+    coverWarmupRef.current = warmup
+    return () => {
+      if (coverWarmupRef.current === warmup) coverWarmupRef.current = null
+      warmup.cancel()
+    }
+  }, [ownerSlug, accountGalleries, galleryIds, effectiveTier, offlineStore, libraryLoader])
+  useEffect(() => {
+    const warmup = coverWarmupRef.current
+    if (!warmup) return
+    if (galleryOpen) warmup.pause()
+    else warmup.resume()
+  }, [galleryOpen])
   // Fail-open *and stable*. `fetchAdVisibility` always answers, so an
   // unresolved visibility is not a third state — treating it as `undefined`
   // made the answer landing (undefined -> true) look like a change of
@@ -1296,6 +1371,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const libraryLiveViewRef = useRef<LibraryViewMemory | null>(null)
   const librarySavedViewRef = useRef<LibraryViewMemory | null>(null)
   const libraryVisible = nav.screen.kind === 'library' && !galleryOpen
+  // The peppiness epoch: each arrival at a visible Library re-measures the
+  // time to every requested tile painted and the vault share behind those
+  // paints. The probe read is window.__manoramaLibraryMetrics.snapshot().
+  useEffect(() => {
+    if (libraryVisible) libraryPaintMetrics.mount()
+  }, [libraryVisible])
   useEffect(() => {
     const onScroll = (event: Event) => {
       const live = libraryLiveViewRef.current

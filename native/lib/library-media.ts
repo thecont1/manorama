@@ -193,6 +193,7 @@ export class LibraryMediaLoader {
    *  read loops and re-reads rather than pooling bytes it knows are stale. */
   private readonly thumbnailFills = new Set<string>()
   private readonly waiting: Array<() => void> = []
+  private readonly idleWaiters: Array<() => void> = []
   private readonly budgetWaiters: Array<() => void> = []
   private readonly generations = new Map<string, number>()
   private liveBytes = 0
@@ -257,6 +258,16 @@ export class LibraryMediaLoader {
     })
   }
 
+  /** Resolves once no resolve job is running or queued — the priority hint
+   *  background cover warm-up waits on before asking the network for a cover
+   *  no cell can see. This is a heuristic, not a lock: a job can start the
+   *  microtask after the check, and that is fine, because the warm-up fill
+   *  it admits is small, bounded, and yields again before the next one. */
+  whenIdle(): Promise<void> {
+    if (this.released || (this.active === 0 && this.waiting.length === 0)) return Promise.resolve()
+    return new Promise((resolve) => this.idleWaiters.push(resolve))
+  }
+
   /** Every live URL for the gallery is revoked and in-flight or parked work
    *  for it dies at its next checkpoint — purge, gallery revision, and
    *  refresh all invalidate this way. */
@@ -278,6 +289,8 @@ export class LibraryMediaLoader {
     this.thumbnailFills.clear()
     for (const [key, entry] of [...this.live.entries()]) this.evict(key, entry)
     this.wakeBudgetWaiters()
+    // Parked warm-up admissions must not outlive the loader they wait on.
+    for (const wake of this.idleWaiters.splice(0)) wake()
   }
 
   private async resolve(cell: LibraryMediaCell, key: string, generation: number): Promise<CellOutcome | undefined> {
@@ -431,7 +444,13 @@ export class LibraryMediaLoader {
       return await job()
     } finally {
       this.active--
-      this.waiting.shift()?.()
+      // A woken queued job has not incremented `active` yet, but it is work
+      // all the same — idleness is only honest once the queue itself is empty.
+      const next = this.waiting.shift()
+      if (next) next()
+      else if (this.active === 0) {
+        for (const wake of this.idleWaiters.splice(0)) wake()
+      }
     }
   }
 }
