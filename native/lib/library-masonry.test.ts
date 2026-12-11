@@ -61,6 +61,18 @@ describe('placeLibraryMasonry', () => {
     expect(placements[1]?.columnSpan).toBe(3)
   })
 
+  test('an explicit full-span feed break crosses every column without an image aspect', () => {
+    const placements = placeLibraryMasonry([
+      { height: 100, aspect: 1.5 },
+      { height: 50, aspect: 0.75 },
+      { height: 20, aspect: 1 },
+      { height: 300, fullSpan: true },
+      { height: 10, aspect: 1 },
+    ], 3, 2)
+    expect(placements[3]).toEqual({ column: 1, columnSpan: 3, rowStart: 27, span: 76 })
+    expect(placements[4]).toEqual({ column: 1, columnSpan: 1, rowStart: 103, span: 3 })
+  })
+
   test('bad measurements never produce a zero-height or NaN placement', () => {
     const placements = placeLibraryMasonry([
       { height: 0, aspect: 1 },

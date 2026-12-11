@@ -59,6 +59,8 @@ import type { PostToXPhoto } from '../lib/post-to-x'
 import type { PostPhotoBytes } from '../lib/post-export'
 import { LibraryCover, LibraryRail, type ResolvedEncryptedCover } from './LibraryRail'
 import { NativeLibraryGrid } from './LibraryGrid'
+import { libraryAdBreaksFor } from '../lib/library-ad-breaks'
+import { LIBRARY_MASONRY_COLUMNS, LIBRARY_PHONE_GRID_MAX_WIDTH } from '../lib/library-masonry'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { galleryLimit as limitForTier, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { productionVault } from '../lib/vault'
@@ -420,6 +422,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // the toggle; everyone else just gets the visibility answer applied.
   const [suppressions, setSuppressions] = useState<AdSuppression[] | null>(null)
   const [foldLayout, setFoldLayout] = useState<FoldLayout | null>(null)
+  /** Measured Library geometry for the in-feed house slot. Pane width keeps
+   *  the ≤560px phone rule; layout width distinguishes a single-column closed
+   *  fold from the wide two-pane shell. Height is the adless main content
+   *  height used only to gate repeat slots. Zero means not measured. */
+  const [libraryPaneMetrics, setLibraryPaneMetrics] = useState({ width: 0, layoutWidth: 0, contentHeight: 0 })
   // The phone grid collapses in CSS, but narrowness no longer turns every
   // card into a filmstrip: strips remain the pin's display choice while
   // home cards keep their compact covers.
@@ -1219,6 +1226,65 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const trackLibraryPane = (element: HTMLElement | null) => {
     libraryPaneElementRef.current = element
   }
+
+  // The in-feed account slot is a pane-width decision, not a viewport-media
+  // decision: a closed Duo pane can be narrow inside a wide window. Measure
+  // the pane itself and keep the adless content height alongside it so repeat
+  // slots can be dropped without a measure/insert feedback loop.
+  useLayoutEffect(() => {
+    const pane = libraryPaneElementRef.current
+    if (!pane || typeof window === 'undefined') return
+    let frame: number | null = null
+    const measure = () => {
+      frame = null
+      if (!pane.isConnected) return
+      const rect = pane.getBoundingClientRect()
+      const adBreakHeight = Array.from(pane.querySelectorAll<HTMLElement>('.native-library-ad-break'))
+        .reduce((total, item) => total + item.getBoundingClientRect().height, 0)
+      const layout = libraryLayoutElementRef.current
+      // Main content is the gallery pane alone. The controls rail, sponsor
+      // and footer belong to navigation/chrome, so including them would
+      // dilute the density ratio the repeat slots are meant to respect.
+      const measuredContentHeight = Math.max(0, pane.scrollHeight - adBreakHeight)
+      const measuredLayoutWidth = layout?.getBoundingClientRect().width ?? 0
+      setLibraryPaneMetrics((current) => {
+        const width = rect.width > 0 ? rect.width : current.width
+        const layoutWidth = measuredLayoutWidth > 0 ? measuredLayoutWidth : current.layoutWidth
+        const contentHeight = measuredContentHeight > 0 ? measuredContentHeight : current.contentHeight
+        if (
+          Math.abs(current.width - width) < 0.5 &&
+          Math.abs(current.layoutWidth - layoutWidth) < 0.5 &&
+          Math.abs(current.contentHeight - contentHeight) < 0.5
+        ) return current
+        return { width, layoutWidth, contentHeight }
+      })
+    }
+    const schedule = () => {
+      if (frame !== null) return
+      const run = () => {
+        frame = null
+        measure()
+      }
+      frame = typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(run)
+        : window.setTimeout(run, 0)
+    }
+    measure()
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+    resize?.observe(pane)
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(schedule)
+    mutations?.observe(pane, { childList: true, subtree: true })
+    window.addEventListener('resize', schedule)
+    return () => {
+      if (frame !== null) {
+        if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame)
+        else window.clearTimeout(frame)
+      }
+      resize?.disconnect()
+      mutations?.disconnect()
+      window.removeEventListener('resize', schedule)
+    }
+  }, [nav.screen.kind, cameraRollOpen, signedIn])
 
   // The Library remembers where it was: a live ref tracks the scrolling
   // regions and the last focused control while it is on screen, a saved
@@ -2653,10 +2719,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       ? vaultSave.note ?? `${vaultSave.slug} is saving to ${nativeDeviceLabel()}…`
       : ''
 
-  const accountAdAside = tierKnown && visibility?.show !== false ? (
+  const renderAccountAdAside = (repeat = false) => tierKnown && visibility?.show !== false ? (
     <aside
       class={`native-account-ad${accountAdFrame?.provider === 'admob-banner' ? ' native-account-ad--live' : ''}`}
-      data-account-ad
+      data-account-ad={repeat ? undefined : ''}
+      data-account-ad-repeat={repeat ? '' : undefined}
       aria-label={`${accountAdCreative.badge}: ${accountAdCreative.advertiser}`}
     >
       <span class="native-account-ad-badge">{accountAdCreative.badge}</span>
@@ -2697,6 +2764,46 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       </div>
     </aside>
   ) : null
+  const accountAdAside = renderAccountAdAside(false)
+  // Book and laptop poses are narrow panes but still the divided wide shell;
+  // they keep the foot slot. A closed compact fold is one scrolling feed even
+  // when its landscape pane exceeds the masonry measure, so it stays in-feed.
+  const compactClosedPane = foldLayout?.mode === 'single' &&
+    foldLayout.horizontalSizeClass === 'compact' &&
+    libraryPaneMetrics.layoutWidth > 0 &&
+    libraryPaneMetrics.layoutWidth < 760
+  const phoneLibraryPane = !dividedLibrary && (
+    (libraryPaneMetrics.width > 0 && libraryPaneMetrics.width <= LIBRARY_PHONE_GRID_MAX_WIDTH) ||
+    compactClosedPane
+  )
+  const cloudTileCount = accountLayout.compact.length
+  const cloudRowsPlaced = Math.ceil(cloudTileCount / LIBRARY_MASONRY_COLUMNS)
+  // Zero layout height is a non-layout DOM or the first paint, not evidence
+  // that the density rule fails. The reserve is only a stand-in until the
+  // pane observer reports the real adless scroll height.
+  const cloudContentHeight = libraryPaneMetrics.contentHeight || (cloudTileCount * 180 + 480)
+  const cloudAdBreaks = accountAdAside && phoneLibraryPane && cloudOpen
+    ? libraryAdBreaksFor({
+        tileCount: cloudTileCount,
+        rowsPlaced: cloudRowsPlaced,
+        contentHeight: cloudContentHeight,
+      })
+    : []
+  const cloudGridItems: Child[] = []
+  accountLayout.compact.forEach((slug, index) => {
+    cloudGridItems.push(<li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>)
+    const adOrdinal = cloudAdBreaks.indexOf(index + 1)
+    if (adOrdinal >= 0) {
+      cloudGridItems.push(
+        <li
+          key={`native-library-ad-${adOrdinal + 1}`}
+          class="native-library-ad-break"
+          data-library-ad-break={String(adOrdinal + 1)}
+          role="presentation"
+        >{renderAccountAdAside(adOrdinal > 0)}</li>,
+      )
+    }
+  })
 
   // Settings takes over the list column — the topbar stays mounted and the
   // gear becomes the way back.
@@ -2901,11 +3008,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           <button type="button" class="site-footer-link" onClick={() => dispatchNav({ type: 'open-privacy', from: 'library' })}>Privacy Policy</button>
           <p class="site-footer-copy">© 2026 Mahesh Shantaram / <button type="button" onClick={() => openExternal(AUTHOR_URL)}>thecontrarian.in</button><br />Photographs in galleries belong to their respective owners.</p>
         </footer>
-        {/* E4 (owner decision 2026-12-10): the Library top stays quiet — the
-            account slot lives at the foot of the column, after the sponsor
-            footer, instead of crowding the account line at the top. The
-            Welcome placement above the provider row is unchanged. */}
-        {accountAdAside}
+        {/* E4 (owner decisions 2026-12-10/11): the Library top stays quiet.
+            Wide panes keep the slot at this column's foot; phone-width panes
+            move it into the first home grid. The Welcome placement above the
+            provider row is unchanged. */}
+        {phoneLibraryPane ? null : accountAdAside}
         </div>
       </aside>
       <section ref={trackLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
@@ -2962,7 +3069,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                   Cloud galleries <span class="lib-hidden-count">({accountLayout.compact.length})</span>
                 </button></h2>
                 {cloudOpen ? <NativeLibraryGrid id="native-cloud-list">
-                  {accountLayout.compact.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>)}
+                  {cloudGridItems}
                 </NativeLibraryGrid> : null}
               </section> : null}
             </>) : accountGalleries && !accountListFailed && !cachedOnlyGalleries.length && !hiddenAccountGalleries.length ? (

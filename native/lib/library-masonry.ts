@@ -10,6 +10,7 @@
  */
 
 export const LIBRARY_MASONRY_ROW_UNIT = 4
+export const LIBRARY_PHONE_GRID_MAX_WIDTH = 560
 export const LIBRARY_MASONRY_COLUMNS = 3
 export const LIBRARY_MASONRY_GAP = 2
 export const LIBRARY_PANORAMA_ASPECT = 2.2
@@ -20,6 +21,9 @@ export type LibraryMasonryInput = {
   /** Cover width / height. At or past LIBRARY_PANORAMA_ASPECT the tile spans
    *  every column; below it the tile takes one column no matter how short. */
   aspect?: number
+  /** Non-photo feed breaks occupy the same full-width lane a panorama does,
+   *  without pretending to have a photographic aspect ratio. */
+  fullSpan?: boolean
 }
 
 export type LibraryMasonryPlacement = {
@@ -54,7 +58,7 @@ export function placeLibraryMasonry(
   const nextRow = new Array<number>(cols).fill(1)
   return tiles.map((tile) => {
     const span = Math.max(1, Math.ceil((usableHeight(tile.height) + unitGap) / LIBRARY_MASONRY_ROW_UNIT))
-    const panoramic = cols > 1 && Number.isFinite(tile.aspect) && tile.aspect! >= LIBRARY_PANORAMA_ASPECT
+    const panoramic = tile.fullSpan === true || (cols > 1 && Number.isFinite(tile.aspect) && tile.aspect! >= LIBRARY_PANORAMA_ASPECT)
     if (panoramic) {
       const rowStart = Math.max(...nextRow)
       const placement = { column: 1, columnSpan: cols, rowStart, span }

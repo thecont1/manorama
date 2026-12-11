@@ -366,11 +366,11 @@ describe('account slot layout contract', () => {
   })
 
   test('narrow headers wrap instead of covering the controls', () => {
-    // The header wraps when the card is narrow, the slot stays in normal flow
-    // (no absolute/fixed positioning that could sit over sign-in, subscription
-    // or open-gallery controls), and it is width-bounded by the card.
+    // The header wraps when the card is narrow and the slot itself stays in
+    // normal flow (no fixed positioning that could sit over sign-in,
+    // subscription or open-gallery controls). Absolute filling is confined to
+    // the creative inside its own clipped frame.
     expect(accountCss).toContain('flex-wrap: wrap')
-    expect(accountCss).not.toContain('position: absolute')
     expect(accountCss).not.toContain('position: fixed')
     const start = accountCss.indexOf('.native-account-ad {')
     expect(start).toBeGreaterThan(-1)
@@ -378,6 +378,16 @@ describe('account slot layout contract', () => {
     const slotRule = accountCss.slice(start, end)
     expect(slotRule).toContain('max-width')
     expect(slotRule).not.toContain('position')
+  })
+
+  test('the in-feed slot reserves separation and caps the creative without cropping it', () => {
+    const start = accountCss.indexOf('.native-library-ad-break {')
+    expect(start).toBeGreaterThan(-1)
+    const rule = accountCss.slice(start, accountCss.indexOf('}', start))
+    expect(rule).toContain('grid-column: 1 / -1')
+    expect(rule).toContain('padding-block: 24px')
+    expect(accountCss).toContain('max-height: min(300px, 33vh)')
+    expect(accountCss).toContain('object-fit: contain')
   })
 
   test('the slot sits in the header, before the provider row it must not cover', async () => {
@@ -568,6 +578,7 @@ describe('signed-in account area', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     restoreLocalStorage()
+    delete (dom as unknown as Record<string, unknown>).__MANORAMA_IOS_LAYOUT__
     dom.document.body.innerHTML = ''
   })
 
@@ -1900,17 +1911,138 @@ describe('signed-in account area', () => {
     expect(container.querySelector('[aria-labelledby="native-hidden-title"]')?.textContent).toContain('Secret')
   })
 
-  test('E4: the account slot sits at the foot of the Library column, not the top', async () => {
+  test('E4 wide: the account slot sits at the foot of the Library column, not the top', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'kashmir', title: 'Kashmir' })] }) })
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => ({ width: 700, height: 800, x: 0, y: 0, top: 0, left: 0, right: 700, bottom: 800, toJSON: () => ({}) }) },
+      scrollHeight: { configurable: true, value: 1600 },
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
     const slot = container.querySelector('[data-account-ad]')
     expect(slot).not.toBeNull()
+    expect(container.querySelector('#native-cloud-list [data-account-ad]')).toBeNull()
     const html = container.innerHTML
     expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-library-footer'))
     expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-lib-foot-open'))
+  })
+
+  test('E4 phone: the account slot breaks the first home grid after two rows', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({
+      galleries: json({
+        galleries: Array.from({ length: 7 }, (_, index) => accountSummary({
+          slug: `gallery-${index}`,
+          title: `Gallery ${index + 1}`,
+        })),
+      }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    const rect = {
+      x: 0, y: 0, width: 375, height: 812,
+      top: 0, left: 0, right: 375, bottom: 812,
+      toJSON: () => ({}),
+    } as DOMRect
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => rect },
+      scrollHeight: { configurable: true, value: 2400 },
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
+
+    const grid = container.querySelector('#native-cloud-list') as HTMLElement
+    const slot = grid.querySelector('[data-account-ad]')
+    expect(slot).not.toBeNull()
+    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
+    const breakItem = slot?.closest('.native-library-ad-break') as HTMLElement | null
+    expect(breakItem).not.toBeNull()
+    expect(Array.from(grid.children).indexOf(breakItem!)).toBe(6)
+    expect(breakItem?.previousElementSibling?.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')).toBe('gallery-5')
+    expect(breakItem?.nextElementSibling?.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')).toBe('gallery-6')
+  })
+
+  test('E4 phone: a compact closed fold stays in-feed even when its pane is wider than the masonry measure', async () => {
+    installLocalStorage()
+    signInStorage()
+    ;(dom as unknown as Record<string, unknown>).__MANORAMA_IOS_LAYOUT__ = {
+      viewport: { width: 678, height: 466 },
+      horizontalSizeClass: 'compact',
+      verticalSizeClass: 'regular',
+      verticalBarEdge: 'trailing',
+      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      regions: [],
+    }
+    stubFetch({
+      galleries: json({
+        galleries: Array.from({ length: 7 }, (_, index) => accountSummary({
+          slug: `gallery-${index}`,
+          title: `Gallery ${index + 1}`,
+        })),
+      }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    const layout = container.querySelector('.native-library-layout') as HTMLElement
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => ({ width: 626, height: 400, x: 0, y: 0, top: 0, left: 0, right: 626, bottom: 400, toJSON: () => ({}) }) },
+      scrollHeight: { configurable: true, value: 2400 },
+    })
+    Object.defineProperty(layout, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ width: 678, height: 466, x: 0, y: 0, top: 0, left: 0, right: 678, bottom: 466, toJSON: () => ({}) }),
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
+
+    expect(container.querySelector('#native-cloud-list [data-account-ad]')).not.toBeNull()
+    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
+  })
+
+  test('E4 phone: long libraries cap repeats at two more full-width breaks', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({
+      galleries: json({
+        galleries: Array.from({ length: 67 }, (_, index) => accountSummary({
+          slug: `gallery-${index}`,
+          title: `Gallery ${index + 1}`,
+        })),
+      }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    const rect = {
+      x: 0, y: 0, width: 375, height: 812,
+      top: 0, left: 0, right: 375, bottom: 812,
+      toJSON: () => ({}),
+    } as DOMRect
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => rect },
+      scrollHeight: { configurable: true, value: 9000 },
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
+
+    const grid = container.querySelector('#native-cloud-list') as HTMLElement
+    const breaks = Array.from(grid.querySelectorAll('.native-library-ad-break')) as HTMLElement[]
+    const tilesBefore = (item: HTMLElement) => {
+      const children = Array.from(grid.children)
+      return children.slice(0, children.indexOf(item)).filter((child) => child.querySelector('[data-lib-card]')).length
+    }
+    expect(breaks.map(tilesBefore)).toEqual([6, 36, 66])
+    expect(grid.querySelectorAll('[data-account-ad]')).toHaveLength(1)
+    expect(grid.querySelectorAll('[data-account-ad-repeat]')).toHaveLength(2)
+    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
   })
 
   test('an untitled gallery shows its humanised slug, never the raw slug (Lane E3)', async () => {

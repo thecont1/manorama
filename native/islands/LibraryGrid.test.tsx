@@ -138,6 +138,30 @@ describe('NativeLibraryGrid', () => {
     expect(list.querySelector<HTMLElement>('[data-tile="after"]')?.style.gridRow).not.toBe('')
   })
 
+  test('a feed break spans the grid without becoming a numbered gallery tile', async () => {
+    const adBreak = (
+      <li class="native-library-ad-break" data-library-ad-break="1" role="presentation">
+        <aside class="native-account-ad"><span>Advertisement</span></aside>
+      </li>
+    )
+    const { list } = await mountGrid([
+      card('one', 1200, 800),
+      card('two', 800, 1200),
+      adBreak as ReturnType<typeof card>,
+      card('three', 1200, 1200),
+    ])
+    await measureAtWidth(list, 371)
+
+    const item = list.querySelector<HTMLElement>('.native-library-ad-break')!
+    expect(item.style.gridColumn).toBe('1 / -1')
+    expect(item.dataset.posinset).toBeUndefined()
+    expect(item.getAttribute('aria-posinset')).toBeNull()
+    const tiles = [...list.querySelectorAll<HTMLElement>('[data-tile]')]
+    expect(tiles.map((tile) => tile.dataset.posinset)).toEqual(['1', '2', '3'])
+    expect(tiles.map((tile) => tile.getAttribute('aria-setsize'))).toEqual(['3', '3', '3'])
+    expect(tiles[2]?.style.gridRow).not.toBe('')
+  })
+
   test('above 560px the hook clears masonry placement and leaves the CSS breakpoints in charge', async () => {
     const { list } = await mountGrid([card('one', 1200, 800), card('two', 800, 1200)])
     await measureAtWidth(list, 371)

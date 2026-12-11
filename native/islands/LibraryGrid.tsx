@@ -5,11 +5,13 @@ import { deviceImageDpr } from '../../packages/core/image-staging'
 import {
   LIBRARY_MASONRY_COLUMNS,
   LIBRARY_MASONRY_GAP,
+  LIBRARY_PHONE_GRID_MAX_WIDTH,
   LIBRARY_PANORAMA_ASPECT,
   placeLibraryMasonry,
+  type LibraryMasonryInput,
 } from '../lib/library-masonry'
+import { LIBRARY_AD_BREAK_CLEARANCE, LIBRARY_AD_SLOT_HEIGHT } from '../lib/library-ad-breaks'
 
-const PHONE_GRID_MAX_WIDTH = 560
 /** The compact card's phone chrome is the one-line 44px title row plus its
  *  small top gap. Real Chrome is measured once layout exists; this fallback
  *  only keeps non-layout DOMs deterministic. */
@@ -32,7 +34,17 @@ const masonryInputFor = (
   contentWidth: number,
   columnWidth: number,
   dpr: number,
-): { height: number; aspect?: number } => {
+): LibraryMasonryInput => {
+  if (item.hasAttribute('data-library-ad-break')) {
+    // The item itself stretches to whatever grid rows the last pass gave it;
+    // measuring it would grow the break by one row quantum on every layout.
+    // Its aside remains intrinsic, and the 24px clearances live in padding.
+    const slotHeight = item.querySelector<HTMLElement>('.native-account-ad')?.getBoundingClientRect().height ?? 0
+    return {
+      height: slotHeight > 0 ? slotHeight + LIBRARY_AD_BREAK_CLEARANCE * 2 : LIBRARY_AD_SLOT_HEIGHT,
+      fullSpan: true,
+    }
+  }
   const card = item.querySelector<HTMLElement>('.native-library-compact-card') ?? item
   const sourceWidth = Number(card.dataset.coverWidth)
   const sourceHeight = Number(card.dataset.coverHeight)
@@ -73,15 +85,25 @@ const useLibraryMasonry = (listRef: RefObject<HTMLUListElement | null>) => {
     const layout = () => {
       const width = list.getBoundingClientRect().width
       const items = Array.from(list.children).filter((item): item is HTMLElement => item instanceof HTMLElement)
-      items.forEach((item, index) => {
-        const position = String(index + 1)
-        const size = String(items.length)
+      const tileCount = items.filter((item) => !item.hasAttribute('data-library-ad-break')).length
+      let tileIndex = 0
+      for (const item of items) {
+        if (item.hasAttribute('data-library-ad-break')) {
+          delete item.dataset.posinset
+          delete item.dataset.setsize
+          item.removeAttribute('aria-posinset')
+          item.removeAttribute('aria-setsize')
+          continue
+        }
+        tileIndex += 1
+        const position = String(tileIndex)
+        const size = String(tileCount)
         item.dataset.posinset = position
         item.dataset.setsize = size
         item.setAttribute('aria-posinset', position)
         item.setAttribute('aria-setsize', size)
-      })
-      if (!(width > 0) || width > PHONE_GRID_MAX_WIDTH) {
+      }
+      if (!(width > 0) || width > LIBRARY_PHONE_GRID_MAX_WIDTH) {
         clear()
         return
       }
