@@ -56,7 +56,7 @@ import { copyText, type GallerySharePayload } from '../../app/lib/gallery-share'
 import type { EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import type { PostToXPhoto } from '../lib/post-to-x'
 import type { PostPhotoBytes } from '../lib/post-export'
-import { LibraryCover, LibraryRail } from './LibraryRail'
+import { LibraryCover, LibraryRail, type ResolvedEncryptedCover } from './LibraryRail'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { galleryLimit as limitForTier, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { productionVault } from '../lib/vault'
@@ -120,6 +120,26 @@ type Props = {
  *  speaks about the gallery says the same thing. The fallback itself lives
  *  in lib/gallery-title so Details and the picker share it. */
 const galleryName = galleryDisplayName
+
+const vaultResolvedEncryptedCover = (
+  offlineStore: OfflineGalleryStore,
+  vaultGalleryId: string,
+  cover: ResolvedEncryptedCover,
+): void => {
+  if (!vaultGalleryId || !offlineStore.ensureCoverBytes) return
+  void offlineStore.ensureCoverBytes({
+    galleryId: vaultGalleryId,
+    entryId: cover.entryId,
+    mimeType: cover.mimeType,
+    itemId: cover.image.id,
+    identity: cover.identity,
+    load: async () => {
+      const response = await fetch(cover.url).catch(() => null)
+      if (!response?.ok) return null
+      return new Uint8Array(await response.arrayBuffer())
+    },
+  }).catch(() => {})
+}
 
 /** A saved copy counts as complete only when its committed manifest covers
  *  every published item. `imageCount` counts concealed photographs too, and
@@ -480,6 +500,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [cachedMenuGallery, setCachedMenuGallery] = useState<OfflineGridGallery | null>(null)
   const [removeCachedGallery, setRemoveCachedGallery] = useState<OfflineGridGallery | null>(null)
   const [galleryIds, setGalleryIds] = useState<Record<string, string>>({})
+  const galleryIdsRef = useRef(galleryIds)
+  galleryIdsRef.current = galleryIds
 
   // Union with a server nudge: either source unlocks Pro on its own — a
   // store-confirmed purchase the moment billing knows, ahead of the webhook
@@ -535,6 +557,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       }).catch(() => {})
     },
   }), [offlineStore])
+  const persistResolvedCover = (owner: string, slug: string, cover: ResolvedEncryptedCover) => {
+    void (async () => {
+      const vaultGalleryId = galleryIdsRef.current[slug] ?? await offlineGalleryId({ owner, slug }).catch(() => '')
+      if (vaultGalleryId) vaultResolvedEncryptedCover(offlineStore, vaultGalleryId, cover)
+    })()
+  }
   const vaultSettingsController = useMemo(() => createVaultSettingsController({
     vault: productionVault,
     store: offlineStore,
@@ -1797,6 +1825,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           images={detailsSummary.images}
           loader={libraryLoader}
           title={galleryName(detailsSummary)}
+          encryptedGalleryId={detailsSummary.manifestVersion === 2 ? detailsSummary.id : undefined}
+          onEncryptedCoverResolved={(cover) => persistResolvedCover(ownerSlug, detailsSummary.slug, cover)}
           onOpen={(index) => openSelectionAt(ownerSlug, detailsSummary.slug, index)}
         />
       )}
@@ -2448,6 +2478,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           images={gallery.images.filter((image) => !image.hidden)}
           loader={libraryLoader}
           title={title}
+          encryptedGalleryId={gallery.manifestVersion === 2 ? gallery.id : undefined}
+          onEncryptedCoverResolved={ownerSlug ? (cover) => persistResolvedCover(ownerSlug, gallery.slug, cover) : undefined}
           onOpen={(index) => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, index)}
         />
         <div class="lib-card-head">

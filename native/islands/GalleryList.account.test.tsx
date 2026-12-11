@@ -11,6 +11,8 @@ import GalleryList from './GalleryList'
 import type { AdFrame } from '../../packages/core/adframe'
 import type { AdPolicyInput } from '../lib/ads'
 import type { BillingState, RevenueCatBilling } from '../lib/billing'
+import * as encryptedClientModule from '../../app/lib/encrypted-client'
+import { configureEncryptedDisplayKeyStore, releaseEncryptedGallery } from '../../app/lib/encrypted-display'
 import { offlineGalleryId, type OfflineGalleryStore, type OfflineGridGallery } from '../lib/offline-gallery'
 import { GALLERY_STREAM_ONLY_KEY, galleryPolicyKey } from '../lib/vault-settings'
 import { newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
@@ -767,6 +769,92 @@ describe('signed-in account area', () => {
     expect(covers).toHaveLength(1)
     expect(covers[0]).toMatchObject({ galleryId, entryId: 'cover:first', remote: upgraded })
     expect(covers[0]?.identity).toBe(`src:${original}\nrendition:${upgraded}`)
+  })
+
+  test('an encrypted compact cover vaults the preview bytes it materializes', async () => {
+    installLocalStorage()
+    signInStorage()
+    const serverGalleryId = 'fedcba9876543210'
+    const keyed = 'https://mega.nz/folder/AbCdEf12#secret'
+    const keyless = 'https://mega.nz/folder/AbCdEf12'
+    const media = { kind: 'encrypted' as const, provider: 'mega' as const, sourceKind: 'folder' as const, sourceId: 'AbCdEf12', nodeId: 'node-1' }
+    const previewMedia = { ...media, previewId: 'preview-1' }
+    const contentVersion = 'a'.repeat(64)
+    const previewBytes = new TextEncoder().encode('jpeg bytes')
+    const materialized: { reference: unknown; preview: boolean }[] = []
+    const session = {
+      provider: 'mega' as const,
+      sourceUrl: keyless,
+      listing: Promise.resolve({ title: 'Encrypted', images: [] }),
+      materialize: async (reference: typeof previewMedia, preview: boolean) => {
+        materialized.push({ reference, preview })
+        return { bytes: previewBytes.slice(), mimeType: 'image/jpeg' }
+      },
+      dispose: () => {},
+    }
+    mock.module('../../app/lib/encrypted-client', () => ({
+      openEncryptedSource: async (source: string) => {
+        expect(source).toBe(keyed)
+        return session
+      },
+    }))
+    configureEncryptedDisplayKeyStore(() => ({
+      get: async (galleryId: string) => galleryId === serverGalleryId ? keyed : null,
+    }))
+    const priorCreateObjectURL = URL.createObjectURL
+    const priorRevokeObjectURL = URL.revokeObjectURL
+    let minted = 0
+    URL.createObjectURL = (() => `blob:encrypted-cover-${++minted}`) as typeof URL.createObjectURL
+    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
+    stubFetch({
+      galleries: json({ galleries: [accountSummary({
+        id: serverGalleryId,
+        manifestVersion: 2,
+        sourceUrl: keyless,
+        images: [{
+          id: 'mega-node1', ref: 'node-1', filename: 'one.jpg', src: '', width: 4000, height: 3000, alt: '', placeholder: '',
+          media, contentVersion,
+          variants: [{ width: 400, src: '', format: 'jpeg', media: previewMedia }],
+        }],
+      })] }),
+      fallback: (url) => url.startsWith('blob:')
+        ? new Response(previewBytes.slice().buffer, { status: 200, headers: { 'content-type': 'image/jpeg' } })
+        : new Response('{}', { status: 404 }),
+    })
+    const remoteCovers: unknown[] = []
+    const byteCovers: { galleryId: string; entryId: string; mimeType: string; itemId?: string; identity?: string; load: () => Promise<Uint8Array | null> }[] = []
+    const galleryId = await offlineGalleryId({ owner: 'quiet-owner', slug: 'kashmir' })
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: unknown) => { remoteCovers.push(options) },
+      ensureCoverBytes: async (options: { galleryId: string; entryId: string; mimeType: string; itemId?: string; identity?: string; load: () => Promise<Uint8Array | null> }) => { byteCovers.push(options) },
+    } as unknown as OfflineGalleryStore
+    try {
+      const { container } = mountAccount({ store })
+      await settle()
+
+      expect(container.querySelector('.native-library-cover img')?.getAttribute('src')).toBe('blob:encrypted-cover-1')
+      expect(remoteCovers).toEqual([])
+      expect(byteCovers).toHaveLength(1)
+      expect(byteCovers[0]).toMatchObject({
+        galleryId,
+        entryId: 'cover:mega-node1',
+        mimeType: 'image/jpeg',
+        itemId: 'mega-node1',
+        identity: `enc:${contentVersion}`,
+      })
+      expect(materialized).toHaveLength(1)
+      expect(materialized[0].preview).toBe(true)
+      expect(materialized[0].reference).toEqual(previewMedia)
+      expect([...(await byteCovers[0]!.load() ?? new Uint8Array())]).toEqual([...previewBytes])
+    } finally {
+      releaseEncryptedGallery(serverGalleryId)
+      mock.module('../../app/lib/encrypted-client', () => encryptedClientModule)
+      URL.createObjectURL = priorCreateObjectURL
+      URL.revokeObjectURL = priorRevokeObjectURL
+    }
   })
 
   test('the Library keeps its scroll position and focus through Settings and a gallery', async () => {

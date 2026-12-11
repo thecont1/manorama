@@ -6,9 +6,13 @@ import GalleryList from './islands/GalleryList'
 import { RevenueCatBilling, type BillingState } from './lib/billing'
 import { authErrorMessage, beginProviderSignIn, getSessionAppUserId, installNativeAuth, type AuthProvider, type NativeGallerySelection } from './lib/session'
 import { applyTheme, readStoredTheme, storeTheme, type Theme } from '../app/lib/owner-theme'
+import { configureEncryptedDisplayKeyStore } from '../app/lib/encrypted-display'
+import { nativeGalleryKeyStore } from './lib/gallery-key-store'
 import { initGlassBend } from './lib/glass-bend'
 import './styles.css'
 import '../app/styles/canvas.css'
+
+configureEncryptedDisplayKeyStore(nativeGalleryKeyStore)
 
 const root = document.getElementById('app')
 if (!root) throw new Error('Native app root is missing')
