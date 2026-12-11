@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import type { OpsAccount } from '../../lib/admin-metrics'
 import { relTime, PROVIDER_LABEL, DEVICE_KIND_LABEL, VIA_LABEL, galleryCap } from './format'
 import { OpsAccountDrawer } from './AccountDrawer'
+import { OpsPanelHead } from './InfoNote'
+import { DirectoryInfo } from './info-copy'
 
 /**
  * The account directory — server-paginated through /api/admin/accounts,
@@ -161,13 +163,18 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
 
   return (
     <section class="ops-panel" aria-label="account directory">
-      <div class="ops-panel-head">
-        <h2>Every account</h2>
-        <span class="ops-panel-note">
-          {page ? `${page.total.toLocaleString('en-US')} matching · 50 per page` : 'loading…'}
-          {effectiveDrill?.metric ? ` · drilled: ${effectiveDrill.metric}` : ''}
-        </span>
-      </div>
+      <OpsPanelHead
+        title="Every account"
+        headingId="ops-directory-heading"
+        infoId="ops-info-directory"
+        info={<DirectoryInfo />}
+        aside={(
+          <span class="ops-panel-note">
+            {page ? `${page.total.toLocaleString('en-US')} matching · 50 per page` : 'loading…'}
+            {effectiveDrill?.metric ? ` · drilled: ${effectiveDrill.metric}` : ''}
+          </span>
+        )}
+      />
       <div class="ops-dir-bar">
         <input
           class="ops-dir-search"
@@ -238,7 +245,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
         </div>
       ) : null}
       {error ? <p class="ops-status" role="status">{error}</p> : null}
-      <div class="ops-table-wrap">
+      <div class="ops-table-wrap" role="region" aria-labelledby="ops-directory-heading" tabIndex={0}>
         <table class="ops-users-table ops-dir-table">
           <thead>
             <tr>

@@ -114,7 +114,7 @@ export const OpsAccountDrawer = ({ accountId, selfAccountId, onClose, onChanged 
             <h3 class="ops-drawer-name">{account?.displayName || 'Unnamed account'}</h3>
             <p class="ops-drawer-slug">/{account?.ownerSlug ?? '…'}{account?.isMaster ? ' · operator' : ''}{account?.disabledAt ? ' · disabled' : ''}</p>
           </div>
-          <button type="button" class="ops-action" onClick={onClose} aria-label="Close">✕</button>
+          <button type="button" class="ops-action ops-action-icon" onClick={onClose} aria-label="Close">✕</button>
         </div>
         {error ? <p class="ops-status" role="status">{error}</p> : null}
         {!detail && !error ? <p class="ops-cell-dim">Loading…</p> : null}
