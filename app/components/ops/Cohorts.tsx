@@ -21,11 +21,12 @@ export const OpsCohorts = ({ cohorts }: { cohorts: OpsMetrics['cohorts'] }) => {
     <section class="ops-panel" aria-label="retention cohorts">
       <OpsPanelHead
         title="Do owners come back?"
+        headingId="ops-cohort-heading"
         infoId="ops-info-cohorts"
         info={<CohortsInfo />}
         aside={<span class="ops-panel-note">share of each signup week active in week N · hatched = under {HATCH_MIN} owners</span>}
       />
-      <div class="ops-cohort-scroll">
+      <div class="ops-cohort-scroll" role="region" aria-labelledby="ops-cohort-heading" tabIndex={0}>
         <table class="ops-cohort-table">
           <thead>
             <tr>

@@ -182,6 +182,10 @@ export default function AdminOps({ ownerName, accountId }: Props) {
         role="separator"
         aria-orientation="vertical"
         aria-label="Drag to widen the console"
+        aria-valuemin={PAGE_W_MIN}
+        aria-valuemax={2400}
+        aria-valuenow={pageW || 1240}
+        aria-valuetext={`Console width ${pageW || 1240} pixels`}
         title="Drag to widen — remembered on this device"
         tabIndex={0}
         onPointerDown={onGripDown}
