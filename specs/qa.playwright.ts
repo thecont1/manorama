@@ -2680,21 +2680,36 @@ test("public root is the Manorama marketing homepage", async ({
   expect(root.headers()["x-robots-tag"] || "").not.toContain("noindex");
   await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".home main#content")).toBeVisible();
+  // The h1 is two spans with no whitespace between them, so the joined
+  // text carries no space after the first full stop.
   await expect(page.locator("h1")).toHaveText(
-    "Your photographs. Different places. One beautiful view.",
+    "Your photographic life.One beautiful Library.",
   );
   await expect(page.locator("link[rel=canonical]")).toHaveAttribute(
     "href",
     "https://manorama.xyz/",
   );
   await expect(page.locator("head meta[name=robots]")).toHaveCount(0);
-  await expect(page.locator(".home-wordmark img")).toHaveAttribute(
+  // The wordmark ships as a dark/light pair; the light variant is
+  // aria-hidden decoration swapped in by theme.
+  await expect(page.locator(".home-wordmark img.home-logo-dark")).toHaveAttribute(
     "src",
     "/manorama-merged-logo.png",
   );
-  // The sign-in group is the door: it is in the first fold.
-  await expect(page.locator(".home-signin")).toBeVisible();
-  await expect(page.locator(".signin-pill").first()).toBeVisible();
+  await expect(page.locator(".home-wordmark img.home-logo-light")).toHaveAttribute(
+    "src",
+    "/manorama-merged-logo-light.png",
+  );
+  // The sign-in trigger is the door: it is in the first fold, and its
+  // popover carries the provider links.
+  await expect(page.locator(".home-signin-trigger").first()).toBeVisible();
+  await page.locator(".home-signin-trigger").first().click();
+  await expect(
+    page.locator("#home-account-panel a").first(),
+  ).toBeVisible();
+  await expect(
+    page.locator("#home-account-panel a").first(),
+  ).toHaveAttribute("href", /^\/auth\/\w+/);
   // The marketing page is not the dashboard.
   await expect(page.locator(".lib-card")).toHaveCount(0);
 });
@@ -2735,10 +2750,12 @@ test("owner admin lists galleries without a selector and remains noindex", async
   const headingBox = (await page
     .locator("h1.admin-galleries-heading")
     .boundingBox())!;
-  // The mark's box starts 28px left of the bold "m" — the PNG's bearing
-  // plus the script overhang — so the glyph lands on the heading's edge.
+  // The mark hangs 16px left of the rail column — a deliberate hang-indent
+  // (a1c0e82d reduced it from -28px so narrow viewports stop clipping the
+  // glyph). The PNG's own inset then lands the visible stem just left of
+  // the heading's edge rather than squarely on it.
   // In the rail the mark scales with the column rather than a fixed 306.
-  expect(Math.abs(brandBox.x + 28 - headingBox.x)).toBeLessThan(2);
+  expect(Math.abs(brandBox.x + 16 - headingBox.x)).toBeLessThan(2);
   expect(brandBox.width).toBeGreaterThanOrEqual(180);
   await expect(page.locator(".admin-section-index")).toHaveCount(0);
   await expect(page.getByText("View gallery")).toHaveCount(0);
@@ -3068,7 +3085,7 @@ test.describe("privacy policy page", () => {
     await expect(
       page.getByRole("heading", { level: 1, name: /privacy policy/i }),
     ).toBeVisible();
-    await expect(page.getByText(/last updated: 1 october 2026/i)).toBeVisible();
+    await expect(page.getByText(/last updated: 5 december 2026/i)).toBeVisible();
     await expect(
       page.locator(".policy-personas > section.policy-card"),
     ).toHaveCount(3);
