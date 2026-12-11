@@ -662,7 +662,7 @@ describe('signed-in account area', () => {
     // Reorder lives in the card's ··· menu now, behind its own sheet.
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    const menu = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const menu = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     ;(menu.find((item) => item.textContent === 'Reorder photographs'))!.click()
     await settle()
     expect(container.querySelector('[data-gallery-editor]')).not.toBeNull()
@@ -693,12 +693,11 @@ describe('signed-in account area', () => {
   test('a narrow gallery pane keeps unpinned galleries as compact covers', async () => {
     installLocalStorage()
     signInStorage()
-    stubFetch({ galleries: json({ galleries: [accountSummary({
-      images: [
-        { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 },
-        { id: 'second', ref: 'second', filename: 'second.jpg', src: 'https://cdn.example/second.jpg', width: 800, height: 1200 },
-      ],
-    })] }) })
+    const covers = [
+      { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 },
+      { id: 'second', ref: 'second', filename: 'second.jpg', src: 'https://cdn.example/second.jpg', width: 800, height: 1200 },
+    ]
+    stubFetch({ galleries: json({ galleries: ['kashmir', 'inlet', 'opal', 'coral'].map((slug) => accountSummary({ slug, title: slug, images: covers })) }) })
     // A ResizeObserver the test can re-fire — the island reads the gallery
     // pane's content width to decide cover vs rail.
     const observed: { callback: ResizeObserverCallback; elements: Element[] }[] = []
@@ -741,9 +740,123 @@ describe('signed-in account area', () => {
       expect(card.className).toContain('native-library-compact-card')
       expect(card.querySelector('.native-library-cover')).not.toBeNull()
       expect(card.querySelector('.lib-rail')).toBeNull()
+
+      // With the grid itself measured at the phone pane's 371px, the island
+      // adopts the three-column masonry in feed order — not a one-column
+      // cover list and not a CSS column reordering.
+      const list = container.querySelector('#native-cloud-list') as HTMLUListElement
+      Object.defineProperty(list, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ width: 371, height: 0, x: 0, y: 0, top: 0, left: 0, right: 371, bottom: 0, toJSON: () => ({}) }),
+      })
+      const gridWatcher = observed.find((instance) => instance.elements.includes(list))
+      gridWatcher?.callback([], gridWatcher as unknown as ResizeObserver)
+      await settle()
+      expect(list.dataset.masonry).toBe('on')
+      expect(list.style.getPropertyValue('--native-library-cols')).toBe('3')
+      const tiles = [...list.querySelectorAll<HTMLElement>(':scope > li')]
+      expect(tiles.slice(0, 3).map((tile) => tile.style.gridColumn)).toEqual(['1 / span 1', '2 / span 1', '3 / span 1'])
+      expect(tiles.map((tile) => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card'))).toEqual(['kashmir', 'inlet', 'opal', 'coral'])
     } finally {
       globals.ResizeObserver = previousObserver
     }
+  })
+
+  test('compact tiles expose cover, title and menu as sibling controls in feed order', async () => {
+    installLocalStorage()
+    signInStorage()
+    const image = { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }
+    stubFetch({ galleries: json({ galleries: [
+      accountSummary({ slug: 'kashmir', title: 'Kashmir', images: [image] }),
+      accountSummary({ slug: 'inlet-opal-coral', title: 'Inlet Opal Coral', images: [{ ...image, id: 'second' }] }),
+    ] }) })
+    const { container } = mountAccount()
+    await settle()
+
+    const card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
+    const cover = card.querySelector('[data-lib-cover]') as HTMLButtonElement
+    const menu = card.querySelector('.lib-card-menu') as HTMLButtonElement
+    const title = card.querySelector('.lib-card-title') as HTMLButtonElement
+    expect(cover.getAttribute('aria-label')).toBe('Open Kashmir')
+    expect(cover.closest('.lib-card-head')).toBeNull()
+    expect(menu.closest('.native-library-cover-slot')).toBeNull()
+    expect(cover.contains(menu)).toBe(false)
+    expect(menu.contains(cover)).toBe(false)
+    expect(menu.querySelector('span')?.getAttribute('aria-hidden')).toBe('true')
+    expect(menu.getAttribute('aria-label')).toBe('Kashmir actions')
+    expect(title.textContent).toBe('Kashmir')
+    expect(card.dataset.coverWidth).toBe('1200')
+    expect(card.dataset.coverHeight).toBe('800')
+    // Set adoption remains useful even before the phone-width hook activates:
+    // assistive technology can announce position without the visual columns.
+    const item = card.closest('li') as HTMLLIElement
+    expect(item.dataset.posinset).toBe('1')
+    expect(item.dataset.setsize).toBe('2')
+    expect(item.getAttribute('aria-posinset')).toBe('1')
+    expect(item.getAttribute('aria-setsize')).toBe('2')
+    const labels = [...container.querySelectorAll('#native-cloud-list [data-lib-cover]')].map((button) => button.getAttribute('aria-label'))
+    expect(labels).toEqual(['Open Kashmir', 'Open Inlet Opal Coral'])
+  })
+
+  test('long-press is only a shortcut to the visible tile menu, never a gallery activation', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ galleries: json({ galleries: [accountSummary({
+      images: [{ id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }],
+    })] }) })
+    const { container } = mountAccount()
+    await settle()
+    const frame = container.querySelector('.native-library-tile-frame') as HTMLElement
+    const cover = container.querySelector('[data-lib-cover]') as HTMLButtonElement
+    const pointer = (type: string, x = 10) => Object.assign(new dom.Event(type, { bubbles: true }), { clientX: x, clientY: 10, button: 0, pointerId: 1 }) as unknown as Event
+
+    // Travel is scrolling or aiming elsewhere: it cancels the shortcut.
+    frame.dispatchEvent(pointer('pointerdown'))
+    frame.dispatchEvent(pointer('pointermove', 30))
+    await new Promise((resolve) => setTimeout(resolve, 580))
+    await settle()
+    expect(container.querySelector('.lib-menu')).toBeNull()
+
+    // A stationary press opens the same sheet as the visible ··· button;
+    // the synthetic click that follows it is swallowed, so the gallery does
+    // not open underneath the sheet.
+    const galleryRequests = galleryCalls().length
+    frame.dispatchEvent(pointer('pointerdown'))
+    await new Promise((resolve) => setTimeout(resolve, 580))
+    frame.dispatchEvent(pointer('pointerup'))
+    cover.click()
+    await settle()
+    expect(container.querySelector('.lib-menu')).not.toBeNull()
+    expect(container.querySelector('.lib-menu button')).not.toBeNull()
+    expect(galleryCalls()).toHaveLength(galleryRequests)
+  })
+
+  test('the pinned section keeps every strip in the DOM but gates the phone cap behind Show all', async () => {
+    installLocalStorage()
+    signInStorage()
+    const image = { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }
+    stubFetch({ galleries: json({ galleries: ['one', 'two', 'three', 'four'].map((slug, index) => accountSummary({
+      slug,
+      title: `Pinned ${slug}`,
+      images: [{ ...image, id: `image-${slug}` }],
+      pinnedAt: `2026-11-16T0${index}:00:00Z`,
+    })) }) })
+    const { container } = mountAccount()
+    await settle()
+
+    const list = container.querySelector('#native-pinned-list') as HTMLUListElement
+    const control = container.querySelector('.native-pinned-show-all') as HTMLButtonElement
+    expect(list.children).toHaveLength(4)
+    expect(list.dataset.showAll).toBeUndefined()
+    expect(control).not.toBeNull()
+    expect(control.getAttribute('aria-controls')).toBe('native-pinned-list')
+    expect(control.getAttribute('aria-expanded')).toBe('false')
+    expect(control.textContent).toBe('Show all 4 pinned')
+    control.click()
+    await settle()
+    expect(list.dataset.showAll).toBe('true')
+    expect(control.getAttribute('aria-expanded')).toBe('true')
+    expect(control.textContent).toBe('Show fewer pinned')
   })
 
   test('a compact Dropbox cover fill carries the upgraded rendition in its cache identity', async () => {
@@ -765,9 +878,9 @@ describe('signed-in account area', () => {
     mountAccount({ store })
     await settle()
 
-    const upgraded = 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg&size=w2048h1536'
+    const upgraded = 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg&size=w1024h768'
     expect(covers).toHaveLength(1)
-    expect(covers[0]).toMatchObject({ galleryId, entryId: 'cover:first', remote: upgraded })
+    expect(covers[0]).toMatchObject({ galleryId, entryId: 'cover:grid:first', remote: upgraded })
     expect(covers[0]?.identity).toBe(`src:${original}\nrendition:${upgraded}`)
   })
 
@@ -840,7 +953,7 @@ describe('signed-in account area', () => {
       expect(byteCovers).toHaveLength(1)
       expect(byteCovers[0]).toMatchObject({
         galleryId,
-        entryId: 'cover:mega-node1',
+        entryId: 'cover:grid:mega-node1',
         mimeType: 'image/jpeg',
         itemId: 'mega-node1',
         identity: `enc:${contentVersion}`,
@@ -1490,6 +1603,7 @@ describe('signed-in account area', () => {
     // no card in the tree until the section opens.
     const hiddenToggle = container.querySelector('#native-hidden-title') as HTMLButtonElement
     expect(hiddenToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(hiddenToggle.getAttribute('aria-controls')).toBe('native-hidden-list')
     expect(container.querySelector('[data-lib-card="hidden-gallery"]')).toBeNull()
     hiddenToggle.click()
     await settle()
@@ -1499,7 +1613,7 @@ describe('signed-in account area', () => {
     await settle()
     ;(container.querySelector('[data-lib-card="pinned"] .lib-card-menu') as HTMLButtonElement).click()
     await settle()
-    ;([...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === 'Unpin gallery'))!.click()
+    ;([...container.querySelectorAll<HTMLButtonElement>('.lib-menu button')].find((button) => button.textContent === 'Unpin gallery'))!.click()
     await settle()
     const pin = calls.find((call) => call.url.endsWith('/pinned/pin'))
     expect(pin?.init?.method).toBe('PATCH')
@@ -1567,10 +1681,10 @@ describe('signed-in account area', () => {
     await settle()
     // The card shows no action row — only the ··· affordance.
     expect(container.querySelector('.native-gallery-actions')).toBeNull()
-    expect(container.querySelector('[role="menuitem"]')).toBeNull()
+    expect(container.querySelector('.lib-menu button')).toBeNull()
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    const items = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const items = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     // Removal lives one level in, inside More settings… — the card menu
     // itself never offers a destructive item.
     expect(items.map((item) => item.textContent)).toEqual([
@@ -1599,7 +1713,7 @@ describe('signed-in account area', () => {
       (container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     }
     const menuItem = (label: string) =>
-      [...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === label) as HTMLButtonElement
+      [...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === label) as HTMLButtonElement
     openMenu()
     await settle()
     menuItem('Refresh gallery').click()
@@ -1642,7 +1756,7 @@ describe('signed-in account area', () => {
       (container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     }
     const menuItem = (label: string) =>
-      [...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === label) as HTMLButtonElement
+      [...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === label) as HTMLButtonElement
     const kashmirVisible = () => Boolean(container.querySelector('[aria-label="Kashmir actions"]'))
 
     openMenu()
@@ -2408,7 +2522,7 @@ describe('signed-in account area', () => {
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
     // The level-1 sheet mirrors macOS now — refresh lives in the menu only.
-    ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'Refresh gallery') as HTMLButtonElement).click()
+    ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'Refresh gallery') as HTMLButtonElement).click()
     await settle()
     const call = calls.find((entry) => entry.url === 'https://manorama.xyz/api/galleries/kashmir/refresh')
     expect(call?.init?.method).toBe('POST')
@@ -2429,7 +2543,7 @@ describe('signed-in account area', () => {
     await settle()
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+    ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
     await settle()
     const keep = container.querySelector('[role="switch"]') as HTMLButtonElement
     expect(keep.getAttribute('aria-checked')).toBe('false')
@@ -2478,7 +2592,7 @@ describe('signed-in account area', () => {
 
       ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
       await settle()
-      ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+      ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
       await settle()
 
       expect(container.textContent).toContain("Turning this off deletes copies saved to this device's Vault.")
@@ -2528,7 +2642,7 @@ describe('signed-in account area', () => {
       await settle()
       ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
       await settle()
-      ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+      ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
       await settle()
 
       const keep = container.querySelector('[role="switch"]') as HTMLButtonElement
@@ -2560,7 +2674,7 @@ describe('signed-in account area', () => {
 
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+    ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
     await settle()
     expect(container.querySelector('[data-screen="details"]')).not.toBeNull()
     const captionRow = [...container.querySelectorAll('.m-actionrow')].find((row) => row.textContent?.includes('None')) as HTMLButtonElement
@@ -2597,7 +2711,7 @@ describe('signed-in account area', () => {
 
     ;([...container.querySelectorAll('[data-lib-card] .lib-card-menu')] as HTMLButtonElement[])[0].click()
     await settle()
-    const items = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const items = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     expect(items.map((item) => item.textContent)).toEqual([
       'Pin gallery', 'Hide this gallery', 'Copy link', 'Post to X', 'Reorder photographs', 'Refresh gallery', 'More settings…',
     ])
@@ -2610,7 +2724,7 @@ describe('signed-in account area', () => {
     // are disabled with the plan's reason on them.
     ;([...container.querySelectorAll('[data-lib-card] .lib-card-menu')] as HTMLButtonElement[])[1].click()
     await settle()
-    const readOnlyItems = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const readOnlyItems = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     const reorder = readOnlyItems.find((item) => item.textContent === 'Reorder photographs')!
     const refresh = readOnlyItems.find((item) => item.textContent === 'Refresh gallery')!
     expect(reorder.disabled).toBe(true)

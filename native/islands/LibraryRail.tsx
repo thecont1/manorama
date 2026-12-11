@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import {
+  gridPreviewSrcFor,
   mimeTypeForItem,
   railCoverIdentityFor,
   railPreviewSrcFor,
@@ -72,6 +73,7 @@ const RailCell = ({
   onOpen,
   compact = false,
   clipped = false,
+  activationLabel,
   encryptedGalleryId,
   onEncryptedCoverResolved,
 }: {
@@ -87,6 +89,9 @@ const RailCell = ({
   /** Preview cells mounted past the clip paint nothing — keep them out of
    *  the Tab order so keyboard traversal never lands on an invisible thumb. */
   clipped?: boolean
+  /** Compact covers open their gallery, not the photograph whose bytes they
+   *  paint — the rail label would otherwise announce "Photograph 1". */
+  activationLabel?: string
   loader: LibraryMediaLoader
   encryptedGalleryId?: string
   onEncryptedCoverResolved?: (cover: ResolvedEncryptedCover) => void
@@ -98,11 +103,11 @@ const RailCell = ({
   const [encryptedPaint, setEncryptedPaint] = useState<{ ref: string; url: string } | undefined>(undefined)
   const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(null)
   const leaseRef = useRef<LibraryMediaLease | null>(null)
-  const remote = railPreviewSrcFor(image)
+  const remote = compact ? gridPreviewSrcFor(image) : railPreviewSrcFor(image)
   const cell: LibraryMediaCell = {
     galleryId,
     entryId: thumbnailEntryId(image.id),
-    coverId: coverEntryId(image.id),
+    coverId: coverEntryId(image.id, compact ? 'grid' : undefined),
     mimeType: mimeTypeForItem(image),
     remote,
     identity: railCoverIdentityFor(image, remote),
@@ -154,8 +159,9 @@ const RailCell = ({
   const placeholderPaint = image.placeholder?.startsWith('data:image/svg+xml') && !/["<>\\\n\r]/.test(image.placeholder)
     ? `url("${image.placeholder}")`
     : undefined
+  const pixelCeiling = natural && natural.src === paintedSrc ? dimensions : image
   const cellStyle: Record<string, string> = compact
-    ? { aspectRatio: `${dimensions.width} / ${dimensions.height}`, ...(natural && natural.src === paintedSrc ? { maxWidth: `${dimensions.width / dpr}px`, maxHeight: `${dimensions.height / dpr}px` } : {}) }
+    ? { aspectRatio: `${image.width} / ${image.height}`, maxWidth: `${pixelCeiling.width / dpr}px`, maxHeight: `${pixelCeiling.height / dpr}px` }
     : {
         position: 'absolute',
         left: `${left}px`,
@@ -186,8 +192,11 @@ const RailCell = ({
       data-rail-cell
       data-at={index}
       tabIndex={clipped ? -1 : undefined}
+      inert={clipped || undefined}
       style={cellStyle}
-      aria-label={image.alt || `Photograph ${index + 1}`}
+      aria-label={activationLabel ?? (image.alt || `Photograph ${index + 1}`)}
+      data-lib-cover={compact ? 'true' : undefined}
+      aria-hidden={clipped || undefined}
       onClick={() => onOpen(index)}
     >
       {encryptedMedia ? (
@@ -202,6 +211,7 @@ const RailCell = ({
           width={image.width}
           height={image.height}
           draggable={false}
+          decoding="async"
           class="on"
           onLoad={markLoaded}
           onError={markError}
@@ -218,7 +228,7 @@ const RailCell = ({
             }
           }}
         />
-      ) : src ? <img src={src} alt="" width={image.width} height={image.height} draggable={false} class="on"
+      ) : src ? <img src={src} alt="" width={image.width} height={image.height} draggable={false} decoding="async" class="on"
         onLoad={markLoaded}
         onError={markError}
       /> : null}
@@ -236,8 +246,8 @@ export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encrypt
     observer.observe(host.current)
     return () => observer.disconnect()
   }, [])
-  return <div ref={host} class="native-library-cover-slot" role="group" aria-label={`${title} — cover`}>
-    {image ? <RailCell compact galleryId={galleryId} image={image} index={0} left={0} width={0} visible={visible} loader={loader} onOpen={onOpen} encryptedGalleryId={encryptedGalleryId} onEncryptedCoverResolved={onEncryptedCoverResolved} /> : null}
+  return <div ref={host} class="native-library-cover-slot">
+    {image ? <RailCell compact galleryId={galleryId} image={image} index={0} left={0} width={0} visible={visible} loader={loader} onOpen={onOpen} activationLabel={`Open ${title}`} encryptedGalleryId={encryptedGalleryId} onEncryptedCoverResolved={onEncryptedCoverResolved} /> : null}
   </div>
 }
 

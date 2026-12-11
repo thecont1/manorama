@@ -769,6 +769,12 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 }
 .lib-card-meter > i { display: block; height: 100%; background: var(--m-data); transition: width .6s var(--m-ease); }
 
+@media (prefers-reduced-motion: reduce) {
+  .lib-th img,
+  .lib-card-meter > i,
+  .native-vault-meter-fill { transition: none; }
+}
+
 /* Empty library: one quiet surface card instead of a bare note. */
 .lib-empty { margin: 24px 0 0; padding: 24px; background: var(--m-surface); border-radius: var(--m-radius-card); }
 .lib-empty h3 { margin: 0; font-size: 19px; font-weight: 650; }
@@ -776,7 +782,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 
 /* The card menu is a sheet of rows, each a finger-sized target. */
 .lib-menu { display: grid; gap: 2px; }
-.lib-menu [role='menuitem'] {
+.lib-menu button {
   display: block;
   width: 100%;
   min-height: 44px;
@@ -788,7 +794,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   text-align: left;
   cursor: pointer;
 }
-.lib-menu [role='menuitem']:disabled { color: rgba(var(--ink), .35); cursor: default; }
+.lib-menu button:disabled { color: rgba(var(--ink), .35); cursor: default; }
 .lib-menu .lib-menu-danger:not(:disabled) { color: rgb(214, 88, 88); }
 
 /* Sponsored placement cadence: 24px under the Library status block,
@@ -1033,6 +1039,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   text-align: left;
   font-family: inherit;
 }
+.native-library-layout .lib-section-heading { margin: 0; font: inherit; }
 .native-library-layout .lib-hidden-chevron { flex-shrink: 0; display: inline-flex; font-size: 30px; line-height: 1; color: rgba(var(--ink), .5); }
 .native-library-layout .lib-hidden-chevron svg { display: block; }
 /* A section break needs more air than the 28px card gap, or the heading
@@ -1046,7 +1053,8 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-library-layout .native-library-compact-card .lib-card-title { font-size: 16px; overflow-wrap: anywhere; }
 .native-library-layout .native-library-compact-card .lib-card-sub { font-size: 13px; line-height: 1.5; }
 .native-library-layout .native-library-compact-card .native-gallery-caption { font-size: 13px; }
-.native-library-layout .native-library-cover-slot { width: 100%; min-width: 0; }
+.native-library-layout .native-library-cover-slot,
+.native-library-layout .native-library-tile-frame { width: 100%; min-width: 0; }
 .native-library-layout .native-gallery-list .lib-card .native-library-cover {
   position: relative;
   display: grid;
@@ -1057,6 +1065,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   min-width: 44px;
   padding: 0;
   border: 0;
+  margin-inline: auto;
 }
 .native-library-layout[data-library-divided] { display: block; padding: 0; }
 .native-library-layout[data-library-divided] .native-library-rail,
@@ -1071,6 +1080,11 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   width: var(--native-fold-width); height: var(--native-fold-height);
   overflow: auto; box-sizing: border-box;
 }
+/* "Show all pinned" is phone-only chrome. It stays in the DOM collapsed
+   state at wider widths, where the pre-existing uncapped strip layout is
+   unchanged; the ≤560px container query below reveals it. */
+.native-pinned-show-all { display: none; }
+
 @container native-galleries (min-width: 380px) {
   .native-library-layout .native-library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -1080,13 +1094,94 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 @container native-galleries (min-width: 760px) {
   .native-library-layout .native-library-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-/* At phone width the home cards read as one column of large covers. Only
-   pinned galleries carry strips; those strips still bleed to the pane edges
-   like the viewer they miniaturise. Later in source than the min-width rules
-   so it decides the 380–560px band too. */
+/* At phone width the home cards become a three-column masonry of honest
+   covers: fixed column width, source-aspect height, no crop and no upscale.
+   The hook writes explicit placement only inside this same ≤560px measure;
+   above it the 380px/760px rules above remain exactly in charge. Later in
+   source than the min-width rules so it decides the 380–560px band too. */
 @container native-galleries (max-width: 560px) {
-  .native-library-layout .native-library-grid { grid-template-columns: minmax(0, 1fr); }
+  .native-library-layout .native-library-grid {
+    grid-template-columns: repeat(var(--native-library-cols, 3), minmax(0, 1fr));
+    column-gap: 2px;
+    row-gap: 2px;
+  }
+  .native-library-layout .native-library-grid[data-masonry='on'] {
+    grid-auto-rows: 4px;
+    row-gap: 0;
+  }
+  .native-library-layout .native-library-grid > li { min-width: 0; align-items: start; }
+  .native-library-layout .native-library-compact-card .lib-card-head {
+    position: relative;
+    min-height: 44px;
+    margin-top: 0;
+  }
+  .native-library-layout .native-library-compact-card .lib-card-title {
+    min-height: 44px;
+    overflow: hidden;
+    font-size: 13px;
+    overflow-wrap: normal;
+  }
+  .native-library-layout .native-library-compact-card .lib-card-title-text {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .native-library-layout .native-library-compact-card .lib-card-sub { display: none; }
+  /* The menu is a sibling of the cover button, never nested inside it. At
+     phone width it leaves the title row and overlays the tile's bottom-right
+     corner; bottom: 100% + 2px measures from the head's own box, so the 44px
+     hit target ends 2px above the cover's end without knowing its aspect. */
+  .native-library-layout .native-library-compact-card .lib-card-menu {
+    position: absolute;
+    right: 2px;
+    bottom: calc(100% + 2px);
+    z-index: 2;
+    color: #fff;
+  }
+  .native-library-layout .native-library-compact-card .lib-card-menu::before {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    border: 1px solid rgba(255, 255, 255, .5);
+    border-radius: 999px;
+    background: rgba(10, 10, 10, .88);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .48);
+  }
+  .native-library-layout .native-library-compact-card .lib-card-menu > span {
+    position: relative;
+    z-index: 1;
+    display: block;
+    transform: translateY(-1px);
+  }
+  .native-library-layout .native-library-compact-card .lib-card-menu:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(0, 0, 0, .86);
+  }
+  .native-library-layout .native-gallery-list .lib-card .native-library-cover { max-height: none; }
   .native-library-layout .lib-rail { margin-inline: -20px; height: clamp(240px, 68cqw, 330px); }
+  /* Strips stay strips, but the phone section caps its first screen at
+     three. Wider layouts never match this query, so their uncapped strip
+     arrangement is unchanged. */
+  .native-library-layout .native-pinned-list:not([data-show-all='true']) > li:nth-of-type(n+4) { display: none; }
+  .native-library-layout .native-pinned-show-all {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin: 2px 0 28px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--m-secondary);
+    font: inherit;
+    font-size: 13px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+  .native-library-layout .native-pinned-show-all:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 2px; }
 }
 @media (min-width: 760px) {
   .native-library-layout:not([data-library-divided]):not([data-library-settings]) {

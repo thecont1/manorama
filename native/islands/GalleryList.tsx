@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'hono/jsx'
+import type { Child } from 'hono/jsx/dom'
 import { canGoBack, initialOwnerNav, ownerNavReducer, type OwnerNavAction, type OwnerNavState } from '../../packages/core/owner-navigation'
 import { closeTopOverlay, overlayDepth } from '../../app/lib/overlay-stack'
 import { decideBack } from '../lib/back-decision'
@@ -57,6 +58,7 @@ import type { EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import type { PostToXPhoto } from '../lib/post-to-x'
 import type { PostPhotoBytes } from '../lib/post-export'
 import { LibraryCover, LibraryRail, type ResolvedEncryptedCover } from './LibraryRail'
+import { NativeLibraryGrid } from './LibraryGrid'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { galleryLimit as limitForTier, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { productionVault } from '../lib/vault'
@@ -120,6 +122,59 @@ type Props = {
  *  speaks about the gallery says the same thing. The fallback itself lives
  *  in lib/gallery-title so Details and the picker share it. */
 const galleryName = galleryDisplayName
+
+/** Phone tile shortcut: a stationary press past half a second opens the same
+ *  sheet as the visible ··· button. The timer cancels on travel or release;
+ *  only the synthetic click that immediately follows the long-press is
+ *  swallowed, so keyboard Enter and assistive-touch activation still open the
+ *  gallery exactly as a short tap does. */
+const CompactCoverLongPress = ({ onMenu, children }: { onMenu(): void; children?: Child }) => {
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pointRef = useRef<{ x: number; y: number } | null>(null)
+  const suppressClickRef = useRef(false)
+  const cancel = () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current)
+    timerRef.current = null
+    pointRef.current = null
+  }
+  useEffect(() => cancel, [])
+  return (
+    <div
+      class="native-library-tile-frame"
+      onPointerDown={(event: PointerEvent) => {
+        if (event.button !== undefined && event.button !== 0) return
+        // A fresh press proves the prior long-press sequence ended without
+        // producing a click; its suppression must not eat this press's click.
+        suppressClickRef.current = false
+        cancel()
+        pointRef.current = { x: event.clientX ?? 0, y: event.clientY ?? 0 }
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null
+          pointRef.current = null
+          suppressClickRef.current = true
+          onMenu()
+        }, 550)
+      }}
+      onPointerMove={(event: PointerEvent) => {
+        const point = pointRef.current
+        if (!point) return
+        if (Math.hypot((event.clientX ?? 0) - point.x, (event.clientY ?? 0) - point.y) > 8) cancel()
+      }}
+      onPointerUp={cancel}
+      onPointerCancel={() => {
+        suppressClickRef.current = false
+        cancel()
+      }}
+      onClickCapture={(event: MouseEvent) => {
+        if (!suppressClickRef.current) return
+        suppressClickRef.current = false
+        event.preventDefault()
+        event.stopPropagation()
+      }}
+      onContextMenu={(event: MouseEvent) => event.preventDefault()}
+    >{children}</div>
+  )
+}
 
 const vaultResolvedEncryptedCover = (
   offlineStore: OfflineGalleryStore,
@@ -245,7 +300,8 @@ const libraryFocusSelector = (el: HTMLElement): string | null => {
     // the user was actually on, not the earlier copy.
     const sectionId = card.closest('section[aria-labelledby]')?.getAttribute('aria-labelledby')
     const scope = sectionId ? `section${attrSelector('aria-labelledby', sectionId)} ` : ''
-    return `${scope}${base} ${el.classList.contains('lib-card-menu') ? '.lib-card-menu' : '.lib-card-title'}`
+    const control = el.classList.contains('lib-card-menu') ? '.lib-card-menu' : el.hasAttribute('data-lib-cover') ? '[data-lib-cover]' : '.lib-card-title'
+    return `${scope}${base} ${control}`
   }
   const label = el.getAttribute('aria-label')
   if (label) return `button${attrSelector('aria-label', label)}`
@@ -348,6 +404,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // Hidden closed. Plain toggles — the Mac's password gate lives in its
   // library-prefs.json and has no native analogue.
   const [pinnedOpen, setPinnedOpen] = useState(true)
+  const [showAllPinned, setShowAllPinned] = useState(false)
   const [cloudOpen, setCloudOpen] = useState(true)
   const [localOpen, setLocalOpen] = useState(true)
   const [hiddenOpen, setHiddenOpen] = useState(false)
@@ -2470,18 +2527,33 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       : false
     const mediaCount = summaryMediaCount(gallery)
     const useRail = rail
+    const visibleImages = gallery.images.filter((image) => !image.hidden)
+    const coverImage = visibleImages[0]
     const GalleryPreview = useRail ? LibraryRail : LibraryCover
+    const preview = (
+      <GalleryPreview
+        galleryId={galleryId}
+        images={visibleImages}
+        loader={libraryLoader}
+        title={title}
+        encryptedGalleryId={gallery.manifestVersion === 2 ? gallery.id : undefined}
+        onEncryptedCoverResolved={ownerSlug ? (cover) => persistResolvedCover(ownerSlug, gallery.slug, cover) : undefined}
+        onOpen={(index) => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, index)}
+      />
+    )
     return (
-      <article class={useRail ? 'lib-card' : 'lib-card native-library-compact-card'} data-lib-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
-        <GalleryPreview
-          galleryId={galleryId}
-          images={gallery.images.filter((image) => !image.hidden)}
-          loader={libraryLoader}
-          title={title}
-          encryptedGalleryId={gallery.manifestVersion === 2 ? gallery.id : undefined}
-          onEncryptedCoverResolved={ownerSlug ? (cover) => persistResolvedCover(ownerSlug, gallery.slug, cover) : undefined}
-          onOpen={(index) => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, index)}
-        />
+      <article
+        class={useRail ? 'lib-card' : 'lib-card native-library-compact-card'}
+        data-lib-card={gallery.slug}
+        data-read-only={gallery.readOnly ? 'true' : undefined}
+        data-cover-width={!useRail && coverImage ? coverImage.width : undefined}
+        data-cover-height={!useRail && coverImage ? coverImage.height : undefined}
+      >
+        {useRail ? preview : (
+          <CompactCoverLongPress onMenu={() => setOpenMenuSlug(gallery.slug)}>
+            {preview}
+          </CompactCoverLongPress>
+        )}
         <div class="lib-card-head">
           <button
             type="button"
@@ -2489,7 +2561,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             onClick={() => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, 0)}
             disabled={!ownerSlug}
           >
-            {title}
+            <span class="lib-card-title-text">{title}</span>
           </button>
           <button
             type="button"
@@ -2497,7 +2569,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             aria-label={`${title} actions`}
             aria-haspopup="dialog"
             onClick={() => setOpenMenuSlug(gallery.slug)}
-          >···</button>
+          ><span aria-hidden="true">···</span></button>
         </div>
         {savedCopyComplete(vaultSummary, gallery) ? <p class="lib-badge-saved">Saved on this device</p> : null}
         <p class="lib-card-sub">
@@ -2517,26 +2589,35 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   }
   const cachedGalleryRow = (gallery: OfflineGridGallery) => {
     const GalleryPreview = LibraryCover
+    const coverFrame = gallery.frames[0]
+    const images = gallery.frames.map((frame) => ({
+      id: frame.id,
+      filename: frame.id,
+      src: '',
+      width: frame.width,
+      height: frame.height,
+      alt: frame.alt,
+      placeholder: '',
+    }))
     return (
-      <article class="lib-card native-library-compact-card" data-cached-gallery={gallery.slug}>
-        <GalleryPreview
-          galleryId={gallery.galleryId}
-          images={gallery.frames.map((frame) => ({
-            id: frame.id,
-            filename: frame.id,
-            src: '',
-            width: frame.width,
-            height: frame.height,
-            alt: frame.alt,
-            placeholder: '',
-          }))}
-          loader={libraryLoader}
-          title={galleryName(gallery)}
-          onOpen={(index) => openSelectionAt(gallery.owner, gallery.slug, index)}
-        />
+      <article
+        class="lib-card native-library-compact-card"
+        data-cached-gallery={gallery.slug}
+        data-cover-width={coverFrame?.width}
+        data-cover-height={coverFrame?.height}
+      >
+        <CompactCoverLongPress onMenu={() => setCachedMenuGallery(gallery)}>
+          <GalleryPreview
+            galleryId={gallery.galleryId}
+            images={images}
+            loader={libraryLoader}
+            title={galleryName(gallery)}
+            onOpen={(index) => openSelectionAt(gallery.owner, gallery.slug, index)}
+          />
+        </CompactCoverLongPress>
         <div class="lib-card-head">
-          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}>{galleryName(gallery)}</button>
-          <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}>···</button>
+          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}><span class="lib-card-title-text">{galleryName(gallery)}</span></button>
+          <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}><span aria-hidden="true">···</span></button>
         </div>
         <p class="lib-card-sub">{formatMediaCount({ stills: gallery.frames.length - gallery.frames.filter((frame) => frame.video).length, videos: gallery.frames.filter((frame) => frame.video).length })} · Saved on this device{accountListFailed ? ' · account list unavailable' : accountGalleries ? ' · not in the online account list' : ' · account list pending'}</p>
       </article>
@@ -2827,7 +2908,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {accountAdAside}
         </div>
       </aside>
-      <section ref={trackLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
+      <section ref={trackLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
         {cameraRollOpen && cameraRollAllowed && nav.screen.kind === 'library' ? <CameraRoll actionsRef={cameraRollActions} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
         {pendingUpdate ? (
           <div class="app-update-banner" role="status">
@@ -2856,22 +2937,33 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             ) : null}
             {visibleAccountGalleries.length > 0 ? (<>
               {accountLayout.strips.length > 0 ? <section aria-labelledby="native-pinned-title">
-                <button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} onClick={() => setPinnedOpen((open) => !open)}>
+                <h2 class="lib-section-heading"><button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} aria-controls="native-pinned-list" onClick={() => setPinnedOpen((open) => !open)}>
                   <SectionChevron open={pinnedOpen} />
                   Pinned galleries <span class="lib-hidden-count">({accountLayout.strips.length})</span>
-                </button>
-                {pinnedOpen ? <ul class="native-gallery-list">
-                  {accountLayout.strips.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)}
-                </ul> : null}
+                </button></h2>
+                {pinnedOpen ? <>
+                  <ul id="native-pinned-list" class="native-gallery-list native-pinned-list" data-show-all={showAllPinned ? 'true' : undefined}>
+                    {accountLayout.strips.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)}
+                  </ul>
+                  {accountLayout.strips.length > 3 ? (
+                    <button
+                      type="button"
+                      class="native-pinned-show-all"
+                      aria-expanded={showAllPinned ? 'true' : 'false'}
+                      aria-controls="native-pinned-list"
+                      onClick={() => setShowAllPinned((show) => !show)}
+                    >{showAllPinned ? 'Show fewer pinned' : `Show all ${accountLayout.strips.length} pinned`}</button>
+                  ) : null}
+                </> : null}
               </section> : null}
               {accountLayout.compact.length > 0 ? <section aria-labelledby="native-cloud-title">
-                <button type="button" id="native-cloud-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={cloudOpen ? 'true' : 'false'} onClick={() => setCloudOpen((open) => !open)}>
+                <h2 class="lib-section-heading"><button type="button" id="native-cloud-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={cloudOpen ? 'true' : 'false'} aria-controls="native-cloud-list" onClick={() => setCloudOpen((open) => !open)}>
                   <SectionChevron open={cloudOpen} />
                   Cloud galleries <span class="lib-hidden-count">({accountLayout.compact.length})</span>
-                </button>
-                {cloudOpen ? <ul class="native-gallery-list native-library-grid">
+                </button></h2>
+                {cloudOpen ? <NativeLibraryGrid id="native-cloud-list">
                   {accountLayout.compact.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>)}
-                </ul> : null}
+                </NativeLibraryGrid> : null}
               </section> : null}
             </>) : accountGalleries && !accountListFailed && !cachedOnlyGalleries.length && !hiddenAccountGalleries.length ? (
               <div class="lib-empty">
@@ -2886,12 +2978,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           /* This phone's own records open the shared viewer over the copied
              originals; mirror rows are title, count and the device pill.
              Both share the same account-wide allowance (invariant 12). */
-          <div class="native-account" data-local-galleries>
-            <button type="button" class="lib-section-title lib-hidden-toggle" aria-expanded={localOpen ? 'true' : 'false'} onClick={() => setLocalOpen((open) => !open)}>
+          <section aria-labelledby="native-local-title" class="native-account" data-local-galleries>
+            <h2 class="lib-section-heading"><button type="button" id="native-local-title" class="lib-section-title lib-hidden-toggle" aria-expanded={localOpen ? 'true' : 'false'} aria-controls="native-local-list" onClick={() => setLocalOpen((open) => !open)}>
               <SectionChevron open={localOpen} />
               Local galleries <span class="lib-hidden-count">({ownLocalGalleries.length + standaloneDeviceGalleries.length})</span>
-            </button>
-            {localOpen ? <>
+            </button></h2>
+            {localOpen ? <div id="native-local-list">
             {ownLocalGalleries.length > 0 && localCatalogue ? (
               <ul class="lib-device-grid">
                 {ownLocalGalleries.map((record) => deviceTileCard(
@@ -2914,7 +3006,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                         aria-label={`${record.title} actions`}
                         aria-haspopup="dialog"
                         onClick={() => setLocalMenuRecord(record)}
-                      >···</button>
+                      ><span aria-hidden="true">···</span></button>
                     ),
                   },
                 ))}
@@ -2930,32 +3022,32 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                   aria-label={`${gallery.title} actions`}
                   aria-haspopup="dialog"
                   onClick={() => setMirrorMenuGallery(gallery)}
-                >···</button>
+                ><span aria-hidden="true">···</span></button>
               )}
               onOpen={(gallery) => {
                 if (gallery.publicGallerySlug && ownerSlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
               }}
             />
-            </> : null}
-          </div>
+            </div> : null}
+          </section>
         ) : null}
         {cachedOnlyGalleries.length > 0 ? (
           <div class="native-account" data-cached-library>
             <h2 class="lib-section-title">Saved on this device <span class="lib-section-count">({cachedOnlyGalleries.length})</span></h2>
-            <ul class="native-gallery-list native-library-grid">
+            <NativeLibraryGrid>
               {cachedOnlyGalleries.map((gallery) => <li key={gallery.galleryId}>{cachedGalleryRow(gallery)}</li>)}
-            </ul>
+            </NativeLibraryGrid>
           </div>
         ) : null}
         {hiddenAccountGalleries.length > 0 ? (
           <section aria-labelledby="native-hidden-title">
-            <button type="button" id="native-hidden-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={hiddenOpen ? 'true' : 'false'} onClick={() => setHiddenOpen((open) => !open)}>
+            <h2 class="lib-section-heading"><button type="button" id="native-hidden-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={hiddenOpen ? 'true' : 'false'} aria-controls="native-hidden-list" onClick={() => setHiddenOpen((open) => !open)}>
               <SectionChevron open={hiddenOpen} />
               Hidden galleries <span class="lib-hidden-count">({hiddenAccountGalleries.length})</span>
-            </button>
-            {hiddenOpen ? <ul class="native-gallery-list native-library-grid">
+            </button></h2>
+            {hiddenOpen ? <NativeLibraryGrid id="native-hidden-list">
               {hiddenAccountGalleries.map((gallery) => <li key={gallery.slug}>{accountGalleryRow(gallery)}</li>)}
-            </ul> : null}
+            </NativeLibraryGrid> : null}
           </section>
         ) : null}
         </>}
@@ -3132,14 +3224,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         onClose={() => setOpenMenuSlug(null)}
         title={galleryName(menuGallery)}
       >
-        <div class="lib-menu" role="menu" aria-label={`${galleryName(menuGallery)} actions`}>
-          <button type="button" role="menuitem" disabled={galleryActionBusy !== null} onClick={() => void toggleGalleryPin(menuGallery)}>{menuGallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
-          <button type="button" role="menuitem" disabled={galleryActionBusy !== null || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void toggleGalleryHidden(menuGallery) }}>{menuGallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}</button>
-          <button type="button" role="menuitem" onClick={() => { setOpenMenuSlug(null); void shareGallery(menuGallery) }}>Copy link</button>
-          <button type="button" role="menuitem" disabled={!ownerSlug || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void openPostToX(menuGallery) }}>Post to X</button>
+        <div class="lib-menu" role="group" aria-label={`${galleryName(menuGallery)} actions`}>
+          <button type="button" disabled={galleryActionBusy !== null} onClick={() => void toggleGalleryPin(menuGallery)}>{menuGallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
+          <button type="button" disabled={galleryActionBusy !== null || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void toggleGalleryHidden(menuGallery) }}>{menuGallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}</button>
+          <button type="button" onClick={() => { setOpenMenuSlug(null); void shareGallery(menuGallery) }}>Copy link</button>
+          <button type="button" disabled={!ownerSlug || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void openPostToX(menuGallery) }}>Post to X</button>
           <button
             type="button"
-            role="menuitem"
             disabled={!ownerSlug || menuGallery.readOnly === true}
             title={menuGallery.readOnly === true ? GALLERY_READ_ONLY_MESSAGE : undefined}
             onClick={() => {
@@ -3150,12 +3241,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           >Reorder photographs</button>
           <button
             type="button"
-            role="menuitem"
             disabled={galleryActionBusy !== null || menuGallery.readOnly === true || !menuGallery.sourceUrl}
             title={menuGallery.readOnly === true ? GALLERY_READ_ONLY_MESSAGE : undefined}
             onClick={() => { setOpenMenuSlug(null); void mutateGallery(menuGallery) }}
           >Refresh gallery</button>
-          <button type="button" role="menuitem" disabled={!ownerSlug} onClick={() => {
+          <button type="button" disabled={!ownerSlug} onClick={() => {
             if (!ownerSlug) return
             setOpenMenuSlug(null)
             dispatchNav({ type: 'open-details', gallery: { kind: 'published', owner: ownerSlug, slug: menuGallery.slug }, from: 'library' })

@@ -192,13 +192,16 @@ describe('LibraryRail', () => {
       await settle()
       expect(recorded.cells.map((cell) => cell.entryId)).toEqual(['thumb:photo-0'])
       const image = container.querySelector('img')!
-      Object.defineProperties(image, { naturalWidth: { value: 180 }, naturalHeight: { value: 120 } })
+      Object.defineProperties(image, { naturalWidth: { value: 170 }, naturalHeight: { value: 120 } })
       image.dispatchEvent(new dom.Event('load') as unknown as Event)
       await settle()
       const cover = container.querySelector<HTMLElement>('.native-library-cover')!
-      expect(cover.style.maxWidth).toBe('60px')
+      expect(cover.style.maxWidth).toBe(`${170 / 3}px`)
       expect(cover.style.maxHeight).toBe('40px')
-      expect(cover.style.aspectRatio).toBe('180 / 120')
+      // Decode sets the honest-pixel ceiling, never the tile's aspect: the
+      // masonry slot is reserved from manifest dimensions so bytes landing
+      // cannot move the cover grid underneath the reader.
+      expect(cover.style.aspectRatio).toBe('1200 / 800')
       container.querySelector<HTMLButtonElement>('.native-library-cover')!.click()
       await settle()
       expect(opened).toEqual([0])

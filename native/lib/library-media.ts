@@ -100,6 +100,21 @@ export const railPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): st
     ?? src
 }
 
+/** The compact cover grid's rendition. A phone tile needs only a few hundred
+ *  physical pixels across even at DPR 3.5, and tall portraits remain inside
+ *  a 1024px box; asking every home card for the rail's 2048px preview would
+ *  multiply decode memory for pixels the tile can never paint honestly.
+ *  Checksum-bound (iCloud) and vault-held encrypted renditions keep what the
+ *  scan recorded, exactly as the rail does. */
+export const gridPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): string => {
+  const src = previewSrcFor(item)
+  return rewriteProxyRendition(src, '/api/gphotos/image', 'r', 'h1024')
+    ?? rewriteProxyRendition(src, '/api/drive/thumbnail', 'size', 'w1024')
+    ?? rewriteProxyRendition(src, '/api/local/file', 'w', '768')
+    ?? rewriteProxyRendition(src, '/api/dropbox/thumbnail', 'size', 'w1024h768', true)
+    ?? src
+}
+
 /** The provider word moved to packages/core (the gallery route labels the
  *  owner panel with it too); re-exported so existing imports hold. */
 export { sourceLabelFor } from '../../packages/core/source-label'
@@ -385,13 +400,15 @@ export class LibraryMediaLoader {
     const prefix = `${galleryId}${CELL_KEY_SEPARATOR}`
     this.fillListeners.set(galleryId, this.fillRegistry.subscribe(galleryId, (item) => {
       if (isCoverEntryId(item.entryId)) return
-      const key = `${prefix}${item.entryId}`
-      const entry = this.live.get(key)
-      if (entry?.coverBacked) {
+      const base = `${prefix}${item.entryId}`
+      const matches = (key: string) => key === base || key.startsWith(`${base}${CELL_KEY_SEPARATOR}`)
+      for (const [key, entry] of [...this.live.entries()]) {
+        if (!matches(key) || !entry.coverBacked) continue
         this.evict(key, entry)
         this.wakeBudgetWaiters()
-      } else if (this.inflight.has(key)) {
-        this.thumbnailFills.add(key)
+      }
+      for (const key of this.inflight.keys()) {
+        if (matches(key)) this.thumbnailFills.add(key)
       }
     }))
   }
@@ -422,5 +439,6 @@ export class LibraryMediaLoader {
 // NUL cannot appear in vault or provider ids, so it separates the pair
 // without ambiguity — ("a","bc") and ("ab","c") must not share a cell.
 const CELL_KEY_SEPARATOR = '\u0000'
-const keyOf = (cell: LibraryMediaCell): string => `${cell.galleryId}${CELL_KEY_SEPARATOR}${cell.entryId}`
+const keyOf = (cell: LibraryMediaCell): string =>
+  `${cell.galleryId}${CELL_KEY_SEPARATOR}${cell.entryId}${cell.coverId === undefined ? '' : `${CELL_KEY_SEPARATOR}${cell.coverId}`}`
 const noopRelease = (): void => {}

@@ -312,6 +312,11 @@ describeNative('Duo responsive Spread', () => {
       slug: `library-${index}`, title, caption: '', date: '', imageCount: 3, readOnly: false, sourceUrl: null, createdAt: null, pinnedAt: index === 0 ? '2026-11-16T00:00:00Z' : null,
       images: photos.slice(index, index + 3),
     }))
+    const tinySrc = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="100%" height="100%" fill="#999"/></svg>')}`
+    galleries.push({
+      slug: 'library-tiny', title: 'Tiny cover', caption: '', date: '', imageCount: 1, readOnly: false, sourceUrl: null, createdAt: null, pinnedAt: null,
+      images: [{ id: 'tiny-cover', filename: 'tiny.svg', width: 60, height: 40, alt: 'Tiny cover', c2pa: false, src: tinySrc, placeholder: '' }],
+    })
     await page.addInitScript((layout) => {
       Object.assign(window, { __MANORAMA_IOS_LAYOUT__: layout, __demoBilling: { tier: 'free', isPro: false } })
       localStorage.setItem('capacitor-storage_manorama.session-token', JSON.stringify('duo-fixture-token'))
@@ -324,8 +329,9 @@ describeNative('Duo responsive Spread', () => {
     await page.goto(`${nativeUrl}/`, { waitUntil: 'domcontentloaded' })
     const library = page.locator('.native-library-layout')
     await expect(library.locator('.lib-rail')).toHaveCount(1)
-    // Four unpinned covers plus the pinned gallery's own home card.
-    await expect(library.locator('.native-library-cover')).toHaveCount(5)
+    // Five unpinned covers plus the pinned gallery's own home card.
+    await expect(library.locator('.native-library-cover')).toHaveCount(6)
+    const masonrySeen = { active: 0, inactive: 0 }
     for (const [state, width, height] of [
       ['flat', 951, 669], ['book', 951, 669], ['laptop', 951, 669],
       ['closed', 382, 580], ['closed', 320, 568], ['closed', 678, 466],
@@ -349,32 +355,82 @@ describeNative('Duo responsive Spread', () => {
       const artwork = ad.locator('img')
       await expect.poll(() => artwork.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
       const adBox = (await ad.boundingBox())!
-      const slotBox = (await ad.locator('.native-account-ad-slot').boundingBox())!
+      const frame = ad.locator('.native-account-ad-frame')
+      await expect(frame).toBeVisible()
+      const frameBox = (await frame.boundingBox())!
       const imageBox = (await artwork.boundingBox())!
       const badgeBox = (await ad.locator('.native-account-ad-badge').boundingBox())!
       const copyBox = (await ad.locator('.native-account-ad-copy').boundingBox())!
-      const pixels = await artwork.evaluate((node) => ({ width: (node as HTMLImageElement).naturalWidth, height: (node as HTMLImageElement).naturalHeight, dpr: window.devicePixelRatio }))
-      expect(slotBox.width).toBeCloseTo(adBox.width, 0)
-      expect(imageBox.width).toBeCloseTo(Math.min(slotBox.width, pixels.width / pixels.dpr), 0)
+      const pixels = await artwork.evaluate((node) => ({ width: (node as HTMLImageElement).naturalWidth, height: (node as HTMLImageElement).naturalHeight }))
+      expect(frameBox.width).toBeGreaterThan(0)
+      expect(frameBox.width).toBeLessThanOrEqual(adBox.width)
+      expect(imageBox.width).toBeCloseTo(frameBox.width, 0)
+      expect(imageBox.height).toBeCloseTo(frameBox.height, 0)
       expect(imageBox.width / imageBox.height).toBeCloseTo(pixels.width / pixels.height, 2)
-      expect(badgeBox.y + badgeBox.height).toBeLessThanOrEqual(imageBox.y)
-      expect(copyBox.y).toBeGreaterThanOrEqual(imageBox.y + imageBox.height)
+      expect(badgeBox.y + badgeBox.height).toBeLessThanOrEqual(frameBox.y)
+      expect(copyBox.y).toBeGreaterThanOrEqual(frameBox.y + frameBox.height)
       await expect(ad.locator('.native-account-ad-sub')).toBeVisible()
       await expect(library.locator('.native-library-footer')).toContainText('© 2026 Mahesh Shantaram')
       const actionBoxes = await library.locator('.native-library-actions button').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))
       expect(Math.max(...actionBoxes.map((box) => box.y)) - Math.min(...actionBoxes.map((box) => box.y))).toBeLessThan(1)
       const galleryBox = (await library.locator('.native-list-card').boundingBox())!
+      const compactGrid = library.locator('#native-cloud-list')
+      await expect(compactGrid).toHaveCount(1)
+      const gridWidth = await compactGrid.evaluate((node) => node.getBoundingClientRect().width)
+      if (gridWidth > 0 && gridWidth <= 560) {
+        masonrySeen.active += 1
+        await expect.poll(() => compactGrid.getAttribute('data-masonry')).toBe('on')
+        const metrics = await compactGrid.evaluate((node) => {
+          const style = getComputedStyle(node)
+          const tiles = [...node.children] as HTMLElement[]
+          return {
+            columns: style.gridTemplateColumns.split(' ').filter(Boolean).length,
+            columnGap: style.columnGap,
+            order: tiles.map((tile) => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')),
+            boxes: tiles.slice(0, 3).map((tile) => tile.getBoundingClientRect().toJSON()),
+            positions: tiles.slice(0, 3).map((tile) => tile.style.gridColumn),
+          }
+        })
+        expect(metrics.columns).toBe(3)
+        expect(metrics.columnGap).toBe('2px')
+        expect(metrics.positions).toEqual(['1 / span 1', '2 / span 1', '3 / span 1'])
+        expect(metrics.order.slice(0, 3)).toEqual(['library-0', 'library-1', 'library-2'])
+        expect(new Set(metrics.boxes.map((box) => Math.round(box.x))).size).toBe(3)
+        // The tile menu is sibling chrome overlaid inside its own tile, not a
+        // nested button and not a hit target bleeding into the next column.
+        const firstTile = compactGrid.locator(':scope > li').first()
+        const tileBox = (await firstTile.boundingBox())!
+        const menuBox = (await firstTile.locator('.lib-card-menu').boundingBox())!
+        expect(menuBox.width).toBeGreaterThanOrEqual(44)
+        expect(menuBox.height).toBeGreaterThanOrEqual(44)
+        expect(menuBox.x).toBeGreaterThanOrEqual(tileBox.x - .5)
+        expect(menuBox.y).toBeGreaterThanOrEqual(tileBox.y - .5)
+        expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(tileBox.x + tileBox.width + .5)
+        expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(tileBox.y + tileBox.height + .5)
+        // Pixel honesty survives the denser grid: the 60px fixture cover
+        // floats at its bitmap width instead of stretching to its column.
+        const tiny = compactGrid.locator('[data-lib-card="library-tiny"] .native-library-cover')
+        await tiny.scrollIntoViewIfNeeded()
+        await expect.poll(() => tiny.locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(60)
+        const tinyBox = (await tiny.boundingBox())!
+        const tinyDpr = await tiny.evaluate(() => window.devicePixelRatio)
+        expect(tinyBox.width).toBeLessThanOrEqual(60 / tinyDpr + .5)
+      } else {
+        masonrySeen.inactive += 1
+        await expect(compactGrid).not.toHaveAttribute('data-masonry', 'on')
+      }
       if (state === 'flat') {
         expect(galleryBox.y).toBeCloseTo(24, 0)
         const controlsBox = (await library.locator('.native-library-rail').boundingBox())!
         expect(controlsBox.y).toBeCloseTo(24, 0)
       }
+      await library.locator('.lib-rail').first().scrollIntoViewIfNeeded()
       const first = library.locator('.lib-rail img').first()
       await expect.poll(() => first.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
       const firstBox = (await first.boundingBox())!
       expect(firstBox.y).toBeLessThan(height)
       expect(firstBox.x).toBeGreaterThanOrEqual(galleryBox.x)
-      expect(firstBox.x + firstBox.width).toBeLessThanOrEqual(galleryBox.x + galleryBox.width)
+      expect(firstBox.x).toBeLessThan(galleryBox.x + galleryBox.width)
       expect(await library.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
       const screenshot = testInfo.outputPath(`library-browser-injected-${state}-${width}x${height}.png`)
       await page.screenshot({ path: screenshot })
@@ -388,6 +444,8 @@ describeNative('Duo responsive Spread', () => {
         node.querySelector('.native-library-rail')!.scrollTop = 0
       })
     }
+    expect(masonrySeen.active).toBeGreaterThan(0)
+    expect(masonrySeen.inactive).toBeGreaterThan(0)
     await library.getByRole('button', { name: 'Settings', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Back to the library', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Back to the library', exact: true }).click()
