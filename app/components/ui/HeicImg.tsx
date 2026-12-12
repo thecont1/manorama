@@ -92,7 +92,12 @@ export function HeicImg({ src, preview, media, previewMedia, encryptedResolver =
       setEncrypted({ url, preview: previewRequest, ref: reference })
     }).catch(() => {
       // A keyless rail keeps its dimensions and stays blank. It must never
-      // fall back to a legacy keyed URL or server-side decryptor.
+      // fall back to a legacy keyed URL or server-side decryptor — but the
+      // blank is still a failed paint: without the signal the cell's
+      // settlement never fires, and the vault-share measurement counts the
+      // tile as forever-pending. The successful path is untouched — it
+      // settles through the <img>'s own load.
+      if (!cancelled) onError?.(new Event('error'))
     })
     return () => {
       cancelled = true
