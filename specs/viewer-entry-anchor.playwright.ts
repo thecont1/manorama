@@ -106,7 +106,7 @@ test('a slow decode after the old reseed cap still docks the entered photograph'
 
   // Longer than the retired 150-frame cap, while the earlier frames are still withheld.
   await page.waitForTimeout(4_000)
-  await expect(sequence).toHaveText(String(at.index))
+  await expect(sequence).toHaveText(new RegExp(`^${at.index} of `))
   release()
 
   // The earlier frame decodes at a different aspect, so its width changes —
@@ -120,7 +120,7 @@ test('a slow decode after the old reseed cap still docks the entered photograph'
   await expect.poll(async () => entryFrame.locator('img.frame-img').first().evaluate(
     (img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0,
   ), { timeout: 20_000 }).toBe(true)
-  await expect(sequence).toHaveText(String(at.index))
+  await expect(sequence).toHaveText(new RegExp(`^${at.index} of `))
   await expect.poll(async () => {
     const [frameBox, stageBox] = await Promise.all([entryFrame.boundingBox(), page.locator('[data-stage]').boundingBox()])
     if (!frameBox || !stageBox) return Number.POSITIVE_INFINITY

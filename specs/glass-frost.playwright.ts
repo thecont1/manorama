@@ -88,6 +88,12 @@ const enterWithShell = async (page: import("@playwright/test").Page, attrs: Reco
   await page.addStyleTag({ path: GLASS_CSS });
   const curtain = page.locator("[data-curtain]");
   await expect(curtain).toBeVisible();
+  // The keyboard shortcuts and the Info button live behind the island's
+  // effect flush, not the markup: pressing i the moment the curtain lifts
+  // races hydration in dev, where the module graph loads over seconds.
+  await expect(
+    page.locator('[component-name="/app/islands/Viewer.tsx"]'),
+  ).toHaveAttribute("data-hono-live", "");
   await curtain.click();
   await expect(curtain).toBeHidden();
 };
