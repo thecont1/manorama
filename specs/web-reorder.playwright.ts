@@ -11,7 +11,9 @@ const openAdmin = async (browser: Browser, touch = false) => {
   const login = await context.request.get(`${base}/.dev-seed/login`, { maxRedirects: 0 })
   expect(login.status()).toBe(302)
   const page = await context.newPage()
-  await page.goto(base)
+  // The dashboard lives at /thecontrarian — the public root is the marketing
+  // homepage since the Library landing rework, sign-in state or no.
+  await page.goto(`${base}/thecontrarian`)
   const card = page.locator('[data-gallery-card]').first()
   await card.scrollIntoViewIfNeeded()
   await expect(card.locator('.admin-gallery-strip-item').nth(2)).toHaveCount(1)
