@@ -161,19 +161,39 @@ test.describe('the lean Library', () => {
     ] } }))
     await expect(async () => {
       await context.request.post(`${base}/.dev-seed/reset`)
-      await spawn(context.request, make(7, 1, 'count', true), freeId)
+      // Nine cloud rows put the server itself at the free cap — the
+      // capacity refusal is enforced server-side since b4a48327, and the
+      // routed mirrors below exist only in the browser, so seven rows
+      // would leave the server honest room to create. The sub-line count
+      // is the test's point: 9 cloud (hidden included) + 2 mirrors = 11.
+      await spawn(context.request, make(9, 1, 'count', true), freeId)
       await context.request.get(`${base}/.dev-seed/login?account=${freeId}`, { maxRedirects: 0 })
       await context.request.patch(`${base}/api/galleries/count-1/hide`, { data: { hidden: true } })
       await page.goto(`${base}/${freeOwner}`, { waitUntil: 'domcontentloaded' })
       await expect(page.locator('[data-admin-ready="true"]')).toBeVisible()
-      await expect(page.locator('.admin-library-sub')).toContainText('hosting 9 of 9 galleries')
+      await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
     }).toPass({ timeout: 60_000 })
-    await expect(page.locator('.lib-card[data-gallery-card^="count-"]')).toHaveCount(6)
-    await expect(page.locator('.lib-compact-card[data-gallery-card^="count-"]')).toHaveCount(6)
-    await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
-    await expect(page.getByRole('status')).toContainText('Free accounts can have up to 9 galleries')
+    await expect(page.locator('.lib-card[data-gallery-card^="count-"]')).toHaveCount(8)
+    await expect(page.locator('.lib-compact-card[data-gallery-card^="count-"]')).toHaveCount(8)
+    // The upgrade path is a permanent fixture of the Free dashboard sub-line.
     await expect(page.getByRole('link', { name: 'Upgrade to Visionary?' })).toBeVisible()
-    await expect(page.getByRole('dialog', { name: 'Add a gallery' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
+    // b4a48327 retired the client-side capacity refusal — the mirror count
+    // made the client tally unreliable, so the sheet always opens and the
+    // server refuses on submit, surfaced as an in-sheet alert.
+    const sheet = page.getByRole('dialog', { name: 'Add a gallery' })
+    await expect(sheet).toBeVisible()
+    // The scan must succeed before the limit preflight runs, and only the
+    // seeded live source scans in dev — a duplicate is fine because the
+    // limit preflight precedes duplicate detection inside createGallery.
+    const scanUrl = process.env.MANORAMA_DEV_SOURCE_DROPBOX
+    if (!scanUrl) throw new Error('MANORAMA_DEV_SOURCE_DROPBOX unset — is this running under the harness?')
+    await sheet.getByLabel(/^Shared folder or album link/).fill(scanUrl)
+    await sheet.getByRole('button', { name: 'Create gallery' }).click()
+    await expect(sheet.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries')
+    // Sheets close on Escape — there is no explicit close button.
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
     await page.getByRole('button', { name: /Hidden galleries/ }).click()
     await expect(page.locator('.lib-device-card[data-read-only="true"]')).toContainText('Read-only')
     await context.close()
