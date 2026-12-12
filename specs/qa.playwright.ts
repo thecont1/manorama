@@ -3254,7 +3254,26 @@ const VIDEO_SLUG = process.env.GALLERY_VIDEO_SLUG;
 
 test.describe("quick-add interstitial", () => {
   test("a logged-out visitor sees the branded sign-in detour", async ({ browser }) => {
-    // A fresh context: no Access header, no session.
+    // A fresh context: no Access header, no session. iCloud carries its
+    // album token in the fragment — a public token the share cannot resolve
+    // without, so the round trip must preserve it whole.
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(`${BASE}/https://www.icloud.com/sharedalbum/#B16testtoken`, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("[data-quickadd]")).toHaveAttribute("data-mode", "signin");
+    await expect(page.locator("[data-quickadd]")).toHaveAttribute("data-provider", "icloud");
+    const signin = page.locator('[data-quickadd-signin][href*="/auth/dropbox"]');
+    await expect(signin).toBeVisible();
+    const href = await signin.getAttribute("href");
+    expect(href).toContain("/auth/dropbox?next=");
+    expect(decodeURIComponent(href ?? "")).toContain("#B16testtoken");
+    await context.close();
+  });
+
+  test("the sign-in detour never rides an encrypted key through OAuth", async ({ browser }) => {
+    // A MEGA fragment is the decryption key, not a public token: it must
+    // not reach the server inside ?next=. The client keeps the round-trip
+    // copy in session storage instead — the custody the vault design owns.
     const context = await browser.newContext();
     const page = await context.newPage();
     await page.goto(`${BASE}/https://mega.nz/folder/AbCdEf12#a2V5`, { waitUntil: "domcontentloaded" });
@@ -3262,11 +3281,12 @@ test.describe("quick-add interstitial", () => {
     await expect(page.locator("[data-quickadd]")).toHaveAttribute("data-provider", "mega");
     const signin = page.locator('[data-quickadd-signin][href*="/auth/dropbox"]');
     await expect(signin).toBeVisible();
-    // The sign-in href must carry the WHOLE current URL, fragment included:
-    // the MEGA key lives there and the server never sees it.
     const href = await signin.getAttribute("href");
     expect(href).toContain("/auth/dropbox?next=");
-    expect(decodeURIComponent(href ?? "")).toContain("#a2V5");
+    expect(decodeURIComponent(href ?? "")).not.toContain("a2V5");
+    await expect
+      .poll(() => page.evaluate(() => window.sessionStorage.getItem("manorama:pending-source")))
+      .toBe("https://mega.nz/folder/AbCdEf12#a2V5");
     await context.close();
   });
 
@@ -3293,7 +3313,11 @@ test.describe("quick-add interstitial", () => {
         body: JSON.stringify({ galleryUrl: `/${OWNER}/${SLUG}`, gallery: { slug: SLUG } }),
       });
     });
-    await page.goto(`${BASE}/https://mega.nz/folder/ZeroClick#key`, { waitUntil: "domcontentloaded" });
+    // A server-scanned provider: encrypted sources scan on the client
+    // before the POST, which a fixture link cannot survive — the zero-click
+    // contract under test (session in, POST out, gallery opens) is
+    // provider-agnostic, so the detour keeps a Dropbox-shaped share.
+    await page.goto(`${BASE}/https://www.dropbox.com/scl/fo/ZeroClickAlbum/aa?rlkey=zeroclick&dl=0`, { waitUntil: "domcontentloaded" });
     // The gallery page keeps loading media after the client-side
     // redirect, so networkidle never settles — assert the navigation and
     // the POST directly instead.
