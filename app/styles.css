@@ -2927,7 +2927,8 @@ html.light {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   margin: 0;
   min-width: 0;
   color: var(--m-secondary);

@@ -897,6 +897,10 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   cursor: pointer;
 }
 .native-lib-foot-copy { display: block; min-width: 0; }
+/* The count unit stays whole: at phone width the sentence wraps before it,
+   so the break lands at a word boundary instead of stranding "galleries."
+   alone on the second row. */
+.native-lib-foot-count { white-space: nowrap; }
 .native-lib-foot-open .native-lib-foot-line { display: block; }
 .native-lib-foot-open .m-actionrow-chevron { flex: none; width: 16px; height: 16px; color: rgba(var(--ink), .35); }
 .native-lib-foot-open:hover .native-lib-foot-line:first-child { text-decoration: underline; }
@@ -1067,11 +1071,12 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   border: 0;
   margin-inline: auto;
   /* A cover whose bytes have not landed — or cannot land on this device,
-     the keyless-encrypted case — holds its honest box in the quiet surface
-     tone rather than the ground's black: the tile reads as an intentional
-     wall space, never as a broken frame. A decoded photograph or the
-     placeholder weave paints over it, so loaded tiles are unaffected. */
-  background-color: var(--m-surface);
+     the keyless-encrypted case — holds its honest box in the raised tone
+     rather than the ground's black: against the near-black ground the tile
+     reads as an intentional wall space with edges, never as a broken frame
+     or a hole in the masonry. A decoded photograph or the placeholder weave
+     paints over it, so loaded tiles are unaffected. */
+  background-color: var(--m-raised);
 }
 .native-library-layout[data-library-divided] { display: block; padding: 0; }
 .native-library-layout[data-library-divided] .native-library-rail,

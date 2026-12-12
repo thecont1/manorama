@@ -3071,8 +3071,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             <button type="button" class="native-lib-foot-open" onClick={() => dispatchNav({ type: 'open-settings' })}>
               <span class="native-lib-foot-copy">
                 <span class="native-lib-foot-line">
-                  You are a manorama {isPro ? 'Visionary' : 'Free User'} hosting{' '}
-                  <><span class="num">{galleryCount}</span> of <span class="num">{galleryLimit}</span> galleries</>.
+                  You are a manorama {isPro ? 'Visionary' : 'Free User'}{' '}
+                  {/* The predicate never breaks internally: at phone width the
+                      sentence wraps before it whole, so the second row opens
+                      with "hosting" instead of stranding the count — or worse,
+                      "galleries." — away from its verb. */}
+                  <span class="native-lib-foot-count">hosting <span class="num">{galleryCount}</span> of <span class="num">{galleryLimit}</span> galleries</span>.
                 </span>
                 {/* The meta line earns its second row only when the device
                     actually keeps galleries — "0 galleries on this device"
