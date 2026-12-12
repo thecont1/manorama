@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main, feat/iphone-redesign]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -132,3 +133,122 @@ jobs:
           # wall-clock budgets double.
           MANORAMA_PERF_BUDGET_SCALE: '3'
         run: scripts/test-macos-boundary.sh
+
+  playwright-fixture:
+    # The fixture-only lane: every spec here runs against synthesized local
+    # media — no provider credentials, no personal albums, no network beyond
+    # the runner itself. When a spec migrates onto spawned or seeded fixture
+    # media, add it to the list; specs that inherently need a live provider
+    # (real decryption, real provider scans, the production capture manifest)
+    # belong to playwright-live instead.
+    name: Playwright fixture lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: bunx playwright install --with-deps chromium webkit
+
+      - name: Fixture-only acceptance specs
+        # workers=2: the lane's specs share one seeded store, and parallel
+        # resets are the coordination hazard — wider parallelism multiplies
+        # the overlap windows without making the suite meaningfully faster
+        # on a 4-vCPU runner. retries=1 is the honest acknowledgement of
+        # that shared-store architecture: a deterministic breakage still
+        # fails twice and fails the job, while a rare interference or a
+        # frame-throughput-sensitive physics assertion gets one clean
+        # re-measure, traces of both attempts retained.
+        run: |
+          scripts/test-playwright.sh --fixture-only --workers=2 --retries=1 --trace=retain-on-failure \
+            specs/qa.playwright.ts \
+            specs/glass-frost.playwright.ts \
+            specs/glass-freeze.playwright.ts \
+            specs/viewer-preferences.playwright.ts \
+            specs/viewer-privacy.playwright.ts \
+            specs/viewer-entry-anchor.playwright.ts \
+            specs/curtain-boot.playwright.ts \
+            specs/library-hidden.playwright.ts \
+            specs/library-lean.playwright.ts \
+            specs/library-quiet.playwright.ts \
+            specs/web-reorder.playwright.ts \
+            specs/video-size-cap.playwright.ts \
+            specs/light-gallery.playwright.ts \
+            specs/endcap-line.playwright.ts \
+            specs/picker-edit.playwright.ts \
+            specs/homepage.playwright.ts \
+            specs/home-library.playwright.ts \
+            specs/translucent-surfaces.playwright.ts \
+            specs/theme-persistence.playwright.ts \
+            specs/doodle-background.playwright.ts \
+            specs/app-canvas.playwright.ts \
+            specs/add-to-library.playwright.ts \
+            specs/post-to-x.playwright.ts \
+            specs/web-owner-integration.playwright.ts
+
+      - name: Upload failure traces
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: playwright-fixture-traces
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  playwright-live:
+    # The live-provider lane: the full matrix against the seeded real albums.
+    # Manual only — it needs the owner's share links as repository secrets
+    # (MANORAMA_DEV_SOURCE_ICLOUD / MEGA / DROPBOX / GDRIVE plus a throwaway
+    # HOST_API_JWT_SECRET), and provider availability makes it unsuitable as
+    # a merge gate. Run it before shipping viewer or provider-scanner work.
+    name: Playwright live lane (manual)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    if: github.event_name == 'workflow_dispatch'
+    env:
+      MANORAMA_DEV_SOURCE_ICLOUD: ${{ secrets.MANORAMA_DEV_SOURCE_ICLOUD }}
+      MANORAMA_DEV_SOURCE_MEGA: ${{ secrets.MANORAMA_DEV_SOURCE_MEGA }}
+      MANORAMA_DEV_SOURCE_DROPBOX: ${{ secrets.MANORAMA_DEV_SOURCE_DROPBOX }}
+      MANORAMA_DEV_SOURCE_GDRIVE: ${{ secrets.MANORAMA_DEV_SOURCE_GDRIVE }}
+      HOST_API_JWT_SECRET: ${{ secrets.MANORAMA_HOST_API_JWT_SECRET }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: bunx playwright install --with-deps chromium webkit
+
+      - name: Full acceptance matrix
+        run: |
+          # The harness reads .env.local when present; in CI there is none,
+          # so the env vars above are the whole configuration — write them
+          # into a throwaway env file the harness picks up explicitly.
+          {
+            echo "MANORAMA_DEV_SOURCE_ICLOUD=$MANORAMA_DEV_SOURCE_ICLOUD"
+            echo "MANORAMA_DEV_SOURCE_MEGA=$MANORAMA_DEV_SOURCE_MEGA"
+            echo "MANORAMA_DEV_SOURCE_DROPBOX=$MANORAMA_DEV_SOURCE_DROPBOX"
+            echo "MANORAMA_DEV_SOURCE_GDRIVE=$MANORAMA_DEV_SOURCE_GDRIVE"
+            echo "HOST_API_JWT_SECRET=$HOST_API_JWT_SECRET"
+          } > "$RUNNER_TEMP/manorama-live.env"
+          MANORAMA_ENV_FILE="$RUNNER_TEMP/manorama-live.env" \
+            scripts/test-playwright.sh --workers=4 --trace=retain-on-failure
+
+      - name: Upload failure traces
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: playwright-live-traces
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

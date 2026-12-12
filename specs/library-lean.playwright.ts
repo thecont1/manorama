@@ -186,8 +186,11 @@ test.describe('the lean Library', () => {
     // The scan must succeed before the limit preflight runs, and only the
     // seeded live source scans in dev — a duplicate is fine because the
     // limit preflight precedes duplicate detection inside createGallery.
+    // Fixture-only lanes have no scannable source, so this case is
+    // live-lane coverage; the rest of the file runs fixture-only.
     const scanUrl = process.env.MANORAMA_DEV_SOURCE_DROPBOX
-    if (!scanUrl) throw new Error('MANORAMA_DEV_SOURCE_DROPBOX unset — is this running under the harness?')
+    test.skip(!scanUrl, 'needs a live scannable source — the fixture lane has none')
+    if (!scanUrl) throw new Error('unreachable')
     await sheet.getByLabel(/^Shared folder or album link/).fill(scanUrl)
     await sheet.getByRole('button', { name: 'Create gallery' }).click()
     await expect(sheet.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries')

@@ -22,6 +22,10 @@ Services:
 Useful environment:
   MANORAMA_ENV_FILE                     env file for the seeded web server
                                         (default: .env.local when present)
+  MANORAMA_PLAYWRIGHT_FIXTURE_ONLY      set to 1 (or pass --fixture-only) to
+                                        seed synthesized local media instead
+                                        of scanning the live provider albums —
+                                        the CI lane mode, no credentials needed
   MANORAMA_PLAYWRIGHT_READY_TIMEOUT     readiness budget per service, seconds
                                         (default: 180)
   MANORAMA_PLAYWRIGHT_SKIP_NATIVE_BUILD set to 1 to reuse native/dist
@@ -31,6 +35,7 @@ Useful environment:
 Examples:
   scripts/test-playwright.sh --workers=5
   scripts/test-playwright.sh specs/homepage.playwright.ts --workers=1
+  scripts/test-playwright.sh --fixture-only --workers=5
   scripts/test-playwright.sh --list
 USAGE
 }
@@ -38,6 +43,24 @@ USAGE
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   usage
   exit 0
+fi
+
+fixture_only=0
+args=()
+for arg in "$@"; do
+  if [[ "$arg" == "--fixture-only" ]]; then
+    fixture_only=1
+  else
+    args+=("$arg")
+  fi
+done
+if (( ${#args[@]} )); then
+  set -- "${args[@]}"
+else
+  set --
+fi
+if [[ "${MANORAMA_PLAYWRIGHT_FIXTURE_ONLY:-0}" == "1" ]]; then
+  fixture_only=1
 fi
 
 if ! command -v bun >/dev/null 2>&1; then
@@ -157,13 +180,23 @@ trap cleanup EXIT INT TERM
 
 # The seeded web server loads .env.local itself. MANORAMA_ENV_FILE exists so a
 # linked worktree can use the main checkout's local share links without copying
-# secrets or private fixture links into that worktree.
+# secrets or private fixture links into that worktree. Fixture-only mode skips
+# the env file entirely: the seed synthesizes its media, and a deterministic
+# throwaway session secret — shared with the Playwright process below, which
+# mints its own cookies — replaces the checkout's real one.
 env_file="${MANORAMA_ENV_FILE:-$ROOT/.env.local}"
-web_command=(bun)
-if [[ -f "$env_file" ]]; then
-  web_command+=("--env-file=$env_file")
+web_command=(env)
+if [[ "$fixture_only" == "1" ]]; then
+  echo "fixture-only mode: synthesized seed media, no .env.local, throwaway session secret"
+  web_command+=(MANORAMA_DEV_FIXTURE_SEED=1 HOST_API_JWT_SECRET=manorama-playwright-fixture-secret-key)
+  web_command+=(bun vite --host 127.0.0.1 --port 5173 --strictPort)
+else
+  web_command+=(bun)
+  if [[ -f "$env_file" ]]; then
+    web_command+=("--env-file=$env_file")
+  fi
+  web_command+=(vite --host 127.0.0.1 --port 5173 --strictPort)
 fi
-web_command+=(vite --host 127.0.0.1 --port 5173 --strictPort)
 
 start_server web "${web_command[@]}"
 start_server native env bunx vite --config vite.config.native-fixture.ts --host 127.0.0.1 --port 5174 --strictPort
@@ -190,8 +223,12 @@ echo "running Playwright with GALLERY_URL=$GALLERY_URL NATIVE_GALLERY_URL=$NATIV
 # file has to reach that process too — not only the seeded web server. Run
 # the Playwright entrypoint through Bun rather than the bunx shim; the shim
 # resolves the package without applying --env-file in a linked worktree.
-playwright_command=(bun)
-if [[ -f "$env_file" ]]; then
+playwright_command=(env)
+if [[ "$fixture_only" == "1" ]]; then
+  playwright_command+=(HOST_API_JWT_SECRET=manorama-playwright-fixture-secret-key MANORAMA_PLAYWRIGHT_FIXTURE_ONLY=1)
+fi
+playwright_command+=(bun)
+if [[ "$fixture_only" != "1" && -f "$env_file" ]]; then
   playwright_command+=("--env-file=$env_file")
 fi
 playwright_command+=("$ROOT/node_modules/.bin/playwright" test)
