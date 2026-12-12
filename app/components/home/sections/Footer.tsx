@@ -19,8 +19,8 @@ export default function Footer() {
         <p class="home-footer-copy">
           <span class="home-footer-copy-line">
             <span class="home-footer-brand">
-              <img class="home-logo-dark" src="/manorama-merged-logo.png" alt="manorama" width={2027} height={688} />
-              <img class="home-logo-light" src="/manorama-merged-logo-light.png" alt="" aria-hidden="true" width={2027} height={688} />
+              <img class="home-logo-dark" src="/manorama-merged-logo.png" alt="manorama" width={760} height={258} />
+              <img class="home-logo-light" src="/manorama-merged-logo-light.png" alt="" aria-hidden="true" width={760} height={258} />
             </span>
             <span>© 2026 Mahesh Shantaram / <a href="https://thecontrarian.in" target="_blank" rel="noopener">thecontrarian.in</a></span>
           </span>

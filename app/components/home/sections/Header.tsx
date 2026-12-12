@@ -42,8 +42,8 @@ export default function Header({
       <a class="home-skip" href="#content">Skip to content</a>
       <div class="home-header-inner">
         <a class="home-wordmark" href="/" aria-label="manorama, home">
-          <img class="home-logo-dark" src="/manorama-merged-logo.png" alt="manorama" width={2027} height={688} />
-          <img class="home-logo-light" src="/manorama-merged-logo-light.png" alt="" aria-hidden="true" width={2027} height={688} />
+          <img class="home-logo-dark" src="/manorama-merged-logo.png" alt="manorama" width={760} height={258} />
+          <img class="home-logo-light" src="/manorama-merged-logo-light.png" alt="" aria-hidden="true" width={760} height={258} />
         </a>
         <details class="home-nav-menu">
           <summary>Menu</summary>
