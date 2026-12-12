@@ -10,13 +10,20 @@ const base = process.env.CAPTURE_URL ?? 'http://localhost:4181'
 test('saved galleries survive an unreachable API', async ({ browser, request }) => {
   test.setTimeout(120000)
   const context = await browser.newContext({ viewport: { width: 375, height: 812 } })
-  await context.addInitScript(() => { (window as { __captureVaultPolicy?: string }).__captureVaultPolicy = 'download' })
+  // The account-wide load policy is gone since 395f6f8d — fills are
+  // per-gallery now — so the fixture marks the seeded gallery keep-copy
+  // ('vault') in the override map the product actually reads.
+  await context.addInitScript(() => {
+    const key = 'CapacitorStorage.manorama.vault.stream-only-galleries'
+    const galleryKey = JSON.stringify(['thecontrarian', 'italy'])
+    localStorage.setItem(key, JSON.stringify({ [galleryKey]: 'vault' }))
+  })
   await request.get(`${base}/state/3`)
   const page = await context.newPage()
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await expect(page.locator('.lib-card').first()).toBeVisible({ timeout: 30000 })
 
-  // Opening the gallery starts the encrypted fill once the policy is download.
+  // Opening the gallery starts the encrypted fill once it is marked keep-copy.
   await page.locator('.lib-card-title').first().click()
   await expect(page.locator('[data-stage]')).toBeVisible({ timeout: 30000 })
 
