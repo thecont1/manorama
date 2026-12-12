@@ -78,6 +78,14 @@ describe('encrypted source URL fragment channel', () => {
     expect(galleryUrlWithPreservedHash('/owner/gallery?photo=2', '#source=secret')).toBe('/owner/gallery?photo=2#source=secret')
     expect(galleryUrlWithPreservedHash('/owner/gallery?photo=2', '#source=secret', '/owner/gallery#position=2')).toBe('/owner/gallery#position=2')
   })
+
+  test('an explicit empty fragment drops the hash without a trailing artifact', () => {
+    // The viewer's clean-URL rewrite reaches for '#' because it is the only
+    // explicit-drop signal this seam honours — the bar must still end clean.
+    expect(galleryUrlWithPreservedHash('/owner/gallery#', '#img-2')).toBe('/owner/gallery')
+    expect(galleryUrlWithPreservedHash('/owner/gallery#', '')).toBe('/owner/gallery')
+    expect(galleryUrlWithPreservedHash('/owner/gallery#img-2', '#img-2')).toBe('/owner/gallery#img-2')
+  })
 })
 
 describe('published encrypted manifest rules', () => {

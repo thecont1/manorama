@@ -137,18 +137,27 @@ async function waitForMountedDecodes(page: import("@playwright/test").Page) {
   await expect
     .poll(async () =>
       // Read frames, not just mounted imgs: a HEIC frame's real image only
-      // mounts after libheif converts — while it converts the frame shows a
-      // fetched preview as .frame-ph (a URL src, not the inline data: SVG),
-      // so a frame with no img and a URL placeholder is active conversion
-      // work the geometry must not measure around.
+      // mounts after libheif converts — while it converts, the frame waits
+      // inside the mount window with no img at all, so an in-window frame
+      // without one is active conversion work the geometry must not measure
+      // around. The mount window is marked by the frame's progress span:
+      // frames outside it never mount media, and since the preview became
+      // the placeholder layer their .frame-ph is a resolved rendition URL by
+      // design — geometry-inert until the window reaches them, so they count
+      // as settled rather than blocking the poll forever.
       page.locator("[data-track] .viewer-frame").evaluateAll((frames) =>
         frames.length > 0 &&
+        // The first paint predates the window effect: every frame is briefly
+        // img-less, and without this gate the poll would pass before the
+        // window it exists to wait on has even rendered.
+        frames.some((frame) => frame.querySelector("img.frame-img")) &&
         frames.every((frame) => {
           // Video frames settle through VideoSlide, not this poll — their
           // poster .frame-ph is a URL too, so they are excluded up front.
           if (frame.getAttribute("data-media-type") === "video") return true;
           const imgs = frame.querySelectorAll("img.frame-img");
           if (!imgs.length) {
+            if (!frame.querySelector(".viewer-frame-progress")) return true;
             const phSrc = frame.querySelector("img.frame-ph")?.getAttribute("src") ?? "";
             return !phSrc || phSrc.startsWith("data:");
           }
@@ -1891,10 +1900,11 @@ for (const vp of viewports) {
       await expect(card).toHaveClass(/is-open/);
       await expect(card).toHaveText(/The\s*End\./);
       await expect(card.getByRole("button", { name: /^rewind$/i })).toBeVisible();
-      // The signed-in owner also gets the Library exit.
+      // Rewind is the card's only exit by design — the chrome's own Library
+      // pill is the way back, not a second door under "The End."
       await expect(
         card.getByRole("button", { name: /^library$/i }).or(card.getByRole("link", { name: /^library$/i })),
-      ).toBeVisible();
+      ).toHaveCount(0);
       // Prev simply closes the card — the last photograph is still live.
       await page.keyboard.press("ArrowLeft");
       await expect(card).not.toHaveClass(/is-open/);
