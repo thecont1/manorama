@@ -188,8 +188,16 @@ env_file="${MANORAMA_ENV_FILE:-$ROOT/.env.local}"
 web_command=(env)
 if [[ "$fixture_only" == "1" ]]; then
   echo "fixture-only mode: synthesized seed media, no .env.local, throwaway session secret"
+  # Hermetic means hermetic: bun auto-loads .env.local even without
+  # --env-file, so a developer checkout's live share links would leak into
+  # the fixture lane — into the seeded server, and into the Playwright
+  # process whose specs gate skip decisions on those very vars. CI has no
+  # such file, which is exactly the divergence the lane exists to remove.
+  for source_var in MANORAMA_DEV_SOURCE_ICLOUD MANORAMA_DEV_SOURCE_MEGA MANORAMA_DEV_SOURCE_DROPBOX MANORAMA_DEV_SOURCE_GDRIVE; do
+    web_command+=(-u "$source_var")
+  done
   web_command+=(MANORAMA_DEV_FIXTURE_SEED=1 HOST_API_JWT_SECRET=manorama-playwright-fixture-secret-key)
-  web_command+=(bun vite --host 127.0.0.1 --port 5173 --strictPort)
+  web_command+=(bun --no-env-file vite --host 127.0.0.1 --port 5173 --strictPort)
 else
   web_command+=(bun)
   if [[ -f "$env_file" ]]; then
@@ -225,10 +233,15 @@ echo "running Playwright with GALLERY_URL=$GALLERY_URL NATIVE_GALLERY_URL=$NATIV
 # resolves the package without applying --env-file in a linked worktree.
 playwright_command=(env)
 if [[ "$fixture_only" == "1" ]]; then
+  for source_var in MANORAMA_DEV_SOURCE_ICLOUD MANORAMA_DEV_SOURCE_MEGA MANORAMA_DEV_SOURCE_DROPBOX MANORAMA_DEV_SOURCE_GDRIVE; do
+    playwright_command+=(-u "$source_var")
+  done
   playwright_command+=(HOST_API_JWT_SECRET=manorama-playwright-fixture-secret-key MANORAMA_PLAYWRIGHT_FIXTURE_ONLY=1)
 fi
 playwright_command+=(bun)
-if [[ "$fixture_only" != "1" && -f "$env_file" ]]; then
+if [[ "$fixture_only" == "1" ]]; then
+  playwright_command+=(--no-env-file)
+elif [[ -f "$env_file" ]]; then
   playwright_command+=("--env-file=$env_file")
 fi
 playwright_command+=("$ROOT/node_modules/.bin/playwright" test)

@@ -85,6 +85,9 @@ test('the Library card posts photographs to X through the picker', async ({ brow
     const menu = page.locator('.lib-menu')
     await expect(menu).toBeVisible()
     const items = await menu.getByRole('button').allTextContents()
+    // A missing Copy link indexes at -1, which would make Post to X at
+    // position 0 pass for the wrong reason — pin the anchor down first.
+    expect(items.indexOf('Copy link')).toBeGreaterThanOrEqual(0)
     expect(items.indexOf('Post to X')).toBe(items.indexOf('Copy link') + 1)
     await menu.getByRole('button', { name: 'Post to X', exact: true }).click()
 

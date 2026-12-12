@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
 
 const base = process.env.GALLERY_URL ?? 'http://localhost:5174'
 const owner = 'thecontrarian'
@@ -152,20 +152,19 @@ test.describe('the lean Library', () => {
     await context.close()
   })
 
-  test('the rail counts hidden cloud galleries and every Local mirror, never pin strips', async ({ browser }) => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-    const page = await context.newPage()
+  // The capacity fixture, shared by the count test and the refusal test:
+  // nine cloud rows put the server itself at the free cap — the refusal is
+  // enforced server-side since b4a48327, and the routed mirrors exist only
+  // in the browser, so seven rows would leave the server honest room to
+  // create. The sub-line count is the point: 9 cloud (hidden included) +
+  // 2 mirrors = 11.
+  const seedAtCapacity = async (context: BrowserContext, page: Page) => {
     await page.route('**/api/device-galleries', (route) => route.fulfill({ json: { galleries: [
       { id: 'mirror-a', deviceId: 'device-a', title: 'Local A', itemCount: 1, publicGallerySlug: 'count-0', hidden: false },
       { id: 'mirror-b', deviceId: 'device-b', title: 'Local B', itemCount: 1, hidden: true, readOnly: true },
     ] } }))
     await expect(async () => {
       await context.request.post(`${base}/.dev-seed/reset`)
-      // Nine cloud rows put the server itself at the free cap — the
-      // capacity refusal is enforced server-side since b4a48327, and the
-      // routed mirrors below exist only in the browser, so seven rows
-      // would leave the server honest room to create. The sub-line count
-      // is the test's point: 9 cloud (hidden included) + 2 mirrors = 11.
       await spawn(context.request, make(9, 1, 'count', true), freeId)
       await context.request.get(`${base}/.dev-seed/login?account=${freeId}`, { maxRedirects: 0 })
       await context.request.patch(`${base}/api/galleries/count-1/hide`, { data: { hidden: true } })
@@ -173,6 +172,12 @@ test.describe('the lean Library', () => {
       await expect(page.locator('[data-admin-ready="true"]')).toBeVisible()
       await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
     }).toPass({ timeout: 60_000 })
+  }
+
+  test('the rail counts hidden cloud galleries and every Local mirror, never pin strips', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await seedAtCapacity(context, page)
     await expect(page.locator('.lib-card[data-gallery-card^="count-"]')).toHaveCount(8)
     await expect(page.locator('.lib-compact-card[data-gallery-card^="count-"]')).toHaveCount(8)
     // The upgrade path is a permanent fixture of the Free dashboard sub-line.
@@ -183,22 +188,32 @@ test.describe('the lean Library', () => {
     // server refuses on submit, surfaced as an in-sheet alert.
     const sheet = page.getByRole('dialog', { name: 'Add a gallery' })
     await expect(sheet).toBeVisible()
-    // The scan must succeed before the limit preflight runs, and only the
-    // seeded live source scans in dev — a duplicate is fine because the
-    // limit preflight precedes duplicate detection inside createGallery.
-    // Fixture-only lanes have no scannable source, so this case is
-    // live-lane coverage; the rest of the file runs fixture-only.
-    const scanUrl = process.env.MANORAMA_DEV_SOURCE_DROPBOX
-    test.skip(!scanUrl, 'needs a live scannable source — the fixture lane has none')
-    if (!scanUrl) throw new Error('unreachable')
-    await sheet.getByLabel(/^Shared folder or album link/).fill(scanUrl)
-    await sheet.getByRole('button', { name: 'Create gallery' }).click()
-    await expect(sheet.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries')
     // Sheets close on Escape — there is no explicit close button.
     await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
     await page.getByRole('button', { name: /Hidden galleries/ }).click()
     await expect(page.locator('.lib-device-card[data-read-only="true"]')).toContainText('Read-only')
+    await context.close()
+  })
+
+  test('at capacity the server refuses a further source in-sheet', async ({ browser }) => {
+    // The scan must succeed before the limit preflight runs, and only the
+    // seeded live source scans in dev — a duplicate is fine because the
+    // limit preflight precedes duplicate detection inside createGallery.
+    // Fixture-only lanes have no scannable source, so the submission is
+    // live-lane coverage; everything else in the file runs fixture-only.
+    const scanUrl = process.env.MANORAMA_DEV_SOURCE_DROPBOX
+    test.skip(!scanUrl, 'needs a live scannable source — the fixture lane has none')
+    if (!scanUrl) throw new Error('unreachable')
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await seedAtCapacity(context, page)
+    await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
+    const sheet = page.getByRole('dialog', { name: 'Add a gallery' })
+    await expect(sheet).toBeVisible()
+    await sheet.getByLabel(/^Shared folder or album link/).fill(scanUrl)
+    await sheet.getByRole('button', { name: 'Create gallery' }).click()
+    await expect(sheet.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries')
     await context.close()
   })
 

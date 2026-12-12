@@ -1394,9 +1394,20 @@ describe('cover warm-up through the vault store', () => {
 
     // The next launch is a fresh store — the attempt memory is empty — but
     // the vault entry and its stamp survive, so the rerun is all probes.
-    const secondStore = new EncryptedOfflineGalleryStore({ vault, fetchImage: async () => new Response('never', { status: 500 }) })
+    // Count its fetches directly: a 500-responding fetch can only fail the
+    // fill, and the vaulted bytes passing either way would hide a regression
+    // that re-fetches — zero is the honest assertion.
+    let secondFetches = 0
+    const secondStore = new EncryptedOfflineGalleryStore({
+      vault,
+      fetchImage: async () => {
+        secondFetches += 1
+        return new Response('never', { status: 500 })
+      },
+    })
     expect(await warmupRun(secondStore, cells)).toBe('finished')
     expect(requested).toEqual(['https://provider.test/original-one.jpg'])
+    expect(secondFetches).toBe(0)
     const stored = await secondStore.readThumbnail(galleryId, 'cover:grid:stable-one')
     expect(stored).toEqual(firstBytes)
     stored?.fill(0)
