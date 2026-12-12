@@ -107,13 +107,26 @@ test('?details=<slug> opens the Gallery settings sheet — web-only, no vault/of
     await expect(sheet.getByText(/vault/i)).toHaveCount(0)
     await expect(sheet.getByText(/offline/i)).toHaveCount(0)
     await expect(page.getByRole('switch')).toHaveCount(0)
-    for (const label of ['Open gallery', 'Share link', 'Name', 'Caption', 'Address', 'Reorder photographs', 'Refresh gallery contents', 'View source', 'Remove from Library']) {
+    // fb4c67ec split the panel into quick actions and a drilled More
+    // Settings page — assert each row on the layer that hosts it. The share
+    // row's label is the honest Copy link; nothing in the panel is still
+    // called Share link.
+    for (const label of ['Copy link', 'Reorder photographs', 'Refresh gallery contents']) {
+      await expect(sheet.getByRole('button', { name: label }), label).toBeVisible()
+    }
+    await sheet.getByRole('button', { name: 'More Settings', exact: true }).click()
+    for (const label of ['Open gallery', 'View source', 'Name', 'Caption', 'Address', 'Remove from Library']) {
       await expect(sheet.getByRole('button', { name: label }), label).toBeVisible()
     }
 
     // The sheet is transient — it holds no history entry. Closing returns
-    // to the library; the deep link itself stays addressable.
+    // to the library; the deep link itself stays addressable. From the
+    // drilled layer the first dismissal only steps back.
     await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+    // Wait for the quick layer to re-materialise before Escape — pressing it
+    // mid-transition loses the keystroke.
+    await expect(sheet.getByRole('button', { name: 'More Settings', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
     await expect(page.locator('[data-admin-ready="true"]')).toBeVisible()
   } finally {
@@ -125,18 +138,25 @@ test('the ⋯ menu opens the gallery’s own Settings sheet — the same panel t
   const { context, page, card, title } = await openDashboard(browser)
   try {
     await card.getByRole('button', { name: /actions$/i }).click()
-    await page.getByRole('button', { name: 'Gallery settings', exact: true }).click()
+    await page.getByRole('button', { name: 'Gallery Settings', exact: true }).click()
     const sheet = page.getByRole('dialog', { name: 'Gallery settings' })
     await expect(sheet).toBeVisible()
     // The library keeps its URL — the sheet is a panel, not a surface.
     await expect(page).toHaveURL(`${base}/${owner}`)
     await expect(sheet.locator('.m-owner-panel-title')).toHaveText(title)
-    // From the Library the panel earns an Open row the viewer never needs;
+    // Quick actions first; the drilled page then carries management. From
+    // the Library the panel earns an Open row the viewer never needs, and
     // View source rides along because the host wires it.
-    for (const label of ['Open gallery', 'Share link', 'Name', 'Caption', 'Address', 'Reorder photographs', 'Refresh gallery contents', 'View source', 'Remove from Library']) {
+    for (const label of ['Copy link', 'Reorder photographs', 'Refresh gallery contents']) {
+      await expect(sheet.getByRole('button', { name: label }), label).toBeVisible()
+    }
+    await sheet.getByRole('button', { name: 'More Settings', exact: true }).click()
+    for (const label of ['Open gallery', 'View source', 'Name', 'Caption', 'Address', 'Remove from Library']) {
       await expect(sheet.getByRole('button', { name: label }), label).toBeVisible()
     }
     await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(sheet.getByRole('button', { name: 'More Settings', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
   } finally {
     await context.close()
@@ -178,15 +198,19 @@ test('owner viewer Settings carries gallery management inline — no Details nav
     // The view page's role slot is a single Gallery settings row; it drills
     // into the gallery page — heading, hoisted head, and the same panel the
     // Library's settings sheet hosts.
-    await dialog.getByRole('button', { name: 'Gallery settings', exact: true }).click()
-    await expect(dialog.getByRole('heading', { name: 'Gallery settings' })).toBeVisible()
+    // The quick page carries the share and library-maintenance rows inline;
+    // the drill into More Settings carries the identity rows and removal.
+    // The viewer wires no Open/View source — it is already inside the gallery.
+    for (const label of ['Copy link', 'Reorder photographs', 'Refresh gallery contents']) {
+      await expect(dialog.getByRole('button', { name: label }), label).toBeVisible()
+    }
+    await dialog.getByRole('button', { name: 'More Settings', exact: true }).click()
     await expect(dialog.locator('.m-owner-panel-title')).toHaveText(title)
     // No "Manage gallery" handoff to the dashboard anywhere on web.
     await expect(dialog.getByRole('button', { name: 'Manage gallery' })).toHaveCount(0)
     // The rows' accessible names carry their values ("Name Mixed album"),
-    // so match on the label itself. The viewer wires no Open/View source —
-    // it is already inside the gallery.
-    for (const label of ['Share link', 'Name', 'Caption', 'Address', 'Reorder photographs', 'Refresh gallery contents', 'Remove from Library']) {
+    // so match on the label itself.
+    for (const label of ['Name', 'Caption', 'Address', 'Remove from Library']) {
       await expect(dialog.getByRole('button', { name: label }), label).toBeVisible()
     }
     await expect(page).toHaveURL(new RegExp(`/${owner}/${slug}$`))
@@ -227,7 +251,9 @@ test('Account → Settings shows identities/plan/typed-delete; Light persists af
     const plan = settings.locator('h3.m-actiongroup-label', { hasText: /^Allowance$/ })
       .locator('..').locator('.m-actiongroup')
     await expect(plan.getByText('Visionary', { exact: true })).toBeVisible()
-    await expect(plan.getByText(/Cloud galleries/)).toBeVisible()
+    // The row is the shared account-wide count — Cloud and Local share one
+    // allowance — so its label is the unqualified Galleries.
+    await expect(plan.getByText('Galleries', { exact: true })).toBeVisible()
     await expect(plan.locator('.m-actionrow-value').nth(1)).toHaveText(/\d+ of \d+/)
 
     // Typed-delete: the panel stays behind its destructive row until the
@@ -257,7 +283,7 @@ test('Account → Settings shows identities/plan/typed-delete; Light persists af
     await expect(page.locator('html')).toHaveClass(/light/)
 
     // Back closes settings and returns to the clean library URL.
-    await page.locator('.web-settings').getByRole('button', { name: 'Back', exact: true }).dispatchEvent('click')
+    await page.locator('.web-settings').getByRole('button', { name: 'Back to the library', exact: true }).dispatchEvent('click')
     await expect(page.locator('.web-settings')).toHaveCount(0)
     await expect(page).toHaveURL(`${base}/${owner}`)
     await expect(page.locator('[data-gallery-card]').first()).toBeVisible()
