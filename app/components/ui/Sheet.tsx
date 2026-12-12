@@ -62,9 +62,27 @@ export function Sheet({ open, onClose, title, children, footer, size = 'auto', d
   // inside that frame is consumed by the stale entry below (or nobody). The
   // activation must be a layout effect so the entry exists before paint.
   useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
+    if (!open) {
+      activation.current?.release()
+      return
+    }
     const host = hostRef.current
-    if (open && host && !activation.current && typeof document !== 'undefined') {
-      const release = pushOverlay({
+    if (!host || activation.current) return
+
+    // The entry must exist before paint, but the rest of the activation
+    // only means anything once the host is in the document: pushOverlay's
+    // inert sweep walks the host's ancestor chain — empty for a detached
+    // node — and focus cannot land on a detached heading. The latch closes
+    // first so a close during the wait still releases, and the observer
+    // retries the activation when the host connects rather than letting
+    // the latch make a disconnected first attempt the only one.
+    let frame = 0
+    let vvCleanup: (() => void) | null = null
+    let overlayRelease: (() => void) | null = null
+    const activate = () => {
+      if (!activation.current || overlayRelease || !host.isConnected) return
+      overlayRelease = pushOverlay({
         host,
         onEscape: dismissible ? close : undefined,
         returnFocus,
@@ -74,28 +92,40 @@ export function Sheet({ open, onClose, title, children, footer, size = 'auto', d
       const onVv = () => setKb(Number.parseFloat(host.style.getPropertyValue('--m-keyboard-inset') || '0') > 0)
       vv?.addEventListener('resize', onVv)
       vv?.addEventListener('scroll', onVv)
+      vvCleanup = () => {
+        vv?.removeEventListener('resize', onVv)
+        vv?.removeEventListener('scroll', onVv)
+        unwatch()
+      }
       // Initial focus lands on the heading once per open — a callback ref
       // would re-run and pull focus off whatever the user is typing in.
-      headingRef.current?.focus()
-      const frame = requestAnimationFrame(() => setEntered(true))
-      const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
-        if (!host.isConnected) activation.current?.release()
-      })
-      observer?.observe(document.body, { childList: true, subtree: true })
-      activation.current = {
-        release() {
-          activation.current = null
-          cancelAnimationFrame(frame)
-          observer?.disconnect()
-          vv?.removeEventListener('resize', onVv)
-          vv?.removeEventListener('scroll', onVv)
-          unwatch()
-          release()
-        },
-      }
-    } else if (!open && activation.current) {
-      activation.current.release()
+      // When connection delayed the activation, focus may already be inside
+      // — a drill into a second layer, a fast tap — and the late initial
+      // focus must not yank it back to the heading.
+      if (!host.contains(document.activeElement)) headingRef.current?.focus()
+      frame = requestAnimationFrame(() => setEntered(true))
     }
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
+      if (!host.isConnected) {
+        // Genuine removal after activation — hono can drop the host
+        // without flipping open. A never-connected host releases nothing:
+        // its pending activation simply keeps waiting.
+        if (overlayRelease) activation.current?.release()
+        return
+      }
+      activate()
+    })
+    activation.current = {
+      release() {
+        activation.current = null
+        cancelAnimationFrame(frame)
+        observer?.disconnect()
+        vvCleanup?.()
+        overlayRelease?.()
+      },
+    }
+    observer?.observe(document.body, { childList: true, subtree: true })
+    activate()
   })
 
   useEffect(() => {
