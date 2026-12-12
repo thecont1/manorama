@@ -290,15 +290,24 @@ describeNative('Duo responsive Spread', () => {
     }
     await library.getByRole('button', { name: 'Add Gallery', exact: true }).click()
     const add = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Add a gallery', exact: true }) })
+    // The add sheet opens as a source chooser — local folder or cloud link —
+    // since the Camera Roll intake work; the link form is one drill in.
+    await add.getByRole('button', { name: 'A shared cloud link', exact: true }).click()
     const draft = add.getByRole('textbox', { name: /Shared folder or album link/ })
     await draft.fill('Unfinished Duo draft')
     for (const state of ['book', 'laptop', 'closed', 'flat'] as const) {
       await pose(page, snapshot(state === 'closed' ? 382 : 951, state === 'closed' ? 580 : 669, state))
       await expect(add).toBeVisible()
       await expect(draft).toHaveValue('Unfinished Duo draft')
-      const box = (await add.boundingBox())!
-      if (state === 'book') expect(box.x).toBeGreaterThanOrEqual(951 * .48 + 18 - .1)
-      if (state === 'laptop') expect(box.y).toBeGreaterThanOrEqual(669 * .46 + 26 - .1)
+      // The sheet animates toward its segment when the pose changes — a
+      // one-frame measurement catches it mid-transition, so the geometry
+      // assertions poll until the slide settles.
+      if (state === 'book') {
+        await expect.poll(async () => (await add.boundingBox())!.x).toBeGreaterThanOrEqual(951 * .48 + 18 - .1)
+      }
+      if (state === 'laptop') {
+        await expect.poll(async () => (await add.boundingBox())!.y).toBeGreaterThanOrEqual(669 * .46 + 26 - .1)
+      }
     }
     await add.getByRole('button', { name: 'Close', exact: true }).click()
   })
