@@ -49,10 +49,13 @@ const CAPTURE_CANVAS = process.env.CAPTURE_BACKGROUND === 'dark' || process.env.
 const MANIFEST_SOURCE = process.env.CAPTURE_MANIFEST ?? 'https://manorama.xyz/api/gallery/thecontrarian/italy'
 const PHOTO_DIR = process.env.CAPTURE_PHOTO_DIR ?? '/Users/home/Library/CloudStorage/Dropbox/italy'
 const FIRST_CAPTURE_PATH = '/__capture/first-original.jpg'
-const FIRST_CAPTURE_BASE = `http://localhost:${PORT}`
+// Simulators share the host's loopback, so localhost reaches the harness from
+// inside the app; a physical device's localhost is the phone itself, so the
+// device capture scripts pass the Mac's LAN address in explicitly.
+const FIRST_CAPTURE_BASE = `http://${process.env.CAPTURE_BASE_HOST ?? 'localhost'}:${PORT}`
 // NativeManifest rewrites relative paths against apiBase (manorama.xyz), not the
 // WebView's origin. Keep this absolute so it stays on the local harness.
-const FIRST_CAPTURE_URL = `http://localhost:${PORT}${FIRST_CAPTURE_PATH}`
+const FIRST_CAPTURE_URL = `${FIRST_CAPTURE_BASE}${FIRST_CAPTURE_PATH}`
 const OWNER_SLUG = process.env.CAPTURE_OWNER_SLUG ?? 'thecontrarian'
 const OWNER_NAME = process.env.CAPTURE_OWNER_NAME ?? 'Mahesh Shantaram'
 /** The label the owner's own phone registered with the account. The capture
