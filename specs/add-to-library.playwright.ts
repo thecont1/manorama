@@ -59,8 +59,8 @@ const enter = async (page: import("@playwright/test").Page, url = GALLERY) => {
 };
 
 const openSettings = async (page: import("@playwright/test").Page) => {
-  await page.locator("[data-chrome-bottom]").getByRole("button", { name: "Settings" }).click();
-  const popover = page.getByRole("dialog", { name: "Settings" });
+  await page.locator("[data-chrome-bottom]").getByRole("button", { name: "Gallery Settings" }).click();
+  const popover = page.getByRole("dialog", { name: "Gallery Settings" });
   await expect(popover).toBeVisible();
   return popover;
 };
@@ -75,13 +75,15 @@ test.describe("the role rows in the Settings popover", () => {
     // The copy lands under the member's slug — dev-dropbox's title slugs
     // to `kashmir` — and the member is its owner now: the popover's
     // management rows are theirs.
-    await page.waitForURL(/\/retention-qa\/kashmir$/, { timeout: 15_000 });
+    await page.waitForURL(/\/retention-qa\/kashmir$/, { timeout: 15_000, waitUntil: "commit" });
     await enter(page, page.url());
     const owned = await openSettings(page);
-    // On web the owner's management drills in one level — the Gallery
-    // settings page hosts the same panel the Library sheet does.
-    await owned.getByRole("button", { name: "Gallery settings", exact: true }).click();
-    await expect(owned.locator(".m-owner-panel")).toBeVisible();
+    // The owner's management drills one level into More Settings — the
+    // owner panel there hosts the rows the Library sheet does.
+    await owned.getByRole("button", { name: "More Settings", exact: true }).click();
+    // Both sheet layers stay mounted through the drill — scope to the
+    // drilled layer's title rather than the shared .m-owner-panel class.
+    await expect(owned.locator(".m-owner-panel-title")).toBeVisible();
     await expect(owned.getByRole("button", { name: "Remove from Library" })).toBeVisible();
     await expect(owned.getByRole("button", { name: "Manage gallery" })).toHaveCount(0);
     await expect(owned.getByRole("button", { name: "Add to Library" })).toHaveCount(0);
@@ -104,11 +106,11 @@ test.describe("the role rows in the Settings popover", () => {
     const popover = await openSettings(page);
     const row = popover.getByRole("button", { name: "Add to Library" });
     await row.click();
-    await page.waitForURL(/\/retention-qa\/kashmir$/, { timeout: 15_000 });
+    await page.waitForURL(/\/retention-qa\/kashmir$/, { timeout: 15_000, waitUntil: "commit" });
     // Back on the owner's original — adopting again lands on the same copy.
     await enter(page);
     await (await openSettings(page)).getByRole("button", { name: "Add to Library" }).click();
-    await page.waitForURL(/\/retention-qa\/kashmir$/, { timeout: 15_000 });
+    await page.waitForURL(/\/retention-qa\/kashmir$/, { timeout: 15_000, waitUntil: "commit" });
   });
 });
 
@@ -126,10 +128,12 @@ test.describe("the visitor door", () => {
     await expect(row).toBeVisible();
     await expect(row).toHaveAttribute("href", `/?next=${encodeURIComponent(`/${OWNER}/${SLUG}`)}`);
     await row.click();
-    await page.waitForURL(/\/\?next=/, { timeout: 10_000 });
+    await page.waitForURL(/\/\?next=/, { timeout: 10_000, waitUntil: "commit" });
     // Every provider button carries the return path into the OAuth flow —
     // after sign-in the member lands back on the gallery, adopt-ready.
-    const provider = page.locator(".signin-pill").first();
+    // The provider buttons are the sign-in list anchors since the landing
+    // rework (46638001) — the .signin-pill class is gone.
+    const provider = page.locator(".home-signin-list a").first();
     await expect(provider).toHaveAttribute("href", new RegExp(`^/auth/\\w+\\?next=${encodeURIComponent(`/${OWNER}/${SLUG}`)}`));
   });
 });
