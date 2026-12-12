@@ -2935,8 +2935,11 @@ html.light {
   font-size: 12px;
 }
 .lib-device-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A tile's own ··· sits at its top-right, out of the count-and-pill row. */
+/* A tile's own ··· sits at its top-right, out of the count-and-pill row.
+   The action arrives as a lib-card-menu from every caller, so the
+   positioning scopes to the card rather than a class nothing applies. */
 .lib-device-card { position: relative; }
+.lib-device-card > .lib-card-menu,
 .lib-device-menu { position: absolute; top: 4px; right: 4px; }
 
 /* The legend under the vault meter: one row per device, the pill as the

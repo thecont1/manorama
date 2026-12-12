@@ -2031,7 +2031,9 @@ describe('signed-in account area', () => {
     await settle()
 
     const foot = container.querySelector('.native-lib-foot')
-    expect(foot?.textContent).toContain('Free User')
+    // The tier name carries a non-breaking space so the sentence can never
+    // split "Free" from "User" at a wrap point.
+    expect(foot?.textContent?.replace(/\u00a0/g, ' ')).toContain('Free User')
     expect(foot?.textContent).toContain('1 of 9 galleries')
     // C3: the quiet desktop upgrade link rides the foot for every free
     // owner — not a pill, and not only at the limit.
