@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'hono/jsx'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'hono/jsx'
 import type { Child } from 'hono/jsx/dom'
 import { pushOverlay } from '../../lib/overlay-stack'
 import { watchVisualViewport } from '../../lib/visual-viewport'
@@ -57,7 +57,11 @@ export function Sheet({ open, onClose, title, children, footer, size = 'auto', d
     onCloseRef.current()
   }
 
-  useEffect(() => {
+  // hono/jsx defers useEffect callbacks to the next animation frame — the
+  // sheet is visible before its overlay entry exists, and an Escape pressed
+  // inside that frame is consumed by the stale entry below (or nobody). The
+  // activation must be a layout effect so the entry exists before paint.
+  useLayoutEffect(() => {
     const host = hostRef.current
     if (open && host && !activation.current && typeof document !== 'undefined') {
       const release = pushOverlay({
