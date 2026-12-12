@@ -148,7 +148,10 @@ test('the library card menu and the legacy ?reorder=1 link land in Edit mode', a
 
     // Card menu → Gallery settings → Reorder photographs → the picker
     // opens straight into Edit.
-    await page.locator(`[data-gallery-card="${slug}"]`).locator('.lib-card-menu').click()
+    // A pinned gallery renders twice — its strip card and its Cloud
+    // galleries slot both carry the menu — so the click scopes to the
+    // compact section's menu, the management surface this flow tests.
+    await page.locator(`[data-gallery-card="${slug}"]`).locator('.lib-compact-menu').click()
     await page.getByRole('button', { name: 'Gallery settings' }).click()
     const settings = page.getByRole('dialog', { name: 'Gallery settings' })
     await settings.getByRole('button', { name: 'Reorder photographs' }).click()
