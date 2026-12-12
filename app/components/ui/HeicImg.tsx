@@ -173,7 +173,14 @@ export function HeicImg({ src, preview, media, previewMedia, encryptedResolver =
   // revoke on replacement or unmount.
   useEffect(() => () => { if (decoded) URL.revokeObjectURL(decoded) }, [decoded])
 
-  return <img ref={hostRef} src={decoded ?? (needsDecode ? undefined : liveUrl ?? (previewFailed ? src : (preview ?? src)))} onError={(event: Event) => {
+  // An empty-string src is never a valid image: the browser resolves it
+  // against the document URL, fails the decode, and paints the broken-image
+  // glyph — exactly what an encrypted cell shows for the whole time its
+  // resolution is pending, and forever when the device holds no key. An
+  // absent src attribute represents nothing instead, which is the honest
+  // blank the tile is designed to carry.
+  const paintSrc = decoded ?? (needsDecode ? undefined : liveUrl ?? (previewFailed ? src : (preview ?? src)))
+  return <img ref={hostRef} src={paintSrc || undefined} onError={(event: Event) => {
     if (!previewFailed && preview && canFallBack) { setPreviewFailed(true); return }
     onError?.(event)
   }} {...rest} />

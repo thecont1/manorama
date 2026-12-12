@@ -153,4 +153,22 @@ describe('HeicImg encrypted media', () => {
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(img.getAttribute('src')).toBe('https://cdn.example/original.jpg')
   })
+
+  test('a pending encrypted resolution never mounts an empty-string src', async () => {
+    const { HeicImg } = await import('./HeicImg')
+    const media: MediaReference = { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'source', nodeId: 'node' }
+    const container = dom.document.createElement('div') as unknown as HTMLElement
+    mounts.mount(<HeicImg src="" media={media} galleryId="0123456789abcdef" filename="a.jpg" alt="" />, container)
+    // The resolution is asynchronous, so the first paint is always the
+    // pending state. An empty-string src resolves against the document URL
+    // and paints the browser's broken-image glyph for that whole window —
+    // the attribute must be absent instead, which renders nothing at all.
+    const img = container.querySelector('img')!
+    expect(img.getAttribute('src')).toBeNull()
+    expect(img.hasAttribute('src')).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    // Once bytes land the attribute appears — the absence is the pending
+    // state, not a permanent removal.
+    expect(img.getAttribute('src')).toBe('blob:decrypted')
+  })
 })

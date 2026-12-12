@@ -633,9 +633,11 @@ describe('signed-in account area', () => {
     expect(container.querySelector('.native-list-card')).not.toBeNull()
     expect(html).not.toContain('Hello,')
     expect(html).not.toContain('You are a Free User')
-    // The status line under the heading reports vault state first — kept
-    // means a complete committed copy, and nothing is saved yet.
-    expect(container.querySelector('.native-lib-foot')?.textContent).toContain('0 galleries on this iPhone')
+    // The status line under the heading stays a single row while nothing
+    // is saved: the device meta earns its second row only when the device
+    // actually keeps galleries, so the zero-count line never renders.
+    expect(container.querySelector('.native-lib-foot')?.textContent).not.toContain('0 galleries on this iPhone')
+    expect(container.querySelector('.native-lib-foot-meta')).toBeNull()
     expect(html).toContain('Kashmir')
     expect(html).toContain('A winter album')
     expect(html).toContain('kashmir')

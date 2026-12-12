@@ -3074,10 +3074,18 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                   You are a manorama {isPro ? 'Visionary' : 'Free User'} hosting{' '}
                   <><span class="num">{galleryCount}</span> of <span class="num">{galleryLimit}</span> galleries</>.
                 </span>
-                <span class="native-lib-foot-line native-lib-foot-meta">
-                  {vaultUsageBytes !== undefined ? `${formatBytes(vaultUsageBytes)} in vault · ` : null}
-                  {keptOnDevice} {keptOnDevice === 1 ? 'gallery' : 'galleries'} on {nativeDeviceLabel()}
-                </span>
+                {/* The meta line earns its second row only when the device
+                    actually keeps galleries — "0 galleries on this device"
+                    under the identity sentence is noise, and cover-cache
+                    bytes without a kept gallery are Settings-grade detail,
+                    not Library-face status. When saves do exist the vault
+                    figure joins them here in one compact row. */}
+                {keptOnDevice > 0 ? (
+                  <span class="native-lib-foot-line native-lib-foot-meta">
+                    {vaultUsageBytes !== undefined ? `${formatBytes(vaultUsageBytes)} in vault · ` : null}
+                    {keptOnDevice} {keptOnDevice === 1 ? 'gallery' : 'galleries'} on {nativeDeviceLabel()}
+                  </span>
+                ) : null}
                 <span class="m-sr-only">, opens Settings</span>
               </span>
               <svg class="m-actionrow-chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
