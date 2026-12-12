@@ -24,7 +24,9 @@ for (const mode of ['web', 'native'] as const) {
       // ?tier= feeds the harness's billing seam — the sponsored slot only
       // renders for a resolved entitlement.
       await page.goto(`${capture}?tier=free`, { waitUntil: 'domcontentloaded' })
-      await expect(page.locator('.native-account')).toBeVisible()
+      // The rebuilt Library carries the class on both the cloud container
+      // and the Local section — the account surface is the cloud one.
+      await expect(page.locator('.native-account[data-account]')).toBeVisible()
     }
     const main = page.locator(mode === 'web' ? '.admin-page' : '.native-account-shell')
     if (mode === 'web') {
@@ -59,6 +61,9 @@ for (const mode of ['web', 'native'] as const) {
       const sheetBox = (await sheet.boundingBox())!
       expect(sheetBox.x).toBeGreaterThanOrEqual(580)
       expect(sheetBox.x + sheetBox.width).toBeLessThanOrEqual(1100)
+      // The add sheet opens as a source chooser since the Camera Roll intake
+      // work; the link form is one drill in.
+      await sheet.getByRole('button', { name: 'A shared cloud link', exact: true }).click()
       const draft = sheet.getByRole('textbox', { name: /Shared folder or album link/ })
       await draft.fill('https://example.test/fold-draft')
       await publishDivision(false)
