@@ -42,6 +42,10 @@ PLIST="$REPO/ios/App/App/Info.plist"
 KEEP_CONFIG_BACKUP=""
 KEEP_PLIST_BACKUP=""
 SERVER_PID=""
+# Set once the harness build lands on the device. The harness points at the
+# LAN capture server, so a phone left with it opens onto a dead address the
+# next time the owner launches — cleanup owes the device its bundled app back.
+HARNESS_INSTALLED=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -67,6 +71,16 @@ cleanup() {
   if [[ -n "$KEEP_PLIST_BACKUP" && -f "$KEEP_PLIST_BACKUP" ]]; then
     cp "$KEEP_PLIST_BACKUP" "$PLIST"
     log "restored Info.plist"
+  fi
+  # The device leaves the way it arrived: the harness terminated and the
+  # bundled build reinstalled before the server goes away. The install is
+  # best-effort — a detached or relocked phone must not mask the run's own
+  # exit status, and the captures in $OUT are independent of it.
+  if [[ -n "$HARNESS_INSTALLED" && -d "$PLAIN_APP" ]]; then
+    if declare -f terminate >/dev/null 2>&1; then terminate; fi
+    xcrun devicectl device install app --device "$UDID" "$PLAIN_APP" >/dev/null 2>&1 \
+      && log "restored the bundled app on the device" \
+      || echo "warning: could not reinstall the bundled app — the device still carries the capture harness" >&2
   fi
   if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
 }
@@ -210,6 +224,7 @@ printf '  %-30s %s\n' 01-opening-screen.png "$dimensions"
 
 log "02 curtain, 03 first image, 04 controls"
 xcrun devicectl device install app --device "$UDID" "$HARNESS_APP" >/dev/null 2>&1
+HARNESS_INSTALLED=1
 for pair in "0:02-gallery-curtain.png" "1:03-first-image-hover.png" "2:04-controls-popover.png"; do
   state="${pair%%:*}"; name="${pair#*:}"
   curl -sf "http://localhost:$PORT/state/$state" >/dev/null
