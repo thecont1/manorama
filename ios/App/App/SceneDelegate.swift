@@ -87,6 +87,11 @@ private final class ManoramaBridgeViewController: CAPBridgeViewController {
          * dump declared in an earlier launch starts watching the library
          * again before the first scan. */
         bridge?.registerPluginInstance(EventClusteringPlugin())
+        /* NetworkStatus: without this line the bridge never instantiates
+         * the plugin, load() never starts the path monitor, and the web
+         * layer's metered-connection check is dead on iOS — the warm-up
+         * it gates would spend cellular bytes the owner never asked for. */
+        bridge?.registerPluginInstance(NetworkStatusPlugin())
         if #available(iOS 26.0, *), let glassModel, let webView {
             // The capsules ride above the webView in a pass-through
             // container; touches off-capsule belong to the page.
