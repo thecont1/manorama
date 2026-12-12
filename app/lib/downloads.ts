@@ -532,7 +532,7 @@ ${(['mac', 'windows', 'linux'] as const)
 <p class="dl-eyebrow" style="margin-top:clamp(30px,4vw,48px)">mobile downloads</p>
 ${(() => {
   const btn = (label: string, platform: string, mobile?: MobileRelease | null) =>
-    mobile?.url ? `<a class="home-btn home-btn-quiet" data-platform="${platform}" href="${escapeHtml(mobile.url)}">${label}</a>` : ''
+    mobile?.url ? `<a class="home-btn home-btn-quiet" data-platform="${platform}" href="/${platform}">${label}</a>` : ''
   const note = (name: string, mobile?: MobileRelease | null) =>
     mobile?.url
       ? `<p class="dl-shortcuts">${name}${mobile.version ? ` · v${escapeHtml(mobile.version)}` : ''}</p>`

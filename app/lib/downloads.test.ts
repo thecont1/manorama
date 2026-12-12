@@ -248,6 +248,10 @@ describe('handleDownloads', () => {
     const body = await res.text()
     expect(body).not.toContain('vundefined')
     expect(body).toContain('>Download for Android</a>')
+    // The button rides the /android permanlink, not the versioned object
+    // key — the link survives the next release and the store transition.
+    expect(body).toContain('data-platform="android" href="/android"')
+    expect(body).not.toContain('href="https://downloads.manorama.xyz/v1.0/manorama_1.0_android.apk"')
     // The version note is gone — the hero title and release rows already
     // carry it — but the iOS placeholder stays.
     expect(body).not.toContain('Android · v1.0')
