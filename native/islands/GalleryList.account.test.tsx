@@ -837,17 +837,30 @@ describe('signed-in account area', () => {
     expect(container.querySelector('.lib-menu')).toBeNull()
 
     // A stationary press opens the same sheet as the visible ··· button;
-    // the synthetic click that follows it is swallowed, so the gallery does
-    // not open underneath the sheet.
+    // the click that follows it on the pointer is swallowed, so the gallery
+    // does not open underneath the sheet. The dispatched click carries
+    // detail 1 because a real pointer's click does — .click() would be
+    // detail 0, which is the keyboard and assistive-technology shape and
+    // must never be suppressed.
     const galleryRequests = galleryCalls().length
     frame.dispatchEvent(pointer('pointerdown'))
     await new Promise((resolve) => setTimeout(resolve, 580))
     frame.dispatchEvent(pointer('pointerup'))
-    cover.click()
+    cover.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, detail: 1 }) as unknown as Event)
     await settle()
     expect(container.querySelector('.lib-menu')).not.toBeNull()
     expect(container.querySelector('.lib-menu button')).not.toBeNull()
     expect(galleryCalls()).toHaveLength(galleryRequests)
+
+    // The keyboard shape — detail 0 — is an activation, never part of the
+    // long-press sequence: with a suppression still latched it must open
+    // the gallery rather than be swallowed with the pointer's click.
+    frame.dispatchEvent(pointer('pointerdown'))
+    await new Promise((resolve) => setTimeout(resolve, 580))
+    frame.dispatchEvent(pointer('pointerup'))
+    cover.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, detail: 0 }) as unknown as Event)
+    await settle()
+    expect(galleryCalls()).toHaveLength(galleryRequests + 1)
   })
 
   test('the pinned section keeps every strip in the DOM but gates the phone cap behind Show all', async () => {

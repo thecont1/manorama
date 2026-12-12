@@ -172,9 +172,15 @@ const CompactCoverLongPress = ({ onMenu, children }: { onMenu(): void; children?
       }}
       onClickCapture={(event: MouseEvent) => {
         if (!suppressClickRef.current) return
+        // Only the pointer's own click belongs to the long-press sequence:
+        // keyboard and assistive-technology activations arrive with detail
+        // 0, and eating one of those strands a user who never touched the
+        // pointer — a stale suppression must not reach across modalities.
+        if (event.detail !== 0) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
         suppressClickRef.current = false
-        event.preventDefault()
-        event.stopPropagation()
       }}
       onContextMenu={(event: MouseEvent) => event.preventDefault()}
     >{children}</div>
@@ -1207,8 +1213,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // paint-time decrypted-byte write: their rendition is a dead URL a plain
   // fetch can never satisfy, and the two fills share one attempt per session.
   const coverWarmupRef = useRef<CoverWarmup | null>(null)
+  // Either viewer owning the stage owns bandwidth — a referenced gallery's
+  // viewer is still the viewer, so the pause condition must be the same
+  // union the immersive-mode effect already computes.
+  const viewerOpen = galleryOpen || referencedViewerOpen
   const galleryOpenRef = useRef(false)
-  galleryOpenRef.current = galleryOpen
+  galleryOpenRef.current = viewerOpen
   useEffect(() => {
     if (!ownerSlug || !accountGalleries?.length) return
     const ordered = [
@@ -1255,9 +1265,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   useEffect(() => {
     const warmup = coverWarmupRef.current
     if (!warmup) return
-    if (galleryOpen) warmup.pause()
+    if (viewerOpen) warmup.pause()
     else warmup.resume()
-  }, [galleryOpen])
+  }, [viewerOpen])
   // Fail-open *and stable*. `fetchAdVisibility` always answers, so an
   // unresolved visibility is not a third state — treating it as `undefined`
   // made the answer landing (undefined -> true) look like a change of
