@@ -74,7 +74,12 @@ trap cleanup EXIT INT TERM
 
 # --- the device ---------------------------------------------------------------
 
-if ! xcrun devicectl list devices 2>/dev/null | grep -q "$UDID"; then
+# The device list is captured before it is grepped: `grep -q` exits on the
+# first match, and under pipefail the SIGPIPE that sends back up into a
+# still-writing devicectl fails the whole pipeline even when the match
+# succeeded — the same trap capture-screens.sh documents for `head`.
+devices="$(xcrun devicectl list devices 2>/dev/null || true)"
+if ! grep -q "$UDID" <<< "$devices"; then
   echo "device $UDID is not paired and available — see devicectl list devices" >&2
   exit 1
 fi
@@ -149,8 +154,9 @@ mkdir -p "$OUT"
 
 terminate() {
   local pid
-  pid="$(xcrun devicectl device info processes --device "$UDID" 2>/dev/null \
-    | grep -i "manorama" | awk 'NR==1{print $1}' || true)"
+  local processes
+  processes="$(xcrun devicectl device info processes --device "$UDID" 2>/dev/null || true)"
+  pid="$(grep -i "manorama" <<< "$processes" | awk 'NR==1{print $1}' || true)"
   if [[ -n "$pid" ]]; then
     xcrun devicectl device process terminate --device "$UDID" --pid "$pid" >/dev/null 2>&1 || true
   fi
