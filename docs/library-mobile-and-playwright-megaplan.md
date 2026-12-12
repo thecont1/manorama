@@ -7,7 +7,28 @@ Already on the branch, verified on the OnePlus 8 Pro and green on `tsc` + 2,976 
 - `a8c9624f` phone Library: compact covers unless pinned
 - `cfcaa4e0` refreshed Android six-state captures
 
-Status: **plan only — nothing below has been executed.**
+Status: **executed.** The plan below is the design record; the outcome is on
+the branch. Verification highlights, all physical-device:
+
+- Offline vault (§1.2 target, OnePlus): keep-copy fill completed through the
+  real UI; radios down, cold relaunch showed the honest account-list error
+  plus "Saved on this device (1)"; the saved copy opened to 8 `blob:`
+  photographs decoding at full resolution with zero network.
+- Masonry honesty: zero upscaled tiles measured on the live library —
+  256px corner bitmaps paint at exactly ratio 1.0.
+- Warm covers: 6/6 decoded covers vault-served on second paint.
+- In-feed ad (§1.3): the first slot follows exactly the first 6 tiles.
+  **Open finding:** its top lands at 1124px against the 905px fold on the
+  owner's real library — the 6-tile rule is implemented as written, but
+  real photographic tiles are taller than the two-row estimate above, so
+  the first-fold intent misses. Awaiting the owner's call on the rule.
+- Capture matrices regenerated and reviewed on all four targets: Android
+  fresh-install (`15ee8618`), iPhone physical (`17c697ba`), iPad landscape
+  (`271ce688`), macOS opening-only (`3653c8f5`).
+- Follow-up polish beyond this plan, owner-directed: broken-cover glyph
+  root-caused to empty-string `src` on keyless-encrypted covers and
+  eliminated; captions suppressed in the phone masonry; status footer
+  restructured (`d7071f9c`, `7f553268`, `38ad3374`).
 
 ---
 
