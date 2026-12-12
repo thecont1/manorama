@@ -38,11 +38,19 @@ const spawnGallery = async (context: BrowserContext) => {
         // Strip items only render in the pinned section — compact cards carry
         // a single cover — so the fixture gallery arrives pinned.
         pinned: true,
+        // Durable because the hide/restore edit cycle runs for minutes: a
+        // sibling spec's reset re-inserts the live row instead of deleting
+        // the gallery mid-test.
+        durable: true,
         images: Array.from({ length: 6 }, (_, i) => fixtureStill(`${slug}-${i}`, 1600, 1200)),
       }],
     },
   })
   expect(response.status()).toBe(200)
+  // The 200 is the seam answering, not the gallery existing — a refused
+  // spawn is still a 200 carrying ok:false.
+  const body = await response.json() as { results: { ok: boolean; reason?: string }[] }
+  expect(body.results[0].ok, `spawn refused: ${body.results[0].reason ?? 'unknown'}`).toBe(true)
   return slug
 }
 

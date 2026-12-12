@@ -209,6 +209,16 @@ const manoramaDevSeed = (): Plugin => {
       displayName: 'Retention QA',
       email: 'retention-qa@manorama.xyz',
     }, devEnv())
+    // A second pro account for capacity-filling measurements: a test that
+    // spawns to the 99 cap holds the account there for as long as it runs,
+    // and any sibling spec spawning into the same account is refused for
+    // the duration. Owner1 stays lean so its specs never see the window.
+    const bulk = await users.upsertUser({
+      accountId: 'dbid:AAATESTbulk',
+      displayName: 'Bulk QA',
+      email: 'bulk-qa@manorama.xyz',
+    }, devEnv())
+    await users.setUserTier(bulk.accountId, 'pro', devEnv())
     for (const [index, { ownerId, gallery }] of pristine.entries()) {
       await galleries.createGallery(ownerId, structuredClone(gallery), devEnv())
       // The fixture pretends to an established account: its first three
@@ -580,7 +590,16 @@ const manoramaDevSeed = (): Plugin => {
         const user = await users.setUserTier(accountId, tier, devEnv())
         return { tier: user?.tier ?? null }
       }))
-      server.middlewares.use('/.dev-seed/spawn', devAction(async (body) => {
+      // Spawns join the reset serialization in both directions. Chaining
+      // only behind in-flight resets is not enough: a reset arriving while
+      // the spawn is still writing would capture a durable list the row has
+      // not joined yet, then wipe the half-registered spawn. Extending the
+      // queue with the spawn itself makes either ordering safe — spawn
+      // first and the capture sees the row, reset first and the spawn
+      // lands after the restore. With qa resetting in beforeEach the lane
+      // is inside some reset's capture/wipe window almost continuously, so
+      // without this a durable spawn dies mid-test on schedule.
+      const spawnGalleries = async (body: Record<string, unknown>) => {
         if (!galleries) throw new Error('dev-seed modules not loaded')
         const accountId = typeof body.accountId === 'string' ? body.accountId : 'dbid:AAATESTowner1'
         const items = Array.isArray(body.galleries) ? body.galleries : []
@@ -623,7 +642,23 @@ const manoramaDevSeed = (): Plugin => {
             : { ok: false, slug: entry.slug, reason: result.reason })
         }
         return { results }
-      }))
+      }
+      server.middlewares.use('/.dev-seed/spawn', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.end()
+          return
+        }
+        const run = resetQueue
+          .catch(() => undefined)
+          .then(() => seeded ?? Promise.resolve())
+          .then(() => readJson(req))
+          .then(spawnGalleries)
+        resetQueue = run
+        run
+          .then((body) => sendJson(res, 200, body))
+          .catch((error) => sendJson(res, 500, { error: String(error) }))
+      })
       server.httpServer?.once('listening', () => {
         // The seed writes through devDb when the flag is on, so it waits
         // for the platform proxy boot; a failed boot falls back to memory.

@@ -204,19 +204,24 @@ test.describe('the lean Library', () => {
 
   test('the Library payload stays lean at 99 galleries × 50 items', async ({ browser }) => {
     const context = await browser.newContext()
+    // The measurement fills whichever account it uses to the 99 cap and
+    // holds it there for as long as the test runs — the bulk-qa account is
+    // seeded for exactly this, so no sibling spec spawning into owner1 is
+    // ever refused for sharing a cap with a measurement.
+    const bulkId = 'dbid:AAATESTbulk'
     let html = ''
     await expect(async () => {
       await context.request.post(`${base}/.dev-seed/reset`)
-      const spawned = await (await spawn(context.request, make(99, 50, 'bulk'))).json() as { results: { ok: boolean }[] }
+      const spawned = await (await spawn(context.request, make(99, 50, 'bulk'), bulkId)).json() as { results: { ok: boolean }[] }
       expect(spawned.results.filter((result) => result.ok).length).toBeGreaterThanOrEqual(90)
-      await context.request.get(`${base}/.dev-seed/login`, { maxRedirects: 0 })
+      await context.request.get(`${base}/.dev-seed/login?account=${bulkId}`, { maxRedirects: 0 })
       // Unpin whatever the fixture pinned so every gallery on the page is
       // a compact cover — the leanest the payload can ever be.
       const library = await (await context.request.get(`${base}/api/library`)).json() as { galleries?: { slug: string; pinnedAt: string | null }[] }
       for (const gallery of (library.galleries ?? []).filter((item) => item.pinnedAt)) {
         await context.request.patch(`${base}/api/galleries/${gallery.slug}/pin`, { data: { pinned: false }, headers: { 'Content-Type': 'application/json' } })
       }
-      const response = await context.request.get(`${base}/${owner}`)
+      const response = await context.request.get(`${base}/bulk-qa`)
       expect(response.status()).toBe(200)
       html = await response.text()
       // A parallel reset landing between spawn and this fetch leaves only

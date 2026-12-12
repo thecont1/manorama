@@ -182,6 +182,14 @@ it for tests whose mutation window outlasts a few seconds; ordinary spawns
 are cleaned up by the next reset, which is the hygiene the shared store
 depends on.
 
+One more isolation rule, learned the hard way: a test that fills an account
+to its tier cap — the 99-gallery payload measurement is the canonical one —
+holds that account at capacity for as long as it runs, and every sibling
+spec spawning into the same account is refused for the duration. Capacity
+measurements use the dedicated seeded `dbid:AAATESTbulk` account (pro, slug
+`bulk-qa`), never owner1; the canonical seeded set is owner1 (pro), the
+retention account (free) and bulk (pro).
+
 ### CI lanes
 
 `verify.yml` carries two Playwright jobs:

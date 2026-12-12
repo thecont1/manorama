@@ -46,6 +46,11 @@ const spawnEditable = async (context: BrowserContext) => {
     },
   })
   expect(response.status()).toBe(200)
+  // The 200 is the seam answering, not the gallery existing — a refused
+  // spawn (limit, duplicate) is still a 200 carrying ok:false, and without
+  // reading it the failure surfaces minutes later as "no gallery here".
+  const body = await response.json() as { results: { ok: boolean; reason?: string }[] }
+  expect(body.results[0].ok, `spawn refused: ${body.results[0].reason ?? 'unknown'}`).toBe(true)
   return slug
 }
 
