@@ -270,6 +270,27 @@ const manoramaDevSeed = (): Plugin => {
         })
       })
 
+      // The fixture clip behind a stable same-origin URL: video sizing specs
+      // spawn their own galleries against it instead of depending on a live
+      // iCloud share resolving, proxying and transcode-listing in time. The
+      // file is the repository's own seam-clip (320×240, 3s); the declared
+      // manifest dimensions — not the encoded ones — drive the staging, so
+      // the tiny file can stand in for any frame size.
+      server.middlewares.use('/.dev-seed/fixture-video.mp4', (_req, res) => {
+        try {
+          const bytes = readFileSync('native/fixtures/seam-clip.mp4')
+          res.statusCode = 200
+          res.setHeader('content-type', 'video/mp4')
+          res.setHeader('content-length', bytes.length)
+          res.setHeader('accept-ranges', 'bytes')
+          res.setHeader('cache-control', 'no-store')
+          res.end(bytes)
+        } catch {
+          res.statusCode = 404
+          res.end('fixture video missing')
+        }
+      })
+
       // Dev sign-in for the seeded accounts — the quick-add interstitial
       // points here for local folders, so a folder path becomes a gallery
       // without a Dropbox round-trip. Mints the same manorama_session
