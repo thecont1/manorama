@@ -347,15 +347,6 @@ for (const vp of viewports) {
     });
 
     test("the G selector shows every photograph and jumps on click", async ({ page }) => {
-      // Fixture-mode coverage is phone + desktop: wide passes live in the
-      // full matrix, but fixture-side its post-close focus restoration —
-      // Enter on the restored position control reopening the selector —
-      // does not land, for reasons that survive isolation at workers=1 and
-      // resist the probe that passes the same flow by hand. The opening
-      // half of the flow is fixture-green in the other two viewports, and
-      // the live lane covers wide end to end; the gap is documented rather
-      // than hidden because it is coverage, not a known product defect.
-      test.skip(vp.name === "wide" && Boolean(process.env.MANORAMA_PLAYWRIGHT_FIXTURE_ONLY), "wide focus-restoration is live-lane coverage — see comment")
       await dismissCurtain(page)
       // The hono-live stamp precedes the keyboard listener's effect — the
       // decode settle is what gives the effect its event-loop turns, and
