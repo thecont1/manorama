@@ -228,6 +228,52 @@ const buildFixture = async () => {
   summaries[0].images = resolved.map((image) => ({
     ...image, src: `${FIRST_CAPTURE_BASE}/__capture/photo/${encodeURIComponent(image.filename as string)}`,
   }))
+  // Verification hook, never part of the matrix evidence: CAPTURE_DENSE_LIBRARY=N
+  // clones the fixture gallery N times, rotating which photograph leads each
+  // copy, so the phone masonry can be reviewed at realistic density — varied
+  // aspects, varied heights — instead of the single-gallery default.
+  const dense = Number(process.env.CAPTURE_DENSE_LIBRARY ?? 0)
+  if (dense > 0 && resolved.length > 1) {
+    const base = summaries[0] as Json
+    for (let copy = 1; copy <= dense; copy++) {
+      const rotated = [...resolved.slice(copy % resolved.length), ...resolved.slice(0, copy % resolved.length)]
+      summaries.push({
+        ...base,
+        slug: `dense-${copy}`,
+        title: `dense probe ${copy}`,
+        caption: copy % 3 === 0 ? 'A caption long enough to wrap under a narrow tile in the phone masonry' : '',
+        images: rotated.map((image) => ({
+          ...image, src: `${FIRST_CAPTURE_BASE}/__capture/photo/${encodeURIComponent(image.filename as string)}`,
+        })),
+      })
+    }
+  }
+  // Verification hook, never part of the matrix evidence: CAPTURE_DEAD_COVER=1
+  // adds a gallery whose every cover URL refuses the connection, so the
+  // library's no-bytes tile treatment can be reviewed on a real render
+  // instead of a mocked DOM.
+  if (process.env.CAPTURE_DEAD_COVER === '1') {
+    summaries.push({
+      slug: 'dead-cover-probe',
+      title: 'dead-cover-probe',
+      caption: 'A gallery whose cover can never paint',
+      date: '',
+      imageCount: 1,
+      sourceUrl: null,
+      createdAt: null,
+      readOnly: false,
+      images: [{
+        id: 'dead-1',
+        ref: 'dead-1',
+        filename: 'dead-1.jpg',
+        src: 'http://127.0.0.1:1/never-loads.jpg',
+        width: 1200,
+        height: 800,
+        alt: '',
+        variants: [],
+      }],
+    })
+  }
   return fixture
 }
 
