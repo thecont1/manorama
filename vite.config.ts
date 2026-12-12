@@ -227,7 +227,11 @@ const manoramaDevSeed = (): Plugin => {
       if (index < 3) await galleries.setGalleryPinned(ownerId, gallery.slug, true, devEnv())
     }
     for (const { ownerId: durableOwner, gallery } of preserved) {
-      const pinned = Boolean((gallery as { pinned?: boolean }).pinned)
+      // GalleryRecord carries the pin as a timestamp — there is no `pinned`
+      // boolean, so reading one never re-pinned anything. It matters on the
+      // D1 path, whose INSERT has no pinned_at column; memory mode keeps the
+      // flag through normalizeRecord either way.
+      const pinned = typeof gallery.pinnedAt === 'string' && gallery.pinnedAt.length > 0
       await galleries.createGallery(durableOwner, gallery, devEnv())
       if (pinned) await galleries.setGalleryPinned(durableOwner, gallery.slug, true, devEnv())
     }
@@ -556,6 +560,17 @@ const manoramaDevSeed = (): Plugin => {
       })
 
       const readJson = (req: import('node:http').IncomingMessage) => new Promise<Record<string, unknown>>((resolve, reject) => {
+        // The spawn handler reads the body only after the reset queue
+        // drains — seconds under load — and a client that gives up in the
+        // meantime destroys the request. Neither 'data' nor 'end' ever
+        // fires for it, an unsettled promise would poison the queue for
+        // every later reset and spawn, so destruction rejects outright:
+        // at attach time up front, and via 'close' once reading (a client
+        // abort is 'close', not necessarily 'error').
+        if (req.destroyed) {
+          reject(new Error('request destroyed before its body could be read'))
+          return
+        }
         let data = ''
         req.on('data', (chunk) => { data += chunk })
         req.on('end', () => {
@@ -563,6 +578,7 @@ const manoramaDevSeed = (): Plugin => {
           catch (error) { reject(error) }
         })
         req.on('error', reject)
+        req.on('close', () => reject(new Error('request closed before its body was read')))
       })
       const sendJson = (res: import('node:http').ServerResponse, status: number, body: unknown) => {
         res.statusCode = status
