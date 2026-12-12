@@ -37,6 +37,10 @@ const spawnEditable = async (context: BrowserContext) => {
       accountId: 'dbid:AAATESTowner1',
       galleries: [{
         slug,
+        // Durable because the save-readback cycle runs for over a minute:
+        // a sibling spec's reset re-inserts the live row instead of
+        // deleting the gallery mid-test.
+        durable: true,
         images: Array.from({ length: 6 }, (_, i) => fixtureStill(`${slug}-${i}`, 1600, 1200)),
       }],
     },
