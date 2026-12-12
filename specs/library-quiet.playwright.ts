@@ -55,11 +55,26 @@ const finishTransitions = (page: Page) => page.evaluate(async (selector) => {
     .map(animation => animation.finished.catch(() => {})))
 }, roots)
 
-const midTransition = (page: Page) => page.evaluate(async () => {
+// The fade is 700ms, and the only safe way to witness it is to poll. A
+// single fixed-instant sample races the transition's start: under a loaded
+// CI runner the first frame can land hundreds of milliseconds after the
+// class flip, and until the transition actually begins every fill still
+// reads exactly its starting value — which is precisely what the mid-fade
+// assertions forbid. The double-toggle and reduced-motion legs keep a
+// spacing wait; the sampled legs poll instead, so any start latency inside
+// the window is evidence, not a coin flip.
+const clickToggle = (page: Page, settleMs = 0) => page.evaluate(async (wait) => {
   const toggle = document.querySelector<HTMLButtonElement>('.lib-quiet-toggle')!
   toggle.click()
-  await new Promise<void>(resolve => setTimeout(resolve, 300))
-})
+  if (wait) await new Promise<void>(resolve => setTimeout(resolve, wait))
+}, settleMs)
+
+/** Sample until every word's fill satisfies the predicate or the window
+ *  closes. The transition end state is a valid witness for the fade-out
+ *  (dim is not normal) but not for the fade-back, so the predicate carries
+ *  the endpoint exclusions per direction. */
+const pollSample = (page: Page, predicate: (words: Awaited<ReturnType<typeof sample>>) => boolean) =>
+  expect.poll(async () => predicate(await sample(page)), { timeout: 3_000 }).toBe(true)
 
 for (const browserName of ['chromium', 'webkit'] as const) {
   const engineTest = test.extend({ browserName })
@@ -77,38 +92,33 @@ for (const browserName of ['chromium', 'webkit'] as const) {
           const photo = page.locator(`${surface === 'native' ? '.native-list-card' : '.gallery-list'} img`).first()
           const photoBox = await photo.boundingBox()
 
-          await midTransition(page)
-          const fading = await sample(page)
-          for (const [index, word] of fading.entries()) {
-            expect(word.fill, word.text).not.toBe(normal[index].fill)
-            expect(word.color, word.text).toBe(normal[index].color)
-          }
+          await clickToggle(page)
+          await pollSample(page, (fading) => fading.every((word, index) =>
+            word.fill !== normal[index].fill && word.color === normal[index].color))
           await finishTransitions(page)
           const dim = await sample(page)
           for (const word of dim) expect(word.fill, word.text).toMatch(/, 0\.05\)$/)
 
-          await midTransition(page)
-          const returning = await sample(page)
-          for (const [index, word] of returning.entries()) {
-            expect(word.color, word.text).toBe(normal[index].color)
-            expect(word.fill, word.text).not.toBe(dim[index].fill)
-            expect(word.fill, word.text).not.toBe(normal[index].fill)
-          }
+          await clickToggle(page)
+          await pollSample(page, (returning) => returning.every((word, index) =>
+            word.color === normal[index].color
+            && word.fill !== dim[index].fill
+            && word.fill !== normal[index].fill))
           await page.screenshot({ path: testInfo.outputPath('restoring.png') })
           await finishTransitions(page)
           await expect.poll(() => sample(page)).toEqual(normal)
           expect(await photo.boundingBox()).toEqual(photoBox)
           await expect(photo).toHaveCSS('filter', 'none')
 
-          await midTransition(page)
-          await midTransition(page)
+          await clickToggle(page, 300)
+          await clickToggle(page, 300)
           await finishTransitions(page)
           await expect.poll(() => sample(page)).toEqual(normal)
 
           await page.emulateMedia({ reducedMotion: 'reduce' })
-          await midTransition(page)
+          await clickToggle(page, 300)
           await finishTransitions(page)
-          await midTransition(page)
+          await clickToggle(page, 300)
           await finishTransitions(page)
           await expect.poll(() => sample(page)).toEqual(normal)
           await page.screenshot({ path: testInfo.outputPath('restored.png') })
