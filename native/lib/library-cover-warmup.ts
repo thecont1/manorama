@@ -138,6 +138,20 @@ export const startCoverWarmup = (cells: readonly CoverWarmupCell[], options: Cov
       if (cancelled || paused || meteredSkip) return
       await yieldControl()
       if (cancelled || paused || meteredSkip) return
+      // The idle wait and the yield are exactly the windows in which a
+      // connection drops or turns metered — a radio handover does not wait
+      // for the queue. Eligibility is rechecked after them, not remembered
+      // from before, or the fill the metered stop exists to prevent slips
+      // through the one gap in the loop.
+      if (options.online && !options.online()) {
+        await delay(offlineRetryMs)
+        continue
+      }
+      if (await meteredNow()) {
+        meteredSkip = true
+        emit({ type: 'metered-skip', attempted, total: queue.length })
+        return
+      }
       const cell = queue[index]
       if (!cell) return
       index += 1
