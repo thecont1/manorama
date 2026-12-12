@@ -4,7 +4,9 @@ import { CacheFillRegistry } from './cache-fill'
 import {
   LibraryMediaLoader,
   mimeTypeForItem,
+  gridPreviewSrcFor,
   previewSrcFor,
+  railCoverIdentityFor,
   railPreviewSrcFor,
   type LibraryMediaCell,
 } from './library-media'
@@ -323,6 +325,34 @@ describe('LibraryMediaLoader', () => {
     second?.release()
   })
 
+  test('rail and grid cover entries resolve as separate cells without refetching either', async () => {
+    const objectUrls = countingUrls()
+    const { read, reads } = byteStore({
+      'gallery-a:cover:one': new Uint8Array([1, 1, 1]),
+      'gallery-a:cover:grid:one': new Uint8Array([2, 2]),
+    })
+    const loader = new LibraryMediaLoader({ read, objectUrls, fillRegistry: new CacheFillRegistry() })
+    const railTarget = cell({ entryId: 'thumb:one', coverId: 'cover:one' })
+    const gridTarget = cell({ entryId: 'thumb:one', coverId: 'cover:grid:one' })
+    const [rail, grid] = await Promise.all([loader.acquire(railTarget), loader.acquire(gridTarget)])
+    expect(rail?.kind).toBe('vault')
+    expect(grid?.kind).toBe('vault')
+    expect(rail?.src).not.toBe(grid?.src)
+    expect(reads.slice().sort()).toEqual([
+      'gallery-a:cover:grid:one',
+      'gallery-a:cover:one',
+      'gallery-a:thumb:one',
+      'gallery-a:thumb:one',
+    ].sort())
+    const readCount = reads.length
+    const railAgain = await loader.acquire(railTarget)
+    const gridAgain = await loader.acquire(gridTarget)
+    expect(railAgain?.src).toBe(rail?.src)
+    expect(gridAgain?.src).toBe(grid?.src)
+    expect(reads).toHaveLength(readCount)
+    rail?.release(); grid?.release(); railAgain?.release(); gridAgain?.release()
+  })
+
   test('a cover-backed entry keeps its cache hit while no thumbnail exists', async () => {
     const { read, reads } = byteStore({ 'gallery-a:cover:one': new Uint8Array([1]) })
     const loader = new LibraryMediaLoader({ read, objectUrls: countingUrls(), fillRegistry: new CacheFillRegistry() })
@@ -380,6 +410,67 @@ describe('LibraryMediaLoader', () => {
     expect(lease?.kind).toBe('vault')
     expect(lease?.src).toBe('blob:lib-0')
     lease?.release()
+  })
+
+  test('whenIdle resolves immediately while nothing is running or queued', async () => {
+    const loader = new LibraryMediaLoader({ read: async () => undefined, objectUrls: countingUrls() })
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(true)
+  })
+
+  test('whenIdle parks while a read is in flight and wakes when it settles', async () => {
+    const gate = deferred<Uint8Array | undefined>()
+    const loader = new LibraryMediaLoader({ read: async () => gate.promise, objectUrls: countingUrls() })
+    const leasePromise = loader.acquire(cell({ entryId: 'thumb:one', remote: 'https://provider.test/p.jpg' }))
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    gate.resolve(undefined)
+    const lease = await leasePromise
+    lease?.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(true)
+  })
+
+  test('whenIdle waits out the queue, not just the running job', async () => {
+    const gates: Array<() => void> = []
+    const loader = new LibraryMediaLoader({
+      read: async () => new Promise<Uint8Array | undefined>((resolve) => { gates.push(() => resolve(undefined)) }),
+      objectUrls: countingUrls(),
+      maxConcurrent: 1,
+    })
+    const first = loader.acquire(cell({ entryId: 'thumb:one' }))
+    const second = loader.acquire(cell({ entryId: 'thumb:two' }))
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    // Let both jobs reach their read: one running, one queued behind it.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(gates.length).toBe(1)
+    gates.shift()?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The first read finished but the second is now running — still not idle.
+    expect(settled).toBe(false)
+    gates.shift()?.()
+    await Promise.all([first, second])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(true)
+  })
+
+  test('release wakes parked idle waiters instead of stranding them', async () => {
+    const gate = deferred<Uint8Array | undefined>()
+    const loader = new LibraryMediaLoader({ read: async () => gate.promise, objectUrls: countingUrls() })
+    void loader.acquire(cell({ entryId: 'thumb:one' }))
+    let settled = false
+    void loader.whenIdle().then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    loader.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(true)
   })
 })
 
@@ -453,12 +544,64 @@ describe('gallery presentation helpers', () => {
     expect(railPreviewSrcFor(drive)).toBe('/api/drive/thumbnail?id=abc&size=w2048')
     const local = still({ variants: [{ width: 256, src: '/api/local/file?path=%2Ftmp%2Fone.jpg&w=256', format: 'webp' }] })
     expect(railPreviewSrcFor(local)).toBe('/api/local/file?path=%2Ftmp%2Fone.jpg&w=768')
-    // Dropbox previews already arrive at the largest box; checksum-bound
-    // iCloud renditions and remote URLs keep what the scan recorded.
+    // Native account summaries absolutize proxy URLs against the API origin —
+    // the upgrade must survive that form too.
+    const absoluteDrive = still({ variants: [{ width: 256, src: 'https://manorama.xyz/api/drive/thumbnail?id=abc&size=w256', format: 'jpeg' }] })
+    expect(railPreviewSrcFor(absoluteDrive)).toBe('https://manorama.xyz/api/drive/thumbnail?id=abc&size=w2048')
+    // Legacy Dropbox manifests carry no size parameter, and older ones carry
+    // w256: both are lifted to the largest real box without disturbing the
+    // nested source URL or filename escaping.
+    const dropboxLegacy = still({ variants: [{ width: 256, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg', format: 'jpeg' }] })
+    expect(railPreviewSrcFor(dropboxLegacy)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg&size=w2048h1536')
+    const dropboxSmall = still({ variants: [{ width: 256, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w256h256', format: 'jpeg' }] })
+    expect(railPreviewSrcFor(dropboxSmall)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536')
     const dropbox = still({ variants: [{ width: 2048, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536', format: 'jpeg' }] })
     expect(railPreviewSrcFor(dropbox)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536')
     const icloud = still({ variants: [{ width: 256, src: '/api/icloud/image?token=t&guid=g&checksum=c', format: 'jpeg' }] })
     expect(railPreviewSrcFor(icloud)).toBe('/api/icloud/image?token=t&guid=g&checksum=c')
     expect(railPreviewSrcFor(still({}))).toBe('https://provider.test/original.heic')
+  })
+
+  test('the grid asks parameterised proxies for the smaller cover rendition', () => {
+    const gphotos = still({ variants: [{ width: 256, src: '/api/gphotos/image?u=https%3A%2F%2Flh3.example%2Fabc&r=h256', format: 'jpeg' }] })
+    expect(gridPreviewSrcFor(gphotos)).toBe('/api/gphotos/image?u=https%3A%2F%2Flh3.example%2Fabc&r=h1024')
+    const drive = still({ variants: [{ width: 256, src: '/api/drive/thumbnail?id=abc&size=w256', format: 'jpeg' }] })
+    expect(gridPreviewSrcFor(drive)).toBe('/api/drive/thumbnail?id=abc&size=w1024')
+    const absoluteDrive = still({ variants: [{ width: 256, src: 'https://manorama.xyz/api/drive/thumbnail?id=abc&size=w256', format: 'jpeg' }] })
+    expect(gridPreviewSrcFor(absoluteDrive)).toBe('https://manorama.xyz/api/drive/thumbnail?id=abc&size=w1024')
+    const dropboxLegacy = still({ variants: [{ width: 256, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg', format: 'jpeg' }] })
+    expect(gridPreviewSrcFor(dropboxLegacy)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg&size=w1024h768')
+    const dropboxSmall = still({ variants: [{ width: 256, src: '/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w256h256', format: 'jpeg' }] })
+    expect(gridPreviewSrcFor(dropboxSmall)).toBe('/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w1024h768')
+    const local = still({ variants: [{ width: 256, src: '/api/local/file?path=%2Ftmp%2Fone.jpg&w=256', format: 'webp' }] })
+    expect(gridPreviewSrcFor(local)).toBe('/api/local/file?path=%2Ftmp%2Fone.jpg&w=768')
+    const icloud = still({ variants: [{ width: 256, src: '/api/icloud/image?token=t&guid=g&checksum=c', format: 'jpeg' }] })
+    expect(gridPreviewSrcFor(icloud)).toBe('/api/icloud/image?token=t&guid=g&checksum=c')
+    expect(gridPreviewSrcFor(still({}))).toBe('https://provider.test/original.heic')
+  })
+
+  test('grid and rail cover identities diverge with their renditions', () => {
+    const item = still({
+      src: 'https://manorama.xyz/api/dropbox/file?sourceUrl=x&filename=a.jpg',
+      variants: [{ width: 256, src: 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w256h256', format: 'jpeg' }],
+    })
+    const grid = gridPreviewSrcFor(item)
+    const rail = railPreviewSrcFor(item)
+    expect(grid).toBe('https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w1024h768')
+    expect(rail).toBe('https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536')
+    expect(railCoverIdentityFor(item, grid)).toBe(`src:${item.src}
+rendition:${grid}`)
+    expect(railCoverIdentityFor(item, grid)).not.toBe(railCoverIdentityFor(item, rail))
+  })
+
+  test('cover identity follows the rendition as well as the source', () => {
+    const item = still({
+      src: 'https://manorama.xyz/api/dropbox/file?sourceUrl=x&filename=a.jpg',
+      variants: [{ width: 256, src: 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg', format: 'jpeg' }],
+    })
+    const rendition = railPreviewSrcFor(item)
+    expect(rendition).toBe('https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w2048h1536')
+    expect(railCoverIdentityFor(item, rendition)).toBe(`src:${item.src}\nrendition:${rendition}`)
+    expect(railCoverIdentityFor(item, rendition)).not.toBe(railCoverIdentityFor(item, 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a.jpg&size=w256h256'))
   })
 })

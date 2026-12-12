@@ -3,11 +3,55 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 const base = process.env.GALLERY_URL ?? 'http://localhost:5174'
 const owner = process.env.GALLERY_OWNER ?? 'thecontrarian'
 
+/* Mutating spec: it hides photographs and saves. The gallery under test is a
+   per-run spawn rather than the shared pristine seed, so a mid-test failure
+   leaves nothing behind for sibling specs to trip on. */
+
+const PNG_1X1 =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+const fixtureStill = (id: string, width: number, height: number) => ({
+  id,
+  filename: `${id}.png`,
+  src: PNG_1X1,
+  width,
+  height,
+  alt: `${id} test image`,
+  c2pa: false,
+  placeholder: PNG_1X1,
+})
+
 const signIn = async (context: BrowserContext) => {
   await expect.poll(async () => {
     const login = await context.request.get(`${base}/.dev-seed/login`, { maxRedirects: 0, timeout: 15_000 })
     return login.status()
   }, { timeout: 35_000, intervals: [1000, 2000] }).toBe(302)
+}
+
+const spawnGallery = async (context: BrowserContext) => {
+  const slug = `hidden-qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const response = await context.request.post(`${base}/.dev-seed/spawn`, {
+    data: {
+      accountId: 'dbid:AAATESTowner1',
+      galleries: [{
+        slug,
+        // Strip items only render in the pinned section — compact cards carry
+        // a single cover — so the fixture gallery arrives pinned.
+        pinned: true,
+        // Durable because the hide/restore edit cycle runs for minutes: a
+        // sibling spec's reset re-inserts the live row instead of deleting
+        // the gallery mid-test.
+        durable: true,
+        images: Array.from({ length: 6 }, (_, i) => fixtureStill(`${slug}-${i}`, 1600, 1200)),
+      }],
+    },
+  })
+  expect(response.status()).toBe(200)
+  // The 200 is the seam answering, not the gallery existing — a refused
+  // spawn is still a 200 carrying ok:false.
+  const body = await response.json() as { results: { ok: boolean; reason?: string }[] }
+  expect(body.results[0].ok, `spawn refused: ${body.results[0].reason ?? 'unknown'}`).toBe(true)
+  return slug
 }
 
 const openEdit = async (page: Page, slug: string) => {
@@ -28,38 +72,28 @@ test('a hidden photograph is marked hidden in the Library strip', async ({ brows
   await signIn(context)
   const page = await context.newPage()
   try {
+    const slug = await spawnGallery(context)
     await page.goto(`${base}/${owner}`, { waitUntil: 'domcontentloaded' })
     await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20_000 })
-    const slug = (await page.locator('[data-gallery-card]').first().getAttribute('data-gallery-card'))!
+    // A pinned gallery renders twice — the strip card in "Pinned galleries"
+    // plus its home compact card — so every card lookup scopes to the strip.
+    await expect(page.locator(`.lib-card[data-gallery-card="${slug}"]`)).toBeVisible()
 
-    // The seed's state persists between runs — start from a clean slate by
-    // un-hiding anything a previous pass hid, then save.
+    // The spawn starts clean — nothing hidden — so the first edit pass has
+    // no restoration to do: hide the first two photographs and save. Save
+    // only renders while the draft is dirty, which the two marks guarantee.
     await openEdit(page, slug)
-    const showMarks = page.locator('.viewer-edit-mark[aria-label^="Show"]')
-    while (await showMarks.count() > 0) {
-      const index = await showMarks.first().evaluate((el) => {
-        const cells = [...document.querySelectorAll('.viewer-edit-cell')]
-        return cells.indexOf(el.closest('.viewer-edit-cell')!)
-      })
-      await clickMark(page, index)
-    }
-    const save = page.getByRole('button', { name: 'Save' })
-    if (await save.isEnabled()) {
-      await save.click()
-      await expect(page.locator('.viewer-edit-cell')).toHaveCount(0, { timeout: 15_000 })
-      await openEdit(page, slug)
-    }
-
-    // Hide the first two photographs and save.
     await clickMark(page, 0)
     await clickMark(page, 1)
+    const save = page.getByRole('button', { name: 'Save' })
+    await expect(save).toBeVisible()
     await save.click()
     await expect(page.locator('.viewer-edit-cell')).toHaveCount(0, { timeout: 15_000 })
 
     // Back on the Library rail the two items carry is-hidden + the chip.
     await page.goto(`${base}/${owner}`, { waitUntil: 'domcontentloaded' })
     await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20_000 })
-    const card = page.locator(`[data-gallery-card="${slug}"]`)
+    const card = page.locator(`.lib-card[data-gallery-card="${slug}"]`)
     await expect(card.locator('.admin-gallery-strip-item.is-hidden')).toHaveCount(2)
     await expect(card.locator('.admin-strip-badge--hidden')).toHaveCount(2)
     const first = card.locator('.admin-gallery-strip-item.is-hidden').first()

@@ -1928,6 +1928,15 @@ table.home-table td {
   max-width: 76ch;
 }
 
+/* A link inside running text cannot rely on the quiet ink shift alone —
+   muted-on-soft is a 1.58:1 contrast, under half the WCAG 1.4.1 floor for
+   links in a text block. The underline is the distinction, so the palette
+   stays exactly as quiet as it was. */
+.home .home-footer-copy a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .home-footer-copy-line {
   display: flex;
   align-items: flex-end;

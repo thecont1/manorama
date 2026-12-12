@@ -15,6 +15,7 @@ import {
   type OfflineGalleryStore,
 } from './offline-gallery'
 import { cacheFillRegistry } from './cache-fill'
+import { startCoverWarmup } from './library-cover-warmup'
 import { thumbnailEntryId, videoEntryId } from './thumbs'
 import { localComputeEntryId } from './local-compute'
 import type { VaultKeyProvider, VaultStorageProvider } from './vault'
@@ -1325,5 +1326,108 @@ describe('vault gallery covers', () => {
     const again = await thirdStore.readThumbnail(galleryId, 'cover:stable-one')
     expect(again).toEqual(secondBytes)
     again?.fill(0)
+  })
+})
+
+describe('cover warm-up through the vault store', () => {
+  const warmupRun = (store: OfflineGalleryStore, cells: { galleryId: string; entryId: string; remote: string; mimeType: string; identity?: string }[]) =>
+    startCoverWarmup(cells, {
+      ensureCover: (cell) => store.ensureCover(cell),
+      yieldControl: () => Promise.resolve(),
+    }).finished
+
+  test('the queue vaults every cover in feed order', async () => {
+    const { store, requested } = makeHarness(new Map([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+    ]))
+    const galleryId = await offlineGalleryId(selection)
+    const outcome = await warmupRun(store, [
+      { galleryId, entryId: 'cover:grid:stable-one', remote: 'https://provider.test/original-one.jpg', mimeType: 'image/jpeg' },
+      { galleryId, entryId: 'cover:grid:stable-two', remote: 'https://provider.test/original-two.png', mimeType: 'image/png' },
+    ])
+    expect(outcome).toBe('finished')
+    expect(requested).toEqual(['https://provider.test/original-one.jpg', 'https://provider.test/original-two.png'])
+    const first = await store.readThumbnail(galleryId, 'cover:grid:stable-one')
+    const second = await store.readThumbnail(galleryId, 'cover:grid:stable-two')
+    expect(first).toEqual(firstBytes)
+    expect(second).toEqual(secondBytes)
+    first?.fill(0)
+    second?.fill(0)
+  })
+
+  test('a capped vault refuses overflow covers without stopping the run', async () => {
+    // Cap exactly one marker+record pair: the first cover fits, the second
+    // prices in the first and is refused — warm-up finishes either way,
+    // because headroom refusal is the store's contract, not a queue failure.
+    const markerBytes = new TextEncoder().encode(JSON.stringify({ v: 1, entryId: 'cover:grid:stable-one' })).length
+    const cap = markerBytes + firstBytes.length + 80
+    const { store, requested } = makeHarness(new Map([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+    ]), cap)
+    const galleryId = await offlineGalleryId(selection)
+    const outcome = await warmupRun(store, [
+      { galleryId, entryId: 'cover:grid:stable-one', remote: 'https://provider.test/original-one.jpg', mimeType: 'image/jpeg' },
+      { galleryId, entryId: 'cover:grid:stable-two', remote: 'https://provider.test/original-two.png', mimeType: 'image/png' },
+    ])
+    expect(outcome).toBe('finished')
+    expect(requested).toEqual(['https://provider.test/original-one.jpg', 'https://provider.test/original-two.png'])
+    // Exactly one landed — the loser's check priced in the winner's
+    // reservation no matter how the two small fetches interleaved.
+    const first = await store.readThumbnail(galleryId, 'cover:grid:stable-one')
+    const second = await store.readThumbnail(galleryId, 'cover:grid:stable-two')
+    expect([first, second].filter(Boolean)).toHaveLength(1)
+    first?.fill(0)
+    second?.fill(0)
+  })
+
+  test('a second warm-up run costs no fetches once the covers are vaulted', async () => {
+    const { store, vault, requested } = makeHarness(new Map([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+    ]))
+    const galleryId = await offlineGalleryId(selection)
+    const identity = 'src:https://provider.test/original-one.jpg\nrendition:https://provider.test/original-one.jpg'
+    const cells = [{ galleryId, entryId: 'cover:grid:stable-one', remote: 'https://provider.test/original-one.jpg', mimeType: 'image/jpeg', identity }]
+    expect(await warmupRun(store, cells)).toBe('finished')
+    expect(requested).toEqual(['https://provider.test/original-one.jpg'])
+
+    // The next launch is a fresh store — the attempt memory is empty — but
+    // the vault entry and its stamp survive, so the rerun is all probes.
+    // Count its fetches directly: a 500-responding fetch can only fail the
+    // fill, and the vaulted bytes passing either way would hide a regression
+    // that re-fetches — zero is the honest assertion.
+    let secondFetches = 0
+    const secondStore = new EncryptedOfflineGalleryStore({
+      vault,
+      fetchImage: async () => {
+        secondFetches += 1
+        return new Response('never', { status: 500 })
+      },
+    })
+    expect(await warmupRun(secondStore, cells)).toBe('finished')
+    expect(requested).toEqual(['https://provider.test/original-one.jpg'])
+    expect(secondFetches).toBe(0)
+    const stored = await secondStore.readThumbnail(galleryId, 'cover:grid:stable-one')
+    expect(stored).toEqual(firstBytes)
+    stored?.fill(0)
+  })
+
+  test('a source replacement under the same id refills instead of painting the stale cover', async () => {
+    const { store, vault } = makeHarness(new Map([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+    ]))
+    const galleryId = await offlineGalleryId(selection)
+    const cells = (identity: string) => [{ galleryId, entryId: 'cover:grid:stable-one', remote: 'https://provider.test/original-one.jpg', mimeType: 'image/jpeg', identity }]
+    expect(await warmupRun(store, cells('src:old-rendition'))).toBe('finished')
+
+    const secondStore = new EncryptedOfflineGalleryStore({
+      vault,
+      fetchImage: async () => new Response(secondBytes.slice(), { status: 200, headers: { 'content-type': 'image/png' } }),
+    })
+    expect(await warmupRun(secondStore, cells('src:new-rendition'))).toBe('finished')
+    const stored = await secondStore.readThumbnail(galleryId, 'cover:grid:stable-one')
+    expect(stored).toEqual(secondBytes)
+    stored?.fill(0)
   })
 })

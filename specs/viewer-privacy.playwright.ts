@@ -34,12 +34,19 @@ test.beforeEach(async ({ request }) => {
 test('a visitor session emits no tracking requests and the end card carries only a plain link', async ({ page }) => {
   const requests: string[] = []
   const cookies: string[] = []
+  const headerReads: Promise<void>[] = []
   page.on('request', (req) => requests.push(req.url()))
   page.on('response', (res) => {
     // Response.headers() drops cookie headers in current Playwright — the
     // complete-header array is the only honest read for this assertion.
-    const setCookie = res.headersArray().filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => h.value).join('\n')
-    if (/manorama_attr/.test(setCookie)) cookies.push(`${res.url()} -> ${setCookie}`)
+    // headersArray() is async: the reads are collected and awaited before
+    // the cookie assertion, or the check quietly never runs at all.
+    headerReads.push(
+      res.headersArray().then((headers) => {
+        const setCookie = headers.filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => h.value).join('\n')
+        if (/manorama_attr/.test(setCookie)) cookies.push(`${res.url()} -> ${setCookie}`)
+      }).catch(() => {}),
+    )
   })
 
   await page.goto(GALLERY, { waitUntil: 'domcontentloaded' })
@@ -53,6 +60,7 @@ test('a visitor session emits no tracking requests and the end card carries only
     await page.keyboard.press('ArrowRight')
   }
   await page.waitForTimeout(500)
+  await Promise.all(headerReads)
 
   const offenders = requests.filter((url) => FORBIDDEN.some((re) => re.test(url)))
   expect(offenders, `viewer emitted tracking requests: ${offenders.join(', ')}`).toEqual([])

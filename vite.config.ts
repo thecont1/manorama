@@ -3,6 +3,7 @@ import adapter from '@hono/vite-dev-server/node'
 import honox from 'honox/vite'
 import { execSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
+import { deflateSync } from 'node:zlib'
 import type { D1Database } from '@cloudflare/workers-types'
 import { defineConfig, type Plugin, type ViteDevServer } from 'vite'
 import { applyDevMigrations } from './app/lib/dev-d1.ts'
@@ -41,6 +42,104 @@ const DEV_SEED_SOURCES: { env: string; slug: string }[] = [
   { env: 'MANORAMA_DEV_SOURCE_GDRIVE', slug: 'dev-gdrive' },
 ]
 
+/** CRC32 for the PNG synthesizer below — a solid-colour table is enough,
+ *  the polynomial is the standard PNG one. */
+const PNG_CRC_TABLE = (() => {
+  const table: number[] = []
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[n] = c >>> 0
+  }
+  return table
+})()
+
+const pngCrc32 = (buf: Buffer) => {
+  let c = 0xffffffff
+  for (const byte of buf) c = PNG_CRC_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+const pngChunk = (type: string, data: Buffer) => {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length)
+  const body = Buffer.concat([Buffer.from(type), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(pngCrc32(body))
+  return Buffer.concat([len, body, crc])
+}
+
+/** A solid-colour PNG at the requested dimensions, as a data URI. Fixture
+ *  galleries declare the same dimensions they encode, so the honest-pixel
+ *  cap, staging geometry and decode gates all behave exactly as they do for
+ *  a provider photograph — unlike a 1×1 stand-in, which the cap would
+ *  shrink to a point. Colour varies per seed index so neighbouring frames
+ *  are visibly distinct slides. */
+const solidPngDataUri = (width: number, height: number, rgb: [number, number, number]) => {
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // colour type: truecolour RGB
+  const row = Buffer.alloc(1 + width * 3)
+  for (let x = 0; x < width; x++) {
+    row[1 + x * 3] = rgb[0]
+    row[2 + x * 3] = rgb[1]
+    row[3 + x * 3] = rgb[2]
+  }
+  const raw = Buffer.concat(Array.from({ length: height }, () => row))
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+  return `data:image/png;base64,${png.toString('base64')}`
+}
+
+/** Dimensions for the synthesized fixture album — a landscape/portrait/
+ *  square mix at photograph-like sizes, varied so aspect-dependent staging
+ *  has honest input. The count matches nothing on purpose: specs read
+ *  counts dynamically rather than pinning a number. */
+const DEV_FIXTURE_DIMS: [number, number][] = [
+  [2000, 1333], [1333, 2000], [1600, 1200], [1200, 1600], [2400, 1350],
+  [1350, 2400], [1800, 1200], [1200, 1800], [1500, 1500], [2100, 1400],
+  [1400, 2100], [1920, 1280], [1280, 1920], [1680, 1120], [1120, 1680],
+  [2000, 1125], [1125, 2000], [1440, 1440], [2200, 1467], [1467, 2200],
+  [1600, 1067], [1067, 1600], [2560, 1440], [1440, 2560],
+]
+
+/** Manifest entries for a fixture-seeded gallery: real PNG bytes encoded at
+ *  their declared dimensions, served as data URIs so no provider, network or
+ *  media route is ever involved. Synthesized once per process — resets clone
+ *  the pristine copies like any other seeded gallery. */
+const devFixtureImages = (): GalleryRecordImages => {
+  return DEV_FIXTURE_DIMS.map(([width, height], index) => {
+    const hue = (index * 47) % 360
+    const rgb: [number, number, number] = [
+      80 + ((hue * 3) % 140),
+      60 + ((hue * 5) % 120),
+      70 + ((hue * 7) % 130),
+    ]
+    const src = solidPngDataUri(width, height, rgb)
+    return {
+      id: `fixture-photo-${String(index + 1).padStart(2, '0')}`,
+      filename: `fixture-photo-${String(index + 1).padStart(2, '0')}.png`,
+      src,
+      width,
+      height,
+      alt: `Fixture photograph ${index + 1}`,
+      c2pa: false,
+      placeholder: DEV_SPAWN_IMAGE.placeholder,
+    }
+  }) as unknown as GalleryRecordImages
+}
+
+// The fixture gallery entries carry the full GalleryImage shape; typing them
+// here keeps the seed honest without importing repository types into the
+// vite config's own scope.
+type GalleryRecordImages = unknown[]
+
 /**
  * Provides dev-only gallery fixtures and account-tier actions for `bun run dev`.
  *
@@ -74,9 +173,19 @@ const manoramaDevSeed = (): Plugin => {
   // manifest again, so a reset is a same-tick operation a test can afford
   // to run before every case.
   let pristine: { ownerId: string; gallery: GalleryRecord }[] = []
+  // Slugs spawned with durable:true survive resets — a mutating spec's
+  // gallery cannot be deleted from underneath it by a sibling spec's
+  // beforeEach. Reset re-inserts the LIVE rows, mutations included, so the
+  // spec's work-in-progress is exactly where it left off.
+  const durableSpawns: { accountId: string; slug: string }[] = []
 
   const applySeed = async () => {
     if (!users || !galleries) throw new Error('dev-seed modules not loaded')
+    const preserved: { ownerId: string; gallery: GalleryRecord }[] = []
+    for (const { accountId, slug } of durableSpawns) {
+      const row = await galleries.getGallery(accountId, slug, devEnv()).catch(() => null)
+      if (row) preserved.push({ ownerId: accountId, gallery: structuredClone(row) })
+    }
     users.resetUserStore()
     galleries.resetGalleryStore()
     if (devDb) {
@@ -100,12 +209,31 @@ const manoramaDevSeed = (): Plugin => {
       displayName: 'Retention QA',
       email: 'retention-qa@manorama.xyz',
     }, devEnv())
+    // A second pro account for capacity-filling measurements: a test that
+    // spawns to the 99 cap holds the account there for as long as it runs,
+    // and any sibling spec spawning into the same account is refused for
+    // the duration. Owner1 stays lean so its specs never see the window.
+    const bulk = await users.upsertUser({
+      accountId: 'dbid:AAATESTbulk',
+      displayName: 'Bulk QA',
+      email: 'bulk-qa@manorama.xyz',
+    }, devEnv())
+    await users.setUserTier(bulk.accountId, 'pro', devEnv())
     for (const [index, { ownerId, gallery }] of pristine.entries()) {
       await galleries.createGallery(ownerId, structuredClone(gallery), devEnv())
       // The fixture pretends to an established account: its first three
       // galleries are retained by the quota and carry the pin so they
       // render as strips; any further scans stand as compact cards.
       if (index < 3) await galleries.setGalleryPinned(ownerId, gallery.slug, true, devEnv())
+    }
+    for (const { ownerId: durableOwner, gallery } of preserved) {
+      // GalleryRecord carries the pin as a timestamp — there is no `pinned`
+      // boolean, so reading one never re-pinned anything. It matters on the
+      // D1 path, whose INSERT has no pinned_at column; memory mode keeps the
+      // flag through normalizeRecord either way.
+      const pinned = typeof gallery.pinnedAt === 'string' && gallery.pinnedAt.length > 0
+      await galleries.createGallery(durableOwner, gallery, devEnv())
+      if (pinned) await galleries.setGalleryPinned(durableOwner, gallery.slug, true, devEnv())
     }
     return owner
   }
@@ -119,10 +247,21 @@ const manoramaDevSeed = (): Plugin => {
     // Live albums are seeded first (older createdAt) so the fixture
     // stays the newest — and therefore the first — admin card. Only the
     // vars that are set get scanned; identical URLs seed once.
-    const sourceSeeds = DEV_SEED_SOURCES
-      .map(({ env, slug }) => ({ slug, url: process.env[env]?.trim() }))
-      .filter((entry): entry is { slug: string; url: string } => Boolean(entry.url))
-    const videoAlias = process.env.MANORAMA_DEV_VIDEO_URL?.trim()
+    // Fixture-only seeding (MANORAMA_DEV_FIXTURE_SEED): the CI lane and any
+    // offline checkout get the same slugs the live vars would seed, filled
+    // with synthesized local media instead of provider scans — no network,
+    // no credentials, no personal albums. The viewer/glass/privacy specs
+    // read counts and geometry dynamically, so as long as dev-dropbox and
+    // mixed-album exist with honest photographs (and one video first in
+    // mixed-album, mirroring the live seed's reorder) they exercise the
+    // same product paths.
+    const fixtureSeed = Boolean(process.env.MANORAMA_DEV_FIXTURE_SEED?.trim())
+    const sourceSeeds = fixtureSeed
+      ? []
+      : DEV_SEED_SOURCES
+          .map(({ env, slug }) => ({ slug, url: process.env[env]?.trim() }))
+          .filter((entry): entry is { slug: string; url: string } => Boolean(entry.url))
+    const videoAlias = fixtureSeed ? undefined : process.env.MANORAMA_DEV_VIDEO_URL?.trim()
     if (videoAlias && !sourceSeeds.some((entry) => entry.slug === 'mixed-album')) {
       sourceSeeds.unshift({ slug: 'mixed-album', url: videoAlias })
     }
@@ -181,6 +320,46 @@ const manoramaDevSeed = (): Plugin => {
       console.log(`[dev-seed] live scan: ${scan.images.length} items (${videos} video) → ${slug}`)
     }
 
+    if (fixtureSeed) {
+      const photos = devFixtureImages()
+      const fixtureVideo = {
+        type: 'video',
+        id: 'fixture-video',
+        filename: 'fixture-video.mp4',
+        src: '/.dev-seed/fixture-video.mp4',
+        mimeType: 'video/mp4',
+        width: 1024,
+        height: 768,
+        durationSeconds: 3,
+        poster: { src: DEV_SPAWN_IMAGE.src, width: 1024, height: 768 },
+        alt: 'fixture video',
+        c2pa: false,
+        placeholder: DEV_SPAWN_IMAGE.placeholder,
+      }
+      const push = (slug: string, images: unknown[], index: number) => {
+        seededGalleries.push({
+          ownerId,
+          gallery: {
+            slug,
+            // The titles mirror the live albums the fixtures stand in for —
+            // specs that pin the seeded album's title read the same string
+            // in either mode.
+            title: slug === 'mixed-album' ? 'Foodie’s Bangkok' : 'kashmir',
+            caption: '',
+            date: '',
+            sourceUrl: `dev-seed://fixture/${slug}`,
+            createdAt: new Date(Date.now() - 60_000 * (index + 1)).toISOString(),
+            images,
+          } as GalleryRecord,
+        })
+      }
+      // dev-dropbox is the stills album the viewer, glass and privacy specs
+      // navigate by default; mixed-album leads with the video so the
+      // GALLERY_VIDEO_SLUG cases exercise the same first-slide paths the
+      // live iCloud seed gives them.
+      push('dev-dropbox', photos, 0)
+      push('mixed-album', [fixtureVideo, ...photos.slice(0, 11)], 1)
+    }
     pristine = seededGalleries.map((entry) => structuredClone(entry))
     const owner = await applySeed()
     const slugs = pristine.map(({ gallery }) => gallery.slug).join(', ')
@@ -270,6 +449,27 @@ const manoramaDevSeed = (): Plugin => {
         })
       })
 
+      // The fixture clip behind a stable same-origin URL: video sizing specs
+      // spawn their own galleries against it instead of depending on a live
+      // iCloud share resolving, proxying and transcode-listing in time. The
+      // file is the repository's own seam-clip (320×240, 3s); the declared
+      // manifest dimensions — not the encoded ones — drive the staging, so
+      // the tiny file can stand in for any frame size.
+      server.middlewares.use('/.dev-seed/fixture-video.mp4', (_req, res) => {
+        try {
+          const bytes = readFileSync('native/fixtures/seam-clip.mp4')
+          res.statusCode = 200
+          res.setHeader('content-type', 'video/mp4')
+          res.setHeader('content-length', bytes.length)
+          res.setHeader('accept-ranges', 'bytes')
+          res.setHeader('cache-control', 'no-store')
+          res.end(bytes)
+        } catch {
+          res.statusCode = 404
+          res.end('fixture video missing')
+        }
+      })
+
       // Dev sign-in for the seeded accounts — the quick-add interstitial
       // points here for local folders, so a folder path becomes a gallery
       // without a Dropbox round-trip. Mints the same manorama_session
@@ -330,14 +530,25 @@ const manoramaDevSeed = (): Plugin => {
       // Test seam mirroring resetUserStore/resetGalleryStore: the specs
       // mutate the in-memory repos (slug edits, reorders, creates), so each
       // case restores canonical state instead of depending on run order.
+      // Resets serialize rather than chain off the seed promise: two
+      // concurrent resets would interleave their capture/wipe/restore
+      // sequences, and the one whose capture lands inside the other's wipe
+      // window reseeds without the durable rows it never got to see.
+      let resetQueue: Promise<unknown> = seeded ?? Promise.resolve()
       server.middlewares.use('/.dev-seed/reset', (req, res) => {
         if (req.method !== 'POST') {
           res.statusCode = 405
           res.end()
           return
         }
-        seeded
+        const run = resetQueue
+          .catch(() => undefined)
+          // seeded is assigned in the listening hook, after registration —
+          // read it lazily so a reset during boot still waits for the seed.
+          .then(() => seeded ?? Promise.resolve())
           .then(() => applySeed())
+        resetQueue = run
+        run
           .then(() => {
             res.statusCode = 204
             res.end()
@@ -349,6 +560,17 @@ const manoramaDevSeed = (): Plugin => {
       })
 
       const readJson = (req: import('node:http').IncomingMessage) => new Promise<Record<string, unknown>>((resolve, reject) => {
+        // The spawn handler reads the body only after the reset queue
+        // drains — seconds under load — and a client that gives up in the
+        // meantime destroys the request. Neither 'data' nor 'end' ever
+        // fires for it, an unsettled promise would poison the queue for
+        // every later reset and spawn, so destruction rejects outright:
+        // at attach time up front, and via 'close' once reading (a client
+        // abort is 'close', not necessarily 'error').
+        if (req.destroyed) {
+          reject(new Error('request destroyed before its body could be read'))
+          return
+        }
         let data = ''
         req.on('data', (chunk) => { data += chunk })
         req.on('end', () => {
@@ -356,6 +578,7 @@ const manoramaDevSeed = (): Plugin => {
           catch (error) { reject(error) }
         })
         req.on('error', reject)
+        req.on('close', () => reject(new Error('request closed before its body was read')))
       })
       const sendJson = (res: import('node:http').ServerResponse, status: number, body: unknown) => {
         res.statusCode = status
@@ -383,7 +606,16 @@ const manoramaDevSeed = (): Plugin => {
         const user = await users.setUserTier(accountId, tier, devEnv())
         return { tier: user?.tier ?? null }
       }))
-      server.middlewares.use('/.dev-seed/spawn', devAction(async (body) => {
+      // Spawns join the reset serialization in both directions. Chaining
+      // only behind in-flight resets is not enough: a reset arriving while
+      // the spawn is still writing would capture a durable list the row has
+      // not joined yet, then wipe the half-registered spawn. Extending the
+      // queue with the spawn itself makes either ordering safe — spawn
+      // first and the capture sees the row, reset first and the spawn
+      // lands after the restore. With qa resetting in beforeEach the lane
+      // is inside some reset's capture/wipe window almost continuously, so
+      // without this a durable spawn dies mid-test on schedule.
+      const spawnGalleries = async (body: Record<string, unknown>) => {
         if (!galleries) throw new Error('dev-seed modules not loaded')
         const accountId = typeof body.accountId === 'string' ? body.accountId : 'dbid:AAATESTowner1'
         const items = Array.isArray(body.galleries) ? body.galleries : []
@@ -404,6 +636,7 @@ const manoramaDevSeed = (): Plugin => {
                 media: { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: `DevSeed-${entry.slug}`, nodeId: 'DevSeedNode' },
               }] as unknown as GalleryRecord['images']
             : (Array.isArray(entry.images) ? entry.images : [DEV_SPAWN_IMAGE]) as GalleryRecord['images']
+          const durable = (entry as { durable?: unknown }).durable === true
           const result = await galleries.createGalleryWithinLimit(accountId, {
             slug: entry.slug,
             title: entry.slug,
@@ -417,12 +650,31 @@ const manoramaDevSeed = (): Plugin => {
             ...(encrypted ? { manifestVersion: 2 } : {}),
           } as GalleryRecord, devEnv())
           if (result.ok && entry.pinned === true) await galleries.setGalleryPinned(accountId, entry.slug, true, devEnv())
+          if (result.ok && durable && !durableSpawns.some((d) => d.accountId === accountId && d.slug === entry.slug)) {
+            durableSpawns.push({ accountId, slug: entry.slug as string })
+          }
           results.push(result.ok
             ? { ok: true, slug: entry.slug, readOnly: result.gallery.readOnly ?? false }
             : { ok: false, slug: entry.slug, reason: result.reason })
         }
         return { results }
-      }))
+      }
+      server.middlewares.use('/.dev-seed/spawn', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.end()
+          return
+        }
+        const run = resetQueue
+          .catch(() => undefined)
+          .then(() => seeded ?? Promise.resolve())
+          .then(() => readJson(req))
+          .then(spawnGalleries)
+        resetQueue = run
+        run
+          .then((body) => sendJson(res, 200, body))
+          .catch((error) => sendJson(res, 500, { error: String(error) }))
+      })
       server.httpServer?.once('listening', () => {
         // The seed writes through devDb when the flag is on, so it waits
         // for the platform proxy boot; a failed boot falls back to memory.

@@ -125,6 +125,89 @@ partway.
 If you see those `EADDRINUSE` / `EPERM` failures, you are looking at the sandbox, not at a
 regression. Do not "fix" the tests.
 
+## Running the acceptance matrix
+
+`specs/*.playwright.ts` is the browser acceptance suite. Never start its
+servers by hand for a full run: `scripts/test-playwright.sh` owns the whole
+harness — it builds `native/dist`, starts every service, waits for readiness,
+runs Playwright with the canonical environment, and tears everything down on
+exit. It refuses to start if any of its ports are already listening, because
+ad-hoc servers are how state and teardown stop being deterministic.
+
+| Port | Service |
+| --- | --- |
+| 5173 | seeded HonoX web app (`.env.local` loaded when present) |
+| 5174 | native Vite fixture |
+| 5175 | desktop Vite bundle |
+| 4181 | capture/offline harness (`native-offline-vault`) |
+| 4182 | capture harness (`admin-fold`) |
+
+The canonical environment is exported by the script: `GALLERY_URL`,
+`NATIVE_GALLERY_URL`, `DESKTOP_URL`, `GALLERY_VIDEO_SLUG=mixed-album`;
+`CAPTURE_URL` is deliberately unset because the two capture consumers use
+their own default ports. One caveat the harness cannot hide: **the capture
+harnesses serve the static `native/dist` build** — native-facing specs
+measure whatever bundle was built last, not the working tree. The script
+rebuilds it every run unless `MANORAMA_PLAYWRIGHT_SKIP_NATIVE_BUILD=1`;
+validating a native spec against a stale bundle produces failures — and
+passes — that mean nothing.
+
+```sh
+scripts/test-playwright.sh --workers=1     # the deterministic full matrix
+scripts/test-playwright.sh --workers=5     # the parallelism-flake detector
+scripts/test-playwright.sh specs/glass-frost.playwright.ts   # one file
+```
+
+### Fixture-only mode
+
+`--fixture-only` (or `MANORAMA_PLAYWRIGHT_FIXTURE_ONLY=1`) seeds synthesized
+local media instead of scanning the live provider albums: the dev-seed plugin
+encodes solid-colour PNGs at photograph-like dimensions into the same slugs
+the live vars would fill (`dev-dropbox` with 24 stills, `mixed-album` leading
+with the seam-clip video), all as data URIs — no network, no credentials, no
+personal albums. `.env.local` is not read, and a deterministic throwaway
+`HOST_API_JWT_SECRET` is shared between the seeded server and the Playwright
+process so spec-minted session cookies verify. The viewer, glass, privacy
+and Library specs read counts and geometry dynamically, so they exercise the
+same product paths either way; specs that inherently need a live provider
+(real encrypted-source decryption, provider scans) are not fixture-only and
+skip or stay out of the lane.
+
+Mutating specs spawn per-run galleries rather than writing into the shared
+pristine seeds, because any spec's `.dev-seed/reset` re-pristines the seeds
+mid-run. A spawn with `durable: true` goes further: reset re-inserts its
+live row — mutations included — instead of deleting it, so a long
+save-and-reload cycle survives a sibling spec's beforeEach reset. Reserve
+it for tests whose mutation window outlasts a few seconds; ordinary spawns
+are cleaned up by the next reset, which is the hygiene the shared store
+depends on.
+
+One more isolation rule, learned the hard way: a test that fills an account
+to its tier cap — the 99-gallery payload measurement is the canonical one —
+holds that account at capacity for as long as it runs, and every sibling
+spec spawning into the same account is refused for the duration. Capacity
+measurements use the dedicated seeded `dbid:AAATESTbulk` account (pro, slug
+`bulk-qa`), never owner1; the canonical seeded set is owner1 (pro), the
+retention account (free) and bulk (pro).
+
+### CI lanes
+
+`verify.yml` carries two Playwright jobs:
+
+- **`playwright-fixture`** runs on every push and PR: the fixture-only spec
+  list at `--workers=2 --retries=1`, Chromium and WebKit, traces uploaded on
+  failure. workers=2 because the lane's specs share one seeded store and
+  parallel resets are the coordination hazard; retries=1 is the honest
+  acknowledgement of that architecture — deterministic breakage fails both
+  attempts and fails the job. When a spec migrates onto spawned or seeded
+  fixture media, add it to the job's list.
+- **`playwright-live`** is `workflow_dispatch`-only: the full matrix against
+  the seeded real albums. It needs the owner's share links as repository
+  secrets (`MANORAMA_DEV_SOURCE_ICLOUD` / `MEGA` / `DROPBOX` / `GDRIVE`) plus
+  a throwaway `MANORAMA_HOST_API_JWT_SECRET`, and provider availability makes
+  it unsuitable as a merge gate. Run it before shipping viewer or
+  provider-scanner work.
+
 ## Liquid Glass evidence
 
 The tier model and both marker families are specified in

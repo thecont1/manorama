@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
 
 const base = process.env.GALLERY_URL ?? 'http://localhost:5174'
 const owner = 'thecontrarian'
@@ -152,48 +152,91 @@ test.describe('the lean Library', () => {
     await context.close()
   })
 
-  test('the rail counts hidden cloud galleries and every Local mirror, never pin strips', async ({ browser }) => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-    const page = await context.newPage()
+  // The capacity fixture, shared by the count test and the refusal test:
+  // nine cloud rows put the server itself at the free cap — the refusal is
+  // enforced server-side since b4a48327, and the routed mirrors exist only
+  // in the browser, so seven rows would leave the server honest room to
+  // create. The sub-line count is the point: 9 cloud (hidden included) +
+  // 2 mirrors = 11.
+  const seedAtCapacity = async (context: BrowserContext, page: Page) => {
     await page.route('**/api/device-galleries', (route) => route.fulfill({ json: { galleries: [
       { id: 'mirror-a', deviceId: 'device-a', title: 'Local A', itemCount: 1, publicGallerySlug: 'count-0', hidden: false },
       { id: 'mirror-b', deviceId: 'device-b', title: 'Local B', itemCount: 1, hidden: true, readOnly: true },
     ] } }))
     await expect(async () => {
       await context.request.post(`${base}/.dev-seed/reset`)
-      await spawn(context.request, make(7, 1, 'count', true), freeId)
+      await spawn(context.request, make(9, 1, 'count', true), freeId)
       await context.request.get(`${base}/.dev-seed/login?account=${freeId}`, { maxRedirects: 0 })
       await context.request.patch(`${base}/api/galleries/count-1/hide`, { data: { hidden: true } })
       await page.goto(`${base}/${freeOwner}`, { waitUntil: 'domcontentloaded' })
       await expect(page.locator('[data-admin-ready="true"]')).toBeVisible()
-      await expect(page.locator('.admin-library-sub')).toContainText('hosting 9 of 9 galleries')
+      await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
     }).toPass({ timeout: 60_000 })
-    await expect(page.locator('.lib-card[data-gallery-card^="count-"]')).toHaveCount(6)
-    await expect(page.locator('.lib-compact-card[data-gallery-card^="count-"]')).toHaveCount(6)
-    await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
-    await expect(page.getByRole('status')).toContainText('Free accounts can have up to 9 galleries')
+  }
+
+  test('the rail counts hidden cloud galleries and every Local mirror, never pin strips', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await seedAtCapacity(context, page)
+    await expect(page.locator('.lib-card[data-gallery-card^="count-"]')).toHaveCount(8)
+    await expect(page.locator('.lib-compact-card[data-gallery-card^="count-"]')).toHaveCount(8)
+    // The upgrade path is a permanent fixture of the Free dashboard sub-line.
     await expect(page.getByRole('link', { name: 'Upgrade to Visionary?' })).toBeVisible()
-    await expect(page.getByRole('dialog', { name: 'Add a gallery' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
+    // b4a48327 retired the client-side capacity refusal — the mirror count
+    // made the client tally unreliable, so the sheet always opens and the
+    // server refuses on submit, surfaced as an in-sheet alert.
+    const sheet = page.getByRole('dialog', { name: 'Add a gallery' })
+    await expect(sheet).toBeVisible()
+    // Sheets close on Escape — there is no explicit close button.
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
     await page.getByRole('button', { name: /Hidden galleries/ }).click()
     await expect(page.locator('.lib-device-card[data-read-only="true"]')).toContainText('Read-only')
     await context.close()
   })
 
+  test('at capacity the server refuses a further source in-sheet', async ({ browser }) => {
+    // The scan must succeed before the limit preflight runs, and only the
+    // seeded live source scans in dev — a duplicate is fine because the
+    // limit preflight precedes duplicate detection inside createGallery.
+    // Fixture-only lanes have no scannable source, so the submission is
+    // live-lane coverage; everything else in the file runs fixture-only.
+    const scanUrl = process.env.MANORAMA_DEV_SOURCE_DROPBOX
+    test.skip(!scanUrl, 'needs a live scannable source — the fixture lane has none')
+    if (!scanUrl) throw new Error('unreachable')
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await seedAtCapacity(context, page)
+    await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
+    const sheet = page.getByRole('dialog', { name: 'Add a gallery' })
+    await expect(sheet).toBeVisible()
+    await sheet.getByLabel(/^Shared folder or album link/).fill(scanUrl)
+    await sheet.getByRole('button', { name: 'Create gallery' }).click()
+    await expect(sheet.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries')
+    await context.close()
+  })
+
   test('the Library payload stays lean at 99 galleries × 50 items', async ({ browser }) => {
     const context = await browser.newContext()
+    // The measurement fills whichever account it uses to the 99 cap and
+    // holds it there for as long as the test runs — the bulk-qa account is
+    // seeded for exactly this, so no sibling spec spawning into owner1 is
+    // ever refused for sharing a cap with a measurement.
+    const bulkId = 'dbid:AAATESTbulk'
     let html = ''
     await expect(async () => {
       await context.request.post(`${base}/.dev-seed/reset`)
-      const spawned = await (await spawn(context.request, make(99, 50, 'bulk'))).json() as { results: { ok: boolean }[] }
+      const spawned = await (await spawn(context.request, make(99, 50, 'bulk'), bulkId)).json() as { results: { ok: boolean }[] }
       expect(spawned.results.filter((result) => result.ok).length).toBeGreaterThanOrEqual(90)
-      await context.request.get(`${base}/.dev-seed/login`, { maxRedirects: 0 })
+      await context.request.get(`${base}/.dev-seed/login?account=${bulkId}`, { maxRedirects: 0 })
       // Unpin whatever the fixture pinned so every gallery on the page is
       // a compact cover — the leanest the payload can ever be.
       const library = await (await context.request.get(`${base}/api/library`)).json() as { galleries?: { slug: string; pinnedAt: string | null }[] }
       for (const gallery of (library.galleries ?? []).filter((item) => item.pinnedAt)) {
         await context.request.patch(`${base}/api/galleries/${gallery.slug}/pin`, { data: { pinned: false }, headers: { 'Content-Type': 'application/json' } })
       }
-      const response = await context.request.get(`${base}/${owner}`)
+      const response = await context.request.get(`${base}/bulk-qa`)
       expect(response.status()).toBe(200)
       html = await response.text()
       // A parallel reset landing between spawn and this fetch leaves only

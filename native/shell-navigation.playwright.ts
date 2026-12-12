@@ -91,7 +91,9 @@ test('the reorder editor opens and closes back onto the library', async ({ page 
   // The card menu holds the reorder action — a signed-in fixture makes it
   // reachable, so this test exercises the editor instead of skipping.
   await page.locator('.lib-card-menu').first().click()
-  await page.getByRole('menuitem', { name: 'Reorder photographs' }).click()
+  // The card menu is a sheet of plain buttons since the Library rebuild —
+  // menuitem semantics went with the old menu primitive.
+  await page.getByRole('button', { name: 'Reorder photographs' }).click()
   const editor = page.locator('[data-gallery-editor]')
   await expect(editor).toBeVisible()
   await editor.getByRole('button', { name: 'Cancel' }).click()

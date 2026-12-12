@@ -176,7 +176,8 @@ export const thumbnailEntryId = (providerImageId: string): string => `thumb:${pr
 /** A provider-preview copy kept purely for Library covers — distinct from the
  *  thumbnail entry so a cover write can never downgrade a kept gallery's
  *  original, and so a kept original always wins the cell's probe order. */
-export const coverEntryId = (providerImageId: string): string => `cover:${providerImageId}`
+export const coverEntryId = (providerImageId: string, variant?: 'grid'): string =>
+  variant ? `cover:${variant}:${providerImageId}` : `cover:${providerImageId}`
 
 /** A cover entry's source stamp — the identity (contentVersion or ref
  *  coordinates for encrypted refs, src otherwise) the vaulted bytes were

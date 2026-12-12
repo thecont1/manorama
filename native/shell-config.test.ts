@@ -53,6 +53,51 @@ describe('native platform adaptations', () => {
     expect(main).toContain('StatusBar.setOverlaysWebView({ overlay: true })')
   })
 
+  test('compact Library covers outrank the rail cell sizing rule', () => {
+    const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    const start = css.indexOf('.native-library-layout .native-gallery-list .lib-card .native-library-cover')
+    expect(start).toBeGreaterThan(-1)
+    const rule = css.slice(start, css.indexOf('}', start))
+    expect(rule).toContain('width: 100%')
+    expect(rule).toContain('height: auto')
+  })
+
+  test('the phone Library grid is three-column masonry while wider breakpoints stay in charge', () => {
+    const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    const twoUp = css.indexOf('@container native-galleries (min-width: 380px)')
+    const threeUp = css.indexOf('@container native-galleries (min-width: 760px)')
+    const phoneStart = css.indexOf('@container native-galleries (max-width: 560px)')
+    expect(twoUp).toBeGreaterThan(-1)
+    expect(threeUp).toBeGreaterThan(-1)
+    expect(phoneStart).toBeGreaterThan(twoUp)
+    expect(phoneStart).toBeGreaterThan(threeUp)
+    const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)
+    const phone = css.slice(phoneStart, phoneEnd)
+    expect(phone).toContain('repeat(var(--native-library-cols, 3), minmax(0, 1fr))')
+    expect(phone).toContain('column-gap: 2px')
+    expect(phone).toContain("data-masonry='on'")
+    expect(phone).toContain('grid-auto-rows: 4px')
+    expect(phone).toContain('align-items: start')
+    expect(phone).toContain('max-height: none')
+    // CSS multi-column packing is forbidden: its column-first order is not
+    // feed order. The hook owns explicit grid-row/grid-column writes instead.
+    expect(phone).not.toMatch(/[^-]columns\s*:/)
+  })
+
+  test('the phone tile menu is plated, sibling chrome and pinned strips cap at three', () => {
+    const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    const phoneStart = css.indexOf('@container native-galleries (max-width: 560px)')
+    const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)
+    const phone = css.slice(phoneStart, phoneEnd)
+    expect(phone).toContain('bottom: calc(100% + 2px)')
+    expect(phone).toContain('background: rgba(10, 10, 10, .88)')
+    expect(phone).toContain('z-index: 2')
+    expect(phone).toContain(".native-pinned-list:not([data-show-all='true']) > li:nth-of-type(n+4)")
+    expect(phone).toContain('min-height: 44px')
+    expect(phone).toContain('text-overflow: ellipsis')
+    expect(phone).toContain('white-space: nowrap')
+  })
+
   test('the native body ground behind welcome/library matches the splash ground', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     expect(css).toContain('body.manorama-native:has(.native-list-shell) { background: var(--m-ground); }')

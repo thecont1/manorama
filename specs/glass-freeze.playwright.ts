@@ -79,6 +79,9 @@ const dismissCurtain = async (page: import("@playwright/test").Page) => {
   await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
   const curtain = page.locator("[data-curtain]");
   await expect(curtain).toBeVisible();
+  await expect(
+    page.locator('[component-name="/app/islands/Viewer.tsx"]'),
+  ).toHaveAttribute("data-hono-live", "");
   await curtain.click();
   await expect(curtain).toBeHidden();
   // See qa.playwright.ts — coarse-pointer entry can land in fullscreen.

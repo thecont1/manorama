@@ -9,6 +9,14 @@ let dom: Window
 let previous: Record<string, unknown>
 let released = false
 
+// The acquisition mock runs through a swappable cell so the rejection tests
+// can make it fail — or hold it pending — without touching the resolution
+// behavior every other test relies on. `acquireBehavior.current` always
+// returns to the default in a finally.
+type AcquiredDisplay = { url: string; release: () => void }
+const defaultAcquire = async (): Promise<AcquiredDisplay> => ({ url: 'blob:decrypted', release: () => { released = true } })
+const acquireBehavior: { current: () => Promise<AcquiredDisplay> } = { current: defaultAcquire }
+
 beforeAll(() => {
   previous = { window: globals.window, document: globals.document, raf: globals.requestAnimationFrame }
   dom = new Window({ url: 'http://localhost/' })
@@ -16,7 +24,7 @@ beforeAll(() => {
   globals.document = dom.document
   globals.requestAnimationFrame = ((callback: FrameRequestCallback) => { callback(0); return 1 })
   mock.module('../../lib/encrypted-display', () => ({
-    acquireEncryptedDisplay: async () => ({ url: 'blob:decrypted', release: () => { released = true } }),
+    acquireEncryptedDisplay: () => acquireBehavior.current(),
     releaseEncryptedGallery: () => {},
     releaseAllEncryptedDisplays: () => {},
   }))
@@ -152,5 +160,95 @@ describe('HeicImg encrypted media', () => {
     img.dispatchEvent(new dom.Event('error') as unknown as Event)
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(img.getAttribute('src')).toBe('https://cdn.example/original.jpg')
+  })
+
+  test('a pending encrypted resolution never mounts an empty-string src', async () => {
+    const { HeicImg } = await import('./HeicImg')
+    const media: MediaReference = { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'source', nodeId: 'node' }
+    const container = dom.document.createElement('div') as unknown as HTMLElement
+    mounts.mount(<HeicImg src="" media={media} galleryId="0123456789abcdef" filename="a.jpg" alt="" />, container)
+    // The resolution is asynchronous, so the first paint is always the
+    // pending state. An empty-string src resolves against the document URL
+    // and paints the browser's broken-image glyph for that whole window —
+    // the attribute must be absent instead, which renders nothing at all.
+    const img = container.querySelector('img')!
+    expect(img.getAttribute('src')).toBeNull()
+    expect(img.hasAttribute('src')).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    // Once bytes land the attribute appears — the absence is the pending
+    // state, not a permanent removal.
+    expect(img.getAttribute('src')).toBe('blob:decrypted')
+  })
+
+  test('a rejected acquisition signals onError exactly once', async () => {
+    const { HeicImg } = await import('./HeicImg')
+    acquireBehavior.current = async () => { throw new Error('no key on this device') }
+    try {
+      const media: MediaReference = { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'source', nodeId: 'node' }
+      const errors: Event[] = []
+      const container = dom.document.createElement('div') as unknown as HTMLElement
+      // The keyless blank is still a failed paint: the cell's settlement and
+      // the vault-share measurement both hang on this signal firing.
+      mounts.mount(<HeicImg src="" media={media} galleryId="0123456789abcdef" filename="a.jpg" alt="" onError={(event: Event) => errors.push(event)} />, container)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(errors).toHaveLength(1)
+      // The effect's references are stable, so nothing re-runs the acquire:
+      // the signal stays singular instead of ticking with every render.
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(errors).toHaveLength(1)
+    } finally {
+      acquireBehavior.current = defaultAcquire
+    }
+  })
+
+  test('a rejection arriving after unmount or a reference change never signals onError', async () => {
+    const { HeicImg } = await import('./HeicImg')
+    const rejecters: Array<(error: Error) => void> = []
+    acquireBehavior.current = () => new Promise<AcquiredDisplay>((_, reject) => { rejecters.push(reject) })
+    try {
+      const mediaA: MediaReference = { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'source', nodeId: 'node-a' }
+      const mediaB: MediaReference = { ...mediaA, nodeId: 'node-b' }
+      const errors: Event[] = []
+      const Harness = () => {
+        const [show, setShow] = useState(true)
+        const [node, setNode] = useState('node-a')
+        return <>
+          <button type="button" class="hide" onClick={() => setShow(false)}>hide</button>
+          <button type="button" class="swap" onClick={() => setNode('node-b')}>swap</button>
+          {show ? <HeicImg src="" media={node === 'node-a' ? mediaA : mediaB} galleryId="0123456789abcdef" filename="a.jpg" alt="" onError={(event: Event) => errors.push(event)} /> : null}
+        </>
+      }
+      const container = dom.document.createElement('div') as unknown as HTMLElement
+      mounts.mount(<Harness />, container)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(rejecters).toHaveLength(1)
+
+      // Phase one — unmount: the effect cleanup cancels the pending acquire,
+      // so its late rejection is swallowed.
+      container.querySelector('button.hide')!.dispatchEvent(new dom.Event('click', { bubbles: true }) as unknown as Event)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      rejecters[0]!(new Error('no key on this device'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(errors).toHaveLength(0)
+
+      // Phase two — reference change: node-a's cleanup cancels its pending
+      // acquire when node-b takes over. The stale rejection stays silent,
+      // while the live reference's rejection still signals exactly once.
+      const swaps = dom.document.createElement('div') as unknown as HTMLElement
+      mounts.mount(<Harness />, swaps)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const before = rejecters.length
+      swaps.querySelector('button.swap')!.dispatchEvent(new dom.Event('click', { bubbles: true }) as unknown as Event)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(rejecters.length).toBe(before + 1)
+      rejecters[before - 1]!(new Error('stale reference'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(errors).toHaveLength(0)
+      rejecters[before]!(new Error('no key on this device'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(errors).toHaveLength(1)
+    } finally {
+      acquireBehavior.current = defaultAcquire
+    }
   })
 })

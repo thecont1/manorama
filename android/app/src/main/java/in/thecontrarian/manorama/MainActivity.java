@@ -8,6 +8,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(EventClusteringPlugin.class);
+        registerPlugin(NetworkStatusPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

@@ -76,14 +76,20 @@ test('the Library card posts photographs to X through the picker', async ({ brow
     const card = page.locator('.lib-card').first()
     await expect(card.locator('.lib-card-title')).toHaveText(title, { timeout: 20_000 })
 
-    // The two ways a gallery leaves the app sit together: Share link hands
-    // over an address, Post to X hands over photographs and a caption.
+    // The two ways a gallery leaves the app sit together: Copy link hands
+    // over an address, Post to X hands over photographs and a caption. The
+    // card menu is a sheet of plain buttons since the Library rebuild —
+    // the menu/menuitem roles are gone, and Share link is the honest Copy
+    // link now.
     await card.locator('.lib-card-menu').click()
-    const menu = page.getByRole('menu')
+    const menu = page.locator('.lib-menu')
     await expect(menu).toBeVisible()
-    const items = await menu.getByRole('menuitem').allTextContents()
-    expect(items.indexOf('Post to X')).toBe(items.indexOf('Share link') + 1)
-    await menu.getByRole('menuitem', { name: 'Post to X', exact: true }).click()
+    const items = await menu.getByRole('button').allTextContents()
+    // A missing Copy link indexes at -1, which would make Post to X at
+    // position 0 pass for the wrong reason — pin the anchor down first.
+    expect(items.indexOf('Copy link')).toBeGreaterThanOrEqual(0)
+    expect(items.indexOf('Post to X')).toBe(items.indexOf('Copy link') + 1)
+    await menu.getByRole('button', { name: 'Post to X', exact: true }).click()
 
     // The picker is the familiar one: a matrix of the gallery's photographs.
     const picker = page.locator('[data-post-to-x]')

@@ -79,3 +79,32 @@
   line-height: 1.2;
   text-underline-offset: 3px;
 }
+
+/* Phone masonry break: the slot is feed content, not a tile. Its padding is
+   inside the measured grid item so placement reserves the full 24px clearing
+   above and below; no tile menu or cover can slide into that space. */
+.native-library-ad-break {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-block: 24px;
+}
+.native-library-ad-break .native-account-ad {
+  margin: 0;
+}
+/* In-feed creative is capped in height and letterboxed inside the frame;
+   object-fit: contain is the rule that makes the cap a size limit rather
+   than permission to crop. */
+.native-library-ad-break .native-account-ad-frame {
+  width: auto;
+  height: min(300px, 33vh);
+  max-width: 70%;
+  max-height: min(300px, 33vh);
+  justify-self: center;
+  position: relative;
+}
+.native-library-ad-break .native-account-ad-frame img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}

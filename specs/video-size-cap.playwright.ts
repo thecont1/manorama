@@ -9,26 +9,84 @@ import { showChrome } from './playwright-helpers'
  *   vertical scroll   → a video is at most 60% of viewport width
  *
  * Both are desktop-only rules: phones keep the full-bleed treatment.
+ *
+ * The gallery under test is a per-run spawn whose video is the repository's
+ * own seam clip behind /.dev-seed/fixture-video.mp4 — the assertions measure
+ * layout, which the declared manifest dimensions drive, so they never depend
+ * on a live iCloud share resolving or its derivative set arriving in time.
+ * One smoke test at the bottom still enters the live mixed-album, behind
+ * GALLERY_LIVE_VIDEO=1.
  */
 
 const BASE = process.env.DOODLE_BASE_URL ?? 'http://127.0.0.1:5173'
-const ALBUM = `${BASE}/thecontrarian/mixed-album`
 
 test.setTimeout(180_000)
 
-const enter = async (page: Page) => {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    await page.goto(ALBUM, { waitUntil: 'domcontentloaded' })
-    if (await page.locator('[data-chrome-position]').count()) break
-    await page.waitForTimeout(1000)
-  }
+const PNG_1X1 =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+const fixtureVideo = {
+  type: 'video' as const,
+  id: 'fixture-video',
+  filename: 'fixture-video.mp4',
+  src: '/.dev-seed/fixture-video.mp4',
+  mimeType: 'video/mp4' as const,
+  // Declared at the clip's own 4:3 — the video element sizes itself by its
+  // intrinsic aspect once metadata lands, so a divergent declaration would
+  // break the poster-box identity this spec exists to pin.
+  width: 1024,
+  height: 768,
+  durationSeconds: 3,
+  poster: { src: PNG_1X1, width: 1024, height: 768 },
+  alt: 'fixture video',
+  c2pa: false as const,
+  placeholder: PNG_1X1,
+}
+
+const fixtureStill = (id: string, width: number, height: number) => ({
+  id,
+  filename: `${id}.png`,
+  src: PNG_1X1,
+  width,
+  height,
+  alt: `${id} test image`,
+  c2pa: false,
+  placeholder: PNG_1X1,
+})
+
+/** One spawn per worker — the in-memory store keeps it, the slug stays unique. */
+const spawnGallery = async (page: Page) => {
+  const slug = `video-cap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const response = await page.request.post(`${BASE}/.dev-seed/spawn`, {
+    data: {
+      accountId: 'dbid:AAATESTowner1',
+      galleries: [{
+        slug,
+        images: [
+          fixtureStill('video-cap-lead', 1600, 1200),
+          fixtureVideo,
+          fixtureStill('video-cap-tail', 1200, 1600),
+        ],
+      }],
+    },
+  })
+  expect(response.status()).toBe(200)
+  const body = await response.json()
+  expect(body.results?.[0]?.ok).toBe(true)
+  return slug
+}
+
+const enter = async (page: Page, slug: string) => {
+  await page.goto(`${BASE}/thecontrarian/${slug}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-chrome-position]').waitFor({ state: 'attached', timeout: 60000 })
+  // The keyboard shortcuts and chrome live behind the island's effect flush,
+  // not the markup — wait for the island before touching anything.
+  await expect(page.locator('[component-name="/app/islands/Viewer.tsx"]')).toHaveAttribute('data-hono-live', '')
   const curtain = page.locator('[data-curtain]')
-  for (let i = 0; i < 10 && await curtain.count(); i += 1) {
-    await curtain.first().click({ force: true }).catch(() => {})
-    await page.waitForTimeout(700)
+  if (await curtain.isVisible().catch(() => false)) {
+    await curtain.first().click()
+    await expect(curtain).toBeHidden({ timeout: 15_000 })
   }
-  await page.waitForTimeout(800)
 }
 
 /** The settings panel toggles, so drive it on visibility, not presence. */
@@ -37,7 +95,7 @@ const setMode = async (page: Page, mode: string) => {
   for (let i = 0; i < 12; i += 1) {
     if (await radio.isVisible().catch(() => false)) break
     await showChrome(page)
-    await page.getByRole('button', { name: 'Settings', exact: true }).click().catch(() => {})
+    await page.getByRole('button', { name: 'Gallery Settings', exact: true }).click().catch(() => {})
     await page.waitForTimeout(600)
   }
   await radio.waitFor({ state: 'visible', timeout: 30000 })
@@ -45,7 +103,7 @@ const setMode = async (page: Page, mode: string) => {
   // An open sheet counts as a modal: the viewer keeps the video unmounted
   // behind it, so the measurement below would read a poster-only frame.
   await page.keyboard.press('Escape')
-  await page.waitForTimeout(2000)
+  await expect(page.locator('.m-scrim--open')).toHaveCount(0, { timeout: 15_000 })
 }
 
 const measure = (page: Page) => page.evaluate(() => {
@@ -61,6 +119,7 @@ const measure = (page: Page) => page.evaluate(() => {
   return {
     stageW: s.width, stageH: s.height,
     posterW: p.width, posterH: p.height,
+    frameW: f.width,
     video: v ? { w: v.width, h: v.height, top: v.top, left: v.left } : null,
     poster: { top: p.top, left: p.left },
     capped: frame.className.includes('viewer-frame--video-capped'),
@@ -81,8 +140,10 @@ const withContext = async (browser: Browser, opts: any, mode: string, fn: (m: an
   const ctx = await browser.newContext(opts)
   const page = await ctx.newPage()
   try {
-    await enter(page)
+    const slug = await spawnGallery(page)
+    await enter(page, slug)
     await setMode(page, mode)
+    await expect.poll(async () => measure(page), { timeout: 20_000, message: 'the video frame should become measurable' }).not.toBeNull()
     const m = await measure(page)
     expect(m, 'the video frame should be measurable').not.toBeNull()
     fn(m)
@@ -137,6 +198,40 @@ test('mobile strip is exempt from the cap', async ({ browser }) => {
 test('mobile vertical is exempt from the cap', async ({ browser }) => {
   await withContext(browser, MOBILE, 'vertical', (m) => {
     expect(m.capped).toBe(false)
-    expect(m.posterW / m.stageW).toBeGreaterThan(0.95)
+    // Full-bleed now means the row's content box: 6529e92c gave the vertical
+    // track a 10px gutter off the screen edge, so nothing reaches the stage
+    // edge any more — the honest pin is the poster filling its frame exactly.
+    expect(Math.abs(m.posterW - m.frameW)).toBeLessThanOrEqual(1)
+    expect(m.posterW / m.stageW).toBeGreaterThan(0.9)
   })
 })
+
+// The live smoke: the cap math above is fixture-backed, but the mixed-album
+// path — iCloud scan, derivative listing, proxied media — still deserves one
+// end-to-end pulse. Opt in with GALLERY_LIVE_VIDEO=1; off by default so the
+// fixture lane never waits on a live share.
+const liveAlbum = process.env.GALLERY_LIVE_VIDEO === '1' ? `${BASE}/thecontrarian/${process.env.GALLERY_VIDEO_SLUG ?? 'mixed-album'}` : null
+if (liveAlbum) {
+  test('live smoke: the mixed-album video mounts capped in the desktop strip', async ({ browser }) => {
+    const ctx = await browser.newContext(DESKTOP)
+    const page = await ctx.newPage()
+    try {
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        await page.goto(liveAlbum, { waitUntil: 'domcontentloaded' })
+        if (await page.locator('[data-chrome-position]').count()) break
+        await page.waitForTimeout(1000)
+      }
+      await expect(page.locator('[component-name="/app/islands/Viewer.tsx"]')).toHaveAttribute('data-hono-live', '')
+      const curtain = page.locator('[data-curtain]')
+      if (await curtain.isVisible().catch(() => false)) {
+        await curtain.first().click()
+        await expect(curtain).toBeHidden({ timeout: 15_000 })
+      }
+      const frame = page.locator('[data-media-type="video"]').first()
+      await expect(frame).toBeVisible({ timeout: 60_000 })
+      await expect(frame).toHaveClass(/viewer-frame--video-capped/, { timeout: 30_000 })
+    } finally {
+      await ctx.close()
+    }
+  })
+}

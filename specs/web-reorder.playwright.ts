@@ -11,10 +11,17 @@ const openAdmin = async (browser: Browser, touch = false) => {
   const login = await context.request.get(`${base}/.dev-seed/login`, { maxRedirects: 0 })
   expect(login.status()).toBe(302)
   const page = await context.newPage()
-  await page.goto(base)
+  // The dashboard lives at /thecontrarian — the public root is the marketing
+  // homepage since the Library landing rework, sign-in state or no.
+  await page.goto(`${base}/thecontrarian`)
+  // The pinned section materializes when the pin data resolves, recreating
+  // the cards above the fold — acting on a card during that swap races the
+  // detach. The ready mark plus the strip items mean the surface has
+  // settled before anything touches it.
+  await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20_000 })
   const card = page.locator('[data-gallery-card]').first()
-  await card.scrollIntoViewIfNeeded()
   await expect(card.locator('.admin-gallery-strip-item').nth(2)).toHaveCount(1)
+  await card.scrollIntoViewIfNeeded()
   return { context, page, card }
 }
 

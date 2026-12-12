@@ -11,6 +11,8 @@ import GalleryList from './GalleryList'
 import type { AdFrame } from '../../packages/core/adframe'
 import type { AdPolicyInput } from '../lib/ads'
 import type { BillingState, RevenueCatBilling } from '../lib/billing'
+import * as encryptedClientModule from '../../app/lib/encrypted-client'
+import { configureEncryptedDisplayKeyStore, releaseEncryptedGallery } from '../../app/lib/encrypted-display'
 import { offlineGalleryId, type OfflineGalleryStore, type OfflineGridGallery } from '../lib/offline-gallery'
 import { GALLERY_STREAM_ONLY_KEY, galleryPolicyKey } from '../lib/vault-settings'
 import { newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
@@ -68,6 +70,14 @@ beforeAll(() => {
   globals.HTMLElement = dom.HTMLElement
   // Sheets also observe their host leaving the document.
   globals.MutationObserver = dom.MutationObserver
+  // The cover warm-up yields through the browser's idle callback when it
+  // exists; happy-dom has none, and the production fallback is a real 32ms
+  // timer — far too slow for a settle()-stepped suite. This polyfill keeps
+  // the idle path itself under test at macrotask speed.
+  ;(dom as unknown as Record<string, unknown>).requestIdleCallback = (callback: () => void) => {
+    setTimeout(callback, 0)
+    return 1
+  }
   globals.requestAnimationFrame = ((callback: FrameRequestCallback) => {
     nextFrameId += 1
     frames.push({ id: nextFrameId, callback })
@@ -364,11 +374,11 @@ describe('account slot layout contract', () => {
   })
 
   test('narrow headers wrap instead of covering the controls', () => {
-    // The header wraps when the card is narrow, the slot stays in normal flow
-    // (no absolute/fixed positioning that could sit over sign-in, subscription
-    // or open-gallery controls), and it is width-bounded by the card.
+    // The header wraps when the card is narrow and the slot itself stays in
+    // normal flow (no fixed positioning that could sit over sign-in,
+    // subscription or open-gallery controls). Absolute filling is confined to
+    // the creative inside its own clipped frame.
     expect(accountCss).toContain('flex-wrap: wrap')
-    expect(accountCss).not.toContain('position: absolute')
     expect(accountCss).not.toContain('position: fixed')
     const start = accountCss.indexOf('.native-account-ad {')
     expect(start).toBeGreaterThan(-1)
@@ -376,6 +386,16 @@ describe('account slot layout contract', () => {
     const slotRule = accountCss.slice(start, end)
     expect(slotRule).toContain('max-width')
     expect(slotRule).not.toContain('position')
+  })
+
+  test('the in-feed slot reserves separation and caps the creative without cropping it', () => {
+    const start = accountCss.indexOf('.native-library-ad-break {')
+    expect(start).toBeGreaterThan(-1)
+    const rule = accountCss.slice(start, accountCss.indexOf('}', start))
+    expect(rule).toContain('grid-column: 1 / -1')
+    expect(rule).toContain('padding-block: 24px')
+    expect(accountCss).toContain('max-height: min(300px, 33vh)')
+    expect(accountCss).toContain('object-fit: contain')
   })
 
   test('the slot sits in the header, before the provider row it must not cover', async () => {
@@ -566,6 +586,7 @@ describe('signed-in account area', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     restoreLocalStorage()
+    delete (dom as unknown as Record<string, unknown>).__MANORAMA_IOS_LAYOUT__
     dom.document.body.innerHTML = ''
   })
 
@@ -612,9 +633,11 @@ describe('signed-in account area', () => {
     expect(container.querySelector('.native-list-card')).not.toBeNull()
     expect(html).not.toContain('Hello,')
     expect(html).not.toContain('You are a Free User')
-    // The status line under the heading reports vault state first — kept
-    // means a complete committed copy, and nothing is saved yet.
-    expect(container.querySelector('.native-lib-foot')?.textContent).toContain('0 galleries on this iPhone')
+    // The status line under the heading stays a single row while nothing
+    // is saved: the device meta earns its second row only when the device
+    // actually keeps galleries, so the zero-count line never renders.
+    expect(container.querySelector('.native-lib-foot')?.textContent).not.toContain('0 galleries on this iPhone')
+    expect(container.querySelector('.native-lib-foot-meta')).toBeNull()
     expect(html).toContain('Kashmir')
     expect(html).toContain('A winter album')
     expect(html).toContain('kashmir')
@@ -660,7 +683,7 @@ describe('signed-in account area', () => {
     // Reorder lives in the card's ··· menu now, behind its own sheet.
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    const menu = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const menu = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     ;(menu.find((item) => item.textContent === 'Reorder photographs'))!.click()
     await settle()
     expect(container.querySelector('[data-gallery-editor]')).not.toBeNull()
@@ -688,15 +711,14 @@ describe('signed-in account area', () => {
     expect(settingsHtml).not.toContain('Open photo picker')
   })
 
-  test('a narrow gallery pane swaps compact covers for the filmstrip rail', async () => {
+  test('a narrow gallery pane keeps unpinned galleries as compact covers', async () => {
     installLocalStorage()
     signInStorage()
-    stubFetch({ galleries: json({ galleries: [accountSummary({
-      images: [
-        { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 },
-        { id: 'second', ref: 'second', filename: 'second.jpg', src: 'https://cdn.example/second.jpg', width: 800, height: 1200 },
-      ],
-    })] }) })
+    const covers = [
+      { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 },
+      { id: 'second', ref: 'second', filename: 'second.jpg', src: 'https://cdn.example/second.jpg', width: 800, height: 1200 },
+    ]
+    stubFetch({ galleries: json({ galleries: ['kashmir', 'inlet', 'opal', 'coral'].map((slug) => accountSummary({ slug, title: slug, images: covers })) }) })
     // A ResizeObserver the test can re-fire — the island reads the gallery
     // pane's content width to decide cover vs rail.
     const observed: { callback: ResizeObserverCallback; elements: Element[] }[] = []
@@ -718,8 +740,9 @@ describe('signed-in account area', () => {
     try {
       const { container } = mountAccount({ billing: entitlement('free') })
       await settle()
-      // An unlaid-out pane reports no width and keeps the wide treatment —
-      // a single cover cell on a compact card.
+      // An unlaid-out pane reports no width and uses the same compact card
+      // it keeps at phone width — narrowness is a grid concern, not a reason
+      // to download a whole filmstrip for every gallery.
       let card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
       expect(card.className).toContain('native-library-compact-card')
       expect(card.querySelector('.native-library-cover')).not.toBeNull()
@@ -727,20 +750,395 @@ describe('signed-in account area', () => {
 
       const pane = container.querySelector('.native-list-card') as HTMLElement
       const watcher = observed.find((instance) => instance.elements.includes(pane))
-      expect(watcher).toBeTruthy()
       Object.defineProperty(pane, 'clientWidth', { value: 400, configurable: true })
-      watcher!.callback([], watcher as unknown as ResizeObserver)
+      watcher?.callback([], watcher as unknown as ResizeObserver)
       await settle()
 
-      // Phone width: the card carries the gallery's own filmstrip, the same
-      // component the pinned strips and the viewer's strip share.
+      // Phone width: the unpinned card remains one cover. A future narrow-
+      // width rail swap would fail here whether or not it reintroduces the
+      // pane ResizeObserver.
       card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
-      expect(card.className).not.toContain('native-library-compact-card')
-      expect(card.querySelector('.native-library-cover')).toBeNull()
-      expect(card.querySelectorAll('.lib-rail .lib-th')).toHaveLength(2)
+      expect(card.className).toContain('native-library-compact-card')
+      expect(card.querySelector('.native-library-cover')).not.toBeNull()
+      expect(card.querySelector('.lib-rail')).toBeNull()
+
+      // With the grid itself measured at the phone pane's 371px, the island
+      // adopts the three-column masonry in feed order — not a one-column
+      // cover list and not a CSS column reordering.
+      const list = container.querySelector('#native-cloud-list') as HTMLUListElement
+      Object.defineProperty(list, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ width: 371, height: 0, x: 0, y: 0, top: 0, left: 0, right: 371, bottom: 0, toJSON: () => ({}) }),
+      })
+      const gridWatcher = observed.find((instance) => instance.elements.includes(list))
+      gridWatcher?.callback([], gridWatcher as unknown as ResizeObserver)
+      await settle()
+      expect(list.dataset.masonry).toBe('on')
+      expect(list.style.getPropertyValue('--native-library-cols')).toBe('3')
+      const tiles = [...list.querySelectorAll<HTMLElement>(':scope > li')]
+      expect(tiles.slice(0, 3).map((tile) => tile.style.gridColumn)).toEqual(['1 / span 1', '2 / span 1', '3 / span 1'])
+      expect(tiles.map((tile) => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card'))).toEqual(['kashmir', 'inlet', 'opal', 'coral'])
     } finally {
       globals.ResizeObserver = previousObserver
     }
+  })
+
+  test('compact tiles expose cover, title and menu as sibling controls in feed order', async () => {
+    installLocalStorage()
+    signInStorage()
+    const image = { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }
+    stubFetch({ galleries: json({ galleries: [
+      accountSummary({ slug: 'kashmir', title: 'Kashmir', images: [image] }),
+      accountSummary({ slug: 'inlet-opal-coral', title: 'Inlet Opal Coral', images: [{ ...image, id: 'second' }] }),
+    ] }) })
+    const { container } = mountAccount()
+    await settle()
+
+    const card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
+    const cover = card.querySelector('[data-lib-cover]') as HTMLButtonElement
+    const menu = card.querySelector('.lib-card-menu') as HTMLButtonElement
+    const title = card.querySelector('.lib-card-title') as HTMLButtonElement
+    expect(cover.getAttribute('aria-label')).toBe('Open Kashmir')
+    expect(cover.closest('.lib-card-head')).toBeNull()
+    expect(menu.closest('.native-library-cover-slot')).toBeNull()
+    expect(cover.contains(menu)).toBe(false)
+    expect(menu.contains(cover)).toBe(false)
+    expect(menu.querySelector('span')?.getAttribute('aria-hidden')).toBe('true')
+    expect(menu.getAttribute('aria-label')).toBe('Kashmir actions')
+    expect(title.textContent).toBe('Kashmir')
+    expect(card.dataset.coverWidth).toBe('1200')
+    expect(card.dataset.coverHeight).toBe('800')
+    // Set adoption remains useful even before the phone-width hook activates:
+    // assistive technology can announce position without the visual columns.
+    const item = card.closest('li') as HTMLLIElement
+    expect(item.dataset.posinset).toBe('1')
+    expect(item.dataset.setsize).toBe('2')
+    expect(item.getAttribute('aria-posinset')).toBe('1')
+    expect(item.getAttribute('aria-setsize')).toBe('2')
+    const labels = [...container.querySelectorAll('#native-cloud-list [data-lib-cover]')].map((button) => button.getAttribute('aria-label'))
+    expect(labels).toEqual(['Open Kashmir', 'Open Inlet Opal Coral'])
+  })
+
+  test('long-press is only a shortcut to the visible tile menu, never a gallery activation', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ galleries: json({ galleries: [accountSummary({
+      images: [{ id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }],
+    })] }) })
+    const { container } = mountAccount()
+    await settle()
+    const frame = container.querySelector('.native-library-tile-frame') as HTMLElement
+    const cover = container.querySelector('[data-lib-cover]') as HTMLButtonElement
+    const pointer = (type: string, x = 10) => Object.assign(new dom.Event(type, { bubbles: true }), { clientX: x, clientY: 10, button: 0, pointerId: 1 }) as unknown as Event
+
+    // Travel is scrolling or aiming elsewhere: it cancels the shortcut.
+    frame.dispatchEvent(pointer('pointerdown'))
+    frame.dispatchEvent(pointer('pointermove', 30))
+    await new Promise((resolve) => setTimeout(resolve, 580))
+    await settle()
+    expect(container.querySelector('.lib-menu')).toBeNull()
+
+    // A stationary press opens the same sheet as the visible ··· button;
+    // the click that follows it on the pointer is swallowed, so the gallery
+    // does not open underneath the sheet. The dispatched click carries
+    // detail 1 because a real pointer's click does — .click() would be
+    // detail 0, which is the keyboard and assistive-technology shape and
+    // must never be suppressed.
+    const galleryRequests = galleryCalls().length
+    frame.dispatchEvent(pointer('pointerdown'))
+    await new Promise((resolve) => setTimeout(resolve, 580))
+    frame.dispatchEvent(pointer('pointerup'))
+    cover.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, detail: 1 }) as unknown as Event)
+    await settle()
+    expect(container.querySelector('.lib-menu')).not.toBeNull()
+    expect(container.querySelector('.lib-menu button')).not.toBeNull()
+    expect(galleryCalls()).toHaveLength(galleryRequests)
+
+    // The keyboard shape — detail 0 — is an activation, never part of the
+    // long-press sequence: with a suppression still latched it must open
+    // the gallery rather than be swallowed with the pointer's click.
+    frame.dispatchEvent(pointer('pointerdown'))
+    await new Promise((resolve) => setTimeout(resolve, 580))
+    frame.dispatchEvent(pointer('pointerup'))
+    cover.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, detail: 0 }) as unknown as Event)
+    await settle()
+    expect(galleryCalls()).toHaveLength(galleryRequests + 1)
+  })
+
+  test('the pinned section keeps every strip in the DOM but gates the phone cap behind Show all', async () => {
+    installLocalStorage()
+    signInStorage()
+    const image = { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }
+    stubFetch({ galleries: json({ galleries: ['one', 'two', 'three', 'four'].map((slug, index) => accountSummary({
+      slug,
+      title: `Pinned ${slug}`,
+      images: [{ ...image, id: `image-${slug}` }],
+      pinnedAt: `2026-11-16T0${index}:00:00Z`,
+    })) }) })
+    const { container } = mountAccount()
+    await settle()
+
+    const list = container.querySelector('#native-pinned-list') as HTMLUListElement
+    const control = container.querySelector('.native-pinned-show-all') as HTMLButtonElement
+    expect(list.children).toHaveLength(4)
+    expect(list.dataset.showAll).toBeUndefined()
+    expect(control).not.toBeNull()
+    expect(control.getAttribute('aria-controls')).toBe('native-pinned-list')
+    expect(control.getAttribute('aria-expanded')).toBe('false')
+    expect(control.textContent).toBe('Show all 4 pinned')
+    control.click()
+    await settle()
+    expect(list.dataset.showAll).toBe('true')
+    expect(control.getAttribute('aria-expanded')).toBe('true')
+    expect(control.textContent).toBe('Show fewer pinned')
+  })
+
+  test('a compact Dropbox cover fill carries the upgraded rendition in its cache identity', async () => {
+    installLocalStorage()
+    signInStorage()
+    const original = 'https://manorama.xyz/api/dropbox/file?sourceUrl=x&filename=a%20b.jpg'
+    const legacyThumb = 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg'
+    stubFetch({ galleries: json({ galleries: [accountSummary({
+      images: [{ id: 'first', filename: 'a b.jpg', src: original, width: 1200, height: 800, variants: [{ width: 256, src: legacyThumb, format: 'jpeg' }] }],
+    })] }) })
+    const covers: { galleryId?: string; entryId?: string; remote?: string; identity?: string }[] = []
+    const galleryId = await offlineGalleryId({ owner: 'quiet-owner', slug: 'kashmir' })
+    // The store dedupes a cover per session, so the lazy cell fill and the
+    // warm-up walk are the same single fill — the mock mirrors that contract
+    // or it would count the two seams as two fills.
+    const fillKeys = new Set<string>()
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: { galleryId: string; entryId: string; remote?: string; identity?: string }) => {
+        const key = `${options.galleryId} ${options.entryId} ${options.identity ?? ''}`
+        if (fillKeys.has(key)) return
+        fillKeys.add(key)
+        covers.push(options)
+      },
+    } as unknown as OfflineGalleryStore
+    mountAccount({ store })
+    await settle()
+
+    const upgraded = 'https://manorama.xyz/api/dropbox/thumbnail?sourceUrl=x&filename=a%20b.jpg&size=w1024h768'
+    expect(covers).toHaveLength(1)
+    expect(covers[0]).toMatchObject({ galleryId, entryId: 'cover:grid:first', remote: upgraded })
+    expect(covers[0]?.identity).toBe(`src:${original}\nrendition:${upgraded}`)
+  })
+
+  test('an encrypted compact cover vaults the preview bytes it materializes', async () => {
+    installLocalStorage()
+    signInStorage()
+    const serverGalleryId = 'fedcba9876543210'
+    const keyed = 'https://mega.nz/folder/AbCdEf12#secret'
+    const keyless = 'https://mega.nz/folder/AbCdEf12'
+    const media = { kind: 'encrypted' as const, provider: 'mega' as const, sourceKind: 'folder' as const, sourceId: 'AbCdEf12', nodeId: 'node-1' }
+    const previewMedia = { ...media, previewId: 'preview-1' }
+    const contentVersion = 'a'.repeat(64)
+    const previewBytes = new TextEncoder().encode('jpeg bytes')
+    const materialized: { reference: unknown; preview: boolean }[] = []
+    const session = {
+      provider: 'mega' as const,
+      sourceUrl: keyless,
+      listing: Promise.resolve({ title: 'Encrypted', images: [] }),
+      materialize: async (reference: typeof previewMedia, preview: boolean) => {
+        materialized.push({ reference, preview })
+        return { bytes: previewBytes.slice(), mimeType: 'image/jpeg' }
+      },
+      dispose: () => {},
+    }
+    mock.module('../../app/lib/encrypted-client', () => ({
+      openEncryptedSource: async (source: string) => {
+        expect(source).toBe(keyed)
+        return session
+      },
+    }))
+    configureEncryptedDisplayKeyStore(() => ({
+      get: async (galleryId: string) => galleryId === serverGalleryId ? keyed : null,
+    }))
+    const priorCreateObjectURL = URL.createObjectURL
+    const priorRevokeObjectURL = URL.revokeObjectURL
+    let minted = 0
+    URL.createObjectURL = (() => `blob:encrypted-cover-${++minted}`) as typeof URL.createObjectURL
+    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
+    stubFetch({
+      galleries: json({ galleries: [accountSummary({
+        id: serverGalleryId,
+        manifestVersion: 2,
+        sourceUrl: keyless,
+        images: [{
+          id: 'mega-node1', ref: 'node-1', filename: 'one.jpg', src: '', width: 4000, height: 3000, alt: '', placeholder: '',
+          media, contentVersion,
+          variants: [{ width: 400, src: '', format: 'jpeg', media: previewMedia }],
+        }],
+      })] }),
+      fallback: (url) => url.startsWith('blob:')
+        ? new Response(previewBytes.slice().buffer, { status: 200, headers: { 'content-type': 'image/jpeg' } })
+        : new Response('{}', { status: 404 }),
+    })
+    const remoteCovers: unknown[] = []
+    const byteCovers: { galleryId: string; entryId: string; mimeType: string; itemId?: string; identity?: string; load: () => Promise<Uint8Array | null> }[] = []
+    const galleryId = await offlineGalleryId({ owner: 'quiet-owner', slug: 'kashmir' })
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: unknown) => { remoteCovers.push(options) },
+      ensureCoverBytes: async (options: { galleryId: string; entryId: string; mimeType: string; itemId?: string; identity?: string; load: () => Promise<Uint8Array | null> }) => { byteCovers.push(options) },
+    } as unknown as OfflineGalleryStore
+    try {
+      const { container } = mountAccount({ store })
+      await settle()
+
+      expect(container.querySelector('.native-library-cover img')?.getAttribute('src')).toBe('blob:encrypted-cover-1')
+      expect(remoteCovers).toEqual([])
+      expect(byteCovers).toHaveLength(1)
+      expect(byteCovers[0]).toMatchObject({
+        galleryId,
+        entryId: 'cover:grid:mega-node1',
+        mimeType: 'image/jpeg',
+        itemId: 'mega-node1',
+        identity: `enc:${contentVersion}`,
+      })
+      expect(materialized).toHaveLength(1)
+      expect(materialized[0].preview).toBe(true)
+      expect(materialized[0].reference).toEqual(previewMedia)
+      expect([...(await byteCovers[0]!.load() ?? new Uint8Array())]).toEqual([...previewBytes])
+    } finally {
+      releaseEncryptedGallery(serverGalleryId)
+      mock.module('../../app/lib/encrypted-client', () => encryptedClientModule)
+      URL.createObjectURL = priorCreateObjectURL
+      URL.revokeObjectURL = priorRevokeObjectURL
+    }
+  })
+
+  test('cover warm-up reaches covers no cell has painted, in feed order', async () => {
+    installLocalStorage()
+    signInStorage()
+    // charlie is hidden: its card lives behind the collapsed Hidden section,
+    // so no visible cell can ever lazy-fill it — a fill for it is the
+    // warm-up queue's own work.
+    const coverImage = (id: string) => ({ id, filename: `${id}.jpg`, src: `https://cdn.example/${id}.jpg`, width: 1200, height: 800 })
+    stubFetch({ galleries: json({ galleries: [
+      accountSummary({ slug: 'alpha', title: 'Alpha', images: [coverImage('alpha-cover')] }),
+      accountSummary({ slug: 'bravo', title: 'Bravo', images: [coverImage('bravo-cover')] }),
+      accountSummary({ slug: 'charlie', title: 'Charlie', hiddenAt: '2026-10-02T00:00:00.000Z', images: [coverImage('charlie-cover')] }),
+    ] }) })
+    const fills = new Map<string, { entryId?: string; galleryId?: string }>()
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: { galleryId: string; entryId: string; identity?: string }) => {
+        const key = `${options.galleryId} ${options.entryId} ${options.identity ?? ''}`
+        if (!fills.has(key)) fills.set(key, options)
+      },
+    } as unknown as OfflineGalleryStore
+    mountAccount({ store })
+    // The walk admits one cover per idle macrotask — three galleries and the
+    // digest round-trip ask for several drains.
+    await settle()
+    await settle()
+    await settle()
+
+    const order = [...fills.values()].map((fill) => fill.entryId)
+    expect(order).toContain('cover:grid:charlie-cover')
+    expect(order).toContain('cover:grid:alpha-cover')
+    expect(order).toContain('cover:grid:bravo-cover')
+    // Feed order: the visible home cards before the hidden section's.
+    expect(order.indexOf('cover:grid:alpha-cover')).toBeLessThan(order.indexOf('cover:grid:bravo-cover'))
+    expect(order.indexOf('cover:grid:bravo-cover')).toBeLessThan(order.indexOf('cover:grid:charlie-cover'))
+    // Every warm-up fill rides the grid rendition and the compact cover id.
+    const alphaId = await offlineGalleryId({ owner: 'quiet-owner', slug: 'alpha' })
+    expect(fills.size).toBe(3)
+    expect([...fills.keys()][0]?.startsWith(alphaId)).toBe(true)
+  })
+
+  test('opening a gallery pauses cover warm-up and returning to the Library resumes it', async () => {
+    installLocalStorage()
+    signInStorage()
+    const coverImage = (id: string) => ({ id, filename: `${id}.jpg`, src: `https://cdn.example/${id}.jpg`, width: 1200, height: 800 })
+    const hiddenSummary = (slug: string) => accountSummary({
+      slug,
+      title: slug,
+      hiddenAt: '2026-10-02T00:00:00.000Z',
+      images: [coverImage(`${slug}-cover`)],
+    })
+    const photo = (id: string) => ({
+      id,
+      filename: `${id}.svg`,
+      src: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+      width: 64,
+      height: 90,
+      alt: `${id} photograph`,
+      c2pa: false,
+      placeholder: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="90"/>')}`,
+    })
+    stubFetch({
+      galleries: json({ galleries: [
+        accountSummary({ slug: 'alpha', title: 'Alpha', images: [coverImage('alpha-cover')] }),
+        hiddenSummary('hidden-one'),
+        hiddenSummary('hidden-two'),
+        hiddenSummary('hidden-three'),
+      ] }),
+      fallback: (url) => url.includes('/api/gallery/')
+        ? new Response(JSON.stringify({
+            manifest: { slug: 'alpha', title: 'Alpha', caption: '', date: '', images: [photo('first'), photo('second')] },
+            settings: { title: 'Alpha', caption: '', date: '', curtainKicker: '', curtainPrompt: '', defaultMode: 'strip', defaultShowArrows: false, defaultShowCaptions: false, imageCaptions: {}, imageAlts: {} },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response('{}', { status: 404 }),
+    })
+    // Covers the queue admits stay in flight until the test releases them —
+    // the pause has to be observable in what does not start next.
+    const started: string[] = []
+    const releases = new Map<string, () => void>()
+    const seen = new Set<string>()
+    const store = {
+      listGalleries: async () => [],
+      listGridGalleries: async () => [],
+      readThumbnail: async () => undefined,
+      ensureCover: async (options: { galleryId: string; entryId: string; identity?: string }) => {
+        const key = `${options.galleryId} ${options.entryId} ${options.identity ?? ''}`
+        if (seen.has(key)) return
+        seen.add(key)
+        started.push(options.entryId)
+        await new Promise<void>((resolve) => { releases.set(options.entryId, resolve) })
+      },
+    } as unknown as OfflineGalleryStore
+    const { container } = mountAccount({ store })
+    // The walk admits one cover per idle macrotask — the first two hidden
+    // covers must be in flight before anything else can be asserted.
+    await settle()
+    await settle()
+    await settle()
+
+    // The alpha card's own cell lazy-fills it regardless of the queue; what
+    // the queue alone can admit is the hidden covers, at most two at a time.
+    expect(started).toContain('cover:grid:hidden-one-cover')
+    expect(started).toContain('cover:grid:hidden-two-cover')
+    expect(started).not.toContain('cover:grid:hidden-three-cover')
+
+    // The viewer owns bandwidth now: even with both admissions released, the
+    // third hidden cover must not start while the gallery is open.
+    ;(container.querySelector('[data-lib-card="alpha"] .lib-card-title') as HTMLButtonElement).click()
+    await settle()
+    expect(container.querySelector('.native-list-card')).toBeNull()
+    for (const release of [...releases.values()]) release()
+    releases.clear()
+    await settle()
+    await settle()
+    expect(started).not.toContain('cover:grid:hidden-three-cover')
+
+    // Back at the Library the walk resumes where it paused.
+    ;(container.querySelector('[data-curtain]') as HTMLElement).click()
+    await settle()
+    const libraryButton = container.querySelector('[data-chrome-library]') as HTMLElement
+    expect(libraryButton).not.toBeNull()
+    libraryButton.click()
+    await settle()
+    await settle()
+    expect(started).toContain('cover:grid:hidden-three-cover')
   })
 
   test('the Library keeps its scroll position and focus through Settings and a gallery', async () => {
@@ -1376,6 +1774,7 @@ describe('signed-in account area', () => {
     // no card in the tree until the section opens.
     const hiddenToggle = container.querySelector('#native-hidden-title') as HTMLButtonElement
     expect(hiddenToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(hiddenToggle.getAttribute('aria-controls')).toBe('native-hidden-list')
     expect(container.querySelector('[data-lib-card="hidden-gallery"]')).toBeNull()
     hiddenToggle.click()
     await settle()
@@ -1385,7 +1784,7 @@ describe('signed-in account area', () => {
     await settle()
     ;(container.querySelector('[data-lib-card="pinned"] .lib-card-menu') as HTMLButtonElement).click()
     await settle()
-    ;([...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === 'Unpin gallery'))!.click()
+    ;([...container.querySelectorAll<HTMLButtonElement>('.lib-menu button')].find((button) => button.textContent === 'Unpin gallery'))!.click()
     await settle()
     const pin = calls.find((call) => call.url.endsWith('/pinned/pin'))
     expect(pin?.init?.method).toBe('PATCH')
@@ -1453,10 +1852,10 @@ describe('signed-in account area', () => {
     await settle()
     // The card shows no action row — only the ··· affordance.
     expect(container.querySelector('.native-gallery-actions')).toBeNull()
-    expect(container.querySelector('[role="menuitem"]')).toBeNull()
+    expect(container.querySelector('.lib-menu button')).toBeNull()
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    const items = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const items = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     // Removal lives one level in, inside More settings… — the card menu
     // itself never offers a destructive item.
     expect(items.map((item) => item.textContent)).toEqual([
@@ -1485,7 +1884,7 @@ describe('signed-in account area', () => {
       (container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     }
     const menuItem = (label: string) =>
-      [...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === label) as HTMLButtonElement
+      [...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === label) as HTMLButtonElement
     openMenu()
     await settle()
     menuItem('Refresh gallery').click()
@@ -1528,7 +1927,7 @@ describe('signed-in account area', () => {
       (container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     }
     const menuItem = (label: string) =>
-      [...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === label) as HTMLButtonElement
+      [...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === label) as HTMLButtonElement
     const kashmirVisible = () => Boolean(container.querySelector('[aria-label="Kashmir actions"]'))
 
     openMenu()
@@ -1632,7 +2031,9 @@ describe('signed-in account area', () => {
     await settle()
 
     const foot = container.querySelector('.native-lib-foot')
-    expect(foot?.textContent).toContain('Free User')
+    // The tier name carries a non-breaking space so the sentence can never
+    // split "Free" from "User" at a wrap point.
+    expect(foot?.textContent?.replace(/\u00a0/g, ' ')).toContain('Free User')
     expect(foot?.textContent).toContain('1 of 9 galleries')
     // C3: the quiet desktop upgrade link rides the foot for every free
     // owner — not a pill, and not only at the limit.
@@ -1672,17 +2073,138 @@ describe('signed-in account area', () => {
     expect(container.querySelector('[aria-labelledby="native-hidden-title"]')?.textContent).toContain('Secret')
   })
 
-  test('E4: the account slot sits at the foot of the Library column, not the top', async () => {
+  test('E4 wide: the account slot sits at the foot of the Library column, not the top', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'kashmir', title: 'Kashmir' })] }) })
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => ({ width: 700, height: 800, x: 0, y: 0, top: 0, left: 0, right: 700, bottom: 800, toJSON: () => ({}) }) },
+      scrollHeight: { configurable: true, value: 1600 },
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
     const slot = container.querySelector('[data-account-ad]')
     expect(slot).not.toBeNull()
+    expect(container.querySelector('#native-cloud-list [data-account-ad]')).toBeNull()
     const html = container.innerHTML
     expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-library-footer'))
     expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-lib-foot-open'))
+  })
+
+  test('E4 phone: the account slot breaks the first home grid after two rows', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({
+      galleries: json({
+        galleries: Array.from({ length: 7 }, (_, index) => accountSummary({
+          slug: `gallery-${index}`,
+          title: `Gallery ${index + 1}`,
+        })),
+      }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    const rect = {
+      x: 0, y: 0, width: 375, height: 812,
+      top: 0, left: 0, right: 375, bottom: 812,
+      toJSON: () => ({}),
+    } as DOMRect
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => rect },
+      scrollHeight: { configurable: true, value: 2400 },
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
+
+    const grid = container.querySelector('#native-cloud-list') as HTMLElement
+    const slot = grid.querySelector('[data-account-ad]')
+    expect(slot).not.toBeNull()
+    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
+    const breakItem = slot?.closest('.native-library-ad-break') as HTMLElement | null
+    expect(breakItem).not.toBeNull()
+    expect(Array.from(grid.children).indexOf(breakItem!)).toBe(6)
+    expect(breakItem?.previousElementSibling?.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')).toBe('gallery-5')
+    expect(breakItem?.nextElementSibling?.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')).toBe('gallery-6')
+  })
+
+  test('E4 phone: a compact closed fold stays in-feed even when its pane is wider than the masonry measure', async () => {
+    installLocalStorage()
+    signInStorage()
+    ;(dom as unknown as Record<string, unknown>).__MANORAMA_IOS_LAYOUT__ = {
+      viewport: { width: 678, height: 466 },
+      horizontalSizeClass: 'compact',
+      verticalSizeClass: 'regular',
+      verticalBarEdge: 'trailing',
+      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      regions: [],
+    }
+    stubFetch({
+      galleries: json({
+        galleries: Array.from({ length: 7 }, (_, index) => accountSummary({
+          slug: `gallery-${index}`,
+          title: `Gallery ${index + 1}`,
+        })),
+      }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    const layout = container.querySelector('.native-library-layout') as HTMLElement
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => ({ width: 626, height: 400, x: 0, y: 0, top: 0, left: 0, right: 626, bottom: 400, toJSON: () => ({}) }) },
+      scrollHeight: { configurable: true, value: 2400 },
+    })
+    Object.defineProperty(layout, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ width: 678, height: 466, x: 0, y: 0, top: 0, left: 0, right: 678, bottom: 466, toJSON: () => ({}) }),
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
+
+    expect(container.querySelector('#native-cloud-list [data-account-ad]')).not.toBeNull()
+    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
+  })
+
+  test('E4 phone: long libraries cap repeats at two more full-width breaks', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({
+      galleries: json({
+        galleries: Array.from({ length: 67 }, (_, index) => accountSummary({
+          slug: `gallery-${index}`,
+          title: `Gallery ${index + 1}`,
+        })),
+      }),
+    })
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const pane = container.querySelector('.native-list-card') as HTMLElement
+    const rect = {
+      x: 0, y: 0, width: 375, height: 812,
+      top: 0, left: 0, right: 375, bottom: 812,
+      toJSON: () => ({}),
+    } as DOMRect
+    Object.defineProperties(pane, {
+      getBoundingClientRect: { configurable: true, value: () => rect },
+      scrollHeight: { configurable: true, value: 9000 },
+    })
+    dom.dispatchEvent(new dom.Event('resize'))
+    await settle()
+
+    const grid = container.querySelector('#native-cloud-list') as HTMLElement
+    const breaks = Array.from(grid.querySelectorAll('.native-library-ad-break')) as HTMLElement[]
+    const tilesBefore = (item: HTMLElement) => {
+      const children = Array.from(grid.children)
+      return children.slice(0, children.indexOf(item)).filter((child) => child.querySelector('[data-lib-card]')).length
+    }
+    expect(breaks.map(tilesBefore)).toEqual([6, 36, 66])
+    expect(grid.querySelectorAll('[data-account-ad]')).toHaveLength(1)
+    expect(grid.querySelectorAll('[data-account-ad-repeat]')).toHaveLength(2)
+    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
   })
 
   test('an untitled gallery shows its humanised slug, never the raw slug (Lane E3)', async () => {
@@ -2294,7 +2816,7 @@ describe('signed-in account area', () => {
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
     // The level-1 sheet mirrors macOS now — refresh lives in the menu only.
-    ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'Refresh gallery') as HTMLButtonElement).click()
+    ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'Refresh gallery') as HTMLButtonElement).click()
     await settle()
     const call = calls.find((entry) => entry.url === 'https://manorama.xyz/api/galleries/kashmir/refresh')
     expect(call?.init?.method).toBe('POST')
@@ -2315,7 +2837,7 @@ describe('signed-in account area', () => {
     await settle()
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+    ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
     await settle()
     const keep = container.querySelector('[role="switch"]') as HTMLButtonElement
     expect(keep.getAttribute('aria-checked')).toBe('false')
@@ -2364,7 +2886,7 @@ describe('signed-in account area', () => {
 
       ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
       await settle()
-      ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+      ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
       await settle()
 
       expect(container.textContent).toContain("Turning this off deletes copies saved to this device's Vault.")
@@ -2414,7 +2936,7 @@ describe('signed-in account area', () => {
       await settle()
       ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
       await settle()
-      ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+      ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
       await settle()
 
       const keep = container.querySelector('[role="switch"]') as HTMLButtonElement
@@ -2446,7 +2968,7 @@ describe('signed-in account area', () => {
 
     ;(container.querySelector('[aria-label="Kashmir actions"]') as HTMLButtonElement).click()
     await settle()
-    ;([...container.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
+    ;([...container.querySelectorAll('.lib-menu button')].find((item) => item.textContent === 'More settings…') as HTMLButtonElement).click()
     await settle()
     expect(container.querySelector('[data-screen="details"]')).not.toBeNull()
     const captionRow = [...container.querySelectorAll('.m-actionrow')].find((row) => row.textContent?.includes('None')) as HTMLButtonElement
@@ -2483,7 +3005,7 @@ describe('signed-in account area', () => {
 
     ;([...container.querySelectorAll('[data-lib-card] .lib-card-menu')] as HTMLButtonElement[])[0].click()
     await settle()
-    const items = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const items = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     expect(items.map((item) => item.textContent)).toEqual([
       'Pin gallery', 'Hide this gallery', 'Copy link', 'Post to X', 'Reorder photographs', 'Refresh gallery', 'More settings…',
     ])
@@ -2496,7 +3018,7 @@ describe('signed-in account area', () => {
     // are disabled with the plan's reason on them.
     ;([...container.querySelectorAll('[data-lib-card] .lib-card-menu')] as HTMLButtonElement[])[1].click()
     await settle()
-    const readOnlyItems = [...container.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]
+    const readOnlyItems = [...container.querySelectorAll('.lib-menu button')] as HTMLButtonElement[]
     const reorder = readOnlyItems.find((item) => item.textContent === 'Reorder photographs')!
     const refresh = readOnlyItems.find((item) => item.textContent === 'Refresh gallery')!
     expect(reorder.disabled).toBe(true)

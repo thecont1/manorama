@@ -64,17 +64,55 @@ export const previewSrcFor = (item: {
   poster?: { src: string }
 }): string => item.variants?.[0]?.src ?? item.poster?.src ?? item.src
 
+/** Rewrites one proxy's rendition parameter without depending on the URL
+ *  being relative — account summaries reach the native shell already
+ *  absolutized against the API origin. `add` is for Dropbox, whose legacy
+ *  manifests often carry no size parameter at all; the other providers keep
+ *  the scanner's URL when the parameter was never present. */
+const rewriteProxyRendition = (src: string, path: string, parameter: string, value: string, add = false): string | undefined => {
+  let pathname: string
+  try { pathname = new URL(src, 'https://manorama.invalid').pathname } catch { return undefined }
+  if (pathname !== path) return undefined
+  const hashAt = src.indexOf('#')
+  const beforeHash = hashAt >= 0 ? src.slice(0, hashAt) : src
+  const hash = hashAt >= 0 ? src.slice(hashAt) : ''
+  const queryAt = beforeHash.indexOf('?')
+  const base = queryAt >= 0 ? beforeHash.slice(0, queryAt) : beforeHash
+  const query = queryAt >= 0 ? beforeHash.slice(queryAt + 1) : ''
+  const pattern = new RegExp(`(^|&)${parameter}=([^&]*)`)
+  if (pattern.test(query)) return `${base}?${query.replace(pattern, `$1${parameter}=${value}`)}${hash}`
+  if (!add) return undefined
+  return `${base}?${query ? `${query}&` : ''}${parameter}=${value}${hash}`
+}
+
 /** The rail's rendition upgrade: providers whose proxy carries a size
  *  parameter are asked for the bigger preview the taller rail needs —
  *  the same URL-rewrite trick the OG card already runs on Drive and
- *  Dropbox. Checksum-bound (iCloud) and vault-held (MEGA/Ente/Proton)
- *  renditions keep what the scan recorded. */
+ *  Dropbox. Dropbox's legacy manifests predate the size parameter and would
+ *  otherwise fall back to w256 on the proxy. Checksum-bound (iCloud) and
+ *  vault-held (MEGA/Ente/Proton) renditions keep what the scan recorded. */
 export const railPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): string => {
   const src = previewSrcFor(item)
-  if (src.startsWith('/api/gphotos/image')) return src.replace(/([?&])r=h\d+/, '$1r=h768')
-  if (src.startsWith('/api/drive/thumbnail')) return src.replace(/([?&])size=w256/, '$1size=w2048')
-  if (src.startsWith('/api/local/file')) return src.replace(/([?&])w=\d+/, '$1w=768')
-  return src
+  return rewriteProxyRendition(src, '/api/gphotos/image', 'r', 'h768')
+    ?? rewriteProxyRendition(src, '/api/drive/thumbnail', 'size', 'w2048')
+    ?? rewriteProxyRendition(src, '/api/local/file', 'w', '768')
+    ?? rewriteProxyRendition(src, '/api/dropbox/thumbnail', 'size', 'w2048h1536', true)
+    ?? src
+}
+
+/** The compact cover grid's rendition. A phone tile needs only a few hundred
+ *  physical pixels across even at DPR 3.5, and tall portraits remain inside
+ *  a 1024px box; asking every home card for the rail's 2048px preview would
+ *  multiply decode memory for pixels the tile can never paint honestly.
+ *  Checksum-bound (iCloud) and vault-held encrypted renditions keep what the
+ *  scan recorded, exactly as the rail does. */
+export const gridPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): string => {
+  const src = previewSrcFor(item)
+  return rewriteProxyRendition(src, '/api/gphotos/image', 'r', 'h1024')
+    ?? rewriteProxyRendition(src, '/api/drive/thumbnail', 'size', 'w1024')
+    ?? rewriteProxyRendition(src, '/api/local/file', 'w', '768')
+    ?? rewriteProxyRendition(src, '/api/dropbox/thumbnail', 'size', 'w1024h768', true)
+    ?? src
 }
 
 /** The provider word moved to packages/core (the gallery route labels the
@@ -95,6 +133,22 @@ export const coverSourceIdentity = (item: { src?: string; contentVersion?: strin
   if ('nodeId' in media) return `enc:${media.provider}:${media.sourceId}:${media.nodeId}:${media.previewId ?? ''}`
   if ('entryId' in media) return `enc:vault:${media.entryId}`
   return undefined
+}
+
+/** A lazy cover is bytes for one rendition as much as for one source. The
+ *  rendition rides in the stamp so upgrading a provider preview — a legacy
+ *  Dropbox w256 becoming w2048, for example — refills the cover instead of
+ *  letting the softer cache hit win forever. */
+export const railCoverIdentityFor = (item: {
+  src: string
+  variants?: readonly { src: string }[]
+  poster?: { src: string }
+  contentVersion?: string
+  media?: MediaReference
+}, rendition = railPreviewSrcFor(item)): string | undefined => {
+  const source = coverSourceIdentity(item)
+  if (!source) return undefined
+  return rendition ? `${source}\nrendition:${rendition}` : source
 }
 
 export const mimeTypeForItem = (item: {
@@ -139,6 +193,7 @@ export class LibraryMediaLoader {
    *  read loops and re-reads rather than pooling bytes it knows are stale. */
   private readonly thumbnailFills = new Set<string>()
   private readonly waiting: Array<() => void> = []
+  private readonly idleWaiters: Array<() => void> = []
   private readonly budgetWaiters: Array<() => void> = []
   private readonly generations = new Map<string, number>()
   private liveBytes = 0
@@ -203,6 +258,16 @@ export class LibraryMediaLoader {
     })
   }
 
+  /** Resolves once no resolve job is running or queued — the priority hint
+   *  background cover warm-up waits on before asking the network for a cover
+   *  no cell can see. This is a heuristic, not a lock: a job can start the
+   *  microtask after the check, and that is fine, because the warm-up fill
+   *  it admits is small, bounded, and yields again before the next one. */
+  whenIdle(): Promise<void> {
+    if (this.released || (this.active === 0 && this.waiting.length === 0)) return Promise.resolve()
+    return new Promise((resolve) => this.idleWaiters.push(resolve))
+  }
+
   /** Every live URL for the gallery is revoked and in-flight or parked work
    *  for it dies at its next checkpoint — purge, gallery revision, and
    *  refresh all invalidate this way. */
@@ -224,6 +289,8 @@ export class LibraryMediaLoader {
     this.thumbnailFills.clear()
     for (const [key, entry] of [...this.live.entries()]) this.evict(key, entry)
     this.wakeBudgetWaiters()
+    // Parked warm-up admissions must not outlive the loader they wait on.
+    for (const wake of this.idleWaiters.splice(0)) wake()
   }
 
   private async resolve(cell: LibraryMediaCell, key: string, generation: number): Promise<CellOutcome | undefined> {
@@ -346,13 +413,15 @@ export class LibraryMediaLoader {
     const prefix = `${galleryId}${CELL_KEY_SEPARATOR}`
     this.fillListeners.set(galleryId, this.fillRegistry.subscribe(galleryId, (item) => {
       if (isCoverEntryId(item.entryId)) return
-      const key = `${prefix}${item.entryId}`
-      const entry = this.live.get(key)
-      if (entry?.coverBacked) {
+      const base = `${prefix}${item.entryId}`
+      const matches = (key: string) => key === base || key.startsWith(`${base}${CELL_KEY_SEPARATOR}`)
+      for (const [key, entry] of [...this.live.entries()]) {
+        if (!matches(key) || !entry.coverBacked) continue
         this.evict(key, entry)
         this.wakeBudgetWaiters()
-      } else if (this.inflight.has(key)) {
-        this.thumbnailFills.add(key)
+      }
+      for (const key of this.inflight.keys()) {
+        if (matches(key)) this.thumbnailFills.add(key)
       }
     }))
   }
@@ -375,7 +444,13 @@ export class LibraryMediaLoader {
       return await job()
     } finally {
       this.active--
-      this.waiting.shift()?.()
+      // A woken queued job has not incremented `active` yet, but it is work
+      // all the same — idleness is only honest once the queue itself is empty.
+      const next = this.waiting.shift()
+      if (next) next()
+      else if (this.active === 0) {
+        for (const wake of this.idleWaiters.splice(0)) wake()
+      }
     }
   }
 }
@@ -383,5 +458,6 @@ export class LibraryMediaLoader {
 // NUL cannot appear in vault or provider ids, so it separates the pair
 // without ambiguity — ("a","bc") and ("ab","c") must not share a cell.
 const CELL_KEY_SEPARATOR = '\u0000'
-const keyOf = (cell: LibraryMediaCell): string => `${cell.galleryId}${CELL_KEY_SEPARATOR}${cell.entryId}`
+const keyOf = (cell: LibraryMediaCell): string =>
+  `${cell.galleryId}${CELL_KEY_SEPARATOR}${cell.entryId}${cell.coverId === undefined ? '' : `${CELL_KEY_SEPARATOR}${cell.coverId}`}`
 const noopRelease = (): void => {}

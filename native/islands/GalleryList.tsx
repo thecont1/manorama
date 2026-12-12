@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'hono/jsx'
+import type { Child } from 'hono/jsx/dom'
 import { canGoBack, initialOwnerNav, ownerNavReducer, type OwnerNavAction, type OwnerNavState } from '../../packages/core/owner-navigation'
 import { closeTopOverlay, overlayDepth } from '../../app/lib/overlay-stack'
 import { decideBack } from '../lib/back-decision'
@@ -49,14 +50,20 @@ import {
   type OfflineGalleryStore,
 } from '../lib/offline-gallery'
 import { computeCachedGallery, OnDeviceLocalCompute, readImageFeatures } from '../lib/local-compute'
-import { isCoverEntryId, thumbnailEntryId } from '../lib/thumbs'
-import { mimeTypeForItem, LibraryMediaLoader } from '../lib/library-media'
+import { isCoverEntryId, coverEntryId, thumbnailEntryId } from '../lib/thumbs'
+import { gridPreviewSrcFor, mimeTypeForItem, railCoverIdentityFor, LibraryMediaLoader } from '../lib/library-media'
+import { startCoverWarmup, type CoverWarmup, type CoverWarmupCell } from '../lib/library-cover-warmup'
+import { networkConstrained } from '../lib/network-status'
+import { libraryPaintMetrics } from '../lib/library-metrics'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import { copyText, type GallerySharePayload } from '../../app/lib/gallery-share'
 import type { EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import type { PostToXPhoto } from '../lib/post-to-x'
 import type { PostPhotoBytes } from '../lib/post-export'
-import { LibraryCover, LibraryRail } from './LibraryRail'
+import { LibraryCover, LibraryRail, type ResolvedEncryptedCover } from './LibraryRail'
+import { NativeLibraryGrid } from './LibraryGrid'
+import { libraryAdBreaksFor } from '../lib/library-ad-breaks'
+import { LIBRARY_MASONRY_COLUMNS, LIBRARY_PHONE_GRID_MAX_WIDTH } from '../lib/library-masonry'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { galleryLimit as limitForTier, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { productionVault } from '../lib/vault'
@@ -120,6 +127,94 @@ type Props = {
  *  speaks about the gallery says the same thing. The fallback itself lives
  *  in lib/gallery-title so Details and the picker share it. */
 const galleryName = galleryDisplayName
+
+/** Phone tile shortcut: a stationary press past half a second opens the same
+ *  sheet as the visible ··· button. The timer cancels on travel or release;
+ *  only the synthetic click that immediately follows the long-press is
+ *  swallowed, so keyboard Enter and assistive-touch activation still open the
+ *  gallery exactly as a short tap does. */
+const CompactCoverLongPress = ({ onMenu, children }: { onMenu(): void; children?: Child }) => {
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pointRef = useRef<{ x: number; y: number } | null>(null)
+  const suppressClickRef = useRef(false)
+  const cancel = () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current)
+    timerRef.current = null
+    pointRef.current = null
+  }
+  useEffect(() => cancel, [])
+  return (
+    <div
+      class="native-library-tile-frame"
+      onPointerDown={(event: PointerEvent) => {
+        if (event.button !== undefined && event.button !== 0) return
+        // A fresh press proves the prior long-press sequence ended without
+        // producing a click; its suppression must not eat this press's click.
+        suppressClickRef.current = false
+        cancel()
+        pointRef.current = { x: event.clientX ?? 0, y: event.clientY ?? 0 }
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null
+          pointRef.current = null
+          suppressClickRef.current = true
+          onMenu()
+        }, 550)
+      }}
+      onPointerMove={(event: PointerEvent) => {
+        const point = pointRef.current
+        if (!point) return
+        if (Math.hypot((event.clientX ?? 0) - point.x, (event.clientY ?? 0) - point.y) > 8) cancel()
+      }}
+      onPointerUp={cancel}
+      onPointerCancel={() => {
+        suppressClickRef.current = false
+        cancel()
+      }}
+      onClickCapture={(event: MouseEvent) => {
+        if (!suppressClickRef.current) return
+        // Only the pointer's own click belongs to the long-press sequence:
+        // keyboard and assistive-technology activations arrive with detail
+        // 0, and eating one of those strands a user who never touched the
+        // pointer — a stale suppression must not reach across modalities.
+        if (event.detail !== 0) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        suppressClickRef.current = false
+      }}
+      onContextMenu={(event: MouseEvent) => event.preventDefault()}
+    >{children}</div>
+  )
+}
+
+/** Warm-up admissions yield a macrotask (or the browser's own idle slot)
+ *  before every fill — visible work scheduling ahead of the queue is the
+ *  reason the queue exists, so the yield itself must never be a microtask. */
+const libraryWarmupYield = (): Promise<void> => new Promise((resolve) => {
+  const ric = (window as { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number } | undefined)?.requestIdleCallback
+  if (typeof ric === 'function') ric(() => resolve(), { timeout: 400 })
+  else setTimeout(resolve, 32)
+})
+
+const vaultResolvedEncryptedCover = (
+  offlineStore: OfflineGalleryStore,
+  vaultGalleryId: string,
+  cover: ResolvedEncryptedCover,
+): void => {
+  if (!vaultGalleryId || !offlineStore.ensureCoverBytes) return
+  void offlineStore.ensureCoverBytes({
+    galleryId: vaultGalleryId,
+    entryId: cover.entryId,
+    mimeType: cover.mimeType,
+    itemId: cover.image.id,
+    identity: cover.identity,
+    load: async () => {
+      const response = await fetch(cover.url).catch(() => null)
+      if (!response?.ok) return null
+      return new Uint8Array(await response.arrayBuffer())
+    },
+  }).catch(() => {})
+}
 
 /** A saved copy counts as complete only when its committed manifest covers
  *  every published item. `imageCount` counts concealed photographs too, and
@@ -225,7 +320,8 @@ const libraryFocusSelector = (el: HTMLElement): string | null => {
     // the user was actually on, not the earlier copy.
     const sectionId = card.closest('section[aria-labelledby]')?.getAttribute('aria-labelledby')
     const scope = sectionId ? `section${attrSelector('aria-labelledby', sectionId)} ` : ''
-    return `${scope}${base} ${el.classList.contains('lib-card-menu') ? '.lib-card-menu' : '.lib-card-title'}`
+    const control = el.classList.contains('lib-card-menu') ? '.lib-card-menu' : el.hasAttribute('data-lib-cover') ? '[data-lib-cover]' : '.lib-card-title'
+    return `${scope}${base} ${control}`
   }
   const label = el.getAttribute('aria-label')
   if (label) return `button${attrSelector('aria-label', label)}`
@@ -328,6 +424,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // Hidden closed. Plain toggles — the Mac's password gate lives in its
   // library-prefs.json and has no native analogue.
   const [pinnedOpen, setPinnedOpen] = useState(true)
+  const [showAllPinned, setShowAllPinned] = useState(false)
   const [cloudOpen, setCloudOpen] = useState(true)
   const [localOpen, setLocalOpen] = useState(true)
   const [hiddenOpen, setHiddenOpen] = useState(false)
@@ -343,11 +440,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // the toggle; everyone else just gets the visibility answer applied.
   const [suppressions, setSuppressions] = useState<AdSuppression[] | null>(null)
   const [foldLayout, setFoldLayout] = useState<FoldLayout | null>(null)
-  // Below this content width a compact cover is a postage stamp — every
-  // card carries its own filmstrip instead (the miniature of the viewer it
-  // opens into). The grid collapses with it in CSS at the same measure.
-  const [narrowLibrary, setNarrowLibrary] = useState(false)
-  const libraryPaneObserverRef = useRef<ResizeObserver | null>(null)
+  /** Measured Library geometry for the in-feed house slot. Pane width keeps
+   *  the ≤560px phone rule; layout width distinguishes a single-column closed
+   *  fold from the wide two-pane shell. Height is the adless main content
+   *  height used only to gate repeat slots. Zero means not measured. */
+  const [libraryPaneMetrics, setLibraryPaneMetrics] = useState({ width: 0, layoutWidth: 0, contentHeight: 0 })
+  // The phone grid collapses in CSS, but narrowness no longer turns every
+  // card into a filmstrip: strips remain the pin's display choice while
+  // home cards keep their compact covers.
   const [status, setStatus] = useState<GalleryStatus>('idle')
   const [error, setError] = useState<string | null>(null)
   // A gallery already open at mount (props or a restored URL selection)
@@ -482,6 +582,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [cachedMenuGallery, setCachedMenuGallery] = useState<OfflineGridGallery | null>(null)
   const [removeCachedGallery, setRemoveCachedGallery] = useState<OfflineGridGallery | null>(null)
   const [galleryIds, setGalleryIds] = useState<Record<string, string>>({})
+  const galleryIdsRef = useRef(galleryIds)
+  galleryIdsRef.current = galleryIds
 
   // Union with a server nudge: either source unlocks Pro on its own — a
   // store-confirmed purchase the moment billing knows, ahead of the webhook
@@ -533,9 +635,16 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         entryId: cell.coverId,
         remote: cell.remote,
         mimeType: cell.mimeType,
+        identity: cell.identity,
       }).catch(() => {})
     },
   }), [offlineStore])
+  const persistResolvedCover = (owner: string, slug: string, cover: ResolvedEncryptedCover) => {
+    void (async () => {
+      const vaultGalleryId = galleryIdsRef.current[slug] ?? await offlineGalleryId({ owner, slug }).catch(() => '')
+      if (vaultGalleryId) vaultResolvedEncryptedCover(offlineStore, vaultGalleryId, cover)
+    })()
+  }
   const vaultSettingsController = useMemo(() => createVaultSettingsController({
     vault: productionVault,
     store: offlineStore,
@@ -1092,6 +1201,73 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   useEffect(() => {
     void setAndroidImmersiveViewing(galleryOpen || referencedViewerOpen)
   }, [galleryOpen, referencedViewerOpen])
+
+  // Proactive cover warm-up: once the account list and every card's vault
+  // identity are known, the queue walks the feed's compact covers in display
+  // order so the next launch paints them from the device. It is the shell's
+  // lowest-priority network consumer — at most two fills in flight, each
+  // admitted only behind the visible cells' loader, paused while the viewer
+  // owns bandwidth, abandoned outright on a metered or Low Data connection —
+  // and it reuses the store's ensureCover, so a cover the vault already
+  // holds costs one probe and no bytes. Encrypted covers are left to the
+  // paint-time decrypted-byte write: their rendition is a dead URL a plain
+  // fetch can never satisfy, and the two fills share one attempt per session.
+  const coverWarmupRef = useRef<CoverWarmup | null>(null)
+  // Either viewer owning the stage owns bandwidth — a referenced gallery's
+  // viewer is still the viewer, so the pause condition must be the same
+  // union the immersive-mode effect already computes.
+  const viewerOpen = galleryOpen || referencedViewerOpen
+  const galleryOpenRef = useRef(false)
+  galleryOpenRef.current = viewerOpen
+  useEffect(() => {
+    if (!ownerSlug || !accountGalleries?.length) return
+    const ordered = [
+      ...libraryLayout(accountGalleries.filter((gallery) => !gallery.hiddenAt), effectiveTier).compact,
+      ...accountGalleries.filter((gallery) => gallery.hiddenAt).map((gallery) => gallery.slug),
+    ]
+    const bySlug = new Map(accountGalleries.map((gallery) => [gallery.slug, gallery]))
+    const cells: CoverWarmupCell[] = []
+    for (const slug of ordered) {
+      const gallery = bySlug.get(slug)
+      const galleryId = galleryIds[slug]
+      if (!gallery || !galleryId) continue
+      const cover = gallery.images.filter((image) => !image.hidden)[0]
+      if (!cover) continue
+      if (cover.media?.kind === 'encrypted' || cover.variants?.[0]?.media?.kind === 'encrypted') continue
+      const remote = gridPreviewSrcFor(cover)
+      if (!remote) continue
+      cells.push({
+        galleryId,
+        entryId: coverEntryId(cover.id, 'grid'),
+        remote,
+        mimeType: mimeTypeForItem(cover),
+        identity: railCoverIdentityFor(cover, remote),
+      })
+    }
+    if (!cells.length) return
+    const warmup = startCoverWarmup(cells, {
+      ensureCover: (cell) => offlineStore.ensureCover(cell),
+      waitForIdle: () => libraryLoader.whenIdle(),
+      metered: () => networkConstrained(),
+      online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
+      yieldControl: libraryWarmupYield,
+    })
+    // A deep link can land inside a gallery before the list resolves — the
+    // transition effect below has long run, so the initial state is applied
+    // here at creation rather than rediscovered.
+    if (galleryOpenRef.current) warmup.pause()
+    coverWarmupRef.current = warmup
+    return () => {
+      if (coverWarmupRef.current === warmup) coverWarmupRef.current = null
+      warmup.cancel()
+    }
+  }, [ownerSlug, accountGalleries, galleryIds, effectiveTier, offlineStore, libraryLoader])
+  useEffect(() => {
+    const warmup = coverWarmupRef.current
+    if (!warmup) return
+    if (viewerOpen) warmup.pause()
+    else warmup.resume()
+  }, [viewerOpen])
   // Fail-open *and stable*. `fetchAdVisibility` always answers, so an
   // unresolved visibility is not a third state — treating it as `undefined`
   // made the answer landing (undefined -> true) look like a change of
@@ -1128,35 +1304,72 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return subscribeToRuntimeFoldLayout(sync)
   }, [])
 
-  // The rail swap measures the same box the container queries read — the
-  // gallery pane's content width — so a narrow pane (a phone, or one half
-  // of a divided fold layout) gets the same filmstrip treatment without
-  // guessing from the whole viewport. A callback ref: hono re-invokes it on
-  // every prop application, so a stale observer is dropped and re-armed
-  // only when the element actually changes.
+  // The Library pane ref survives surface swaps so its scroll position can
+  // be restored; width measurement no longer changes which preview a card
+  // carries.
   const libraryPaneElementRef = useRef<HTMLElement | null>(null)
-  const observeLibraryPane = (element: HTMLElement | null) => {
-    if (element === libraryPaneElementRef.current) return
+  const trackLibraryPane = (element: HTMLElement | null) => {
     libraryPaneElementRef.current = element
-    libraryPaneObserverRef.current?.disconnect()
-    libraryPaneObserverRef.current = null
-    if (!element || typeof ResizeObserver === 'undefined') return
-    const measure = () => {
-      const style = getComputedStyle(element)
-      const inner = element.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
-      // Zero is an unlaid-out DOM (hidden pane, non-layout mount) — hold
-      // the wide cover treatment until a real measure arrives.
-      if (inner > 0) setNarrowLibrary(inner <= 560)
-    }
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    libraryPaneObserverRef.current = observer
   }
-  useEffect(() => () => {
-    libraryPaneObserverRef.current?.disconnect()
-    libraryPaneObserverRef.current = null
-    libraryPaneElementRef.current = null
-  }, [])
+
+  // The in-feed account slot is a pane-width decision, not a viewport-media
+  // decision: a closed Duo pane can be narrow inside a wide window. Measure
+  // the pane itself and keep the adless content height alongside it so repeat
+  // slots can be dropped without a measure/insert feedback loop.
+  useLayoutEffect(() => {
+    const pane = libraryPaneElementRef.current
+    if (!pane || typeof window === 'undefined') return
+    let frame: number | null = null
+    const measure = () => {
+      frame = null
+      if (!pane.isConnected) return
+      const rect = pane.getBoundingClientRect()
+      const adBreakHeight = Array.from(pane.querySelectorAll<HTMLElement>('.native-library-ad-break'))
+        .reduce((total, item) => total + item.getBoundingClientRect().height, 0)
+      const layout = libraryLayoutElementRef.current
+      // Main content is the gallery pane alone. The controls rail, sponsor
+      // and footer belong to navigation/chrome, so including them would
+      // dilute the density ratio the repeat slots are meant to respect.
+      const measuredContentHeight = Math.max(0, pane.scrollHeight - adBreakHeight)
+      const measuredLayoutWidth = layout?.getBoundingClientRect().width ?? 0
+      setLibraryPaneMetrics((current) => {
+        const width = rect.width > 0 ? rect.width : current.width
+        const layoutWidth = measuredLayoutWidth > 0 ? measuredLayoutWidth : current.layoutWidth
+        const contentHeight = measuredContentHeight > 0 ? measuredContentHeight : current.contentHeight
+        if (
+          Math.abs(current.width - width) < 0.5 &&
+          Math.abs(current.layoutWidth - layoutWidth) < 0.5 &&
+          Math.abs(current.contentHeight - contentHeight) < 0.5
+        ) return current
+        return { width, layoutWidth, contentHeight }
+      })
+    }
+    const schedule = () => {
+      if (frame !== null) return
+      const run = () => {
+        frame = null
+        measure()
+      }
+      frame = typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(run)
+        : window.setTimeout(run, 0)
+    }
+    measure()
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+    resize?.observe(pane)
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(schedule)
+    mutations?.observe(pane, { childList: true, subtree: true })
+    window.addEventListener('resize', schedule)
+    return () => {
+      if (frame !== null) {
+        if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame)
+        else window.clearTimeout(frame)
+      }
+      resize?.disconnect()
+      mutations?.disconnect()
+      window.removeEventListener('resize', schedule)
+    }
+  }, [nav.screen.kind, cameraRollOpen, signedIn])
 
   // The Library remembers where it was: a live ref tracks the scrolling
   // regions and the last focused control while it is on screen, a saved
@@ -1168,6 +1381,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const libraryLiveViewRef = useRef<LibraryViewMemory | null>(null)
   const librarySavedViewRef = useRef<LibraryViewMemory | null>(null)
   const libraryVisible = nav.screen.kind === 'library' && !galleryOpen
+  // The peppiness epoch: each arrival at a visible Library re-measures the
+  // time to every requested tile painted and the vault share behind those
+  // paints. The probe read is window.__manoramaLibraryMetrics.snapshot().
+  useEffect(() => {
+    if (libraryVisible) libraryPaintMetrics.mount()
+  }, [libraryVisible])
   useEffect(() => {
     const onScroll = (event: Event) => {
       const live = libraryLiveViewRef.current
@@ -1820,6 +2039,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           images={detailsSummary.images}
           loader={libraryLoader}
           title={galleryName(detailsSummary)}
+          encryptedGalleryId={detailsSummary.manifestVersion === 2 ? detailsSummary.id : undefined}
+          onEncryptedCoverResolved={(cover) => persistResolvedCover(ownerSlug, detailsSummary.slug, cover)}
           onOpen={(index) => openSelectionAt(ownerSlug, detailsSummary.slug, index)}
         />
       )}
@@ -2462,17 +2683,34 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       ? (galleryPolicies?.[galleryPolicyKey(ownerSlug, gallery.slug)] ?? DEFAULT_VAULT_LOAD_POLICY) === 'stream'
       : false
     const mediaCount = summaryMediaCount(gallery)
-    const useRail = narrowLibrary || rail
+    const useRail = rail
+    const visibleImages = gallery.images.filter((image) => !image.hidden)
+    const coverImage = visibleImages[0]
     const GalleryPreview = useRail ? LibraryRail : LibraryCover
+    const preview = (
+      <GalleryPreview
+        galleryId={galleryId}
+        images={visibleImages}
+        loader={libraryLoader}
+        title={title}
+        encryptedGalleryId={gallery.manifestVersion === 2 ? gallery.id : undefined}
+        onEncryptedCoverResolved={ownerSlug ? (cover) => persistResolvedCover(ownerSlug, gallery.slug, cover) : undefined}
+        onOpen={(index) => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, index)}
+      />
+    )
     return (
-      <article class={useRail ? 'lib-card' : 'lib-card native-library-compact-card'} data-lib-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
-        <GalleryPreview
-          galleryId={galleryId}
-          images={gallery.images.filter((image) => !image.hidden)}
-          loader={libraryLoader}
-          title={title}
-          onOpen={(index) => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, index)}
-        />
+      <article
+        class={useRail ? 'lib-card' : 'lib-card native-library-compact-card'}
+        data-lib-card={gallery.slug}
+        data-read-only={gallery.readOnly ? 'true' : undefined}
+        data-cover-width={!useRail && coverImage ? coverImage.width : undefined}
+        data-cover-height={!useRail && coverImage ? coverImage.height : undefined}
+      >
+        {useRail ? preview : (
+          <CompactCoverLongPress onMenu={() => setOpenMenuSlug(gallery.slug)}>
+            {preview}
+          </CompactCoverLongPress>
+        )}
         <div class="lib-card-head">
           <button
             type="button"
@@ -2480,7 +2718,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             onClick={() => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, 0)}
             disabled={!ownerSlug}
           >
-            {title}
+            <span class="lib-card-title-text">{title}</span>
           </button>
           <button
             type="button"
@@ -2488,7 +2726,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             aria-label={`${title} actions`}
             aria-haspopup="dialog"
             onClick={() => setOpenMenuSlug(gallery.slug)}
-          >···</button>
+          ><span aria-hidden="true">···</span></button>
         </div>
         {savedCopyComplete(vaultSummary, gallery) ? <p class="lib-badge-saved">Saved on this device</p> : null}
         <p class="lib-card-sub">
@@ -2507,27 +2745,36 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     )
   }
   const cachedGalleryRow = (gallery: OfflineGridGallery) => {
-    const GalleryPreview = narrowLibrary ? LibraryRail : LibraryCover
+    const GalleryPreview = LibraryCover
+    const coverFrame = gallery.frames[0]
+    const images = gallery.frames.map((frame) => ({
+      id: frame.id,
+      filename: frame.id,
+      src: '',
+      width: frame.width,
+      height: frame.height,
+      alt: frame.alt,
+      placeholder: '',
+    }))
     return (
-      <article class={narrowLibrary ? 'lib-card' : 'lib-card native-library-compact-card'} data-cached-gallery={gallery.slug}>
-        <GalleryPreview
-          galleryId={gallery.galleryId}
-          images={gallery.frames.map((frame) => ({
-            id: frame.id,
-            filename: frame.id,
-            src: '',
-            width: frame.width,
-            height: frame.height,
-            alt: frame.alt,
-            placeholder: '',
-          }))}
-          loader={libraryLoader}
-          title={galleryName(gallery)}
-          onOpen={(index) => openSelectionAt(gallery.owner, gallery.slug, index)}
-        />
+      <article
+        class="lib-card native-library-compact-card"
+        data-cached-gallery={gallery.slug}
+        data-cover-width={coverFrame?.width}
+        data-cover-height={coverFrame?.height}
+      >
+        <CompactCoverLongPress onMenu={() => setCachedMenuGallery(gallery)}>
+          <GalleryPreview
+            galleryId={gallery.galleryId}
+            images={images}
+            loader={libraryLoader}
+            title={galleryName(gallery)}
+            onOpen={(index) => openSelectionAt(gallery.owner, gallery.slug, index)}
+          />
+        </CompactCoverLongPress>
         <div class="lib-card-head">
-          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}>{galleryName(gallery)}</button>
-          <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}>···</button>
+          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}><span class="lib-card-title-text">{galleryName(gallery)}</span></button>
+          <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}><span aria-hidden="true">···</span></button>
         </div>
         <p class="lib-card-sub">{formatMediaCount({ stills: gallery.frames.length - gallery.frames.filter((frame) => frame.video).length, videos: gallery.frames.filter((frame) => frame.video).length })} · Saved on this device{accountListFailed ? ' · account list unavailable' : accountGalleries ? ' · not in the online account list' : ' · account list pending'}</p>
       </article>
@@ -2563,10 +2810,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       ? vaultSave.note ?? `${vaultSave.slug} is saving to ${nativeDeviceLabel()}…`
       : ''
 
-  const accountAdAside = tierKnown && visibility?.show !== false ? (
+  const renderAccountAdAside = (repeat = false) => tierKnown && visibility?.show !== false ? (
     <aside
       class={`native-account-ad${accountAdFrame?.provider === 'admob-banner' ? ' native-account-ad--live' : ''}`}
-      data-account-ad
+      data-account-ad={repeat ? undefined : ''}
+      data-account-ad-repeat={repeat ? '' : undefined}
       aria-label={`${accountAdCreative.badge}: ${accountAdCreative.advertiser}`}
     >
       <span class="native-account-ad-badge">{accountAdCreative.badge}</span>
@@ -2607,6 +2855,46 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       </div>
     </aside>
   ) : null
+  const accountAdAside = renderAccountAdAside(false)
+  // Book and laptop poses are narrow panes but still the divided wide shell;
+  // they keep the foot slot. A closed compact fold is one scrolling feed even
+  // when its landscape pane exceeds the masonry measure, so it stays in-feed.
+  const compactClosedPane = foldLayout?.mode === 'single' &&
+    foldLayout.horizontalSizeClass === 'compact' &&
+    libraryPaneMetrics.layoutWidth > 0 &&
+    libraryPaneMetrics.layoutWidth < 760
+  const phoneLibraryPane = !dividedLibrary && (
+    (libraryPaneMetrics.width > 0 && libraryPaneMetrics.width <= LIBRARY_PHONE_GRID_MAX_WIDTH) ||
+    compactClosedPane
+  )
+  const cloudTileCount = accountLayout.compact.length
+  const cloudRowsPlaced = Math.ceil(cloudTileCount / LIBRARY_MASONRY_COLUMNS)
+  // Zero layout height is a non-layout DOM or the first paint, not evidence
+  // that the density rule fails. The reserve is only a stand-in until the
+  // pane observer reports the real adless scroll height.
+  const cloudContentHeight = libraryPaneMetrics.contentHeight || (cloudTileCount * 180 + 480)
+  const cloudAdBreaks = accountAdAside && phoneLibraryPane && cloudOpen
+    ? libraryAdBreaksFor({
+        tileCount: cloudTileCount,
+        rowsPlaced: cloudRowsPlaced,
+        contentHeight: cloudContentHeight,
+      })
+    : []
+  const cloudGridItems: Child[] = []
+  accountLayout.compact.forEach((slug, index) => {
+    cloudGridItems.push(<li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>)
+    const adOrdinal = cloudAdBreaks.indexOf(index + 1)
+    if (adOrdinal >= 0) {
+      cloudGridItems.push(
+        <li
+          key={`native-library-ad-${adOrdinal + 1}`}
+          class="native-library-ad-break"
+          data-library-ad-break={String(adOrdinal + 1)}
+          role="presentation"
+        >{renderAccountAdAside(adOrdinal > 0)}</li>,
+      )
+    }
+  })
 
   // Settings takes over the list column — the topbar stays mounted and the
   // gear becomes the way back.
@@ -2783,13 +3071,25 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             <button type="button" class="native-lib-foot-open" onClick={() => dispatchNav({ type: 'open-settings' })}>
               <span class="native-lib-foot-copy">
                 <span class="native-lib-foot-line">
-                  You are a manorama {isPro ? 'Visionary' : 'Free User'} hosting{' '}
-                  <><span class="num">{galleryCount}</span> of <span class="num">{galleryLimit}</span> galleries</>.
+                  You are a manorama {isPro ? 'Visionary' : 'Free\u00a0User'}{' '}
+                  {/* The predicate never breaks internally: at phone width the
+                      sentence wraps before it whole, so the second row opens
+                      with "hosting" instead of stranding the count — or worse,
+                      "galleries." — away from its verb. */}
+                  <span class="native-lib-foot-count">hosting <span class="num">{galleryCount}</span> of <span class="num">{galleryLimit}</span> galleries</span>.
                 </span>
-                <span class="native-lib-foot-line native-lib-foot-meta">
-                  {vaultUsageBytes !== undefined ? `${formatBytes(vaultUsageBytes)} in vault · ` : null}
-                  {keptOnDevice} {keptOnDevice === 1 ? 'gallery' : 'galleries'} on {nativeDeviceLabel()}
-                </span>
+                {/* The meta line earns its second row only when the device
+                    actually keeps galleries — "0 galleries on this device"
+                    under the identity sentence is noise, and cover-cache
+                    bytes without a kept gallery are Settings-grade detail,
+                    not Library-face status. When saves do exist the vault
+                    figure joins them here in one compact row. */}
+                {keptOnDevice > 0 ? (
+                  <span class="native-lib-foot-line native-lib-foot-meta">
+                    {vaultUsageBytes !== undefined ? `${formatBytes(vaultUsageBytes)} in vault · ` : null}
+                    {keptOnDevice} {keptOnDevice === 1 ? 'gallery' : 'galleries'} on {nativeDeviceLabel()}
+                  </span>
+                ) : null}
                 <span class="m-sr-only">, opens Settings</span>
               </span>
               <svg class="m-actionrow-chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -2811,14 +3111,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           <button type="button" class="site-footer-link" onClick={() => dispatchNav({ type: 'open-privacy', from: 'library' })}>Privacy Policy</button>
           <p class="site-footer-copy">© 2026 Mahesh Shantaram / <button type="button" onClick={() => openExternal(AUTHOR_URL)}>thecontrarian.in</button><br />Photographs in galleries belong to their respective owners.</p>
         </footer>
-        {/* E4 (owner decision 2026-12-10): the Library top stays quiet — the
-            account slot lives at the foot of the column, after the sponsor
-            footer, instead of crowding the account line at the top. The
-            Welcome placement above the provider row is unchanged. */}
-        {accountAdAside}
+        {/* E4 (owner decisions 2026-12-10/11): the Library top stays quiet.
+            Wide panes keep the slot at this column's foot; phone-width panes
+            move it into the first home grid. The Welcome placement above the
+            provider row is unchanged. */}
+        {phoneLibraryPane ? null : accountAdAside}
         </div>
       </aside>
-      <section ref={observeLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} aria-live="polite" aria-busy={status === 'loading'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
+      <section ref={trackLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
         {cameraRollOpen && cameraRollAllowed && nav.screen.kind === 'library' ? <CameraRoll actionsRef={cameraRollActions} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
         {pendingUpdate ? (
           <div class="app-update-banner" role="status">
@@ -2847,22 +3147,33 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             ) : null}
             {visibleAccountGalleries.length > 0 ? (<>
               {accountLayout.strips.length > 0 ? <section aria-labelledby="native-pinned-title">
-                <button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} onClick={() => setPinnedOpen((open) => !open)}>
+                <h2 class="lib-section-heading"><button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} aria-controls="native-pinned-list" onClick={() => setPinnedOpen((open) => !open)}>
                   <SectionChevron open={pinnedOpen} />
                   Pinned galleries <span class="lib-hidden-count">({accountLayout.strips.length})</span>
-                </button>
-                {pinnedOpen ? <ul class="native-gallery-list">
-                  {accountLayout.strips.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)}
-                </ul> : null}
+                </button></h2>
+                {pinnedOpen ? <>
+                  <ul id="native-pinned-list" class="native-gallery-list native-pinned-list" data-show-all={showAllPinned ? 'true' : undefined}>
+                    {accountLayout.strips.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)}
+                  </ul>
+                  {accountLayout.strips.length > 3 ? (
+                    <button
+                      type="button"
+                      class="native-pinned-show-all"
+                      aria-expanded={showAllPinned ? 'true' : 'false'}
+                      aria-controls="native-pinned-list"
+                      onClick={() => setShowAllPinned((show) => !show)}
+                    >{showAllPinned ? 'Show fewer pinned' : `Show all ${accountLayout.strips.length} pinned`}</button>
+                  ) : null}
+                </> : null}
               </section> : null}
               {accountLayout.compact.length > 0 ? <section aria-labelledby="native-cloud-title">
-                <button type="button" id="native-cloud-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={cloudOpen ? 'true' : 'false'} onClick={() => setCloudOpen((open) => !open)}>
+                <h2 class="lib-section-heading"><button type="button" id="native-cloud-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={cloudOpen ? 'true' : 'false'} aria-controls="native-cloud-list" onClick={() => setCloudOpen((open) => !open)}>
                   <SectionChevron open={cloudOpen} />
                   Cloud galleries <span class="lib-hidden-count">({accountLayout.compact.length})</span>
-                </button>
-                {cloudOpen ? <ul class="native-gallery-list native-library-grid">
-                  {accountLayout.compact.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>)}
-                </ul> : null}
+                </button></h2>
+                {cloudOpen ? <NativeLibraryGrid id="native-cloud-list">
+                  {cloudGridItems}
+                </NativeLibraryGrid> : null}
               </section> : null}
             </>) : accountGalleries && !accountListFailed && !cachedOnlyGalleries.length && !hiddenAccountGalleries.length ? (
               <div class="lib-empty">
@@ -2877,12 +3188,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           /* This phone's own records open the shared viewer over the copied
              originals; mirror rows are title, count and the device pill.
              Both share the same account-wide allowance (invariant 12). */
-          <div class="native-account" data-local-galleries>
-            <button type="button" class="lib-section-title lib-hidden-toggle" aria-expanded={localOpen ? 'true' : 'false'} onClick={() => setLocalOpen((open) => !open)}>
+          <section aria-labelledby="native-local-title" class="native-account" data-local-galleries>
+            <h2 class="lib-section-heading"><button type="button" id="native-local-title" class="lib-section-title lib-hidden-toggle" aria-expanded={localOpen ? 'true' : 'false'} aria-controls="native-local-list" onClick={() => setLocalOpen((open) => !open)}>
               <SectionChevron open={localOpen} />
               Local galleries <span class="lib-hidden-count">({ownLocalGalleries.length + standaloneDeviceGalleries.length})</span>
-            </button>
-            {localOpen ? <>
+            </button></h2>
+            {localOpen ? <div id="native-local-list">
             {ownLocalGalleries.length > 0 && localCatalogue ? (
               <ul class="lib-device-grid">
                 {ownLocalGalleries.map((record) => deviceTileCard(
@@ -2905,7 +3216,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                         aria-label={`${record.title} actions`}
                         aria-haspopup="dialog"
                         onClick={() => setLocalMenuRecord(record)}
-                      >···</button>
+                      ><span aria-hidden="true">···</span></button>
                     ),
                   },
                 ))}
@@ -2921,32 +3232,32 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                   aria-label={`${gallery.title} actions`}
                   aria-haspopup="dialog"
                   onClick={() => setMirrorMenuGallery(gallery)}
-                >···</button>
+                ><span aria-hidden="true">···</span></button>
               )}
               onOpen={(gallery) => {
                 if (gallery.publicGallerySlug && ownerSlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
               }}
             />
-            </> : null}
-          </div>
+            </div> : null}
+          </section>
         ) : null}
         {cachedOnlyGalleries.length > 0 ? (
           <div class="native-account" data-cached-library>
             <h2 class="lib-section-title">Saved on this device <span class="lib-section-count">({cachedOnlyGalleries.length})</span></h2>
-            <ul class="native-gallery-list native-library-grid">
+            <NativeLibraryGrid>
               {cachedOnlyGalleries.map((gallery) => <li key={gallery.galleryId}>{cachedGalleryRow(gallery)}</li>)}
-            </ul>
+            </NativeLibraryGrid>
           </div>
         ) : null}
         {hiddenAccountGalleries.length > 0 ? (
           <section aria-labelledby="native-hidden-title">
-            <button type="button" id="native-hidden-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={hiddenOpen ? 'true' : 'false'} onClick={() => setHiddenOpen((open) => !open)}>
+            <h2 class="lib-section-heading"><button type="button" id="native-hidden-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={hiddenOpen ? 'true' : 'false'} aria-controls="native-hidden-list" onClick={() => setHiddenOpen((open) => !open)}>
               <SectionChevron open={hiddenOpen} />
               Hidden galleries <span class="lib-hidden-count">({hiddenAccountGalleries.length})</span>
-            </button>
-            {hiddenOpen ? <ul class="native-gallery-list native-library-grid">
+            </button></h2>
+            {hiddenOpen ? <NativeLibraryGrid id="native-hidden-list">
               {hiddenAccountGalleries.map((gallery) => <li key={gallery.slug}>{accountGalleryRow(gallery)}</li>)}
-            </ul> : null}
+            </NativeLibraryGrid> : null}
           </section>
         ) : null}
         </>}
@@ -3123,14 +3434,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         onClose={() => setOpenMenuSlug(null)}
         title={galleryName(menuGallery)}
       >
-        <div class="lib-menu" role="menu" aria-label={`${galleryName(menuGallery)} actions`}>
-          <button type="button" role="menuitem" disabled={galleryActionBusy !== null} onClick={() => void toggleGalleryPin(menuGallery)}>{menuGallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
-          <button type="button" role="menuitem" disabled={galleryActionBusy !== null || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void toggleGalleryHidden(menuGallery) }}>{menuGallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}</button>
-          <button type="button" role="menuitem" onClick={() => { setOpenMenuSlug(null); void shareGallery(menuGallery) }}>Copy link</button>
-          <button type="button" role="menuitem" disabled={!ownerSlug || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void openPostToX(menuGallery) }}>Post to X</button>
+        <div class="lib-menu" role="group" aria-label={`${galleryName(menuGallery)} actions`}>
+          <button type="button" disabled={galleryActionBusy !== null} onClick={() => void toggleGalleryPin(menuGallery)}>{menuGallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
+          <button type="button" disabled={galleryActionBusy !== null || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void toggleGalleryHidden(menuGallery) }}>{menuGallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}</button>
+          <button type="button" onClick={() => { setOpenMenuSlug(null); void shareGallery(menuGallery) }}>Copy link</button>
+          <button type="button" disabled={!ownerSlug || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void openPostToX(menuGallery) }}>Post to X</button>
           <button
             type="button"
-            role="menuitem"
             disabled={!ownerSlug || menuGallery.readOnly === true}
             title={menuGallery.readOnly === true ? GALLERY_READ_ONLY_MESSAGE : undefined}
             onClick={() => {
@@ -3141,12 +3451,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           >Reorder photographs</button>
           <button
             type="button"
-            role="menuitem"
             disabled={galleryActionBusy !== null || menuGallery.readOnly === true || !menuGallery.sourceUrl}
             title={menuGallery.readOnly === true ? GALLERY_READ_ONLY_MESSAGE : undefined}
             onClick={() => { setOpenMenuSlug(null); void mutateGallery(menuGallery) }}
           >Refresh gallery</button>
-          <button type="button" role="menuitem" disabled={!ownerSlug} onClick={() => {
+          <button type="button" disabled={!ownerSlug} onClick={() => {
             if (!ownerSlug) return
             setOpenMenuSlug(null)
             dispatchNav({ type: 'open-details', gallery: { kind: 'published', owner: ownerSlug, slug: menuGallery.slug }, from: 'library' })

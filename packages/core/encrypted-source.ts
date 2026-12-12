@@ -150,7 +150,13 @@ export const encryptedSourceFromGalleryHash = (hash: string): string | null => {
 export const galleryUrlWithPreservedHash = (nextUrl: string, currentHash: string, explicitUrl?: string): string => {
   const target = explicitUrl ?? nextUrl
   const hashAt = target.indexOf('#')
-  if (hashAt >= 0) return target
+  if (hashAt >= 0) {
+    // An explicit empty fragment is how a caller drops the current hash
+    // through this seam — the bare `#` itself is serialization artifact,
+    // never a state the address bar should keep.
+    if (hashAt === target.length - 1) return target.slice(0, -1)
+    return target
+  }
   return `${target}${currentHash}`
 }
 

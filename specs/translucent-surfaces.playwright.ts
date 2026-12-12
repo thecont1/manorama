@@ -19,7 +19,9 @@ for (const shell of ['web', 'native', 'desktop'] as const) {
         <button class="m-btn m-btn--destructive" data-backing>Remove</button>
         <button class="lib-card-menu" data-backing>…</button>
         <button class="m-actionrow" data-backing>Account</button>
-        <button class="lib-hidden-toggle" data-backing>Hidden galleries</button>
+        <!-- lib-hidden-toggle carries no backing on purpose: it is in-flow storage
+             chrome, not a floating surface — 9832b25d took it out of the backing list. -->
+        <button class="lib-hidden-toggle">Hidden galleries</button>
         <button class="native-global-close" data-backing>Close</button>
         <aside class="account-ad" data-backing>Advertisement</aside>
         <aside class="native-account-ad" data-account-ad data-backing>Native advertisement</aside>
@@ -32,7 +34,11 @@ for (const shell of ['web', 'native', 'desktop'] as const) {
         <div class="m-segmented"><button class="m-segmented-option" aria-checked="true" data-selected>Selected</button><button class="m-segmented-option" aria-checked="false" data-backing>Other</button></div>
         <button class="m-btn m-btn--quiet" disabled data-disabled>Unavailable</button>
       </main>
-      <section class="m-sheet m-owner m-dark"><button class="m-btn m-btn--quiet" data-dark>Cancel</button></section>
+      <!-- 18c92748: a sheet is already a surface, so controls inside one are
+           exempt from the wall-backing fill — data-dark-in-sheet pins the
+           exemption, data-dark keeps the original dark-chrome backing pin. -->
+      <section class="m-sheet m-owner m-dark"><button class="m-btn m-btn--quiet" data-dark-in-sheet>Cancel</button></section>
+      <section class="m-owner m-dark"><button class="m-btn m-btn--quiet" data-dark>Cancel</button></section>
       <section class="viewer-stage bg-none"><div class="viewer-frame"><img data-photo width="1" height="1" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div><div class="viewer-ad-frame"></div><div class="viewer-endcap"></div></section>
       <button class="viewer-filmstrip-item" data-photo-box><img width="1" height="1"></button>
       <div class="native-list-card"><button class="lib-th" data-photo-box><img width="1" height="1"></button></div>
@@ -61,6 +67,7 @@ for (const shell of ['web', 'native', 'desktop'] as const) {
         await expect(backing).toHaveCSS('background-color', `rgba(${rgb}, 0.82)`)
       }
       await expect(page.locator('[data-dark]')).toHaveCSS('background-color', 'rgba(22, 22, 22, 0.82)')
+      await expect(page.locator('[data-dark-in-sheet]')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
       expect(await page.locator('[data-primary], [data-selected]').evaluateAll(elements => elements.map(el => getComputedStyle(el).backgroundColor))).toEqual(originalStates)
       for (const selector of ['[data-photo]', '[data-photo-box]', '.viewer-frame', '.viewer-ad-frame', '.viewer-endcap']) {
         for (const el of await page.locator(selector).all()) {
@@ -73,6 +80,7 @@ for (const shell of ['web', 'native', 'desktop'] as const) {
         await expect(backing).toHaveCSS('background-color', `rgb(${rgb})`)
       }
       await expect(page.locator('[data-dark]')).toHaveCSS('background-color', 'rgb(22, 22, 22)')
+      await expect(page.locator('[data-dark-in-sheet]')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
       await page.evaluate(() => document.documentElement.removeAttribute('data-reduced-transparency'))
     }
     const cdp = await page.context().newCDPSession(page)

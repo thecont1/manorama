@@ -160,6 +160,9 @@ describe('LibraryRail', () => {
     expect(recorded.cells.map((cell) => cell.entryId)).toEqual([
       'thumb:photo-0', 'thumb:photo-1', 'thumb:photo-2',
     ])
+    // Lazy covers are stamped for the exact source rendition they fetch, so
+    // a later rendition upgrade cannot be hidden by an older cache hit.
+    expect(recorded.cells[0]?.identity).toBe('src:https://cdn.example/photo-0.jpg\nrendition:https://cdn.example/photo-0.jpg')
     // The remote preview is what lands in the <img>.
     const imgs = [...container.querySelectorAll('.lib-th img')]
     expect((imgs[0] as unknown as HTMLImageElement).src).toBe('https://cdn.example/photo-0.jpg')
@@ -189,13 +192,16 @@ describe('LibraryRail', () => {
       await settle()
       expect(recorded.cells.map((cell) => cell.entryId)).toEqual(['thumb:photo-0'])
       const image = container.querySelector('img')!
-      Object.defineProperties(image, { naturalWidth: { value: 180 }, naturalHeight: { value: 120 } })
+      Object.defineProperties(image, { naturalWidth: { value: 170 }, naturalHeight: { value: 120 } })
       image.dispatchEvent(new dom.Event('load') as unknown as Event)
       await settle()
       const cover = container.querySelector<HTMLElement>('.native-library-cover')!
-      expect(cover.style.maxWidth).toBe('60px')
+      expect(cover.style.maxWidth).toBe(`${170 / 3}px`)
       expect(cover.style.maxHeight).toBe('40px')
-      expect(cover.style.aspectRatio).toBe('180 / 120')
+      // Decode sets the honest-pixel ceiling, never the tile's aspect: the
+      // masonry slot is reserved from manifest dimensions so bytes landing
+      // cannot move the cover grid underneath the reader.
+      expect(cover.style.aspectRatio).toBe('1200 / 800')
       container.querySelector<HTMLButtonElement>('.native-library-cover')!.click()
       await settle()
       expect(opened).toEqual([0])
@@ -345,22 +351,17 @@ describe('LibraryRail', () => {
     expect(opened).toEqual([0, 0])
   })
 
-  test('only intersecting cells acquire media, and only while the rail is on the page', async () => {
+  test('mounted cells acquire media only while the rail is on the page', async () => {
     class StubObserver {
       static all: StubObserver[] = []
       readonly targets = new Set<unknown>()
-      readonly root: unknown
-      constructor(private readonly callback: IntersectionObserverCallback, options?: { root?: unknown }) {
-        this.root = options?.root ?? null
+      constructor(private readonly callback: IntersectionObserverCallback) {
         StubObserver.all.push(this)
       }
       observe(el: unknown) { this.targets.add(el) }
       unobserve(el: unknown) { this.targets.delete(el) }
       disconnect() { this.targets.clear() }
       takeRecords() { return [] }
-      emit(entries: unknown[]) {
-        this.callback(entries as IntersectionObserverEntry[], this as unknown as IntersectionObserver)
-      }
       fire(visible: unknown[]) {
         const entries = [...this.targets].map((target) => ({
           target,
@@ -377,47 +378,25 @@ describe('LibraryRail', () => {
     render(<LibraryRail galleryId="g-1" images={images(3)} loader={recorded.loader as never} title="Kashmir" onOpen={() => {}} />, container as unknown as HTMLElement)
     await settle()
 
-    const cells = [...(container as unknown as HTMLElement).querySelectorAll<HTMLElement>('[data-rail-cell]')]
     const rail = (container as unknown as HTMLElement).querySelector('.lib-rail')
-    const pageGate = StubObserver.all.find((observer) => observer.root === null)
-    const cellObserver = StubObserver.all.find((observer) => observer.root === rail)
-    expect(cellObserver).toBeTruthy()
+    const pageGate = StubObserver.all[0]
     expect(pageGate).toBeTruthy()
-    // The page gate owns the rail. Cells stay unwatched until it says the card is on screen.
     expect(pageGate!.targets.has(rail)).toBe(true)
-    expect(cellObserver!.targets.size).toBe(0)
-    expect(recorded.cells).toHaveLength(0)
-
-    // A cell callback before the gate opens must not start media.
-    cellObserver!.fire([cells[1]])
-    await settle()
     expect(recorded.cells).toHaveLength(0)
 
     pageGate!.fire([rail])
     await settle()
-    expect([...cellObserver!.targets]).toEqual(cells)
-    cellObserver!.fire([cells[1]])
-    await settle()
-    expect(recorded.cells.map((cell) => cell.entryId)).toEqual(['thumb:photo-1'])
+    expect(recorded.cells.map((cell) => cell.entryId)).toEqual(['thumb:photo-0', 'thumb:photo-1', 'thumb:photo-2'])
 
-    // Leaving the page drops every lease and stops watching cells.
     pageGate!.fire([])
     await settle()
-    expect(recorded.releases).toBe(1)
-    expect(cellObserver!.targets.size).toBe(0)
-    // Entries queued while the rail was leaving are delivered anyway — the
-    // closed gate must drop them instead of re-marking cells visible.
-    cellObserver!.emit(cells.map((target) => ({ target, isIntersecting: true })))
-    await settle()
-    expect(recorded.cells).toHaveLength(1)
-    expect(recorded.releases).toBe(1)
+    expect(recorded.releases).toBe(3)
 
-    // Coming back re-watches, and a later cell intersection acquires again.
     pageGate!.fire([rail])
-    cellObserver!.fire([cells[0], cells[2]])
     await settle()
     expect(recorded.cells.map((cell) => cell.entryId)).toEqual([
-      'thumb:photo-1', 'thumb:photo-0', 'thumb:photo-2',
+      'thumb:photo-0', 'thumb:photo-1', 'thumb:photo-2',
+      'thumb:photo-0', 'thumb:photo-1', 'thumb:photo-2',
     ])
     delete globals.IntersectionObserver
   })
@@ -490,23 +469,24 @@ describe('LibraryRail', () => {
     }
     globals.IntersectionObserver = StubObserver as unknown as typeof IntersectionObserver
     const { container, recorded } = await mount({ count: 3 })
-    // The rail builds its viewport gate first and the cell observer second.
-    const [gate, cells] = StubObserver.instances
+    const [gate] = StubObserver.instances
     const rail = container.querySelector('.lib-rail') as unknown
 
-    // Off-screen: cell watching stops entirely.
-    gate.fireBatch([{ target: rail, isIntersecting: false }])
-    expect(cells.targets.size).toBe(0)
+    gate.fireBatch([{ target: rail, isIntersecting: true }])
+    await settle()
+    const initial = recorded.cells.length
+    expect(initial).toBeGreaterThan(0)
 
-    // Exit and return delivered as one batch — the latest entry decides,
-    // so the rail re-watches without needing another transition first.
+    gate.fireBatch([{ target: rail, isIntersecting: false }])
+    await settle()
+    expect(recorded.releases).toBe(initial)
+
     gate.fireBatch([
       { target: rail, isIntersecting: false },
       { target: rail, isIntersecting: true },
     ])
-    expect(cells.targets.size).toBe(3)
-    cells.fireBatch([...container.querySelectorAll('[data-rail-cell]')].map((el) => ({ target: el, isIntersecting: true })))
     await settle()
-    expect(recorded.cells.length).toBeGreaterThan(0)
+    expect(recorded.cells.length).toBeGreaterThan(initial)
+    delete globals.IntersectionObserver
   })
 })

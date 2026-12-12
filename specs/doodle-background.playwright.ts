@@ -546,7 +546,9 @@ test('the dashboard has its own themed app canvas, independent of gallery prefer
      contract on unchanged main; the assertion follows the root now. */
   await expect(page.locator('.admin-page')).toHaveCSS('background-image', 'none')
   await expect(page.locator('html')).toHaveCSS('background-image', /app-canvas-dark\.svg/)
-  await expect(page.locator('html')).toHaveCSS('background-size', '1024px 1024px')
+  // 71659d97 halved the displayed tile to 512px for a denser weave — the
+  // artwork stays baked at 1024 units, only the wall's display size changed.
+  await expect(page.locator('html')).toHaveCSS('background-size', '512px 512px')
   await page.evaluate(() => document.documentElement.classList.add('light'))
   await expect(page.locator('html')).toHaveCSS('background-image', /app-canvas-light\.svg/)
 

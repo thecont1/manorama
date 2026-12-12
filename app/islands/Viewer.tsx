@@ -734,12 +734,39 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       stageRef.current?.focus({ preventScroll: true })
     }
   }
+  // Focus that survives the inert window. A chrome target is inert until
+  // the visibility re-render commits, and a single rAF cannot be trusted
+  // to land after it: the frame can beat the commit, and with nothing
+  // animating (reduced motion, a settled strip) the browser may produce
+  // no further frames at all — the callback then fires only after some
+  // later change, by which time a keypress on the body has re-hidden the
+  // bars and the focus dies silently inside inert. Timers do not starve,
+  // so retry on a timer while the target stays inert — the visible window
+  // is three seconds, far longer than the commit takes — and stop once
+  // focus lands or the window is genuinely spent.
+  const focusRestored = (target: HTMLElement) => {
+    let attempts = 0
+    const attempt = () => {
+      if (!target.isConnected) return
+      if (document.activeElement === target) return
+      if (target.closest('[inert]')) {
+        if (++attempts < 40) window.setTimeout(attempt, 10)
+        return
+      }
+      target.focus({ preventScroll: true })
+    }
+    attempt()
+  }
   const pauseChrome = () => { clearChromeTimer() }
   const requestShowChrome = () => {
     showChrome()
+    // The same inert window as the picker restore: the bars are inert
+    // until the visibility commit lands, so the settings focus goes
+    // through the retried path rather than a single frame that can fire
+    // early or starve outright.
     requestAnimationFrame(() => {
       if (onChromeFocus) onChromeFocus('settings')
-      else displayButtonRef.current?.focus()
+      else if (displayButtonRef.current) focusRestored(displayButtonRef.current)
     })
   }
   const draggingRef = useRef(false)
@@ -2496,7 +2523,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         setChromeVisible(true)
         scheduleChromeHide()
       }
-      requestAnimationFrame(() => target.focus({ preventScroll: true }))
+      focusRestored(target)
     }
   }, [gridOpen, modalOpen, infoOpen, shortcutsOpen, nativePickerOpen])
 

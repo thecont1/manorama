@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import {
+  gridPreviewSrcFor,
   mimeTypeForItem,
+  railCoverIdentityFor,
   railPreviewSrcFor,
   type LibraryMediaCell,
   type LibraryMediaLease,
@@ -9,6 +11,9 @@ import {
 } from '../lib/library-media'
 import { coverEntryId, thumbnailEntryId } from '../lib/thumbs'
 import { deviceImageDpr } from '../../packages/core/image-staging'
+import type { MediaReference } from '../../packages/core/encrypted-source'
+import { HeicImg } from '../../app/components/ui/HeicImg'
+import { libraryPaintMetrics } from '../lib/library-metrics'
 
 export type RailImage = {
   id: string
@@ -18,9 +23,19 @@ export type RailImage = {
   height: number
   alt: string
   placeholder?: string
-  variants?: readonly { src: string; format?: string }[]
+  variants?: readonly { src: string; format?: string; media?: MediaReference }[]
+  contentVersion?: string
+  media?: MediaReference
   type?: 'video'
   poster?: { src: string }
+}
+
+export type ResolvedEncryptedCover = {
+  image: RailImage
+  url: string
+  entryId: string
+  mimeType: string
+  identity?: string
 }
 
 type Props = {
@@ -31,6 +46,8 @@ type Props = {
   title: string
   /** index is the tapped thumbnail's position; strip background opens 0. */
   onOpen(index: number): void
+  encryptedGalleryId?: string
+  onEncryptedCoverResolved?: (cover: ResolvedEncryptedCover) => void
   /** The details surface's preview strip — it never scrolls, so the mounted
    *  window is exactly the cells the visible width can hold (plus the small
    *  lookahead the collapse-cap grants cells still waiting on bytes). */
@@ -57,6 +74,9 @@ const RailCell = ({
   onOpen,
   compact = false,
   clipped = false,
+  activationLabel,
+  encryptedGalleryId,
+  onEncryptedCoverResolved,
 }: {
   compact?: boolean
   galleryId: string
@@ -70,24 +90,52 @@ const RailCell = ({
   /** Preview cells mounted past the clip paint nothing — keep them out of
    *  the Tab order so keyboard traversal never lands on an invisible thumb. */
   clipped?: boolean
+  /** Compact covers open their gallery, not the photograph whose bytes they
+   *  paint — the rail label would otherwise announce "Photograph 1". */
+  activationLabel?: string
   loader: LibraryMediaLoader
+  encryptedGalleryId?: string
+  onEncryptedCoverResolved?: (cover: ResolvedEncryptedCover) => void
   onLoaded?(index: number, dims: { width: number; height: number }): void
   onOpen(index: number): void
 }) => {
   const [src, setSrc] = useState<string | undefined>(undefined)
+  const [leaseKind, setLeaseKind] = useState<LibraryMediaLease['kind'] | undefined>(undefined)
+  const [encryptedPaint, setEncryptedPaint] = useState<{ ref: string; url: string } | undefined>(undefined)
   const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(null)
   const leaseRef = useRef<LibraryMediaLease | null>(null)
+  const paintPendingRef = useRef(false)
+  const paintSettleRef = useRef<((kind: 'vault' | 'remote' | 'failed' | 'abandoned') => void) | null>(null)
+  const encryptedCell = image.media?.kind === 'encrypted' || image.variants?.[0]?.media?.kind === 'encrypted'
+  const rendition = compact ? gridPreviewSrcFor(image) : railPreviewSrcFor(image)
   const cell: LibraryMediaCell = {
     galleryId,
     entryId: thumbnailEntryId(image.id),
-    coverId: coverEntryId(image.id),
+    coverId: coverEntryId(image.id, compact ? 'grid' : undefined),
     mimeType: mimeTypeForItem(image),
-    remote: railPreviewSrcFor(image),
+    // An encrypted item's rendition is a dead URL — it cannot paint in an
+    // <img> and a plain fetch of it can never succeed, so handing it to the
+    // loader would only burn the per-session cover attempt the decrypted
+    // byte write (ensureCoverBytes) shares. The identity keeps the rendition
+    // stamp regardless: it is a version marker, not a fetchable address.
+    remote: encryptedCell ? undefined : rendition,
+    identity: railCoverIdentityFor(image, rendition),
   }
 
   useEffect(() => {
-    if (!visible) { setSrc(undefined); return }
+    if (!visible) { setSrc(undefined); setLeaseKind(undefined); return }
     let cancelled = false
+    // One pending paint per visibility epoch: the settle lands exactly once —
+    // in markLoaded, in markError, or here when the cell leaves the viewport
+    // or the vault proves it holds nothing before anything painted.
+    paintPendingRef.current = true
+    libraryPaintMetrics.tileRequested()
+    const settlePaint = (kind: 'vault' | 'remote' | 'failed' | 'abandoned') => {
+      if (!paintPendingRef.current) return
+      paintPendingRef.current = false
+      libraryPaintMetrics.tileSettled(kind)
+    }
+    paintSettleRef.current = settlePaint
     const acquire = async () => {
       const lease = await loader.acquire(cell)
       if (cancelled) {
@@ -97,6 +145,10 @@ const RailCell = ({
       leaseRef.current?.release()
       leaseRef.current = lease ?? null
       setSrc(lease?.src)
+      setLeaseKind(lease?.kind)
+      // No bytes anywhere and no encrypted session to paint through means no
+      // <img> ever mounts — the paint cannot be waited on forever.
+      if (!encryptedCell && (lease === undefined || lease.kind === 'none')) settlePaint('failed')
     }
     void acquire()
     const off = cacheFillRegistry.subscribe(galleryId, (item) => {
@@ -107,6 +159,8 @@ const RailCell = ({
     return () => {
       cancelled = true
       off()
+      settlePaint('abandoned')
+      paintSettleRef.current = null
       leaseRef.current?.release()
       leaseRef.current = null
     }
@@ -115,7 +169,13 @@ const RailCell = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, galleryId, image.id])
 
-  const dimensions = natural && natural.src === src ? natural : image
+  const encryptedMedia = image.media?.kind === 'encrypted' ? image.media : undefined
+  const encryptedPreviewMedia = image.variants?.[0]?.media?.kind === 'encrypted' ? image.variants[0].media : undefined
+  const encryptedReference = encryptedPreviewMedia ?? encryptedMedia
+  const encryptedReferenceKey = encryptedReference ? JSON.stringify(encryptedReference) : ''
+  const vaultSrc = leaseKind === 'vault' ? src : undefined
+  const paintedSrc = encryptedMedia ? (vaultSrc ?? (encryptedPaint?.ref === encryptedReferenceKey ? encryptedPaint.url : undefined)) : src
+  const dimensions = natural && natural.src === paintedSrc ? natural : image
   const dpr = deviceImageDpr(typeof window === 'undefined' ? 1 : window.devicePixelRatio)
   // Only self-contained data-SVG placeholders may paint — a remote URL in a
   // CSS url() would fetch an arbitrary tracker (same safePlaceholder rule the
@@ -124,8 +184,9 @@ const RailCell = ({
   const placeholderPaint = image.placeholder?.startsWith('data:image/svg+xml') && !/["<>\\\n\r]/.test(image.placeholder)
     ? `url("${image.placeholder}")`
     : undefined
+  const pixelCeiling = natural && natural.src === paintedSrc ? dimensions : image
   const cellStyle: Record<string, string> = compact
-    ? { aspectRatio: `${dimensions.width} / ${dimensions.height}`, ...(natural && natural.src === src ? { maxWidth: `${dimensions.width / dpr}px`, maxHeight: `${dimensions.height / dpr}px` } : {}) }
+    ? { aspectRatio: `${image.width} / ${image.height}`, maxWidth: `${pixelCeiling.width / dpr}px`, maxHeight: `${pixelCeiling.height / dpr}px` }
     : {
         position: 'absolute',
         left: `${left}px`,
@@ -134,6 +195,26 @@ const RailCell = ({
         '--ar': `${image.width} / ${image.height}`,
       }
   if (placeholderPaint) cellStyle['--ph'] = placeholderPaint
+  const markLoaded = (event: Event) => {
+    const img = event.currentTarget as HTMLImageElement
+    if (img.naturalWidth && img.naturalHeight) {
+      const painted = img.currentSrc || img.src
+      setNatural({ src: painted, width: img.naturalWidth, height: img.naturalHeight })
+      // The vault-share measurement cares about where the painted bytes came
+      // from, not how the cell was asking when it started: a blob the vault
+      // minted is a device paint, everything else cost the network.
+      paintSettleRef.current?.(vaultSrc !== undefined && painted === vaultSrc ? 'vault' : 'remote')
+      onLoaded?.(index, { width: img.naturalWidth, height: img.naturalHeight })
+    }
+  }
+  const markError = () => {
+    setSrc(undefined)
+    paintSettleRef.current?.('failed')
+    // A failed thumb still resolves the cell at its manifest size —
+    // the window calculation advances past it instead of pinning the
+    // lookahead cluster on a zero-width gap.
+    onLoaded?.(index, { width: Math.max(1, image.width), height: Math.max(1, image.height) })
+  }
   return (
     <button
       type="button"
@@ -141,31 +222,51 @@ const RailCell = ({
       data-rail-cell
       data-at={index}
       tabIndex={clipped ? -1 : undefined}
+      inert={clipped || undefined}
       style={cellStyle}
-      aria-label={image.alt || `Photograph ${index + 1}`}
+      aria-label={activationLabel ?? (image.alt || `Photograph ${index + 1}`)}
+      data-lib-cover={compact ? 'true' : undefined}
+      aria-hidden={clipped || undefined}
       onClick={() => onOpen(index)}
     >
-      {src ? <img src={src} alt="" width={image.width} height={image.height} draggable={false} class="on"
-        onLoad={(event: Event) => {
-          const img = event.currentTarget as HTMLImageElement
-          if (img.naturalWidth && img.naturalHeight) {
-            setNatural({ src, width: img.naturalWidth, height: img.naturalHeight })
-            onLoaded?.(index, { width: img.naturalWidth, height: img.naturalHeight })
-          }
-        }}
-        onError={() => {
-          setSrc(undefined)
-          // A failed thumb still resolves the cell at its manifest size —
-          // the window calculation advances past it instead of pinning the
-          // lookahead cluster on a zero-width gap.
-          onLoaded?.(index, { width: Math.max(1, image.width), height: Math.max(1, image.height) })
-        }}
+      {encryptedMedia ? (
+        <HeicImg
+          src={vaultSrc ?? ''}
+          preview={vaultSrc}
+          media={vaultSrc ? undefined : encryptedMedia}
+          previewMedia={vaultSrc ? undefined : encryptedPreviewMedia}
+          galleryId={encryptedGalleryId}
+          filename={image.filename}
+          alt=""
+          width={image.width}
+          height={image.height}
+          draggable={false}
+          decoding="async"
+          class="on"
+          onLoad={markLoaded}
+          onError={markError}
+          onResolvedUrl={(url: string, preview: boolean) => {
+            setEncryptedPaint((previous) => previous?.ref === encryptedReferenceKey && previous.url === url ? previous : { ref: encryptedReferenceKey, url })
+            if (preview && cell.coverId) {
+              onEncryptedCoverResolved?.({
+                image,
+                url,
+                entryId: cell.coverId,
+                mimeType: cell.mimeType,
+                identity: cell.identity,
+              })
+            }
+          }}
+        />
+      ) : src ? <img src={src} alt="" width={image.width} height={image.height} draggable={false} decoding="async" class="on"
+        onLoad={markLoaded}
+        onError={markError}
       /> : null}
     </button>
   )
 }
 
-export const LibraryCover = ({ galleryId, images, loader, title, onOpen }: Props) => {
+export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encryptedGalleryId, onEncryptedCoverResolved }: Props) => {
   const host = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
   const image = images[0]
@@ -175,8 +276,8 @@ export const LibraryCover = ({ galleryId, images, loader, title, onOpen }: Props
     observer.observe(host.current)
     return () => observer.disconnect()
   }, [])
-  return <div ref={host} class="native-library-cover-slot" role="group" aria-label={`${title} — cover`}>
-    {image ? <RailCell compact galleryId={galleryId} image={image} index={0} left={0} width={0} visible={visible} loader={loader} onOpen={onOpen} /> : null}
+  return <div ref={host} class="native-library-cover-slot">
+    {image ? <RailCell compact galleryId={galleryId} image={image} index={0} left={0} width={0} visible={visible} loader={loader} onOpen={onOpen} activationLabel={`Open ${title}`} encryptedGalleryId={encryptedGalleryId} onEncryptedCoverResolved={onEncryptedCoverResolved} /> : null}
   </div>
 }
 
@@ -199,10 +300,10 @@ const firstOffsetAt = (offsets: readonly number[], target: number) => {
 /** A virtualised aspect-true rail. Only the visible window plus one viewport
  * on either side is mounted or read; the spacer preserves the full scroll
  * geometry and every image keeps its own proportions. */
-export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview = false }: Props) => {
+export const LibraryRail = ({ galleryId, images, loader, title, onOpen, encryptedGalleryId, onEncryptedCoverResolved, preview = false }: Props) => {
   const railRef = useRef<HTMLDivElement>(null)
   const [rowHeight, setRowHeight] = useState(fallbackRowHeight)
-  const [visible, setVisible] = useState<ReadonlySet<number>>(() => new Set())
+  const [railOnscreen, setRailOnscreen] = useState(() => typeof IntersectionObserver === 'undefined')
   // Ids whose bytes have decoded this session, with the bitmap's own size.
   // Cells reserve no space before that — the strip is always a contiguous
   // cluster of real photographs at their honest rendition size, the same
@@ -230,6 +331,11 @@ export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview 
     }
     return { widths, offsets, totalWidth, estTotal }
   }, [images, rowHeight, loaded])
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+  const rowHeightRef = useRef(rowHeight)
+  rowHeightRef.current = rowHeight
+  const scheduleLayoutUpdateRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     const rail = railRef.current
@@ -237,8 +343,9 @@ export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview 
     let frame = 0
     const update = () => {
       frame = 0
+      const currentLayout = layoutRef.current
       const measuredHeight = rail.clientHeight
-      if (measuredHeight > 0 && Math.abs(measuredHeight - rowHeight) > .5) {
+      if (measuredHeight > 0 && Math.abs(measuredHeight - rowHeightRef.current) > .5) {
         setRowHeight(measuredHeight)
         return
       }
@@ -249,87 +356,59 @@ export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview 
       const left = preview ? 0 : rail.scrollLeft
       // A cell straddling the overscan boundary starts before it but still
       // paints inside it — keep it mounted or the strip shows a gap.
-      const first = firstOffsetAt(layout.offsets, left - viewport)
-      const straddler = first > 0 && layout.offsets[first - 1]! + (layout.widths[first - 1] ?? 0) > left - viewport
+      const first = firstOffsetAt(currentLayout.offsets, left - viewport)
+      const straddler = first > 0 && currentLayout.offsets[first - 1]! + (currentLayout.widths[first - 1] ?? 0) > left - viewport
       const start = preview ? 0 : Math.max(0, straddler ? first - 1 : first)
       // A preview mounts only what the frame can show — one viewport of strip,
       // no overscan. The scrollable rail reads a viewport further ahead.
-      let end = firstOffsetAt(layout.offsets, preview ? viewport : left + viewport * 2)
+      let end = firstOffsetAt(currentLayout.offsets, preview ? viewport : left + viewport * 2)
       // Every unloaded cell collapses onto the cluster's end offset, so a
       // target past it finds the last index — cap the lookahead to a handful
       // of cells waiting there instead. Never below start: a scroll beyond
       // the cluster still owns its window.
-      if (layout.offsets[end]! >= layout.totalWidth && layout.totalWidth < layout.estTotal) {
-        end = Math.max(start, Math.min(end, firstOffsetAt(layout.offsets, layout.totalWidth) + 7))
+      if (currentLayout.offsets[end]! >= currentLayout.totalWidth && currentLayout.totalWidth < currentLayout.estTotal) {
+        end = Math.max(start, Math.min(end, firstOffsetAt(currentLayout.offsets, currentLayout.totalWidth) + 7))
       }
-      end = Math.min(images.length - 1, end)
+      end = Math.min(currentLayout.offsets.length - 1, end)
       setRange((previous) => previous.start === start && previous.end === end ? previous : { start, end })
     }
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(update)
     }
+    scheduleLayoutUpdateRef.current = schedule
     update()
     rail.addEventListener('scroll', schedule, { passive: true })
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
     observer?.observe(rail)
     window.addEventListener('resize', schedule)
     return () => {
+      if (scheduleLayoutUpdateRef.current === schedule) scheduleLayoutUpdateRef.current = null
       if (frame) cancelAnimationFrame(frame)
       rail.removeEventListener('scroll', schedule)
       observer?.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [galleryId, images.length, layout, rowHeight, preview])
+  }, [galleryId, preview])
+
+  useEffect(() => {
+    scheduleLayoutUpdateRef.current?.()
+  }, [layout])
 
   useEffect(() => {
     const rail = railRef.current
-    if (!rail) return
-    const mounted = images.slice(range.start, range.end + 1).map((_, index) => range.start + index)
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(new Set(mounted))
-      return
-    }
-    const cells = [...rail.querySelectorAll<HTMLElement>('[data-rail-cell]')]
-    // root: rail only knows the strip. An offscreen card's cells still
-    // intersect that strip, so the page gate has to open the cell watcher.
-    // The gate is constructed first so a callback can close over the cell
-    // observer, and tests can tell the two apart by construction order.
-    let observer!: IntersectionObserver
-    // Cell entries already queued when the rail leaves would land after the
-    // exit clears the set and reacquire media offscreen. The gate flag drops
-    // whatever is still in flight; takeRecords() empties the queue it can.
-    let gateOpen = false
+    if (!rail || typeof IntersectionObserver === 'undefined') return
     const gate = new IntersectionObserver((entries) => {
-      // Batches arrive oldest-first — the last entry is the rail's state
-      // now, so a rapid exit-and-return re-watches its cells.
-      gateOpen = Boolean(entries.at(-1)?.isIntersecting)
-      if (gateOpen) for (const cell of cells) observer.observe(cell)
-      else {
-        observer.takeRecords()
-        observer.disconnect()
-        setVisible(new Set())
-      }
+      setRailOnscreen(Boolean(entries.at(-1)?.isIntersecting))
     })
-    observer = new IntersectionObserver(
-      (entries) => {
-        if (!gateOpen) return
-        setVisible((previous) => {
-          let next: Set<number> | undefined
-          for (const entry of entries) {
-            const at = Number((entry.target as HTMLElement).dataset.at)
-            if (entry.isIntersecting === previous.has(at)) continue
-            next ??= new Set(previous)
-            if (entry.isIntersecting) next.add(at)
-            else next.delete(at)
-          }
-          return next ?? previous
-        })
-      },
-      { root: rail, rootMargin: '0px 100%' },
-    )
     gate.observe(rail)
-    return () => { gate.disconnect(); observer.disconnect() }
-  }, [galleryId, images, range.start, range.end])
+    return () => gate.disconnect()
+  }, [galleryId])
+
+  const visible = useMemo(() => {
+    const mounted = new Set<number>()
+    if (railOnscreen) for (let index = range.start; index <= range.end; index += 1) mounted.add(index)
+    return mounted
+  }, [railOnscreen, range.start, range.end])
 
   const onPointerDown = (event: PointerEvent) => {
     if (preview || event.pointerType !== 'mouse' || event.button !== 0) return
@@ -399,6 +478,8 @@ export const LibraryRail = ({ galleryId, images, loader, title, onOpen, preview 
               visible={visible.has(index)}
               clipped={preview && !visible.has(index)}
               loader={loader}
+              encryptedGalleryId={encryptedGalleryId}
+              onEncryptedCoverResolved={onEncryptedCoverResolved}
               onLoaded={(at, dims) => setLoaded((previous) => {
                 const stored = previous.get(images[at]!.id)
                 return stored && stored.width === dims.width && stored.height === dims.height

@@ -11,6 +11,49 @@ const signIn = async (context: BrowserContext, account?: string) => {
   }, { timeout: 35_000, intervals: [1000, 2000] }).toBe(302)
 }
 
+/* Mutating coverage: the reorder/hide test saves into the gallery it opens.
+   That gallery is a per-run spawn rather than the shared pristine seed, so
+   the mutation never rewrites state sibling specs read — and a mid-test
+   failure leaves nothing behind for them to trip on. */
+
+const PNG_1X1 =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+const fixtureStill = (id: string, width: number, height: number) => ({
+  id,
+  filename: `${id}.png`,
+  src: PNG_1X1,
+  width,
+  height,
+  alt: `${id} test image`,
+  c2pa: false,
+  placeholder: PNG_1X1,
+})
+
+const spawnEditable = async (context: BrowserContext) => {
+  const slug = `edit-qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const response = await context.request.post(`${base}/.dev-seed/spawn`, {
+    data: {
+      accountId: 'dbid:AAATESTowner1',
+      galleries: [{
+        slug,
+        // Durable because the save-readback cycle runs for over a minute:
+        // a sibling spec's reset re-inserts the live row instead of
+        // deleting the gallery mid-test.
+        durable: true,
+        images: Array.from({ length: 6 }, (_, i) => fixtureStill(`${slug}-${i}`, 1600, 1200)),
+      }],
+    },
+  })
+  expect(response.status()).toBe(200)
+  // The 200 is the seam answering, not the gallery existing — a refused
+  // spawn (limit, duplicate) is still a 200 carrying ok:false, and without
+  // reading it the failure surfaces minutes later as "no gallery here".
+  const body = await response.json() as { results: { ok: boolean; reason?: string }[] }
+  expect(body.results[0].ok, `spawn refused: ${body.results[0].reason ?? 'unknown'}`).toBe(true)
+  return slug
+}
+
 const cellIds = (page: Page) =>
   page.locator('.viewer-edit-cell [data-grid-item]').evaluateAll((els) => els.map((el) => el.getAttribute('data-image-id')))
 const browseIds = (page: Page) =>
@@ -58,9 +101,9 @@ test('owner Edit mode reorders and hides, reload shows the result, and restore i
   await signIn(context)
   const page = await context.newPage()
   try {
-    await context.request.post(`${base}/.dev-seed/reset`)
-    await expect.poll(async () => (await context.request.get(`${base}/.dev-seed/login`, { maxRedirects: 0 })).status()).toBe(302)
-    const slug = await discoverSlug(page)
+    // The spawn arrives canonical — no reset needed, and the shared
+    // pristine seeds keep their order for the specs that read them.
+    const slug = await spawnEditable(context)
     await openGallery(page, slug)
     await openPicker(page)
 
@@ -123,7 +166,9 @@ test('owner Edit mode reorders and hides, reload shows the result, and restore i
     await enterEdit(page)
     await expect(page.locator(`.viewer-edit-cell.is-hidden:has([data-image-id="${ids[1]}"])`)).toHaveCount(1)
 
-    // Restore the seed order so a second run starts from the same slate.
+    // Restore is idempotent: un-hiding and moving the photograph back
+    // returns the strip to its opening order, and the second save lands
+    // as cleanly as the first.
     await clickMark(page, ids[1])
     await expect(page.locator(`.viewer-edit-cell:has([data-image-id="${ids[1]}"])`)).not.toHaveClass(/is-hidden/)
     const current = await cellIds(page)
@@ -148,7 +193,10 @@ test('the library card menu and the legacy ?reorder=1 link land in Edit mode', a
 
     // Card menu → Gallery settings → Reorder photographs → the picker
     // opens straight into Edit.
-    await page.locator(`[data-gallery-card="${slug}"]`).locator('.lib-card-menu').click()
+    // A pinned gallery renders twice — its strip card and its Cloud
+    // galleries slot both carry the menu — so the click scopes to the
+    // compact section's menu, the management surface this flow tests.
+    await page.locator(`[data-gallery-card="${slug}"]`).locator('.lib-compact-menu').click()
     await page.getByRole('button', { name: 'Gallery settings' }).click()
     const settings = page.getByRole('dialog', { name: 'Gallery settings' })
     await settings.getByRole('button', { name: 'Reorder photographs' }).click()

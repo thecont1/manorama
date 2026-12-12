@@ -147,7 +147,11 @@ bunx tsc --noEmit            # typecheck — must be clean
 bun run test:unit            # unit tests — 1050 passing at time of writing
 ./scripts/test-event-clustering.sh   # native event-core Swift tests — 37 passing
 bun run build                # client + worker production build
-bunx playwright test         # acceptance suite; needs a seeded dev server
+scripts/test-playwright.sh   # acceptance suite — owns the seeded dev server,
+                             # native fixture, desktop bundle and both capture
+                             # harnesses; see VERIFICATION.md § Running the
+                             # acceptance matrix. --fixture-only seeds
+                             # synthesized media, no .env.local needed.
 ```
 
 `bun test` does **not** work from the repository root in this checkout. The git worktrees
@@ -169,10 +173,12 @@ repository runs locally and fails the local run, while the same commit is green 
 tracked files, so a spec that only fails locally is either untracked scratch or a
 spec that depends on the working tree.
 
-Playwright needs the dev seed, which needs `MANORAMA_DEV_SOURCE_*` vars in `.env.local`:
+Playwright needs the seeded harness, and `scripts/test-playwright.sh` owns it — the live
+albums come from `MANORAMA_DEV_SOURCE_*` vars in `.env.local`; with `--fixture-only` the
+seed is synthesized local media and no env file is needed at all:
 
 ```sh
-GALLERY_URL=http://localhost:5173 GALLERY_VIDEO_SLUG=mixed-album bunx playwright test
+scripts/test-playwright.sh --workers=1
 ```
 
 The matrix is 375×812 touch, 1440×900 desktop, 2560×1440 wide. Fold work (#34) adds a
@@ -210,8 +216,8 @@ profile lives in `~/Library/Developer/Xcode/UserData/Provisioning Profiles/` and
 covers bundle `in.thecontrarian.manorama` plus the connected device. No Xcode GUI step or
 manual profile download is needed — the build resolves everything on its own.
 
-**Definition of done for any change:** `bunx tsc --noEmit` clean, `bun run test:unit` green, and the
-Playwright matrix green for anything touching the viewer. No exceptions during a deadline
+**Definition of done for any change:** `bunx tsc --noEmit` clean, `bun run test:unit` green, and
+`scripts/test-playwright.sh` green for anything touching the viewer. No exceptions during a deadline
 week — a red suite on Friday is how a submission gets missed. That includes the privacy
 canary gate (`app/encrypted-privacy-canary.test.ts`, declared in `VERIFICATION.md` §
 Privacy canaries) — it is a privacy boundary check, not duplication to be tidied away.

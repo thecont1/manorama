@@ -272,7 +272,7 @@ xcrun simctl launch "$UDID" in.thecontrarian.manorama >/dev/null 2>&1
 # sits at 200KB. iPad adds the same landscape guard `shoot` enforces
 # everywhere else, re-asserting the devicectl rotation when the panel still
 # reports portrait.
-for _ in $(seq 1 10); do
+for _ in $(seq 1 30); do
   sleep 3
   xcrun simctl io "$UDID" screenshot ${DISPLAY:+--display="$DISPLAY"} "$OUT/01-opening-screen.png" >/dev/null 2>&1
   bytes="$(stat -f %z "$OUT/01-opening-screen.png" 2>/dev/null || echo 0)"

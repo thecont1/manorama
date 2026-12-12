@@ -137,18 +137,27 @@ async function waitForMountedDecodes(page: import("@playwright/test").Page) {
   await expect
     .poll(async () =>
       // Read frames, not just mounted imgs: a HEIC frame's real image only
-      // mounts after libheif converts — while it converts the frame shows a
-      // fetched preview as .frame-ph (a URL src, not the inline data: SVG),
-      // so a frame with no img and a URL placeholder is active conversion
-      // work the geometry must not measure around.
+      // mounts after libheif converts — while it converts, the frame waits
+      // inside the mount window with no img at all, so an in-window frame
+      // without one is active conversion work the geometry must not measure
+      // around. The mount window is marked by the frame's progress span:
+      // frames outside it never mount media, and since the preview became
+      // the placeholder layer their .frame-ph is a resolved rendition URL by
+      // design — geometry-inert until the window reaches them, so they count
+      // as settled rather than blocking the poll forever.
       page.locator("[data-track] .viewer-frame").evaluateAll((frames) =>
         frames.length > 0 &&
+        // The first paint predates the window effect: every frame is briefly
+        // img-less, and without this gate the poll would pass before the
+        // window it exists to wait on has even rendered.
+        frames.some((frame) => frame.querySelector("img.frame-img")) &&
         frames.every((frame) => {
           // Video frames settle through VideoSlide, not this poll — their
           // poster .frame-ph is a URL too, so they are excluded up front.
           if (frame.getAttribute("data-media-type") === "video") return true;
           const imgs = frame.querySelectorAll("img.frame-img");
           if (!imgs.length) {
+            if (!frame.querySelector(".viewer-frame-progress")) return true;
             const phSrc = frame.querySelector("img.frame-ph")?.getAttribute("src") ?? "";
             return !phSrc || phSrc.startsWith("data:");
           }
@@ -339,9 +348,26 @@ for (const vp of viewports) {
 
     test("the G selector shows every photograph and jumps on click", async ({ page }) => {
       await dismissCurtain(page)
+      // The hono-live stamp precedes the keyboard listener's effect — the
+      // decode settle is what gives the effect its event-loop turns, and
+      // fixture media decodes too fast to provide it incidentally.
+      await waitForMountedDecodes(page)
       const count = await imageCount(page)
-      await page.keyboard.press("g")
+      // A keypress is single-shot: if it lands before the listener's effect
+      // attaches — a real race on a busy runner, not a product refusal —
+      // nothing ever arrives to open the selector. Press the way a visitor
+      // would — again when nothing happens — checking between presses so a
+      // registered press is never toggled back closed.
       const strip = page.locator(".viewer-filmstrip")
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await page.keyboard.press("g")
+        try {
+          await expect(strip).toBeVisible({ timeout: 3_000 })
+          break
+        } catch {
+          if (attempt === 2) throw new Error("the G selector never opened")
+        }
+      }
       await expect(strip).toBeVisible()
       const box = await strip.boundingBox()
       expect(box).not.toBeNull()
@@ -1021,8 +1047,18 @@ for (const vp of viewports) {
       };
       const slowGlide = await measure(55);
       const fastGlide = await measure(8);
+      console.log(`glide measurements: slow=${slowGlide.toFixed(1)} fast=${fastGlide.toFixed(1)} ratio=${(fastGlide / slowGlide).toFixed(2)}`);
       expect(slowGlide).toBeGreaterThan(55);
-      expect(fastGlide).toBeGreaterThan(240);
+      // The ratio is the product promise and it is load-immune: parallel
+      // workers stretch the dispatched flick's timing, so both glides
+      // shrink together and fast/slow survives. The absolute floor is only
+      // the momentum-exists anchor, so it sits under the slowest hardware
+      // this lane runs on — a quiet machine glides well past 240, a loaded
+      // one 186–231, shared CI runners measure 120–136 across runs, and
+      // dead momentum would land in the slow-drag range the ratio already
+      // separates. 90 keeps a margin under the worst CI measurement while
+      // staying far above anything a dead implementation could reach.
+      expect(fastGlide).toBeGreaterThan(90);
       expect(fastGlide).toBeGreaterThan(slowGlide * 2.5);
     });
 
@@ -1891,10 +1927,11 @@ for (const vp of viewports) {
       await expect(card).toHaveClass(/is-open/);
       await expect(card).toHaveText(/The\s*End\./);
       await expect(card.getByRole("button", { name: /^rewind$/i })).toBeVisible();
-      // The signed-in owner also gets the Library exit.
+      // Rewind is the card's only exit by design — the chrome's own Library
+      // pill is the way back, not a second door under "The End."
       await expect(
         card.getByRole("button", { name: /^library$/i }).or(card.getByRole("link", { name: /^library$/i })),
-      ).toBeVisible();
+      ).toHaveCount(0);
       // Prev simply closes the card — the last photograph is still live.
       await page.keyboard.press("ArrowLeft");
       await expect(card).not.toHaveClass(/is-open/);
@@ -2680,21 +2717,36 @@ test("public root is the Manorama marketing homepage", async ({
   expect(root.headers()["x-robots-tag"] || "").not.toContain("noindex");
   await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".home main#content")).toBeVisible();
+  // The h1 is two spans with no whitespace between them, so the joined
+  // text carries no space after the first full stop.
   await expect(page.locator("h1")).toHaveText(
-    "Your photographs. Different places. One beautiful view.",
+    "Your photographic life.One beautiful Library.",
   );
   await expect(page.locator("link[rel=canonical]")).toHaveAttribute(
     "href",
     "https://manorama.xyz/",
   );
   await expect(page.locator("head meta[name=robots]")).toHaveCount(0);
-  await expect(page.locator(".home-wordmark img")).toHaveAttribute(
+  // The wordmark ships as a dark/light pair; the light variant is
+  // aria-hidden decoration swapped in by theme.
+  await expect(page.locator(".home-wordmark img.home-logo-dark")).toHaveAttribute(
     "src",
     "/manorama-merged-logo.png",
   );
-  // The sign-in group is the door: it is in the first fold.
-  await expect(page.locator(".home-signin")).toBeVisible();
-  await expect(page.locator(".signin-pill").first()).toBeVisible();
+  await expect(page.locator(".home-wordmark img.home-logo-light")).toHaveAttribute(
+    "src",
+    "/manorama-merged-logo-light.png",
+  );
+  // The sign-in trigger is the door: it is in the first fold, and its
+  // popover carries the provider links.
+  await expect(page.locator(".home-signin-trigger").first()).toBeVisible();
+  await page.locator(".home-signin-trigger").first().click();
+  await expect(
+    page.locator("#home-account-panel a").first(),
+  ).toBeVisible();
+  await expect(
+    page.locator("#home-account-panel a").first(),
+  ).toHaveAttribute("href", /^\/auth\/\w+/);
   // The marketing page is not the dashboard.
   await expect(page.locator(".lib-card")).toHaveCount(0);
 });
@@ -2735,10 +2787,12 @@ test("owner admin lists galleries without a selector and remains noindex", async
   const headingBox = (await page
     .locator("h1.admin-galleries-heading")
     .boundingBox())!;
-  // The mark's box starts 28px left of the bold "m" — the PNG's bearing
-  // plus the script overhang — so the glyph lands on the heading's edge.
+  // The mark hangs 16px left of the rail column — a deliberate hang-indent
+  // (a1c0e82d reduced it from -28px so narrow viewports stop clipping the
+  // glyph). The PNG's own inset then lands the visible stem just left of
+  // the heading's edge rather than squarely on it.
   // In the rail the mark scales with the column rather than a fixed 306.
-  expect(Math.abs(brandBox.x + 28 - headingBox.x)).toBeLessThan(2);
+  expect(Math.abs(brandBox.x + 16 - headingBox.x)).toBeLessThan(2);
   expect(brandBox.width).toBeGreaterThanOrEqual(180);
   await expect(page.locator(".admin-section-index")).toHaveCount(0);
   await expect(page.getByText("View gallery")).toHaveCount(0);
@@ -3068,7 +3122,7 @@ test.describe("privacy policy page", () => {
     await expect(
       page.getByRole("heading", { level: 1, name: /privacy policy/i }),
     ).toBeVisible();
-    await expect(page.getByText(/last updated: 1 october 2026/i)).toBeVisible();
+    await expect(page.getByText(/last updated: 5 december 2026/i)).toBeVisible();
     await expect(
       page.locator(".policy-personas > section.policy-card"),
     ).toHaveCount(3);
@@ -3227,7 +3281,26 @@ const VIDEO_SLUG = process.env.GALLERY_VIDEO_SLUG;
 
 test.describe("quick-add interstitial", () => {
   test("a logged-out visitor sees the branded sign-in detour", async ({ browser }) => {
-    // A fresh context: no Access header, no session.
+    // A fresh context: no Access header, no session. iCloud carries its
+    // album token in the fragment — a public token the share cannot resolve
+    // without, so the round trip must preserve it whole.
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(`${BASE}/https://www.icloud.com/sharedalbum/#B16testtoken`, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("[data-quickadd]")).toHaveAttribute("data-mode", "signin");
+    await expect(page.locator("[data-quickadd]")).toHaveAttribute("data-provider", "icloud");
+    const signin = page.locator('[data-quickadd-signin][href*="/auth/dropbox"]');
+    await expect(signin).toBeVisible();
+    const href = await signin.getAttribute("href");
+    expect(href).toContain("/auth/dropbox?next=");
+    expect(decodeURIComponent(href ?? "")).toContain("#B16testtoken");
+    await context.close();
+  });
+
+  test("the sign-in detour never rides an encrypted key through OAuth", async ({ browser }) => {
+    // A MEGA fragment is the decryption key, not a public token: it must
+    // not reach the server inside ?next=. The client keeps the round-trip
+    // copy in session storage instead — the custody the vault design owns.
     const context = await browser.newContext();
     const page = await context.newPage();
     await page.goto(`${BASE}/https://mega.nz/folder/AbCdEf12#a2V5`, { waitUntil: "domcontentloaded" });
@@ -3235,11 +3308,12 @@ test.describe("quick-add interstitial", () => {
     await expect(page.locator("[data-quickadd]")).toHaveAttribute("data-provider", "mega");
     const signin = page.locator('[data-quickadd-signin][href*="/auth/dropbox"]');
     await expect(signin).toBeVisible();
-    // The sign-in href must carry the WHOLE current URL, fragment included:
-    // the MEGA key lives there and the server never sees it.
     const href = await signin.getAttribute("href");
     expect(href).toContain("/auth/dropbox?next=");
-    expect(decodeURIComponent(href ?? "")).toContain("#a2V5");
+    expect(decodeURIComponent(href ?? "")).not.toContain("a2V5");
+    await expect
+      .poll(() => page.evaluate(() => window.sessionStorage.getItem("manorama:pending-source")))
+      .toBe("https://mega.nz/folder/AbCdEf12#a2V5");
     await context.close();
   });
 
@@ -3266,7 +3340,11 @@ test.describe("quick-add interstitial", () => {
         body: JSON.stringify({ galleryUrl: `/${OWNER}/${SLUG}`, gallery: { slug: SLUG } }),
       });
     });
-    await page.goto(`${BASE}/https://mega.nz/folder/ZeroClick#key`, { waitUntil: "domcontentloaded" });
+    // A server-scanned provider: encrypted sources scan on the client
+    // before the POST, which a fixture link cannot survive — the zero-click
+    // contract under test (session in, POST out, gallery opens) is
+    // provider-agnostic, so the detour keeps a Dropbox-shaped share.
+    await page.goto(`${BASE}/https://www.dropbox.com/scl/fo/ZeroClickAlbum/aa?rlkey=zeroclick&dl=0`, { waitUntil: "domcontentloaded" });
     // The gallery page keeps loading media after the client-side
     // redirect, so networkidle never settles — assert the navigation and
     // the POST directly instead.

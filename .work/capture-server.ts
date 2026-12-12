@@ -49,10 +49,13 @@ const CAPTURE_CANVAS = process.env.CAPTURE_BACKGROUND === 'dark' || process.env.
 const MANIFEST_SOURCE = process.env.CAPTURE_MANIFEST ?? 'https://manorama.xyz/api/gallery/thecontrarian/italy'
 const PHOTO_DIR = process.env.CAPTURE_PHOTO_DIR ?? '/Users/home/Library/CloudStorage/Dropbox/italy'
 const FIRST_CAPTURE_PATH = '/__capture/first-original.jpg'
-const FIRST_CAPTURE_BASE = `http://localhost:${PORT}`
+// Simulators share the host's loopback, so localhost reaches the harness from
+// inside the app; a physical device's localhost is the phone itself, so the
+// device capture scripts pass the Mac's LAN address in explicitly.
+const FIRST_CAPTURE_BASE = `http://${process.env.CAPTURE_BASE_HOST ?? 'localhost'}:${PORT}`
 // NativeManifest rewrites relative paths against apiBase (manorama.xyz), not the
 // WebView's origin. Keep this absolute so it stays on the local harness.
-const FIRST_CAPTURE_URL = `http://localhost:${PORT}${FIRST_CAPTURE_PATH}`
+const FIRST_CAPTURE_URL = `${FIRST_CAPTURE_BASE}${FIRST_CAPTURE_PATH}`
 const OWNER_SLUG = process.env.CAPTURE_OWNER_SLUG ?? 'thecontrarian'
 const OWNER_NAME = process.env.CAPTURE_OWNER_NAME ?? 'Mahesh Shantaram'
 /** The label the owner's own phone registered with the account. The capture
@@ -225,6 +228,52 @@ const buildFixture = async () => {
   summaries[0].images = resolved.map((image) => ({
     ...image, src: `${FIRST_CAPTURE_BASE}/__capture/photo/${encodeURIComponent(image.filename as string)}`,
   }))
+  // Verification hook, never part of the matrix evidence: CAPTURE_DENSE_LIBRARY=N
+  // clones the fixture gallery N times, rotating which photograph leads each
+  // copy, so the phone masonry can be reviewed at realistic density — varied
+  // aspects, varied heights — instead of the single-gallery default.
+  const dense = Number(process.env.CAPTURE_DENSE_LIBRARY ?? 0)
+  if (dense > 0 && resolved.length > 1) {
+    const base = summaries[0] as Json
+    for (let copy = 1; copy <= dense; copy++) {
+      const rotated = [...resolved.slice(copy % resolved.length), ...resolved.slice(0, copy % resolved.length)]
+      summaries.push({
+        ...base,
+        slug: `dense-${copy}`,
+        title: `dense probe ${copy}`,
+        caption: copy % 3 === 0 ? 'A caption long enough to wrap under a narrow tile in the phone masonry' : '',
+        images: rotated.map((image) => ({
+          ...image, src: `${FIRST_CAPTURE_BASE}/__capture/photo/${encodeURIComponent(image.filename as string)}`,
+        })),
+      })
+    }
+  }
+  // Verification hook, never part of the matrix evidence: CAPTURE_DEAD_COVER=1
+  // adds a gallery whose every cover URL refuses the connection, so the
+  // library's no-bytes tile treatment can be reviewed on a real render
+  // instead of a mocked DOM.
+  if (process.env.CAPTURE_DEAD_COVER === '1') {
+    summaries.push({
+      slug: 'dead-cover-probe',
+      title: 'dead-cover-probe',
+      caption: 'A gallery whose cover can never paint',
+      date: '',
+      imageCount: 1,
+      sourceUrl: null,
+      createdAt: null,
+      readOnly: false,
+      images: [{
+        id: 'dead-1',
+        ref: 'dead-1',
+        filename: 'dead-1.jpg',
+        src: 'http://127.0.0.1:1/never-loads.jpg',
+        width: 1200,
+        height: 800,
+        alt: '',
+        variants: [],
+      }],
+    })
+  }
   return fixture
 }
 
@@ -327,6 +376,18 @@ const PREBOOT = async (which: number) => {
 <script>
 (function () {
   var log = function () { console.log.apply(console, ['[capture]'].concat([].slice.call(arguments))) }
+  var diag = window.__captureDiag = { errors: [], fetches: [], bridge: {}, seedPath: 'none',
+    crypto: {
+      polyfilled: Boolean(window.__captureCryptoPolyfilled),
+      randomUUID: window.crypto ? typeof window.crypto.randomUUID : 'no-crypto',
+      subtle: window.crypto ? typeof window.crypto.subtle : 'no-crypto'
+    } }
+  window.addEventListener('error', function (event) {
+    diag.errors.push(String(event.message || event.error || 'unknown').slice(0, 200))
+  })
+  window.addEventListener('unhandledrejection', function (event) {
+    diag.errors.push('rejection: ' + String(event.reason).slice(0, 200))
+  })
   var seeded = ${payload}
   var local = ${local}
   // The plan line and the sponsored slot render only once billing answers —
@@ -353,7 +414,14 @@ const PREBOOT = async (which: number) => {
   // bridge is the only seam that reaches it without touching the bundle, so
   // SecureStorage's native calls are answered from memory for this launch.
   var bridge = window.Capacitor
+  diag.bridge = {
+    hasCapacitor: Boolean(bridge),
+    hasNativePromise: Boolean(bridge && bridge.nativePromise),
+    hasNativeCallback: Boolean(bridge && bridge.nativeCallback),
+    platform: bridge && bridge.platform ? bridge.platform : 'none'
+  }
   if (bridge && bridge.nativePromise) {
+    diag.seedPath = 'nativePromise'
     var native = bridge.nativePromise.bind(bridge)
     bridge.nativePromise = function (plugin, method, options) {
       if (plugin !== 'SecureStorage') return native(plugin, method, options)
@@ -369,6 +437,7 @@ const PREBOOT = async (which: number) => {
     }
     log('session seeded at the bridge')
   } else {
+    diag.seedPath = 'localStorage'
     log('no native bridge; seeding localStorage instead')
     try {
       Object.keys(store).forEach(function (key) { localStorage.setItem(key, store[key]) })
@@ -382,6 +451,10 @@ const PREBOOT = async (which: number) => {
   window.fetch = function (input, init) {
     var url = typeof input === 'string' ? input : (input && input.url) ? input.url : String(input)
     if (url.indexOf('__capture') !== -1) return real(input, init)
+    if (url.indexOf('/api/') !== -1 && diag.fetches.length < 24) {
+      var entry = { url: url.replace(window.location.origin, '').slice(0, 90), method: (init && init.method) || 'GET' }
+      diag.fetches.push(entry)
+    }
     if (${which === 9}) return Promise.reject(new TypeError('Load failed'))
     if (url.indexOf('/api/gallery/') !== -1) return Promise.resolve(json(local))
     if (url.indexOf('/api/device-galleries') !== -1) return Promise.resolve(json(seeded.deviceGalleries))
@@ -485,7 +558,10 @@ const PREBOOT = async (which: number) => {
         cells: document.querySelectorAll('[data-rail-cell]').length,
         railTop: railTop(),
         scrollY: (document.scrollingElement || document.documentElement).scrollTop,
-        nudge: lastNudge
+        nudge: lastNudge,
+        diag: diag,
+        gridCards: document.querySelectorAll('.lib-grid [class*="card"], .lib-grid a, [class*="masonry"] > *').length,
+        libraryHtml: (document.querySelector('.native-account') || document.body).innerHTML.length
       })
       return
     }
@@ -1002,6 +1078,97 @@ async function html(source: string) {
   const gallerySlug = String((fixture?.gallery.manifest as Json)?.slug ?? 'italy')
   const setup = `<script>
     window.__captureGeneration = ${generation};
+    // crypto.randomUUID is secure-context-only. The simulator reaches the
+    // harness over localhost, which is a secure context even on plain HTTP;
+    // a physical device reaches it over a LAN address, which is not — and the
+    // island dies in bootstrapping before its first fetch. The polyfill is the
+    // spec algorithm over getRandomValues, which insecure contexts still
+    // provide, so the bytes are what the native implementation would produce.
+    if (window.crypto && !window.crypto.randomUUID && window.crypto.getRandomValues) {
+      window.__captureCryptoPolyfilled = true
+      try {
+        Object.defineProperty(window.crypto, 'randomUUID', {
+          value: function () {
+            var bytes = new Uint8Array(16)
+            window.crypto.getRandomValues(bytes)
+            bytes[6] = (bytes[6] & 0x0f) | 0x40
+            bytes[8] = (bytes[8] & 0x3f) | 0x80
+            var hex = []
+            for (var i = 0; i < 16; i++) hex.push((bytes[i] + 256).toString(16).slice(1))
+            return hex.slice(0, 4).join('') + '-' + hex.slice(4, 6).join('') + '-' +
+              hex.slice(6, 8).join('') + '-' + hex.slice(8, 10).join('') + '-' + hex.slice(10, 16).join('')
+          }
+        })
+      } catch (error) {}
+    }
+    // crypto.subtle is secure-context-only too, and GlobalView derives its
+    // gallery key with subtle.digest even when the capture fixture's stand-in
+    // store ignores it — so the picker's grid never mounts on the device's
+    // LAN origin. The vault itself is never opened in a capture (the stream
+    // policy sees to that); the only need is the digest, a privacy hash whose
+    // output must be byte-identical to the native one. This is FIPS 180-4
+    // verified against the standard test vectors, scoped to digest alone —
+    // anything else subtle would do stays absent and fails loudly.
+    if (window.crypto && !window.crypto.subtle) {
+      window.__captureSubtlePolyfilled = true
+      try {
+        var sha256bytes = function (bytes) {
+          var K = []
+          var primeCnt = 0
+          var isPrime = function (n) { for (var i = 2; i * i <= n; i++) if (n % i === 0) return false; return true }
+          var frac = function (x, pow) { return Math.floor((Math.pow(x, 1 / pow) % 1) * 4294967296) >>> 0 }
+          for (var n = 2; primeCnt < 64; n++) { if (!isPrime(n)) continue; primeCnt++; K.push(frac(n, 3)) }
+          var H = []
+          var pc = 0
+          for (var m = 2; pc < 8; m++) { if (!isPrime(m)) continue; pc++; H.push(frac(m, 2)) }
+          var rr = function (x, bits) { return (x >>> bits) | (x << (32 - bits)) }
+          var bitLen = bytes.length * 8
+          var padded = bytes.length + 1
+          while (padded % 64 !== 56) padded++
+          var msg = new Uint8Array(padded + 8)
+          msg.set(bytes)
+          msg[bytes.length] = 0x80
+          var dv = new DataView(msg.buffer)
+          dv.setUint32(padded, Math.floor(bitLen / 4294967296) >>> 0)
+          dv.setUint32(padded + 4, bitLen >>> 0)
+          var h = H.slice()
+          var w = new Array(64)
+          for (var block = 0; block < msg.length; block += 64) {
+            for (var t = 0; t < 16; t++) w[t] = dv.getUint32(block + t * 4)
+            for (var t2 = 16; t2 < 64; t2++) {
+              var s0 = rr(w[t2 - 15], 7) ^ rr(w[t2 - 15], 18) ^ (w[t2 - 15] >>> 3)
+              var s1 = rr(w[t2 - 2], 17) ^ rr(w[t2 - 2], 19) ^ (w[t2 - 2] >>> 10)
+              w[t2] = (w[t2 - 16] + s0 + w[t2 - 7] + s1) >>> 0
+            }
+            var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7]
+            for (var t3 = 0; t3 < 64; t3++) {
+              var S1 = rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)
+              var ch = (e & f) ^ (~e & g)
+              var t1 = (hh + S1 + ch + K[t3] + w[t3]) >>> 0
+              var S0 = rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)
+              var maj = (a & b) ^ (a & c) ^ (b & c)
+              var t2v = (S0 + maj) >>> 0
+              hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2v) >>> 0
+            }
+            h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0
+            h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0; h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0
+          }
+          var out = new Uint8Array(32)
+          var odv = new DataView(out.buffer)
+          for (var oi = 0; oi < 8; oi++) odv.setUint32(oi * 4, h[oi])
+          return out
+        }
+        Object.defineProperty(window.crypto, 'subtle', {
+          value: {
+            digest: function (algorithm, data) {
+              if (algorithm !== 'SHA-256') return Promise.reject(new Error('capture polyfill implements SHA-256 only'))
+              var bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+              return Promise.resolve(sha256bytes(bytes).buffer)
+            }
+          }
+        })
+      } catch (error) {}
+    }
     // A capture-only selection, equivalent to choosing Canvas in the UI; the
     // unmodified plain opening-screen bundle still starts with Blank.
     localStorage.setItem(${JSON.stringify(`manorama:view:${gallerySlug}`)}, JSON.stringify({ background: ${JSON.stringify(CAPTURE_CANVAS)} }));
