@@ -152,6 +152,10 @@ export const startCoverWarmup = (cells: readonly CoverWarmupCell[], options: Cov
         emit({ type: 'metered-skip', attempted, total: queue.length })
         return
       }
+      // The probe is the last await before consumption, so it is the window
+      // a viewer opening or a cancel lands in — recheck here or the fill the
+      // pause exists to block starts anyway, and the cell is gone for resume.
+      if (cancelled || paused || meteredSkip) return
       const cell = queue[index]
       if (!cell) return
       index += 1

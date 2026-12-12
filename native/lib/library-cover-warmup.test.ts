@@ -14,7 +14,7 @@ const cell = (n: number, gallery = `gallery-${n}`): CoverWarmupCell => ({
  *  and every yield is a controlled gate so ordering assertions never depend
  *  on real timers. */
 const makeHarness = (cells: CoverWarmupCell[], options: {
-  metered?: () => boolean
+  metered?: () => boolean | Promise<boolean>
   online?: () => boolean
   concurrency?: number
   waitForIdle?: () => Promise<void>
@@ -176,6 +176,43 @@ describe('startCoverWarmup', () => {
     idleOpen = true
     await endFill('cover:grid:image-1')
     await round()
+    expect(started).toEqual(['cover:grid:image-1'])
+    warmup.resume()
+    await round()
+    expect(started).toEqual(['cover:grid:image-1', 'cover:grid:image-2'])
+    await endFill('cover:grid:image-2')
+    expect(await warmup.finished).toBe('finished')
+  })
+
+  test('a pause landing inside the metered probe still blocks the admission', async () => {
+    const probes: Array<() => void> = []
+    const { warmup, started, endFill, step } = makeHarness([cell(1), cell(2)], {
+      concurrency: 1,
+      metered: () => new Promise<boolean>((resolve) => { probes.push(() => resolve(false)) }),
+    })
+    const round = async () => {
+      for (let i = 0; i < 8; i += 1) {
+        for (const open of probes.splice(0)) open()
+        await step(1)
+      }
+    }
+    // Every admission awaits the probe twice — before the idle window and
+    // again after it. The first admission rides the round machinery to
+    // completion; the second is walked by hand so its post-idle probe is
+    // the one left parked when the pause lands.
+    await round()
+    expect(started).toEqual(['cover:grid:image-1'])
+    // The freed slot starts the second admission: release its first probe,
+    // let the yield drain, and the loop parks inside the post-idle probe.
+    await endFill('cover:grid:image-1')
+    probes.shift()?.()
+    await step()
+    expect(probes.length).toBe(1)
+    warmup.pause()
+    // Releasing the parked probe while paused must not consume the cell:
+    // the probe await is exactly the window a viewer opening lands in.
+    for (const open of probes.splice(0)) open()
+    await step()
     expect(started).toEqual(['cover:grid:image-1'])
     warmup.resume()
     await round()
