@@ -38,6 +38,14 @@ describe('hdr fixture check', () => {
   test('an unknown file is reported, not guessed', () => {
     expect(checkFile(write('x.bin', str('not an image')))).toMatchObject({ format: 'unknown', gainMap: false })
   })
+
+  test('a JPEG truncated after SOS has no primary boundary', () => {
+    const full = jpeg([seg(0xe0, str('JFIF\0abcde'))])
+    const truncated = full.subarray(0, full.length - 2) // drop the EOI
+    const r = checkFile(write('truncated.jpg', truncated)) as { primaryEnd: number | null; embeddedImages: number }
+    expect(r.primaryEnd).toBeNull()
+    expect(r.embeddedImages).toBe(1)
+  })
 })
 
 // ISO-BMFF: a minimal meta box with one infe item whose name is the Apple
@@ -61,11 +69,26 @@ describe('hdr fixture check (ISO-BMFF)', () => {
     expect(r.items).toHaveLength(2)
   })
   test('an AVIF with a gain reference is a gain map', () => {
-    const iref = box('iref', Uint8Array.from([0, 0, 0, 0, ...box('gain', Uint8Array.from([0, 1, 0, 1, 0, 2]))]))
-    const meta = box('meta', Uint8Array.from([0, 0, 0, 0, ...box('iinf', Uint8Array.from([0, 0, 0, 1, ...infe(1, 'av01', '')])), ...iref]))
+    // from_item_ID 7, reference_count 1 — the count is not the source ID.
+    const iref = box('iref', Uint8Array.from([0, 0, 0, 0, ...box('gain', Uint8Array.from([0, 7, 0, 1, 0, 2]))]))
+    const meta = box('meta', Uint8Array.from([0, 0, 0, 0, ...box('iinf', Uint8Array.from([0, 0, 0, 0, 0, 1, ...infe(1, 'av01', '')])), ...iref]))
     const bytes = Uint8Array.from([...box('ftyp', str('avif\0\0\0\0avifmif1')), ...meta])
-    const r = checkFile(write('gain.avif', bytes)) as { format: string; gainMap: boolean; avifGainMap: boolean }
+    const r = checkFile(write('gain.avif', bytes)) as { format: string; gainMap: boolean; avifGainMap: boolean; refs: Array<{ type: string; from: number; count: number }> }
     expect(r).toMatchObject({ format: 'avif', gainMap: true, avifGainMap: true })
+    expect(r.refs).toEqual([{ type: 'gain', from: 7, count: 1 }])
+  })
+  test('an AVIF tmap derived item with two dimg inputs is a gain map', () => {
+    const iref = box('iref', Uint8Array.from([0, 0, 0, 0, ...box('dimg', Uint8Array.from([0, 3, 0, 2, 0, 1, 0, 2]))]))
+    const meta = box('meta', Uint8Array.from([0, 0, 0, 0, ...box('iinf', Uint8Array.from([0, 0, 0, 0, 0, 3, ...infe(1, 'av01', ''), ...infe(2, 'av01', ''), ...infe(3, 'tmap', '')])), ...iref]))
+    const bytes = Uint8Array.from([...box('ftyp', str('avif\0\0\0\0avifmif1')), ...meta])
+    const r = checkFile(write('tmap.avif', bytes)) as { gainMap: boolean; avifGainMap: boolean }
+    expect(r).toMatchObject({ gainMap: true, avifGainMap: true })
+  })
+  test('an altr group alone is not gain-map evidence', () => {
+    const grpl = box('grpl', box('altr', Uint8Array.from([0, 0, 0, 1, 0, 2, 0, 1, 0, 2])))
+    const meta = box('meta', Uint8Array.from([0, 0, 0, 0, ...box('iinf', Uint8Array.from([0, 0, 0, 0, 0, 2, ...infe(1, 'av01', ''), ...infe(2, 'av01', '')])), ...grpl]))
+    const bytes = Uint8Array.from([...box('ftyp', str('avif\0\0\0\0avifmif1')), ...meta])
+    expect(checkFile(write('altr.avif', bytes))).toMatchObject({ gainMap: false })
   })
   test('a plain HEIC has no gain map', () => {
     const r = checkFile(write('plain.heic', heic([infe(1, 'hvc1', '')], 'heic'))) as { gainMap: boolean }

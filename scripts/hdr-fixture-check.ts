@@ -44,7 +44,8 @@ const jpegSegments = (bytes: Uint8Array): { segments: Segment[]; primaryEnd: num
         }
         j += 1
       }
-      return { segments, primaryEnd: bytes.length }
+      // SOS but no EOI: a truncated image has no primary boundary to extract.
+      return { segments, primaryEnd: null }
     }
     const length = view.getUint16(i + 2)
     segments.push({ marker, offset: i, length, payload: bytes.subarray(i + 4, i + 2 + length) })
@@ -109,7 +110,10 @@ const checkIsoBmff = (bytes: Uint8Array) => {
     }
   }
   const iref = children.find((b) => b.type === 'iref')
-  const refs = iref ? boxes(iref.body, 4).map((b) => ({ type: b.type, count: new DataView(b.body.buffer, b.body.byteOffset).getUint16(0) })) : []
+  // Each SingleItemTypeReferenceBox is from_item_ID, then reference_count,
+  // then the target IDs; ID width follows the iref version.
+  const idBytes = iref && iref.body[0] === 0 ? 2 : 4
+  const refs = iref ? boxes(iref.body, 4).map((b) => ({ type: b.type, from: new DataView(b.body.buffer, b.body.byteOffset).getUint16(0), count: new DataView(b.body.buffer, b.body.byteOffset).getUint16(idBytes) })) : []
   // Auxiliary type URNs live in auxC properties (Apple writes the gain-map
   // URN there, not in the item name) as well as in item names.
   const ipco = children.filter((b) => b.type === 'iprp').flatMap((b) => boxes(b.body).filter((c) => c.type === 'ipco'))
@@ -118,7 +122,11 @@ const checkIsoBmff = (bytes: Uint8Array) => {
     ...ipco.flatMap((b) => boxes(b.body).filter((c) => c.type === 'auxC').map((c) => text(c.body.subarray(4)).split('\0')[0] ?? '')),
   ].filter((n) => n.startsWith('urn:'))
   const appleGain = auxTypes.some((n) => /apple.*hdrgainmap/i.test(n))
-  const avifGain = auxTypes.some((n) => /aom:hdr:gainmap|iso:21496:1/i.test(n)) || refs.some((r) => r.type === 'gain')
+  // AVIF 1.2 can carry the gain map as a `tmap` derived item with the base
+  // and gain map as its `dimg` inputs, without any URN or `gain` reference.
+  // An `altr` group alone is not evidence.
+  const tmapInputs = items.some((i) => i.type === 'tmap') && refs.some((r) => r.type === 'dimg' && r.count >= 2)
+  const avifGain = auxTypes.some((n) => /aom:hdr:gainmap|iso:21496:1/i.test(n)) || refs.some((r) => r.type === 'gain') || tmapInputs
   const ispe = ipco.flatMap((c) => boxes(c.body).filter((d) => d.type === 'ispe'))
   return { format: brands.includes('avif') ? 'avif' : 'heif', brands, gainMap: appleGain || avifGain, appleHdrGainMap: appleGain, avifGainMap: avifGain, items, auxTypes, refs, imageSizes: ispe.map((b) => ({ width: new DataView(b.body.buffer, b.body.byteOffset).getUint32(4), height: new DataView(b.body.buffer, b.body.byteOffset).getUint32(8) })), bytes: bytes.length }
 }
