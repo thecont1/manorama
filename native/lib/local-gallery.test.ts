@@ -1,8 +1,9 @@
 import { Capacitor } from '@capacitor/core'
+import { Directory } from '@capacitor/filesystem'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { parseDeviceGalleryInput, DEVICE_GALLERY_ID_PATTERN } from '../../packages/core/device-gallery'
 import { deserializeLocalCatalogue, newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
-import { addLocalGallery, loadLocalCatalogue, localGalleryManifest, removeLocalGallery, syncLocalGalleryMirror, type LocalCatalogueStore, type LocalGalleryBridge } from './local-gallery'
+import { addLocalGallery, loadLocalCatalogue, localGalleryBridgeFor, localGalleryManifest, removeLocalGallery, syncLocalGalleryMirror, type LocalCatalogueStore, type LocalGalleryBridge, type LocalGalleryFilesystem } from './local-gallery'
 
 const TOKEN_KEY = 'capacitor-storage_manorama.session-token'
 const DEVICE_ID_KEY = 'capacitor-storage_manorama.device-id.v1'
@@ -574,6 +575,55 @@ describe('the on-device local catalogue', () => {
     const remaining = deserializeLocalCatalogue(held.written())!.galleries
     expect(remaining).toHaveLength(1)
     expect(remaining[0].id).toBe('bbbbcccc-dddd-4eee-8fff-ffffffffffff')
+  })
+})
+
+describe('the Android local-gallery bridge', () => {
+  const fsStub = (missing = false) => {
+    const calls: { stat?: unknown; rmdir?: unknown } = {}
+    const fs: LocalGalleryFilesystem = {
+      stat: async (options) => {
+        calls.stat = options
+        if (missing) throw new Error(`'stat' failed because file at '${options.path}' does not exist.`)
+        return { name: GALLERY_ID, type: 'directory', size: 0, ctime: 0, mtime: 0, uri: '' }
+      },
+      rmdir: async (options) => { calls.rmdir = options },
+    }
+    return { fs, calls }
+  }
+
+  test('removes a Camera Roll copy recursively inside the LocalGalleries root', async () => {
+    const { fs, calls } = fsStub()
+    const bridge = localGalleryBridgeFor('android', fs)
+    expect(await bridge.exists({ path: GALLERY_ID })).toEqual({ exists: true })
+    await bridge.removeGallery({ path: GALLERY_ID })
+    expect(calls.stat).toEqual({ path: `Application Support/LocalGalleries/${GALLERY_ID}`, directory: Directory.Library })
+    expect(calls.rmdir).toEqual({ path: `Application Support/LocalGalleries/${GALLERY_ID}`, directory: Directory.Library, recursive: true })
+  })
+
+  test('a folder already gone reads as absent, so removal still drops the record', async () => {
+    const held = memoryStore(serializeLocalCatalogue({ ...newCatalogue(DEVICE_ID, 'Phone'), galleries: [manifestRecord({ creationSource: 'camera-roll' })] }))
+    const { fs, calls } = fsStub(true)
+    await removeLocalGallery('https://api.test', manifestRecord({ creationSource: 'camera-roll' }), {
+      store: held.store,
+      bridge: localGalleryBridgeFor('android', fs),
+      fetcher: async () => new Response('{}'),
+    })
+    expect(calls.rmdir).toBeUndefined()
+    expect(deserializeLocalCatalogue(held.written())!.galleries).toHaveLength(0)
+  })
+
+  test('refuses any path that is not one folder inside the root', async () => {
+    const { fs, calls } = fsStub()
+    const bridge = localGalleryBridgeFor('android', fs)
+    for (const path of ['..', '.', '../files', 'a/b', '/data/data/x', '']) {
+      await expect(bridge.removeGallery({ path })).rejects.toThrow('Only folders this app copied')
+    }
+    expect(calls.rmdir).toBeUndefined()
+  })
+
+  test('folder import is refused rather than reaching an unregistered plugin', async () => {
+    await expect(localGalleryBridgeFor('android', fsStub().fs).importFolder({ extensions: [], maxItems: 1 })).rejects.toThrow('not available')
   })
 })
 
