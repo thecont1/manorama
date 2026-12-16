@@ -1,8 +1,12 @@
 // Compile the real GlobalView island for the isolated Screen 06 harness.
 // The shipped native stylesheet and the component's own CSS are linked in the
 // harness HTML; this plugin only removes the CSS import from the capture JS.
+import { fileURLToPath } from 'node:url'
+
 const result = await Bun.build({
-  entrypoints: [new URL('./global-view-fixture.tsx', import.meta.url).pathname],
+  // fileURLToPath, not URL.pathname: a checkout under a path with a space
+  // would otherwise resolve to a %20 directory that does not exist.
+  entrypoints: [fileURLToPath(new URL('./global-view-fixture.tsx', import.meta.url))],
   outdir: '/tmp/capture-global',
   target: 'browser',
   plugins: [{
