@@ -2001,6 +2001,24 @@ describe('signed-in account area', () => {
     expect(folderRow.textContent).not.toContain('Visionary')
   })
 
+  test('Android has no folder import, so Add Gallery goes straight to the cloud-link form', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ galleries: json({ galleries: [accountSummary()] }) })
+    ;(Capacitor as unknown as Record<string, unknown>).getPlatform = () => 'android'
+    try {
+      const { container } = mountAccount()
+      await settle()
+      ;([...container.querySelectorAll('button')].find((button) => button.textContent === 'Add Gallery') as HTMLButtonElement).click()
+      await settle()
+      expect([...container.querySelectorAll('button')].some((button) => button.textContent?.includes('A folder on'))).toBe(false)
+      expect([...container.querySelectorAll('button')].some((button) => button.textContent?.includes('A shared cloud link'))).toBe(false)
+      expect(container.querySelector('#m-add-gallery-form')).not.toBeNull()
+    } finally {
+      ;(Capacitor as unknown as Record<string, unknown>).getPlatform = () => 'ios'
+    }
+  })
+
   test('an unanswered account record leaves the store entitlement in charge', async () => {
     installLocalStorage()
     signInStorage()

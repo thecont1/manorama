@@ -38,6 +38,12 @@ export const nativeSubscriptionCancelPath = (platform: string = Capacitor.getPla
     ? 'Google Play: Play Store app › Payments & subscriptions › Subscriptions — or, if you subscribed on iPhone, the App Store: Settings › Subscriptions'
     : 'App Store: Settings › Subscriptions'
 
+/** Whether "A folder on this device" can be offered. The folder pick-copy
+ *  runs in the LocalGallery plugin, which only the iOS shell registers;
+ *  Android local galleries come from the Camera Roll instead. */
+export const nativeFolderImportAvailable = (platform: string = Capacitor.getPlatform()) =>
+  !isAndroid(platform)
+
 /** The sign-in provider that leads the Welcome list on this platform. */
 export const nativeFirstSignInProvider = (platform: string = Capacitor.getPlatform()) =>
   isAndroid(platform) ? 'google' : 'apple'

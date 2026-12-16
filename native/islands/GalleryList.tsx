@@ -4,7 +4,7 @@ import { canGoBack, initialOwnerNav, ownerNavReducer, type OwnerNavAction, type 
 import { closeTopOverlay, overlayDepth } from '../../app/lib/overlay-stack'
 import { decideBack } from '../lib/back-decision'
 import { nativeDeviceLabel } from '../lib/device-label'
-import { nativeSubscriptionCancelPath } from '../lib/platform-copy'
+import { nativeFolderImportAvailable, nativeSubscriptionCancelPath } from '../lib/platform-copy'
 import { galleryDisplayName } from '../lib/gallery-title'
 import { formatBytes } from './VaultSettings'
 import type { GalleryManifest, GalleryMediaItem, VideoItem } from '../../app/lib/imagesource'
@@ -1595,7 +1595,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
 
   const addLocalFolder = async () => {
     setAddChooserOpen(false)
-    if (localAddBusy) return
+    if (localAddBusy || !nativeFolderImportAvailable()) return
     setLocalAddBusy(true)
     setError(null)
     try {
@@ -2453,6 +2453,22 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     setAddVerifiedTitle(null)
     setAddChecking(false)
   }
+  const folderImportAvailable = nativeFolderImportAvailable()
+  const openCloudLinkForm = () => {
+    setAddChooserOpen(false)
+    setError(null)
+    resetAddVerification()
+    setAddOpen(true)
+  }
+  // Without the folder row the chooser would be a one-option fork.
+  const openAddGallery = () => {
+    if (!folderImportAvailable) {
+      openCloudLinkForm()
+      return
+    }
+    setError(null)
+    setAddChooserOpen(true)
+  }
   const verifyAddUrl = async (url: string) => {
     const seq = ++addVerifySeq.current
     setAddChecking(true)
@@ -3045,7 +3061,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         >
           <QuietIcon />
         </button>
-        <button type="button" class="m-btn m-btn--primary" onClick={() => { setError(null); setAddChooserOpen(true) }}><svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Gallery</button>
+        <button type="button" class="m-btn m-btn--primary" onClick={openAddGallery}><svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Gallery</button>
         </>}
         </div>
         {libraryFinding ? (
@@ -3179,7 +3195,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
               <div class="lib-empty">
                 <h3>No galleries yet</h3>
                 <p>Paste a link to a folder or album you already share. Nothing is copied or moved.</p>
-                <button type="button" class="m-btn m-btn--primary" onClick={() => { setError(null); setAddChooserOpen(true) }}>Add a gallery</button>
+                <button type="button" class="m-btn m-btn--primary" onClick={openAddGallery}>Add a gallery</button>
               </div>
             ) : null}
           </div>
@@ -3278,7 +3294,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         goes through the local pick-copy flow; a shared cloud link opens the
         same verify-then-create sheet as the web Library. Both draw from
         the shared account allowance (invariant 12). */}
-    <Sheet open={addChooserOpen} onClose={() => { if (!localAddBusy) setAddChooserOpen(false) }} title="Add a gallery">
+    <Sheet open={addChooserOpen && folderImportAvailable} onClose={() => { if (!localAddBusy) setAddChooserOpen(false) }} title="Add a gallery">
       <ActionGroup note={`Local folders stay on ${nativeDeviceLabel()}. Cloud and Local galleries share your ${galleryLimit} slots.`}>
         <ActionRow
           label={`A folder on ${nativeDeviceLabel()}`}
@@ -3288,12 +3304,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         />
         <ActionRow
           label="A shared cloud link"
-          onClick={() => {
-            setAddChooserOpen(false)
-            setError(null)
-            resetAddVerification()
-            setAddOpen(true)
-          }}
+          onClick={openCloudLinkForm}
         />
       </ActionGroup>
       {localAddBusy ? <p class="m-note" role="status">Copying the folder's photographs to {nativeDeviceLabel()}…</p> : null}

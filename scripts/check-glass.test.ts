@@ -21,6 +21,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   frostGateAttributes,
   glassBlurMaxPx,
@@ -28,7 +29,7 @@ import {
   takeoverGateAttributes,
 } from '../packages/core/glass-tokens'
 
-const repo = new URL('..', import.meta.url).pathname
+const repo = fileURLToPath(new URL('..', import.meta.url))
 
 const cssFiles = (): string[] => {
   const files: string[] = []

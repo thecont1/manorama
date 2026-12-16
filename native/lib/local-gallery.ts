@@ -92,7 +92,43 @@ const filesystemStore: LocalCatalogueStore = {
  *  here, not duplicated in Swift. */
 const pickExtensions = [...DESKTOP_IMAGE_EXTENSIONS]
 
-const productionBridge = (): LocalGalleryBridge => registerPlugin<LocalGalleryBridge>('LocalGallery')
+const productionBridge = (): LocalGalleryBridge => localGalleryBridgeFor(Capacitor.getPlatform())
+
+const LOCAL_GALLERIES_PATH = 'Application Support/LocalGalleries'
+
+export type LocalGalleryFilesystem = Pick<typeof Filesystem, 'stat' | 'rmdir'>
+
+/** Android registers no LocalGallery plugin. Its local galleries are Camera
+ *  Roll copies the EventClustering plugin writes under the same
+ *  LocalGalleries root, so removal needs only the filesystem. Like the iOS
+ *  plugin, it refuses any path that is not one folder inside that root. */
+export const localGalleryBridgeFor = (
+  platform: string,
+  fs: LocalGalleryFilesystem = Filesystem,
+): LocalGalleryBridge => {
+  if (platform !== 'android') return registerPlugin<LocalGalleryBridge>('LocalGallery')
+  const galleryPath = (path: string) => {
+    if (!/^[A-Za-z0-9._-]+$/.test(path) || path === '.' || path === '..') {
+      throw new Error('Only folders this app copied can be removed')
+    }
+    return `${LOCAL_GALLERIES_PATH}/${path}`
+  }
+  return {
+    importFolder: async () => { throw new Error('Folder import is not available on this device') },
+    exists: async ({ path }) => {
+      try {
+        await fs.stat({ path: galleryPath(path), directory: Directory.Library })
+        return { exists: true }
+      } catch (error) {
+        if (isMissingFileError(error)) return { exists: false }
+        throw error
+      }
+    },
+    removeGallery: async ({ path }) => {
+      await fs.rmdir({ path: galleryPath(path), directory: Directory.Library, recursive: true })
+    },
+  }
+}
 
 /** Loads the persisted catalogue, or a fresh one stamped with this phone's
  *  device id — the same id `registerDevice` publishes, so synced rows map
@@ -263,7 +299,7 @@ export const removeLocalGallery = (
 /** The LocalGalleries root's file URI, resolved fresh — the app container
  *  moves between launches, so nothing absolute is ever persisted. */
 export const localGalleriesRootUri = async (): Promise<string> => {
-  const { uri } = await Filesystem.getUri({ path: 'Application Support/LocalGalleries', directory: Directory.Library })
+  const { uri } = await Filesystem.getUri({ path: LOCAL_GALLERIES_PATH, directory: Directory.Library })
   return uri.replace(/\/+$/, '')
 }
 
