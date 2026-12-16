@@ -89,6 +89,21 @@ export const webviewVersion = (serial: string): string => {
   return 'unknown'
 }
 
+/** `dumpsys meminfo <pid>` has an "App Summary" table whose rows are
+ *  `Label:  <Pss KB>  <Rss KB>` (first number is PSS), and a detail table
+ *  above it with `EGL mtrack  <Pss> …` rows. Only the rows a baseline
+ *  compares are kept. */
+export const parseMeminfo = (dump: string): { totalPssKb: number | null; rowsKb: Record<string, number> } => {
+  const wanted = ['Java Heap', 'Native Heap', 'Dalvik Heap', 'Graphics', 'EGL mtrack', 'GL mtrack', 'Stack', 'Code', 'TOTAL PSS', 'TOTAL RSS', 'TOTAL SWAP PSS', '.so mmap', '.apk mmap', '.art mmap']
+  const rowsKb: Record<string, number> = {}
+  for (const match of dump.matchAll(/([A-Za-z.][A-Za-z .]*?)\s*:?\s+(\d+)\b/g)) {
+    const label = match[1]!.trim()
+    if (wanted.includes(label) && rowsKb[label] === undefined) rowsKb[label] = Number(match[2])
+  }
+  const total = rowsKb['TOTAL PSS'] ?? dump.match(/^\s*TOTAL\s+(\d+)/m)?.[1]
+  return { totalPssKb: total !== undefined ? Number(total) : null, rowsKb }
+}
+
 export const deviceFacts = (serial: string) => ({
   model: adb(['shell', 'getprop', 'ro.product.model'], serial).trim(),
   androidRelease: adb(['shell', 'getprop', 'ro.build.version.release'], serial).trim(),
