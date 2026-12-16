@@ -201,8 +201,9 @@ type Props = {
 
 /** The standalone C2PA viewer is a sibling homebrand: `I` deep-links the
  *  current photograph into it (`?uri=<absolute url>`), where the full
- *  EXIF/IPTC/C2PA readout lives without interrupting the strip. */
-const C2PA_VIEWER_URL = 'https://c2pa.thecontrarian.in/'
+ *  EXIF/IPTC/C2PA readout lives without interrupting the strip. The free
+ *  hosted verifier fetches the file itself — no key, nothing metered here. */
+const C2PA_VIEWER_URL = 'https://c2pa.creds.im/app/'
 
 /** Touch-primary devices hide the nav buttons by default; the settings
  *  toggle still brings them back. SSR cannot know the pointer — the gate

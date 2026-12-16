@@ -822,6 +822,14 @@ for (const vp of viewports) {
       await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
       const client = await page.context().newCDPSession(page);
       const curtain = page.locator("[data-curtain]");
+      await expect(curtain).toBeVisible();
+      // The island must own the gesture. A pre-hydration swipe is answered by
+      // curtain-boot, and an island hydrating mid-dissolve hides the veil
+      // instantly — correct, but it can skip `fading` before the assertion
+      // polls. curtain-boot.playwright.ts covers the pre-hydration path.
+      await expect(
+        page.locator('[component-name="/app/islands/Viewer.tsx"]'),
+      ).toHaveAttribute("data-hono-live", "");
       await client.send("Input.dispatchTouchEvent", {
         type: "touchStart",
         touchPoints: [{ x: 188, y: 600, id: 1 }],
@@ -2163,7 +2171,7 @@ test("`⇧I` deep-links the current image into the standalone C2PA viewer", asyn
   ]);
   await expect
     .poll(() => popup.url())
-    .toMatch(/^https:\/\/c2pa\.thecontrarian\.in\/\?uri=/);
+    .toMatch(/^https:\/\/c2pa\.creds\.im\/app\/\?uri=/);
   // The deep link carries the absolute image URL — relative proxy srcs are
   // resolved against the gallery origin before encoding.
   expect(decodeURIComponent(popup.url())).toContain(
