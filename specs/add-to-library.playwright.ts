@@ -6,7 +6,7 @@
 // the copy lands editable and openable.
 
 import { test as base, expect } from "@playwright/test";
-import { showChrome } from "./playwright-helpers";
+import { liftCurtain, showChrome } from "./playwright-helpers";
 import { readFileSync } from "node:fs";
 import { SignJWT } from "jose";
 
@@ -53,8 +53,7 @@ test.beforeEach(async ({ request, page }) => {
 
 const enter = async (page: import("@playwright/test").Page, url = GALLERY) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  const curtain = page.locator("[data-curtain]");
-  if (await curtain.isVisible()) await curtain.click();
+  await liftCurtain(page);
   await showChrome(page);
 };
 

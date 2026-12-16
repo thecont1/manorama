@@ -315,6 +315,12 @@ test("curtain words fade first while the frost keeps dissolving", async ({
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
   const curtain = page.locator("[data-curtain]");
+  // The island owns the word fade; a pre-hydration click is answered by
+  // curtain-boot, which never fades the copy (see liftCurtain).
+  await expect(curtain).toBeVisible();
+  await expect(
+    page.locator('[component-name="/app/islands/Viewer.tsx"]'),
+  ).toHaveAttribute("data-hono-live", "");
   await curtain.click();
   // Words take 0.35s; the veil takes 1.1s — once the copy is gone the
   // frost must still be mid-flight, then the whole curtain hides.
