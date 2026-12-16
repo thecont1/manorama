@@ -27,8 +27,11 @@ describe('bun.lock dependency submission', () => {
     const s = snapshot(parseBunLock(LOCK), { repo: 'o/r', sha: 'abc', ref: 'refs/heads/main' })
     expect(s.sha).toBe('abc')
     expect(s.manifests['bun.lock'].file.source_location).toBe('bun.lock')
-    expect(s.manifests['bun.lock'].resolved['@scope/b'].package_url).toBe('pkg:npm/%40scope/b@2.0.0')
-    expect(s.manifests['bun.lock'].resolved.a.package_url).toBe('pkg:npm/a@1.9.0')
+    expect(s.manifests['bun.lock'].resolved['@scope/b@2.0.0'].package_url).toBe('pkg:npm/%40scope/b@2.0.0')
+    expect(s.manifests['bun.lock'].resolved['a@1.2.3'].package_url).toBe('pkg:npm/a@1.2.3')
+    expect(s.manifests['bun.lock'].resolved['a@1.9.0'].package_url).toBe('pkg:npm/a@1.9.0')
+    expect(s.job.correlator).toBe('submit-bun-dependencies')
+    expect(s.manifests['bun.lock'].resolved['a@1.9.0'].relationship).toBe('indirect')
   })
   test('an empty lock yields an empty manifest, not a crash', () => {
     expect(parseBunLock('{"packages":{}}')).toEqual([])

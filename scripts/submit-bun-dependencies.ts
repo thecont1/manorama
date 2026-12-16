@@ -43,7 +43,7 @@ export const directNames = (text: string): Set<string> => {
 
 export const snapshot = (resolved: Resolved[], env: { repo: string; sha: string; ref: string; runId?: string; job?: string }, direct: Set<string> = new Set()) => ({
   version: 0,
-  job: { correlator: `${env.job ?? 'submit-bun-dependencies'}-${env.runId ?? 'local'}`, id: env.runId ?? 'local', html_url: `https://github.com/${env.repo}/blob/${env.sha}/bun.lock` },
+  job: { correlator: env.job ?? 'submit-bun-dependencies', id: env.runId ?? 'local', html_url: `https://github.com/${env.repo}/blob/${env.sha}/bun.lock` },
   sha: env.sha,
   ref: env.ref,
   detector: { name: 'manorama-bun-lock', version: '1.0.0', url: 'https://github.com/thecont1/manorama/blob/main/scripts/submit-bun-dependencies.ts' },
@@ -52,7 +52,7 @@ export const snapshot = (resolved: Resolved[], env: { repo: string; sha: string;
     'bun.lock': {
       name: 'bun.lock',
       file: { source_location: 'bun.lock' },
-      resolved: Object.fromEntries(resolved.map((r) => [r.name, { package_url: `pkg:npm/${r.name.replace('@', '%40')}@${r.version}`, relationship: direct.has(r.name) ? 'direct' : 'transitive', scope: 'runtime', dependencies: [] }])),
+      resolved: Object.fromEntries(resolved.map((r) => [`${r.name}@${r.version}`, { package_url: `pkg:npm/${r.name.replace('@', '%40')}@${r.version}`, relationship: direct.has(r.name) ? 'direct' : 'indirect', scope: 'runtime', dependencies: [] }])),
     },
   },
 })

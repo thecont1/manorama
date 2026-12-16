@@ -1052,6 +1052,10 @@ for (const vp of viewports) {
             stage.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: x, clientY: 360, bubbles: true }));
             spin(gap);
           }
+          // The drag target renders on a queued frame; read the release
+          // position only after it has landed, or the glide distance
+          // includes the last unrendered drag pixels.
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           const at = track.getBoundingClientRect().left;
           stage.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 220, clientY: 360, bubbles: true }));
           return at;
