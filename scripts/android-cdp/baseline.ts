@@ -145,25 +145,43 @@ for (const pose of poses) {
   } finally { await session.release() }
 }
 
-if (!skipFixtures && (poses.includes('flat') || poses.length === 1)) {
-  if (poses[poses.length - 1] !== 'flat') await waitForEnter('Open the phone flat for the fixture galleries.')
-  record.fixtures = { '100': await openFixture(100), '1000': await openFixture(1000) }
+try {
+  if (!skipFixtures && (poses.includes('flat') || poses.length === 1)) {
+    if (poses[poses.length - 1] !== 'flat') await waitForEnter('Open the phone flat for the fixture galleries.')
+    record.fixtures = { '100': await openFixture(100), '1000': await openFixture(1000) }
+  }
+} finally {
+  // Leave the app on its normal startup, not the fixture URL — also when a
+  // fixture failed or timed out.
+  launch()
 }
-// Leave the app on its normal startup, not the fixture URL.
-launch()
 
 const slug = facts.model.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-const file = `${slug}-android${facts.androidRelease}-${localDate}.json`
+const stem = `${slug}-android${facts.androidRelease}-${localDate}`
 mkdirSync(outDir, { recursive: true })
-const path = `${outDir}${file}`
 // Same-day runs add to the file: a pose recorded after folding keeps the
-// flat poses, cold starts and fixtures already in it.
-const previous = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : {}
+// flat poses, cold starts and fixtures already in it. Measurements from a
+// different WebView never share a file; that run gets its own.
+let file = `${stem}.json`
+let previous: Record<string, unknown> = {}
+if (existsSync(`${outDir}${file}`)) {
+  const held = JSON.parse(readFileSync(`${outDir}${file}`, 'utf8')) as Record<string, unknown>
+  if (held.webviewVersion === facts.webviewVersion) previous = held
+  else {
+    const suffix = String(facts.webviewVersion).replace(/[^a-z0-9.]+/gi, '-')
+    file = `${stem}-webview${suffix}.json`
+    process.stderr.write(`WebView changed (${String(held.webviewVersion)} → ${facts.webviewVersion}); writing a separate file\n`)
+    if (existsSync(`${outDir}${file}`)) {
+      const same = JSON.parse(readFileSync(`${outDir}${file}`, 'utf8')) as Record<string, unknown>
+      if (same.webviewVersion === facts.webviewVersion) previous = same
+    }
+  }
+}
 const merged = {
   ...previous, ...record,
   coldStart: record.coldStart ?? previous.coldStart,
   fixtures: record.fixtures ?? previous.fixtures,
   poses: { ...(previous.poses as Record<string, unknown> ?? {}), ...(record.poses as Record<string, unknown>) },
 }
-writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`)
+writeFileSync(`${outDir}${file}`, `${JSON.stringify(merged, null, 2)}\n`)
 process.stderr.write(`wrote docs/android-baselines/${file}\n`)
