@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   nativeFirstSignInProvider,
+  nativeFolderImportAvailable,
   nativeStoreLabel,
   nativeStorePriceLabel,
   nativeSubscriptionCancelPath,
@@ -19,6 +20,7 @@ describe('native platform copy (Android parity C1/C4)', () => {
       'Google Play: Play Store app › Payments & subscriptions › Subscriptions — or, if you subscribed on iPhone, the App Store: Settings › Subscriptions',
     )
     expect(nativeFirstSignInProvider('android')).toBe('google')
+    expect(nativeFolderImportAvailable('android')).toBe(false)
   })
 
   test('iOS and every other platform keep the Apple wording', () => {
@@ -30,6 +32,7 @@ describe('native platform copy (Android parity C1/C4)', () => {
       )
       expect(nativeSubscriptionCancelPath(platform)).toBe('App Store: Settings › Subscriptions')
       expect(nativeFirstSignInProvider(platform)).toBe('apple')
+      expect(nativeFolderImportAvailable(platform)).toBe(true)
     }
   })
 })

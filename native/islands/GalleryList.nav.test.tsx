@@ -244,13 +244,13 @@ describe('hardware back sees the gallery on the nav stack', () => {
     try {
       const rejectedBefore = rejections.length
       const container = await mount()
-      // The manual open is the Add flow: the chooser first, then the cloud
-      // link form — paste a link, name it, and the create call resolves
-      // into the same enterGallery the reducer sees.
+      // The manual open is the Add flow. This suite runs as Android, which
+      // has no folder import, so Add goes straight to the cloud link form —
+      // paste a link, name it, and the create call resolves into the same
+      // enterGallery the reducer sees.
       ;(container.querySelector('.m-btn--primary') as unknown as HTMLButtonElement).click()
       await settle()
-      ;([...container.querySelectorAll('button')].find((button) => button.textContent?.includes('A shared cloud link')) as unknown as HTMLButtonElement).click()
-      await settle()
+      expect([...container.querySelectorAll('button')].some((button) => button.textContent?.includes('A shared cloud link'))).toBe(false)
       const form = container.querySelector('#m-add-gallery-form')
       expect(form).not.toBeNull()
       const fire = (input: HTMLInputElement, value: string) => {
