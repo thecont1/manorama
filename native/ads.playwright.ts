@@ -510,7 +510,25 @@ test('unchanged viewport notifications cannot snap an in-flight button glide', a
   const before = await position()
   expect(before).toBeLessThan(-1)
   await page.evaluate(() => { for (let i = 0; i < 5; i++) window.dispatchEvent(new Event('resize')) })
-  await page.waitForTimeout(50)
-  expect(await position()).toBeLessThan(before)
+  // A snap would jump a large fraction of the stage in one frame; the glide
+  // advances a few px per frame. Sample per-frame deltas in-page (a fixed
+  // 50ms sample under load can land before any frame has ticked) and keep
+  // polling for continued motion.
+  const frameJump = page.evaluate(() => new Promise<number>(resolve => {
+    const track = document.querySelector('[data-track]') as HTMLElement
+    const stage = track.parentElement as HTMLElement
+    const x = () => new DOMMatrixReadOnly(getComputedStyle(track).transform).m41
+    let last = x(), max = 0, frames = 0
+    const tick = () => {
+      const now = x()
+      max = Math.max(max, Math.abs(now - last))
+      last = now
+      if (++frames >= 30) resolve(max / stage.clientWidth)
+      else requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  }))
+  await expect.poll(position, { timeout: 2_000 }).toBeLessThan(before)
+  expect(await frameJump).toBeLessThan(0.25)
   await expect.poll(position).toBeLessThan(before - 5)
 })
