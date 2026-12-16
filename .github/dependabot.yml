@@ -3,12 +3,22 @@ updates:
   # Version updates are disabled outright — the overrides section in
   # package.json is this repository's dependency-security mechanism, and
   # every auto-merged bot PR has broken `bun install --frozen-lockfile` on
-  # main. The ecosystem is "bun" so any bump Dependabot does open (security
-  # updates bypass the limit) rewrites bun.lock, which is what CI installs
-  # from; the npm ecosystem only touched package-lock.json and left main
-  # red (#302, #303). Alerts still read package.json only — GitHub's
-  # dependency graph does not parse bun.lock yet.
+  # main. Two entries, because GitHub supports different halves for each:
+  #   bun — version updates rewrite bun.lock (what CI installs from), but
+  #         Dependabot security updates do NOT support bun.
+  #   npm — security updates are supported and still open PRs (the limit
+  #         only caps version updates). They rewrite package-lock.json, so
+  #         a security PR must have bun.lock regenerated before merge.
+  # Alerts: the dependency graph reads package-lock.json, not bun.lock, so
+  # it does not see Bun-installed versions on its own; the
+  # dependency-submission workflow submits bun.lock's resolved versions to
+  # the graph on every change to it on main.
   - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+  - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
