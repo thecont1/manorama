@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /**
  * Behavioural tests for scripts/capture-android.sh against a stub adb.
@@ -22,7 +23,7 @@ import { join } from 'node:path'
  * the committed demo-captures matrix is never overwritten.
  */
 
-const REPO = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const SCRIPT = join(REPO, 'scripts/capture-android.sh')
 const CONFIG = join(REPO, 'capacitor.config.ts')
 const HARNESS_APK = '/tmp/manorama-capture-harness.apk'

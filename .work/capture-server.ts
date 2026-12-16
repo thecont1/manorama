@@ -38,9 +38,12 @@
  * Requires `server.url` to point here for the duration of a harness build; see
  * scripts/capture-screens.sh, which owns that toggle and restores it.
  */
+import { fileURLToPath } from 'node:url'
 import { probeImageDimensions } from '../packages/core/image-dims'
 
-const ROOT = new URL('../native/dist/', import.meta.url).pathname
+// fileURLToPath, not URL.pathname: pathname keeps percent-escapes, so a
+// checkout under a directory with a space resolved to a path that does not exist.
+const ROOT = fileURLToPath(new URL('../native/dist/', import.meta.url))
 const PORT = Number(process.env.CAPTURE_PORT ?? 4181)
 const CAPTURE_CANVAS = process.env.CAPTURE_BACKGROUND === 'dark' || process.env.CAPTURE_BACKGROUND === 'light'
   ? process.env.CAPTURE_BACKGROUND : 'none'
@@ -1045,7 +1048,7 @@ const server = Bun.serve({
       })
     }
     if (url.pathname === '/__capture/global-view.css') {
-      return new Response(Bun.file(new URL('../native/styles/global-view.css', import.meta.url).pathname), {
+      return new Response(Bun.file(fileURLToPath(new URL('../native/styles/global-view.css', import.meta.url))), {
         headers: { 'content-type': 'text/css; charset=utf-8' },
       })
     }
