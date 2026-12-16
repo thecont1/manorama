@@ -15,9 +15,13 @@ One JSON file per device per recording day:
 | `fixtures.100` / `fixtures.1000` | `memory` after opening a synthesized 100- and 1,000-photograph gallery (four JPEGs at 1600×1067, 1200×1600, 2400×1600, 1080×1080, referenced by URL and served through CDP interception), with the mounted image/frame counts. Recorded flat, each in a fresh process |
 
 Poses are physical: the script waits for the operator to fold the phone
-between them. `--no-cold-start` / `--no-fixtures` record a single pose into its
-own file for merging. Nothing is written to the account; the app is relaunched
-on its normal startup afterwards.
+between them. `--no-cold-start` / `--no-fixtures` skip those measurements and
+update the same-day device file, merging the new pose keys while keeping the
+cold starts and fixtures already recorded. A run on a different WebView
+version never merges into an older WebView's file; it writes
+`<model>-android<release>-<date>-webview<version>.json` instead. Nothing is
+written to the account; the app is relaunched on its normal startup
+afterwards, also when a fixture fails.
 
 ## Reading the numbers
 
