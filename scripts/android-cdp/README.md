@@ -74,6 +74,14 @@ is added to the app bundle.
 `--pose flat|half-fold|cover` only labels the output. A probe cannot fold the
 phone; the operator does that physically, then runs the probe.
 
+## Baselines
+
+`bun scripts/android-cdp/baseline.ts --device <serial> --poses flat,half-fold,cover`
+runs every probe in each pose (the operator folds between them), five cold
+starts (`am start -W`), and memory after a 100- and a 1,000-photograph fixture
+gallery, and writes `docs/android-baselines/<model>-android<release>-<date>.json`.
+See that directory's README for reading and refreshing them.
+
 ## Notes
 
 - Screenshots: use `adb shell screencap -d <display-id> -p …`. A foldable has
