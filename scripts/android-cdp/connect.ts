@@ -7,7 +7,9 @@ export type Session = { browser: Browser; page: Page; release: () => Promise<voi
  *  is removed on release, so a later run never inherits a stale mapping. */
 export const connect = async (serial: string, port: number): Promise<Session> => {
   const socket = pickSocket(adb(['shell', 'cat', '/proc/net/unix'], serial), appPid(serial))
-  adb(['forward', `tcp:${port}`, `localabstract:${socket}`], serial)
+  // --no-rebind: a port another session already owns must fail here, not be
+  // silently taken over and then removed by our cleanup.
+  adb(['forward', '--no-rebind', `tcp:${port}`, `localabstract:${socket}`], serial)
   let browser: Browser | undefined
   try {
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)

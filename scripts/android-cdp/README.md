@@ -20,7 +20,7 @@ given), `recordedAt`, and `result`. Logs and errors go to stderr.
    If no prompt appears, set the USB mode to *File transfer* from the USB
    notification, or *Revoke USB debugging authorizations* and replug.
 2. **A debug build.** Release builds do not expose the WebView socket. Install
-   one with `bunx cap sync android && (cd android && ./gradlew assembleDebug)`
+   one with `bun run build:native && bunx cap sync android && (cd android && ./gradlew assembleDebug)`
    and `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
    `adb install -r` keeps the app's data and sign-in.
 3. **The app must be in the foreground and the phone unlocked.** Android cuts

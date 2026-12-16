@@ -39,6 +39,12 @@ if (positional.length !== 1 || !available.includes(positional[0]!)) {
 
 const pose = flag('pose')
 const port = Number(flag('port') ?? process.env.ANDROID_CDP_PORT ?? 9223)
+// tcp:0 would make adb allocate a port we then never learn; fractions and
+// NaN are not ports at all.
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  process.stderr.write(`invalid port: ${flag('port') ?? process.env.ANDROID_CDP_PORT}\n`)
+  process.exit(2)
+}
 const main = async () => {
   const device = selectDevice(adb(['devices', '-l']), flag('device'))
   const probe = (await import(new URL(`./probes/${positional[0]}.ts`, import.meta.url).href)) as Probe

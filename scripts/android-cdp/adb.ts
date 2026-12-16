@@ -47,25 +47,40 @@ export const selectDevice = (output: string, requested?: string): Device => {
   return { serial: ready[0]!.serial, model: ready[0]!.model }
 }
 
-/** The WebView debug socket is `webview_devtools_remote_<pid>`. Several can
- *  be listed at once when an old process has not been reaped; the app's own
- *  pid wins, and otherwise the highest pid is the newest process. */
+/** The WebView debug socket is `webview_devtools_remote_<pid>`. With the
+ *  app's pid known, only its own socket is acceptable — another app's
+ *  socket would silently measure the wrong page. Without a pid the highest
+ *  pid is the newest process. */
 export const pickSocket = (unixTable: string, appPid?: number): string => {
   const sockets = [...new Set(unixTable.match(/webview_devtools_remote_\d+/g) ?? [])]
   if (sockets.length === 0) throw new AdbError('no WebView debug socket — is a debug build of the app running?')
-  if (appPid && sockets.includes(`webview_devtools_remote_${appPid}`)) return `webview_devtools_remote_${appPid}`
+  if (appPid) {
+    const own = `webview_devtools_remote_${appPid}`
+    if (!sockets.includes(own)) throw new AdbError(`the app (pid ${appPid}) has no WebView debug socket yet; other sockets present: ${sockets.join(', ')}`)
+    return own
+  }
   return sockets.sort((a, b) => Number(b.split('_').pop()) - Number(a.split('_').pop()))[0]!
 }
 
 export const appPid = (serial: string): number | undefined => {
-  const raw = adb(['shell', 'pidof', PACKAGE], serial).trim()
+  // pidof exits non-zero when the app is not running; that is a fact, not a failure.
+  let raw = ''
+  try { raw = adb(['shell', 'pidof', PACKAGE], serial).trim() } catch { return undefined }
   const pid = Number(raw.split(/\s+/)[0])
   return Number.isFinite(pid) && pid > 0 ? pid : undefined
 }
 
-/** WebView ships under three package names depending on the device's
- *  provider setting; whichever is installed reports the running version. */
+/** The version of the provider actually rendering pages. Android can have
+ *  stable, Beta, Dev and Canary installed with any one selected;
+ *  `dumpsys webviewupdate` names the current one. */
+export const parseWebviewProvider = (dump: string): { package: string; version: string } | null => {
+  const match = dump.match(/Current WebView package \(name, version\):\s*\(([^,]+),\s*([^)]+)\)/)
+  return match ? { package: match[1]!.trim(), version: match[2]!.trim() } : null
+}
+
 export const webviewVersion = (serial: string): string => {
+  const provider = parseWebviewProvider(adb(['shell', 'dumpsys', 'webviewupdate'], serial))
+  if (provider) return provider.version
   for (const pkg of ['com.google.android.webview', 'com.android.webview', 'com.google.android.trichromelibrary']) {
     const out = adb(['shell', 'dumpsys', 'package', pkg], serial)
     const version = out.match(/versionName=(\S+)/)?.[1]
