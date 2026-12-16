@@ -19,7 +19,8 @@ between them. `--no-cold-start` / `--no-fixtures` skip those measurements and
 update the same-day device file, merging the new pose keys while keeping the
 cold starts and fixtures already recorded. A run on a different WebView
 version never merges into an older WebView's file; it writes
-`<model>-android<release>-<date>-webview<version>.json` instead. Nothing is
+`<model>-android<release>-<date>-webview<version>.json` instead. An undetected
+version (`unknown`) never merges and never overwrites an existing file. Nothing is
 written to the account; the app is relaunched on its normal startup
 afterwards, also when a fixture fails.
 

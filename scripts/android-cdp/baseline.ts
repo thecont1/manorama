@@ -160,20 +160,27 @@ const slug = facts.model.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-
 const stem = `${slug}-android${facts.androidRelease}-${localDate}`
 mkdirSync(outDir, { recursive: true })
 // Same-day runs add to the file: a pose recorded after folding keeps the
-// flat poses, cold starts and fixtures already in it. Measurements from a
-// different WebView never share a file; that run gets its own.
+// flat poses, cold starts and fixtures already in it. Only two runs with the
+// same detected WebView share a file; an undetected version ("unknown")
+// never merges and never overwrites existing measurements.
+const detected = facts.webviewVersion !== 'unknown'
+const suffix = String(facts.webviewVersion).replace(/[^a-z0-9.]+/gi, '-')
 let file = `${stem}.json`
 let previous: Record<string, unknown> = {}
+const readHeld = (name: string) => JSON.parse(readFileSync(`${outDir}${name}`, 'utf8')) as Record<string, unknown>
 if (existsSync(`${outDir}${file}`)) {
-  const held = JSON.parse(readFileSync(`${outDir}${file}`, 'utf8')) as Record<string, unknown>
-  if (held.webviewVersion === facts.webviewVersion) previous = held
+  const held = readHeld(file)
+  if (detected && held.webviewVersion === facts.webviewVersion) previous = held
   else {
-    const suffix = String(facts.webviewVersion).replace(/[^a-z0-9.]+/gi, '-')
     file = `${stem}-webview${suffix}.json`
-    process.stderr.write(`WebView changed (${String(held.webviewVersion)} → ${facts.webviewVersion}); writing a separate file\n`)
+    process.stderr.write(`WebView ${detected ? `changed (${String(held.webviewVersion)} → ${facts.webviewVersion})` : 'undetected'}; writing a separate file\n`)
     if (existsSync(`${outDir}${file}`)) {
-      const same = JSON.parse(readFileSync(`${outDir}${file}`, 'utf8')) as Record<string, unknown>
-      if (same.webviewVersion === facts.webviewVersion) previous = same
+      const same = readHeld(file)
+      if (detected && same.webviewVersion === facts.webviewVersion) previous = same
+      else {
+        process.stderr.write(`refusing to overwrite docs/android-baselines/${file}: its WebView version (${String(same.webviewVersion)}) is not this run's (${facts.webviewVersion})\n`)
+        process.exit(1)
+      }
     }
   }
 }

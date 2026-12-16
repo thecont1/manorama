@@ -81,7 +81,10 @@ for (const engine of ['chromium', 'webkit'] as const) {
         const expected = await homeWords.evaluateAll(readType)
         await page.goto(`${BASE}/.macos-chrome-fixture`)
         const emphasis = page.locator('.desktop-welcome h1 em')
-        await expect(emphasis).toHaveText(['photographic', 'Library'])
+        // The fixture loads the desktop entry through the dev server, which
+        // compiles the bundle on first request; under parallel load that can
+        // outrun the default 15s, as the other island waits here allow 30–60s.
+        await expect(emphasis).toHaveText(['photographic', 'Library'], { timeout: 45_000 })
         await expect.poll(() => emphasis.evaluateAll(readType)).toEqual(expected)
         for (const width of [760, 1280]) {
           await page.setViewportSize({ width, height: 840 })

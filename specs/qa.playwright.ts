@@ -315,6 +315,12 @@ test("curtain words fade first while the frost keeps dissolving", async ({
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
   const curtain = page.locator("[data-curtain]");
+  // The island owns the word fade; a pre-hydration click is answered by
+  // curtain-boot, which never fades the copy (see liftCurtain).
+  await expect(curtain).toBeVisible();
+  await expect(
+    page.locator('[component-name="/app/islands/Viewer.tsx"]'),
+  ).toHaveAttribute("data-hono-live", "");
   await curtain.click();
   // Words take 0.35s; the veil takes 1.1s — once the copy is gone the
   // frost must still be mid-flight, then the whole curtain hides.
@@ -1029,20 +1035,31 @@ for (const vp of viewports) {
         await waitForMountedDecodes(page);
         await ensureStripSettled(page);
         const client = await page.context().newCDPSession(page);
+        // A real touch gives the stage an active pointer to capture; the
+        // moves and the release are then dispatched in-page on that pointer
+        // with wall-clock pauses. CDP round-trips under parallel load stretch
+        // an 8ms flick into a slow drag (each dispatch costs 10–30ms), which
+        // collapsed the fast/slow ratio the test exists to pin.
         await client.send("Input.dispatchTouchEvent", {
           type: "touchStart",
           touchPoints: [{ x: 340, y: 360, id: 1 }],
         });
-        for (const x of [325, 310, 295, 280, 265, 250, 235, 220]) {
-          await client.send("Input.dispatchTouchEvent", {
-            type: "touchMove",
-            touchPoints: [{ x, y: 360, id: 1 }],
-          });
-          await page.waitForTimeout(pause);
-        }
-        const release = await page
-          .locator("[data-track]")
-          .evaluate((track) => track.getBoundingClientRect().left);
+        const release = await page.evaluate(async (gap) => {
+          const stage = document.querySelector(".viewer-stage") as HTMLElement;
+          const track = document.querySelector("[data-track]") as HTMLElement;
+          const spin = (ms: number) => { const until = performance.now() + ms; while (performance.now() < until) { /* busy: real wall-clock gap */ } };
+          for (const x of [325, 310, 295, 280, 265, 250, 235, 220]) {
+            stage.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: x, clientY: 360, bubbles: true }));
+            spin(gap);
+          }
+          // The drag target renders on a queued frame; read the release
+          // position only after it has landed, or the glide distance
+          // includes the last unrendered drag pixels.
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const at = track.getBoundingClientRect().left;
+          stage.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 220, clientY: 360, bubbles: true }));
+          return at;
+        }, pause);
         await client.send("Input.dispatchTouchEvent", {
           type: "touchEnd",
           touchPoints: [],
@@ -1053,7 +1070,11 @@ for (const vp of viewports) {
           .evaluate((track) => track.getBoundingClientRect().left);
         return Math.abs(settled - release);
       };
-      const slowGlide = await measure(55);
+      // 80ms per 15px step is a slow drag the viewer's 100ms sample window
+      // reads as slow (two samples, ~0.375 px/ms); at 55ms the window held
+      // the same two samples over a shorter span and the "slow" glide was
+      // half the fast one even with honest timing. The 2.5 ratio stands.
+      const slowGlide = await measure(80);
       const fastGlide = await measure(8);
       console.log(`glide measurements: slow=${slowGlide.toFixed(1)} fast=${fastGlide.toFixed(1)} ratio=${(fastGlide / slowGlide).toFixed(2)}`);
       expect(slowGlide).toBeGreaterThan(55);

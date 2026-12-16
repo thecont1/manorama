@@ -7,7 +7,11 @@ const ownerId = 'dbid:AAATESTowner1'
 
 // The keyed-open case needs a real share; playwright does not auto-load
 // .env.local, so read it as a fallback and skip when no share is configured.
+// The fixture-only lane is hermetic: the harness unsets the live-source vars
+// and seeds synthesized media, so the file fallback must not resurrect a
+// live link the seeded server cannot serve.
 const devMegaSource = (): string | undefined => {
+  if (process.env.MANORAMA_PLAYWRIGHT_FIXTURE_ONLY === '1') return undefined
   if (process.env.MANORAMA_DEV_SOURCE_MEGA) return process.env.MANORAMA_DEV_SOURCE_MEGA
   try {
     const line = readFileSync('.env.local', 'utf8').split('\n').find((row) => row.startsWith('MANORAMA_DEV_SOURCE_MEGA='))
