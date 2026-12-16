@@ -10,7 +10,7 @@ import { readdirSync } from 'node:fs'
 import { adb, selectDevice } from './adb'
 import { connect } from './connect'
 
-type Probe = { name: string; run: (page: import('@playwright/test').Page, serial: string) => Promise<unknown> }
+type Probe = { name: string; run: (page: import('@playwright/test').Page, serial: string, options: { openSheet: boolean }) => Promise<unknown> }
 
 const probesDir = new URL('./probes/', import.meta.url)
 const available = readdirSync(fileURLToPath(probesDir))
@@ -19,7 +19,7 @@ const available = readdirSync(fileURLToPath(probesDir))
   .sort()
 
 const usage = () => {
-  process.stderr.write(`usage: bun scripts/android-cdp/run.ts <probe> [--device <serial>] [--pose flat|half-fold|cover] [--port 9223]\nprobes: ${available.join(', ')}\n`)
+  process.stderr.write(`usage: bun scripts/android-cdp/run.ts <probe> [--device <serial>] [--pose flat|half-fold|cover] [--port 9223] [--open-sheet]\nprobes: ${available.join(', ')}\n`)
 }
 
 const args = process.argv.slice(2)
@@ -50,7 +50,7 @@ const main = async () => {
   const probe = (await import(new URL(`./probes/${positional[0]}.ts`, import.meta.url).href)) as Probe
   const session = await connect(device.serial, port)
   try {
-    const result = await probe.run(session.page, device.serial)
+    const result = await probe.run(session.page, device.serial, { openSheet: args.includes('--open-sheet') })
     process.stdout.write(`${JSON.stringify({ probe: probe.name ?? positional[0], device: device.serial, ...(pose ? { pose } : {}), recordedAt: new Date().toISOString(), result }, null, 2)}\n`)
   } finally {
     await session.release()

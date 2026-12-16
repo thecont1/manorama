@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { AdbError, parseDevices, parseWebviewProvider, pickSocket, selectDevice } from './adb'
+import { AdbError, parseDevices, parseMeminfo, parseWebviewProvider, pickSocket, selectDevice } from './adb'
 
 // Selection reads ANDROID_SERIAL; a developer's exported value must not
 // decide what these tests assert.
@@ -72,5 +72,34 @@ describe('WebView provider', () => {
   })
   test('no provider line yields null', () => {
     expect(parseWebviewProvider('Current WebView Update Service state\n')).toBeNull()
+  })
+})
+
+describe('meminfo parsing', () => {
+  const dump = `Applications Memory Usage (in Kilobytes):
+                   Pss  Private  Private  SwapPss      Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------
+  Native Heap    11548    11500        0    66431    24000    21000     3000
+  Dalvik Heap     6885     6800        0        0    12000    10000     2000
+    EGL mtrack   73264    73264        0        0
+     GL mtrack    1152     1152        0        0
+        TOTAL   257177   136832    37056    66431   309308    54815    37475
+
+App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:    10580                          26408
+         Native Heap:    11548                          13264
+                Code:    25244                         142084
+               Stack:     2568                           2784
+            Graphics:   100548                         100548
+           TOTAL PSS:   258433            TOTAL RSS:   310564       TOTAL SWAP PSS:    66431
+`
+  test('reads TOTAL PSS and the first (PSS) number of each compared row', () => {
+    expect(parseMeminfo(dump)).toEqual({ totalPssKb: 258433, rowsKb: { 'Native Heap': 11548, 'Dalvik Heap': 6885, 'EGL mtrack': 73264, 'GL mtrack': 1152, 'Java Heap': 10580, Code: 25244, Stack: 2568, Graphics: 100548, 'TOTAL PSS': 258433, 'TOTAL RSS': 310564, 'TOTAL SWAP PSS': 66431 } })
+  })
+  test('an empty dump yields nothing rather than zeroes', () => {
+    expect(parseMeminfo('')).toEqual({ totalPssKb: null, rowsKb: {} })
   })
 })
