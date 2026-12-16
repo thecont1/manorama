@@ -1,0 +1,58 @@
+/* One entry point for the on-device probes:
+ *
+ *   bun scripts/android-cdp/run.ts env-info
+ *   bun scripts/android-cdp/run.ts env-info --device <serial> --pose flat
+ *
+ * Prints one JSON object to stdout; everything else goes to stderr.
+ * See README.md for attaching a device. */
+import { fileURLToPath } from 'node:url'
+import { readdirSync } from 'node:fs'
+import { adb, selectDevice } from './adb'
+import { connect } from './connect'
+
+type Probe = { name: string; run: (page: import('@playwright/test').Page, serial: string) => Promise<unknown> }
+
+const probesDir = new URL('./probes/', import.meta.url)
+const available = readdirSync(fileURLToPath(probesDir))
+  .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
+  .map((file) => file.replace(/\.ts$/, ''))
+  .sort()
+
+const usage = () => {
+  process.stderr.write(`usage: bun scripts/android-cdp/run.ts <probe> [--device <serial>] [--pose flat|half-fold|cover] [--port 9223]\nprobes: ${available.join(', ')}\n`)
+}
+
+const args = process.argv.slice(2)
+const flags = new Set(['device', 'pose', 'port'])
+const flag = (name: string): string | undefined => {
+  const index = args.indexOf(`--${name}`)
+  return index >= 0 ? args[index + 1] : undefined
+}
+const positional = args.filter((arg, index) => !arg.startsWith('--') && !(index > 0 && flags.has(args[index - 1]!.slice(2))))
+
+if (args.includes('--help') || args.includes('-h')) { usage(); process.exit(0) }
+if (positional.length !== 1 || !available.includes(positional[0]!)) {
+  usage()
+  process.stderr.write(positional[0] ? `unknown probe: ${positional[0]}\n` : 'a probe name is required\n')
+  process.exit(2)
+}
+
+const pose = flag('pose')
+const port = Number(flag('port') ?? process.env.ANDROID_CDP_PORT ?? 9223)
+const main = async () => {
+  const device = selectDevice(adb(['devices', '-l']), flag('device'))
+  const probe = (await import(new URL(`./probes/${positional[0]}.ts`, import.meta.url).href)) as Probe
+  const session = await connect(device.serial, port)
+  try {
+    const result = await probe.run(session.page, device.serial)
+    process.stdout.write(`${JSON.stringify({ probe: probe.name ?? positional[0], device: device.serial, ...(pose ? { pose } : {}), recordedAt: new Date().toISOString(), result }, null, 2)}\n`)
+  } finally {
+    await session.release()
+  }
+}
+// A missing device or a stopped app is an operator condition, not a crash:
+// one line on stderr, no stack.
+main().catch((error: unknown) => {
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+  process.exit(1)
+})
