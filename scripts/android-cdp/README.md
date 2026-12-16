@@ -61,7 +61,7 @@ adb forward --remove tcp:9223
 | `env-info` | model, Android release and SDK, WebView version, user agent, `devicePixelRatio`, viewport, `screen`, `visualViewport`, page URL, Capacitor platform |
 | `safe-area` | resolved `env(safe-area-inset-*)` via a probe element, the app's own `measureSafeAreaInsets()`, and `.native-library-layout` computed padding plus its inline style |
 | `blur` | computed `backdrop-filter` on the sheet, sheet scrim, chrome pill, picker bar, end card and Library top scrim (null when not mounted), every element with a non-`none` value, and the shell's `data-*` attributes. `--open-sheet` opens the Library's Add sheet, reads it, and closes it |
-| `fold-segments` | `(horizontal/vertical-viewport-segments: 1|2)` and `device-posture` media queries, `env(viewport-segment-*)` for segments 0/1 in both axes, and the app's `readRuntimeFoldLayout()` |
+| `fold-segments` | `(horizontal/vertical-viewport-segments: 1\|2)` and `device-posture` media queries, `env(viewport-segment-*)` for segments 0/1 in both axes, and the app's `readRuntimeFoldLayout()` |
 | `display-caps` | `dynamic-range`, `video-dynamic-range`, `color-gamut` media queries, display-p3 canvas support and context colour space, and the app's `probeHdrInShell()` verdict |
 | `fps` | delivered `requestAnimationFrame` rate via the app's `measureFrameRate` (30-frame warm-up, then 120 frames), visibility and focus |
 | `memory` | `performance.memory`, image and frame counts, and `adb shell dumpsys meminfo <pid>` (TOTAL PSS and the heap/graphics rows) |
