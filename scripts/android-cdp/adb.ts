@@ -6,6 +6,15 @@ export type Device = { serial: string; model: string }
 
 export class AdbError extends Error {}
 
+export const adbBytes = (args: string[], serial?: string): Buffer => {
+  try {
+    return execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], { maxBuffer: 64 * 1024 * 1024 })
+  } catch (error) {
+    const stderr = (error as { stderr?: Buffer }).stderr?.toString().trim()
+    throw new AdbError(`adb ${args.join(' ')} failed: ${stderr || (error as Error).message}`)
+  }
+}
+
 export const adb = (args: string[], serial?: string): string => {
   try {
     return execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })

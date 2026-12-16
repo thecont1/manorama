@@ -10,7 +10,7 @@ import { readdirSync } from 'node:fs'
 import { adb, selectDevice } from './adb'
 import { connect } from './connect'
 
-type Probe = { name: string; run: (page: import('@playwright/test').Page, serial: string, options: { openSheet: boolean }) => Promise<unknown> }
+type Probe = { name: string; run: (page: import('@playwright/test').Page, serial: string, options: { openSheet: boolean; out?: string; label?: string }) => Promise<unknown> }
 
 const probesDir = new URL('./probes/', import.meta.url)
 const available = readdirSync(fileURLToPath(probesDir))
@@ -19,11 +19,11 @@ const available = readdirSync(fileURLToPath(probesDir))
   .sort()
 
 const usage = () => {
-  process.stderr.write(`usage: bun scripts/android-cdp/run.ts <probe> [--device <serial>] [--pose flat|half-fold|cover] [--port 9223] [--open-sheet]\nprobes: ${available.join(', ')}\n`)
+  process.stderr.write(`usage: bun scripts/android-cdp/run.ts <probe> [--device <serial>] [--pose flat|half-fold|cover] [--port 9223] [--open-sheet] [--out file.png] [--label text]\nprobes: ${available.join(', ')}\n`)
 }
 
 const args = process.argv.slice(2)
-const flags = new Set(['device', 'pose', 'port'])
+const flags = new Set(['device', 'pose', 'port', 'out', 'label'])
 const flag = (name: string): string | undefined => {
   const index = args.indexOf(`--${name}`)
   return index >= 0 ? args[index + 1] : undefined
@@ -50,7 +50,7 @@ const main = async () => {
   const probe = (await import(new URL(`./probes/${positional[0]}.ts`, import.meta.url).href)) as Probe
   const session = await connect(device.serial, port)
   try {
-    const result = await probe.run(session.page, device.serial, { openSheet: args.includes('--open-sheet') })
+    const result = await probe.run(session.page, device.serial, { openSheet: args.includes('--open-sheet'), out: flag('out'), label: flag('label') })
     process.stdout.write(`${JSON.stringify({ probe: probe.name ?? positional[0], device: device.serial, ...(pose ? { pose } : {}), recordedAt: new Date().toISOString(), result }, null, 2)}\n`)
   } finally {
     await session.release()
