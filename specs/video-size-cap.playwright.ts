@@ -144,7 +144,17 @@ const withContext = async (browser: Browser, opts: any, mode: string, fn: (m: an
     await enter(page, slug)
     await setMode(page, mode)
     await expect.poll(async () => measure(page), { timeout: 20_000, message: 'the video frame should become measurable' }).not.toBeNull()
-    const m = await measure(page)
+    // The poster image and the video's own box settle a frame or two after
+    // the markup exists; measuring the first measurable frame caught a
+    // half-laid-out box (213px off under load). Wait for two consecutive
+    // identical readings before asserting on the geometry.
+    let m = await measure(page)
+    await expect.poll(async () => {
+      const next = await measure(page)
+      const stable = JSON.stringify(next) === JSON.stringify(m)
+      m = next
+      return stable
+    }, { timeout: 20_000, message: 'the video geometry should settle' }).toBe(true)
     expect(m, 'the video frame should be measurable').not.toBeNull()
     fn(m)
   } finally {
