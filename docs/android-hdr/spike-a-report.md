@@ -125,6 +125,16 @@ dynamically-imported effect in `Viewer.tsx` for strip, single and vertical.
 - HEIC (P2-5): the stage still shows the capped thumbnail; `ImageDecoder`
   on the Apple fixture is the next experiment.
 
+## Platform note: gain-map decoding needs more than API 34
+
+The API 34 emulator's `ImageDecoder` does not expose the gain map
+(`hasGainmap()` false) although the symbol exists; the Razr (API 37) does.
+The instrumented tests therefore assert the gain-map **markers**
+(platform-independent) unconditionally and gate the decoder assertion on
+API 35+. `capabilities()` reports `gainMapSupported` from the API level, but
+`show()` verifies per file, so an over-report on such a device fails closed
+to the web `<img>`.
+
 ## P2-5 — HEIC with a gain map: recorded result
 
 `ImageDecoder` on the Razr (Android 17) decodes the Apple Adaptive HDR HEIC
