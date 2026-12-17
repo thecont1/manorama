@@ -1,6 +1,15 @@
 # P4-1 design note — encrypt Android event thumbnails and originals
 
-Status: **design for owner review, before any code.** Branch `feat/android-event-encryption`.
+Status: **owner sign-off given 2026-12-17** — Tink + streaming decrypt handler
+approved. Implementation proceeds on this branch.
+
+## Owner decisions (P4 open items, 2026-12-17)
+
+- **minSdk 26**: approved — drop Android 7.0/7.1 (gates P4-4).
+- **Lower-RAM device**: Razr 60 Ultra only for now; the lower-RAM flagship
+  measurement is deferred (note it as untested in P4-2).
+- **Offline durability**: resumable JS queue first; explore a foreground
+  service only if measurement shows the queue falls short (P4-3).
 
 ## What iOS actually does (read first, per the work order)
 
@@ -40,23 +49,27 @@ owner-only permissions, but no encryption.
 
 1. **Cipher.** Tink streaming AEAD `AES256_GCM_HKDF_4KB` (per the work order;
    not the deprecated Jetpack `security-crypto`). Keyset via
-   `AndroidKeysetManager` with a master key in the **Android Keystore**
-   (`KeyGenParameterSpec`, AES/GCM, no user-auth requirement so background
-   reads work). The keyset lives in `noBackupFilesDir` (excluded from backup);
-   the master key never leaves the Keystore.
+   `AndroidKeysetManager.withSharedPref` wrapped by a master key in the
+   **Android Keystore** (`android-keystore://manorama_event_master`). The
+   master key never leaves the device, so a backup restore to another device
+   cannot read the wrapped keyset — key loss regenerates it.
 2. **Encrypt on write.** Both the thumbnail install and the original copy
    stream plaintext → `Aead`/streaming ciphertext into the staging file, then
    atomic rename (reuse `EventPrivateFiles.writeAtomic` shape). The on-disk
    file is ciphertext only; no plaintext copy is ever written.
 3. **Decrypt on read, no plaintext on disk.** The WebView cannot load
-   ciphertext by `file://`. Register a Capacitor local-server **path handler**
-   (a `WebViewLocalServer.PathHandler`) that maps a custom URL to a streaming
-   decrypted `WebResourceResponse`. `convertFileSrc`/the web mapping produces
-   that URL; the handler decrypts on the fly into the response stream. If the
-   Capacitor handler API proves unavailable on the pinned version, fall back
-   to a plugin call returning decrypted bytes as a blob URL (plaintext in
-   WebView memory only, never on disk) — preferred only for thumbnails, since
-   originals can be tens of MB (P4-2 memory pressure).
+   ciphertext by `file://`. Implemented as a read-only, non-exported
+   **ContentProvider** (`EventAssetProvider`) whose `openFile` streams
+   decrypted bytes through a pipe. The reply carries a `srcUrl`
+   (`content://…eventassets/event-thumbs/…`) alongside the unchanged `file://`
+   `url`; the web layer loads `convertFileSrc(srcUrl)`, which Capacitor serves
+   through its built-in `_capacitor_content_` handling → the provider. The
+   `file://` `url` still drives validation and release, and iOS is untouched.
+   A custom `WebViewLocalServer.PathHandler` was tried first but Capacitor's
+   generic root-wildcard file handler wins the `UriMatcher` match, so the
+   provider route (which needs no custom routing) is used instead. The
+   provider reads the current keyset per load, so a key recovery is picked up
+   without a process restart. No plaintext copy is written to disk.
 4. **Key loss / keystore reset.** Treat the cache as disposable: a decrypt
    failure (key gone, GCM tag mismatch, tamper) is a cache **miss** — delete
    the file and regenerate silently, never crash. `sweepLaunch` already wipes

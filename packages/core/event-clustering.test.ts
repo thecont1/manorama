@@ -548,7 +548,7 @@ describe('event asset contract', () => {
       { id: 'c.jpg', url: null, width: 0, height: 0, state: 'missing' },
     ] }, ['a.jpg', 'b.jpg', 'c.jpg'])
     expect(parsed?.map((item) => item.id)).toEqual(['a.jpg', 'b.jpg', 'c.jpg'])
-    expect(parsed?.[1]).toEqual({ id: 'b.jpg', url: null, width: 0, height: 0, state: 'cloudOnly' })
+    expect(parsed?.[1]).toEqual({ id: 'b.jpg', url: null, width: 0, height: 0, state: 'cloudOnly', srcUrl: null })
   })
 
   test('a ready item needs a local URL and positive intrinsic dimensions', () => {
@@ -568,6 +568,20 @@ describe('event asset contract', () => {
       ] }, ['a.jpg'])
       expect(parsed?.[0]?.url).toBe(url)
     }
+  })
+
+  test('carries an optional Android content srcUrl and rejects a foreign or traversing one', () => {
+    const url = `file:///data/user/0/in.thecontrarian.manorama/cache/event-thumbs/${'a'.repeat(64)}.jpg`
+    const srcUrl = `content://in.thecontrarian.manorama.eventassets/event-thumbs/${'a'.repeat(64)}.jpg`
+    const parsed = parseEventAssetImages({ items: [{ id: 'a.jpg', url, width: 10, height: 10, state: 'ready', srcUrl }] }, ['a.jpg'])
+    expect(parsed?.[0]?.srcUrl).toBe(srcUrl)
+    expect(parseEventAssetImages({ items: [{ id: 'a.jpg', url, width: 10, height: 10, state: 'ready' }] }, ['a.jpg'])?.[0]?.srcUrl).toBeNull()
+    for (const bad of [
+      'content://evil.authority/event-thumbs/x.jpg',
+      `content://in.thecontrarian.manorama.eventassets/event-thumbs/../secret`,
+      `content://in.thecontrarian.manorama.eventassets/event-originals/${'a'.repeat(64)}.jpg`,
+      'https://example.com/a.jpg',
+    ]) expect(parseEventAssetImages({ items: [{ id: 'a.jpg', url, width: 10, height: 10, state: 'ready', srcUrl: bad }] }, ['a.jpg'])).toBeNull()
   })
 
   test('a reply cannot reorder, omit or duplicate requested members', () => {

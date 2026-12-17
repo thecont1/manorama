@@ -74,7 +74,7 @@ export const createEventClustering = (
         if (item.url) owned.add(item.url)
         if (item.state !== 'downloading') active.delete(item.id)
       }
-      return items.map((item) => ({ ...item, src: item.url ? convertFileSrc(item.url) : null }))
+      return items.map((item) => ({ ...item, src: item.srcUrl ? convertFileSrc(item.srcUrl) : item.url ? convertFileSrc(item.url) : null }))
     },
     async cancel(ids: string[]) {
       requireIds(ids)
