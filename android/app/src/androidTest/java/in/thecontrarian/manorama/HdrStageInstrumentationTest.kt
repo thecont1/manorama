@@ -4,8 +4,10 @@ import android.content.pm.ActivityInfo
 import android.os.Build
 import android.view.ViewGroup
 import android.widget.ImageView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.getcapacitor.BridgeActivity
 import com.getcapacitor.JSObject
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -85,17 +87,100 @@ class HdrStageInstrumentationTest {
         bitmap.recycle()
     }
 
-    @Test
-    fun hide_resolves_and_leaves_no_image_view() {
+    /** A call that records whichever way it settles. */
+    private class SettlingCall : com.getcapacitor.PluginCall(null, "HdrStage", "test", "test", JSObject()) {
         val latch = CountDownLatch(1)
-        val call = TestCall { latch.countDown() }
-        plugin.hide(call)
-        assertTrue(latch.await(5, TimeUnit.SECONDS))
-        val content = InstrumentationRegistry.getInstrumentation().targetContext
-            .let { it as? android.app.Activity }
-        // No activity in a plain instrumentation context: the plugin's clear()
-        // is a no-op there, which is the safe fallback the web layer relies on.
-        assertTrue(true)
+        var resolved: JSObject? = null
+        var rejected: String? = null
+        override fun resolve(data: JSObject?) { resolved = data ?: JSObject(); latch.countDown() }
+        override fun resolve() { resolved = JSObject(); latch.countDown() }
+        override fun reject(msg: String?) { rejected = msg; latch.countDown() }
+        fun await(): Boolean = latch.await(20, TimeUnit.SECONDS)
+    }
+
+    private fun activityPlugin(scenario: ActivityScenario<MainActivity>): HdrStagePlugin {
+        var plugin: HdrStagePlugin? = null
+        scenario.onActivity { activity ->
+            plugin = (activity as BridgeActivity).bridge.getPlugin("HdrStage").instance as HdrStagePlugin
+        }
+        return plugin!!
+    }
+
+    @Test
+    fun show_then_hide_restores_color_mode_and_leaves_no_image_view() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val plugin = activityPlugin(scenario)
+            var savedMode = 0
+            scenario.onActivity { savedMode = it.window.colorMode }
+            val show = SettlingCall()
+            val data = JSObject()
+            data.put("url", "file://" + hdrFile.absolutePath)
+            data.put("x", 0.0); data.put("y", 0.0); data.put("width", 400.0); data.put("height", 300.0)
+            // Drive through a settling wrapper bound to the same data.
+            val settling = object : com.getcapacitor.PluginCall(null, "HdrStage", "show", "show", data) {
+                override fun resolve(d: JSObject?) { show.resolve(d) }
+                override fun reject(m: String?) { show.reject(m) }
+            }
+            plugin.show(settling)
+            assertTrue("show must settle", show.await())
+            assertEquals(null, show.rejected)
+            assertTrue(show.resolved!!.getBoolean("gainMap"))
+            scenario.onActivity { activity ->
+                assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.window.colorMode)
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                assertTrue(content.childCount > 0)
+            }
+            val hide = SettlingCall()
+            plugin.hide(hide)
+            assertTrue(hide.await())
+            scenario.onActivity { activity ->
+                assertEquals(savedMode, activity.window.colorMode)
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                var imageViews = 0
+                for (i in 0 until content.childCount) if (content.getChildAt(i) is ImageView) imageViews++
+                assertEquals(0, imageViews)
+            }
+        }
+    }
+
+    @Test
+    fun hiding_immediately_after_show_still_settles_the_show_call() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val plugin = activityPlugin(scenario)
+            val data = JSObject()
+            data.put("url", "file://" + hdrFile.absolutePath)
+            data.put("x", 0.0); data.put("y", 0.0); data.put("width", 400.0); data.put("height", 300.0)
+            val show = SettlingCall()
+            val settling = object : com.getcapacitor.PluginCall(null, "HdrStage", "show", "show", data) {
+                override fun resolve(d: JSObject?) { show.resolve(d) }
+                override fun reject(m: String?) { show.reject(m) }
+            }
+            plugin.show(settling)
+            plugin.hide(SettlingCall())
+            assertTrue("a superseded show must still settle", show.await())
+            assertNotNull(show.rejected)
+        }
+    }
+
+    @Test
+    fun show_without_a_host_does_not_resolve_success() {
+        val bare = HdrStagePlugin()
+        val data = JSObject()
+        data.put("url", "file://" + hdrFile.absolutePath)
+        data.put("x", 0.0); data.put("y", 0.0); data.put("width", 400.0); data.put("height", 300.0)
+        val call = object : com.getcapacitor.PluginCall(null, "HdrStage", "show", "show", data) {
+            val latch = CountDownLatch(1)
+            var ok = false
+            var err: String? = null
+            override fun resolve(d: JSObject?) { ok = true; latch.countDown() }
+            override fun reject(m: String?) { err = m; latch.countDown() }
+        }
+        bare.show(call)
+        assertTrue(call.latch.await(20, TimeUnit.SECONDS))
+        assertFalse("no host must not resolve success", call.ok)
+        assertNotNull(call.err)
     }
 
     @Test

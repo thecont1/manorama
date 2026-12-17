@@ -26,7 +26,11 @@ const args = process.argv.slice(2)
 const flags = new Set(['device', 'pose', 'port', 'out', 'label'])
 const flag = (name: string): string | undefined => {
   const index = args.indexOf(`--${name}`)
-  return index >= 0 ? args[index + 1] : undefined
+  if (index < 0) return undefined
+  const value = args[index + 1]
+  // A following flag is not this one's operand; a missing operand is an error.
+  if (value === undefined || value.startsWith('--')) throw new Error(`--${name} needs a value`)
+  return value
 }
 const positional = args.filter((arg, index) => !arg.startsWith('--') && !(index > 0 && flags.has(args[index - 1]!.slice(2))))
 
@@ -37,8 +41,13 @@ if (positional.length !== 1 || !available.includes(positional[0]!)) {
   process.exit(2)
 }
 
-const pose = flag('pose')
-const port = Number(flag('port') ?? process.env.ANDROID_CDP_PORT ?? 9223)
+let pose: string | undefined, out: string | undefined, label: string | undefined, portArg: string | undefined
+try {
+  pose = flag('pose'); out = flag('out'); label = flag('label'); portArg = flag('port')
+} catch (error) {
+  process.stderr.write(`${(error as Error).message}\n`); process.exit(2)
+}
+const port = Number(portArg ?? process.env.ANDROID_CDP_PORT ?? 9223)
 // tcp:0 would make adb allocate a port we then never learn; fractions and
 // NaN are not ports at all.
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -50,7 +59,7 @@ const main = async () => {
   const probe = (await import(new URL(`./probes/${positional[0]}.ts`, import.meta.url).href)) as Probe
   const session = await connect(device.serial, port)
   try {
-    const result = await probe.run(session.page, device.serial, { openSheet: args.includes('--open-sheet'), out: flag('out'), label: flag('label') })
+    const result = await probe.run(session.page, device.serial, { openSheet: args.includes('--open-sheet'), out, label })
     process.stdout.write(`${JSON.stringify({ probe: probe.name ?? positional[0], device: device.serial, ...(pose ? { pose } : {}), recordedAt: new Date().toISOString(), result }, null, 2)}\n`)
   } finally {
     await session.release()

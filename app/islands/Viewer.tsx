@@ -3064,14 +3064,18 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let frame = 0
     let detach: (() => void) | null = null
     void (async () => {
-      const { createHdrStageController } = await import('../../native/lib/hdr-stage')
+      const { createHdrStageController, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
       const { bearerHeaders } = await import('../../native/lib/api')
       if (cancelled) return
       const controller = createHdrStageController()
+      // No gain-map capability: never start the tick loop at all.
+      if (!shouldUseNativeStage('android', await controller.capabilities())) return
+      if (cancelled) return
       let lastKey = ''
       let stableRect = ''
+      let shownRect = ''
       let stableCount = 0
-      const hide = () => { stableCount = 0; stableRect = ''; document.documentElement.classList.remove('hdr-native-active'); setHdrNativeKey(null); void controller.hide() }
+      const hide = () => { stableCount = 0; stableRect = ''; shownRect = ''; document.documentElement.classList.remove('hdr-native-active'); setHdrNativeKey(null); void controller.hide() }
       const onInput = () => hide()
       stage.addEventListener('pointerdown', onInput)
       stage.addEventListener('wheel', onInput, { passive: true })
@@ -3085,13 +3089,18 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         const key = `${img.currentSrc || img.src}`
         const geometry = `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.width.toFixed(1)},${rect.height.toFixed(1)}`
         if (key !== lastKey) { lastKey = key; stableCount = 0; stableRect = ''; if (controller.isShowing()) hide(); return }
+        // The surface is pinned to the geometry it was shown at; a settled
+        // move (a pan that stopped elsewhere) must re-show at the new box.
+        if (controller.isShowing() && geometry !== shownRect) { hide(); return }
         if (geometry !== stableRect) { stableRect = geometry; stableCount = 0; return }
         stableCount += 1
         if (stableCount === 3 && !controller.isShowing()) {
           const url = new URL(img.currentSrc || img.src, window.location.href).href
           const ground = getComputedStyle(stage).getPropertyValue('--gallery-canvas').trim() || '#101010'
+          const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
           void bearerHeaders().then(async (headers) => {
-            const shown = await controller.show(key, url, { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, headers, ground)
+            const shown = await controller.show(key, url, box, headers, ground)
+            if (shown) shownRect = geometry
             document.documentElement.classList.toggle('hdr-native-active', shown)
             setHdrNativeKey(shown ? key : null)
           })
@@ -3104,7 +3113,12 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         void controller.hide()
       }
     })()
-    return () => { cancelled = true; cancelAnimationFrame(frame); detach?.() }
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+      document.documentElement.classList.remove('hdr-native-active')
+      detach?.()
+    }
   }, [galleryEntered, effectiveMode])
 
   // Vertical mode scrolls natively for touch and wheel; map a mouse or

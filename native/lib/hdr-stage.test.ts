@@ -60,3 +60,57 @@ describe('hdr stage controller', () => {
     expect(await c.show('k', 'u', rect)).toBe(false)
   })
 })
+describe('hdr stage cancellation', () => {
+  test('a hide during the capabilities wait never reaches the plugin', async () => {
+    let resolveCaps: (c: typeof caps) => void = () => {}
+    const calls: string[] = []
+    const bridge: HdrStageBridge = {
+      capabilities: () => new Promise((r) => { resolveCaps = r }),
+      show: async () => { calls.push('show'); return { gainMap: true, width: 1, height: 1 } },
+      hide: async () => { calls.push('hide') },
+    }
+    const c = createHdrStageController({ bridge, platform: 'android' })
+    const pending = c.show('k', 'u', rect)
+    await c.hide()
+    resolveCaps(caps)
+    expect(await pending).toBe(false)
+    expect(calls).toEqual(['hide'])
+  })
+  test('a superseded show does not hide the newer surface', async () => {
+    const calls: string[] = []
+    const resolvers: Array<(v: { gainMap: boolean; width: number; height: number }) => void> = []
+    const bridge: HdrStageBridge = {
+      capabilities: async () => caps,
+      show: () => { calls.push('show'); return new Promise((r) => { resolvers.push(r) }) },
+      hide: async () => { calls.push('hide') },
+    }
+    const c = createHdrStageController({ bridge, platform: 'android' })
+    const first = c.show('a', 'u', rect)
+    while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 0))
+    await c.hide()
+    const second = c.show('b', 'u', rect)
+    while (resolvers.length < 2) await new Promise((r) => setTimeout(r, 0))
+    resolvers.forEach((r) => r({ gainMap: true, width: 1, height: 1 }))
+    expect(await first).toBe(false)
+    expect(await second).toBe(true)
+    expect(calls.filter((x) => x === 'hide')).toHaveLength(1)
+    expect(c.isShowing()).toBe(true)
+  })
+  test('hide clears busy so the next show proceeds', async () => {
+    const resolvers: Array<(v: { gainMap: boolean; width: number; height: number }) => void> = []
+    const bridge: HdrStageBridge = {
+      capabilities: async () => caps,
+      show: () => new Promise((r) => { resolvers.push(r) }),
+      hide: async () => {},
+    }
+    const c = createHdrStageController({ bridge, platform: 'android' })
+    const first = c.show('a', 'u', rect)
+    while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 0))
+    await c.hide()
+    const second = c.show('b', 'u', rect)
+    while (resolvers.length < 2) await new Promise((r) => setTimeout(r, 0))
+    resolvers.forEach((r) => r({ gainMap: true, width: 1, height: 1 }))
+    await first
+    expect(await second).toBe(true)
+  })
+})

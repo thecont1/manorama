@@ -40,7 +40,11 @@ export const run = async (page: Page, serial: string, options: { out?: string; l
       if (err < best) { best = err; bytes = shot; raster = r; displayId = id }
     }
   }
-  if (!bytes.length || !raster) { bytes = new Uint8Array(adbBytes(['exec-out', 'screencap', '-p'], serial)); raster = decodePng(bytes) }
+  if (!bytes.length || !raster) {
+    bytes = new Uint8Array(adbBytes(['exec-out', 'screencap', ...(displayId ? ['-d', displayId] : []), '-p'], serial))
+    if (bytes[0] !== 0x89 || bytes[1] !== 0x50) throw new Error('screencap returned no PNG (display off or unsupported)')
+    raster = decodePng(bytes)
+  }
   const scale = frame ? raster.width / frame.innerWidth : 1
   const toDevice = (r: { x: number; y: number; width: number; height: number }) => ({ x: r.x * scale, y: r.y * scale, width: r.width * scale, height: r.height * scale })
   const out = options.out ?? `/tmp/hdr-render-${serial}-${Date.now()}.png`

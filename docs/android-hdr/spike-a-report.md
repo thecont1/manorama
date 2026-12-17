@@ -85,6 +85,7 @@ cover HDR and SDR, HEIC; OnePlus HDR / SDR / HEIC. Probe JSON recorded via
 `bun scripts/android-cdp/run.ts hdr-render --device <serial> --label … --out …`.
 A short Razr comparison video against Google Photos is required for the
 final PR (owner to record).
+
 ---
 
 ## Spike B (P2-3) — native HDR stage surface: built and verified

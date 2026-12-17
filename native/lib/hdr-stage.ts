@@ -37,25 +37,32 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
   /** Show the settled frame natively; returns true when the native surface
    *  is carrying it (gain map present). Any error hides and returns false. */
   const show = async (key: string, url: string, rect: HdrStageRect, headers?: Record<string, string>, ground?: string): Promise<boolean> => {
-    if (!shouldUseNativeStage(platform, await capabilities())) return false
+    if (!hdrStageAvailable(platform)) return false
+    // Capture the generation before the capabilities await so a hide during
+    // that wait cancels this show before it ever reaches the plugin.
+    const token = ++generation
+    const caps = await capabilities()
+    if (token !== generation) return false
+    if (!shouldUseNativeStage(platform, caps)) return false
     if (busy || shownKey === key) return shownKey === key
     busy = true
-    const token = ++generation
     try {
       const result = await bridge.show({ url, ...rect, headers, ground })
-      if (token !== generation) { await bridge.hide().catch(() => {}); return false }
-      if (!result.gainMap) { await bridge.hide().catch(() => {}); shownKey = null; return false }
+      // A superseded show owns nothing: never hide or mutate the state a
+      // newer generation now owns.
+      if (token !== generation) return false
+      if (!result.gainMap) { shownKey = null; await bridge.hide().catch(() => {}); return false }
       shownKey = key
       return true
     } catch {
-      await bridge.hide().catch(() => {})
-      shownKey = null
+      if (token === generation) { shownKey = null; await bridge.hide().catch(() => {}) }
       return false
-    } finally { busy = false }
+    } finally { if (token === generation) busy = false }
   }
   const hide = async () => {
     generation++
     shownKey = null
+    busy = false
     if (!hdrStageAvailable(platform)) return
     await bridge.hide().catch(() => {})
   }

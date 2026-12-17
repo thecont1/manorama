@@ -77,26 +77,38 @@ class HdrStagePlugin : Plugin() {
         val headers = call.getObject("headers") ?: JSObject()
         val ground = call.getString("ground")
         val token = ++generation
+        val density = host()?.resources?.displayMetrics?.density ?: 1f
         worker.execute {
+            var decoded: Bitmap? = null
             try {
                 val bytes = synchronized(byteCache) { byteCache[url] } ?: fetch(url, headers).also { synchronized(byteCache) { byteCache[url] = it } }
                 val source = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
-                val decoded = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     decoder.isMutableRequired = false
+                    // Cap to the displayed pixel box so a huge original never
+                    // exceeds the framework's bitmap budget; the gain map is
+                    // scaled with the base and stays compatible.
+                    val maxW = Math.max(1, (width * density).toInt())
+                    val maxH = Math.max(1, (height * density).toInt())
+                    val scale = minOf(maxW.toFloat() / info.size.width, maxH.toFloat() / info.size.height, 1f)
+                    if (scale < 1f) decoder.setTargetSize(Math.max(1, (info.size.width * scale).toInt()), Math.max(1, (info.size.height * scale).toInt()))
                 }
-                val gainMap = Build.VERSION.SDK_INT >= 34 && decoded.hasGainmap()
+                val bitmap = decoded
+                val gainMap = Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()
                 main.post {
-                    if (token != generation) { decoded.recycle(); return@post }
-                    present(decoded, gainMap, x, y, width, height, ground)
+                    if (token != generation) { bitmap.recycle(); call.reject("superseded"); return@post }
+                    val shown = try { present(bitmap, gainMap, x, y, width, height, ground) } catch (t: Throwable) { bitmap.recycle(); call.reject("hdr stage failed: ${t.message}"); return@post }
+                    if (!shown) { bitmap.recycle(); call.reject("hdr stage unavailable"); return@post }
                     val out = JSObject()
                     out.put("gainMap", gainMap)
-                    out.put("width", decoded.width)
-                    out.put("height", decoded.height)
+                    out.put("width", bitmap.width)
+                    out.put("height", bitmap.height)
                     call.resolve(out)
                 }
             } catch (t: Throwable) {
-                main.post { if (token == generation) call.reject("hdr stage failed: ${t.message}") }
+                decoded?.recycle()
+                main.post { call.reject("hdr stage failed: ${t.message}") }
             }
         }
     }
@@ -121,21 +133,21 @@ class HdrStagePlugin : Plugin() {
         } finally { connection.disconnect() }
     }
 
-    private fun present(decoded: Bitmap, gainMap: Boolean, x: Double, y: Double, width: Double, height: Double, ground: String?) {
-        val act: Activity = host() ?: return
-        val webView = bridge.webView ?: return
-        val parent = webView.parent as? ViewGroup ?: return
+    private fun present(decoded: Bitmap, gainMap: Boolean, x: Double, y: Double, width: Double, height: Double, ground: String?): Boolean {
+        val act: Activity = host() ?: return false
+        val webView = bridge.webView ?: return false
+        val parent = webView.parent as? ViewGroup ?: return false
         clear()
         bitmap = decoded
         val density = act.resources.displayMetrics.density
-        val location = IntArray(2)
-        webView.getLocationOnScreen(location)
         // Fit whole inside the rect, never enlarged past real resolution.
         val scale = minOf(width / decoded.width, height / decoded.height, 1.0)
         val w = (decoded.width * scale * density).toInt()
         val h = (decoded.height * scale * density).toInt()
-        val left = (location[0] + (x + (width - decoded.width * scale) / 2) * density).toInt()
-        val top = (location[1] + (y + (height - decoded.height * scale) / 2) * density).toInt()
+        // Margins live in the parent's coordinate space: the WebView's own
+        // left/top within it, not its screen position.
+        val left = (webView.left + (x + (width - decoded.width * scale) / 2) * density).toInt()
+        val top = (webView.top + (y + (height - decoded.height * scale) / 2) * density).toInt()
         val groundLayer = GroundView(act, ground, density)
         parent.addView(groundLayer, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         groundView = groundLayer
@@ -155,6 +167,7 @@ class HdrStagePlugin : Plugin() {
             act.window.colorMode = ActivityInfo.COLOR_MODE_HDR
             colorModeChanged = true
         }
+        return true
     }
 
     private fun clear() {
