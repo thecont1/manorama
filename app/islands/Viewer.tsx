@@ -3049,6 +3049,62 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     }
   }, [effectiveMode])
 
+  // Spike B (P2-3): on Android the WebView clamps Ultra HDR to SDR, so the
+  // settled active photograph is carried by a native ImageView behind a
+  // transparent WebView. Android-only and dynamically imported so the web
+  // bundle never pulls the plugin in. During a drag or glide the web <img>
+  // stays the renderer; the native surface swaps in only once the frame is
+  // still, and any plugin error falls back to the web <img>.
+  useEffect(() => {
+    const stage = stageRef.current
+    const platform = (window as unknown as { Capacitor?: { getPlatform(): string } }).Capacitor?.getPlatform?.()
+    if (!stage || platform !== 'android' || !galleryEntered || (effectiveMode !== 'strip' && effectiveMode !== 'single' && effectiveMode !== 'vertical')) return
+    let cancelled = false
+    let frame = 0
+    let detach: (() => void) | null = null
+    void (async () => {
+      const { createHdrStageController } = await import('../../native/lib/hdr-stage')
+      const { bearerHeaders } = await import('../../native/lib/api')
+      if (cancelled) return
+      const controller = createHdrStageController()
+      let lastKey = ''
+      let stableRect = ''
+      let stableCount = 0
+      const hide = () => { stableCount = 0; stableRect = ''; document.documentElement.classList.remove('hdr-native-active'); void controller.hide() }
+      const onInput = () => hide()
+      stage.addEventListener('pointerdown', onInput)
+      stage.addEventListener('wheel', onInput, { passive: true })
+      const tick = () => {
+        if (cancelled) return
+        frame = requestAnimationFrame(tick)
+        if (draggingRef.current || momentumRef.current !== null || singleFadeBusyRef.current) { if (controller.isShowing()) hide(); return }
+        const img = stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
+        if (!img || !img.complete || img.naturalWidth === 0) { if (controller.isShowing()) hide(); return }
+        const rect = img.getBoundingClientRect()
+        const key = `${img.currentSrc || img.src}`
+        const geometry = `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.width.toFixed(1)},${rect.height.toFixed(1)}`
+        if (key !== lastKey) { lastKey = key; stableCount = 0; stableRect = ''; if (controller.isShowing()) hide(); return }
+        if (geometry !== stableRect) { stableRect = geometry; stableCount = 0; return }
+        stableCount += 1
+        if (stableCount === 3 && !controller.isShowing()) {
+          const url = new URL(img.currentSrc || img.src, window.location.href).href
+          const ground = getComputedStyle(stage).getPropertyValue('--gallery-canvas').trim() || '#101010'
+          void bearerHeaders().then(async (headers) => {
+            const shown = await controller.show(key, url, { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, headers, ground)
+            document.documentElement.classList.toggle('hdr-native-active', shown)
+          })
+        }
+      }
+      frame = requestAnimationFrame(tick)
+      detach = () => {
+        stage.removeEventListener('pointerdown', onInput)
+        stage.removeEventListener('wheel', onInput)
+        void controller.hide()
+      }
+    })()
+    return () => { cancelled = true; cancelAnimationFrame(frame); detach?.() }
+  }, [galleryEntered, effectiveMode])
+
   // Vertical mode scrolls natively for touch and wheel; map a mouse or
   // pen drag onto scrollTop so the feed answers a grabbed drag too.
   // Presses that land on a control are left to the control, never

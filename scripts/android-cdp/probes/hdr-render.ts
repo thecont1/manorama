@@ -26,9 +26,21 @@ export const run = async (page: Page, serial: string, options: { out?: string; l
       colorSpace: (() => { try { return document.createElement('canvas').getContext('2d')?.getContextAttributes().colorSpace ?? null } catch { return null } })(),
     }
   })
-  const displayId = adb(['shell', 'dumpsys', 'SurfaceFlinger', '--display-id'], serial).match(/Display (\d+) \(/)?.[1]
-  const bytes = new Uint8Array(adbBytes(['exec-out', 'screencap', ...(displayId ? ['-d', displayId] : []), '-p'], serial))
-  const raster = decodePng(bytes)
+  // A foldable has two displays; pick the one the WebView is actually on
+  // by matching its pixel width to the viewport × DPR, not the first id.
+  const ids = [...adb(['shell', 'dumpsys', 'SurfaceFlinger', '--display-id'], serial).matchAll(/Display (\d+) \(/g)].map((m) => m[1]!)
+  let bytes = new Uint8Array(0), raster: ReturnType<typeof decodePng> | null = null, displayId: string | undefined
+  if (frame) {
+    let best = Infinity
+    for (const id of ids) {
+      const shot = new Uint8Array(adbBytes(['exec-out', 'screencap', '-d', id, '-p'], serial))
+      if (shot[0] !== 0x89 || shot[1] !== 0x50) continue // an OFF display answers with a warning, not a PNG
+      const r = decodePng(shot)
+      const err = Math.abs(r.width / frame.innerWidth - frame.dpr)
+      if (err < best) { best = err; bytes = shot; raster = r; displayId = id }
+    }
+  }
+  if (!bytes.length || !raster) { bytes = new Uint8Array(adbBytes(['exec-out', 'screencap', '-p'], serial)); raster = decodePng(bytes) }
   const scale = frame ? raster.width / frame.innerWidth : 1
   const toDevice = (r: { x: number; y: number; width: number; height: number }) => ({ x: r.x * scale, y: r.y * scale, width: r.width * scale, height: r.height * scale })
   const out = options.out ?? `/tmp/hdr-render-${serial}-${Date.now()}.png`

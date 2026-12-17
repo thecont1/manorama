@@ -1,0 +1,63 @@
+import { Capacitor, registerPlugin } from '@capacitor/core'
+
+/** Spike B (P2-3): the settled active photograph is shown by a native
+ *  ImageView behind a transparent WebView, because the WebView clamps Ultra
+ *  HDR to SDR. Android-only; any failure falls back to the web <img>. */
+export type HdrStageCapabilities = { hdrDisplay: boolean; gainMapSupported: boolean; apiLevel: number }
+export type HdrStageRect = { x: number; y: number; width: number; height: number }
+export type HdrStageBridge = {
+  capabilities(): Promise<HdrStageCapabilities>
+  show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string }): Promise<{ gainMap: boolean; width: number; height: number }>
+  hide(): Promise<void>
+}
+
+const productionBridge = (): HdrStageBridge => registerPlugin<HdrStageBridge>('HdrStage')
+
+export const hdrStageAvailable = (platform: string = Capacitor.getPlatform()) => platform === 'android'
+
+/** Decides whether the native surface should carry the frame: Android with
+ *  gain-map support (API 34+). The plugin reports whether the decoded file
+ *  actually has a gain map; a file without one is hidden again so the web
+ *  <img> stays the single renderer for SDR. */
+export const shouldUseNativeStage = (platform: string, caps: HdrStageCapabilities | null) =>
+  hdrStageAvailable(platform) && !!caps && caps.gainMapSupported
+
+export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platform?: string } = {}) => {
+  const platform = deps.platform ?? Capacitor.getPlatform()
+  const bridge = deps.bridge ?? productionBridge()
+  let caps: HdrStageCapabilities | null = null
+  let shownKey: string | null = null
+  let busy = false
+  let generation = 0
+  const capabilities = async () => {
+    if (!hdrStageAvailable(platform)) return null
+    if (!caps) caps = await bridge.capabilities().catch(() => null)
+    return caps
+  }
+  /** Show the settled frame natively; returns true when the native surface
+   *  is carrying it (gain map present). Any error hides and returns false. */
+  const show = async (key: string, url: string, rect: HdrStageRect, headers?: Record<string, string>, ground?: string): Promise<boolean> => {
+    if (!shouldUseNativeStage(platform, await capabilities())) return false
+    if (busy || shownKey === key) return shownKey === key
+    busy = true
+    const token = ++generation
+    try {
+      const result = await bridge.show({ url, ...rect, headers, ground })
+      if (token !== generation) { await bridge.hide().catch(() => {}); return false }
+      if (!result.gainMap) { await bridge.hide().catch(() => {}); shownKey = null; return false }
+      shownKey = key
+      return true
+    } catch {
+      await bridge.hide().catch(() => {})
+      shownKey = null
+      return false
+    } finally { busy = false }
+  }
+  const hide = async () => {
+    generation++
+    shownKey = null
+    if (!hdrStageAvailable(platform)) return
+    await bridge.hide().catch(() => {})
+  }
+  return { capabilities, show, hide, isShowing: () => shownKey !== null }
+}
