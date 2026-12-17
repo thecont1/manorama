@@ -2,7 +2,7 @@
 
 **Outcome (P3-3 gate, book side): FAIL — the WebView exposes no viewport
 segments in any posture, so the diptych never renders. Proceed to P3-4
-(`FoldPlugin`, Jetpack WindowManager).** Owner sign-off: _pending_.
+(`FoldPlugin`, Jetpack WindowManager).** Owner sign-off: **given 2026-12-17** — build FoldPlugin; ship flex mode (P3-5); wire `autoSpreadInBookPose` as an opt-in (default off).
 
 Target: Android Studio **Pixel Fold** AVD (`pixel_fold`), Android 36.1
 (API 36), WebView updated to **159.0.8154.58** (the system image shipped 134,
