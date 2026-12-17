@@ -30,9 +30,12 @@ internal class EventAssetService(
     private val afterThumbnailInstall: (String) -> Unit = {},
     private val progress: (String, Double) -> Unit,
 ) {
+    private val appContext = context.applicationContext
     private val thumbs = EventPrivateFiles.directory(File(context.cacheDir, "event-thumbs"))
     private val originals = EventPrivateFiles.directory(File(context.cacheDir, "event-originals"))
-    private val crypto = EventCrypto(context)
+    // Lazy: the Keystore keyset unwrap must not sit on the cold-start path;
+    // it is paid on the first event read, not at plugin load.
+    private val crypto by lazy { EventCrypto(appContext) }
     private val executor: ExecutorService = Executors.newFixedThreadPool(2)
     private val lock = Any()
     @Volatile private var purgeGeneration = 0L
