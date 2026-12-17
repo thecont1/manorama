@@ -2,7 +2,7 @@
 
 **Decision: FAIL — the WebView clamps Ultra HDR to SDR on the Razr 60 Ultra.**
 Proceed to P2-3 (Spike B, native HDR stage surface), then P2-4 and P2-5.
-Owner sign-off: _pending_ (the gate requires it before any Kotlin is written).
+Owner sign-off: **given 2026-12-17** — "I want to see Ultra HDR images show correctly in manorama". Per the gate's FAIL rule (HDR is a must-have, never accepted as a limitation), proceed to Spike B.
 
 Recorded 2026-12-17 on the Motorola Razr 60 Ultra (Android 17, SDK 37,
 WebView 159.0.8154.58, Chrome 159.0.8154.107) and the OnePlus 8 Pro
@@ -72,7 +72,7 @@ WebView), then P2-4 (`hdr.ts` verified capability + Info-sheet indicator,
 owner chose **product feature**) and P2-5 (HEIC via `ImageDecoder`, record
 the result first).
 
-Owner sign-off: ____________________  date: ____________
+Owner sign-off: given — HDR must display correctly; proceed to Spike B.  date: 2026-12-17
 
 ## Evidence
 
