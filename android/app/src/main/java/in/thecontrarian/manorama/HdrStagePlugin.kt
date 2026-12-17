@@ -46,6 +46,11 @@ class HdrStagePlugin : Plugin() {
     private var savedColorMode = ActivityInfo.COLOR_MODE_DEFAULT
     private var colorModeChanged = false
     private var generation = 0
+    // The WebView already fetched these bytes; keep the last two so a
+    // re-engage after a pan decodes instead of downloading again.
+    private val byteCache = object : LinkedHashMap<String, ByteArray>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?) = size > 2
+    }
 
     private fun host(): Activity? = if (bridge != null) activity else null
 
@@ -74,7 +79,7 @@ class HdrStagePlugin : Plugin() {
         val token = ++generation
         worker.execute {
             try {
-                val bytes = fetch(url, headers)
+                val bytes = synchronized(byteCache) { byteCache[url] } ?: fetch(url, headers).also { synchronized(byteCache) { byteCache[url] = it } }
                 val source = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
                 val decoded = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
