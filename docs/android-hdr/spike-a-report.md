@@ -21,8 +21,12 @@ Dropbox share "uhdr fixtures" (original bytes; Dropbox preserves them).
 | `Ultra_HDR_Samples_Originals_03/06.jpg`, `IMG_0371/0375.HEIC`, `IMG_20260131_181505.jpg` | yes | additional references in the share |
 
 All five JPEGs and the HEIC pass `scripts/hdr-fixture-check.ts`. The proxy
-serves the originals intact (verified by downloading through
-`/api/dropbox/file` and re-checking markers).
+serves the originals intact **byte-for-byte**: each file downloaded through
+`/api/dropbox/file` was compared with `cmp` against the owner's local Dropbox
+source (`uhdr_fixtures/`) — all six identical (sample 01 2,746,718 B; 03
+7,110,323 B; 06 6,238,247 B; Razr 0130 21,317,333 B; 0131 11,495,492 B;
+HEIC 966,165 B), and the HEIC also matches the committed P1-5 fixture. The
+two SDR controls match the extracted primaries byte-for-byte.
 
 ## Device settings during the test
 
@@ -119,3 +123,14 @@ dynamically-imported effect in `Viewer.tsx` for strip, single and vertical.
   reinstalled build (the instrumented run uninstalls the app afterwards).
 - HEIC (P2-5): the stage still shows the capped thumbnail; `ImageDecoder`
   on the Apple fixture is the next experiment.
+
+## P2-5 — HEIC with a gain map: recorded result
+
+`ImageDecoder` on the Razr (Android 17) decodes the Apple Adaptive HDR HEIC
+(`IMG_0384.heic`) to its base image but `hasGainmap()` is **false** — the
+platform decoder does not expose Apple's auxiliary gain map. Per the work
+order the canvas path is left alone and no transcode is invented; HEIC HDR
+is a documented platform limitation. (Separately, the web HEIC stage on
+Android currently stays on the capped provider thumbnail — the libheif
+conversion never completes — which is a pre-existing defect outside P2-5's
+gain-map scope.)

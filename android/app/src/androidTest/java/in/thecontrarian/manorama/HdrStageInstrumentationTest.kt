@@ -73,6 +73,19 @@ class HdrStageInstrumentationTest {
     }
 
     @Test
+    fun apple_heic_decodes_but_image_decoder_drops_the_gain_map() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        val file = copyAsset("hdr-apple.heic")
+        val bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file))
+        // P2-5 step 1, recorded on the Razr (Android 17): ImageDecoder decodes
+        // the Apple Adaptive HDR HEIC to its base image but does NOT expose the
+        // gain map. Per the work order the canvas path stays; no transcode.
+        assertTrue(bitmap.width > 0 && bitmap.height > 0)
+        assertFalse("ImageDecoder does not carry Apple's gain map on this platform", bitmap.hasGainmap())
+        bitmap.recycle()
+    }
+
+    @Test
     fun hide_resolves_and_leaves_no_image_view() {
         val latch = CountDownLatch(1)
         val call = TestCall { latch.countDown() }

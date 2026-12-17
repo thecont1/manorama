@@ -21,7 +21,8 @@ export type CanvasP3Probe = () => boolean
 export type HdrGamut = 'srgb' | 'p3' | 'rec2020'
 
 /** 'claimed' = the media queries assert extended range; nothing on the web can confirm the headroom. */
-export type HdrVerdict = 'sdr' | 'claimed'
+export type HdrVerdict = 'sdr' | 'claimed' | 'verified'
+export type HdrSource = 'web-probe' | 'native-capability'
 
 export type HdrReport = {
   /** The display claims extended range — untrusted on its own. */
@@ -34,8 +35,10 @@ export type HdrReport = {
   canvasSupportsP3: boolean
   /** Gamut claim backed by a canvas that can actually hold it. */
   wideGamut: boolean
-  /** At most 'claimed' — headroom cannot be measured on the web. */
+  /** At most 'claimed' from the web; 'verified' only from a native capability. */
   hdr: HdrVerdict
+  /** Where the verdict came from. A media-query claim is never 'verified'. */
+  source: HdrSource
 }
 
 export const probeHdr = (matchMedia: MediaQuery, canvasP3: CanvasP3Probe): HdrReport => {
@@ -54,6 +57,7 @@ export const probeHdr = (matchMedia: MediaQuery, canvasP3: CanvasP3Probe): HdrRe
     canvasSupportsP3,
     wideGamut: gamut !== 'srgb' && canvasSupportsP3,
     hdr: claimsDynamicRange && gamut !== 'srgb' ? 'claimed' : 'sdr',
+    source: 'web-probe',
   }
 }
 
@@ -68,3 +72,17 @@ export const probeHdrInShell = (doc: Pick<Document, 'createElement'>): HdrReport
       return !!ctx && ctx.getContextAttributes?.().colorSpace === 'display-p3'
     },
   )
+
+/** The native HDR stage (Spike B) is the only thing that can verify headroom:
+ *  it decodes the original and the platform composites the gain map. When the
+ *  plugin confirms a gain-mapped file on a gain-map-capable device the verdict
+ *  is 'verified'; anything less falls back to the fail-closed web probe. */
+export const nativeHdrReport = (
+  doc: Pick<Document, 'createElement'>,
+  native: { gainMapSupported: boolean; fileHasGainMap: boolean } | null,
+): HdrReport => {
+  if (native && native.gainMapSupported && native.fileHasGainMap) {
+    return { ...probeHdrInShell(doc), hdr: 'verified', source: 'native-capability' }
+  }
+  return probeHdrInShell(doc)
+}

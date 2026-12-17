@@ -481,6 +481,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // adding a body class does not rerender the active VideoSlide, so a
   // video-first gallery would remain mounted and autoplay behind the
   // curtain (or never start after entry, depending on mount timing).
+  const [hdrNativeKey, setHdrNativeKey] = useState<string | null>(null)
   const [galleryEntered, setGalleryEntered] = useState(() =>
     !embedded && typeof document !== 'undefined' && document.body.classList.contains('gallery-entered'))
   const suspendedRef = useRef(suspended)
@@ -3070,7 +3071,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       let lastKey = ''
       let stableRect = ''
       let stableCount = 0
-      const hide = () => { stableCount = 0; stableRect = ''; document.documentElement.classList.remove('hdr-native-active'); void controller.hide() }
+      const hide = () => { stableCount = 0; stableRect = ''; document.documentElement.classList.remove('hdr-native-active'); setHdrNativeKey(null); void controller.hide() }
       const onInput = () => hide()
       stage.addEventListener('pointerdown', onInput)
       stage.addEventListener('wheel', onInput, { passive: true })
@@ -3092,6 +3093,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           void bearerHeaders().then(async (headers) => {
             const shown = await controller.show(key, url, { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, headers, ground)
             document.documentElement.classList.toggle('hdr-native-active', shown)
+            setHdrNativeKey(shown ? key : null)
           })
         }
       }
@@ -4213,6 +4215,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             durationSeconds={currentVideo?.durationSeconds}
             caption={currentImage?.caption}
             exif={infoExif}
+            hdrVerified={!!currentImage && hdrNativeKey !== null && hdrNativeKey === new URL(currentImage.src, typeof window !== 'undefined' ? window.location.href : 'https://manorama.xyz').href}
             credentialState={currentImage ? credentialState[currentImage.id] : undefined}
             credentialStore={currentImage ? credentialStores[currentImage.id] : undefined}
             onRetryCredentials={openCredentials}
