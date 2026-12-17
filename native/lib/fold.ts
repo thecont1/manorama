@@ -16,7 +16,7 @@ export type FoldRuntimeEnvironment = {
   cssValue(name: string): string
   safeAreaInsets: FoldInsets
   ios?: IOSLayoutRuntime
-  native?: { segments: readonly FoldSegment[] }
+  native?: { segments: readonly FoldSegment[]; orientation?: 'VERTICAL' | 'HORIZONTAL' }
 }
 
 const readPixels = (value: string): number => {
@@ -250,5 +250,5 @@ export const subscribeNativeFold = async (
 
 export const nativeFoldInput = (viewport: { width: number; height: number }) => {
   const segments = segmentsFromFold(latestNative, viewport)
-  return segments.length ? { segments } : undefined
+  return segments.length ? { segments, orientation: latestNative.orientation } : undefined
 }

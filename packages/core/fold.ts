@@ -50,6 +50,9 @@ export type FoldDetectionInput = {
    *  geometry validates. Preferred over chromium when both are present. */
   native?: {
     segments: readonly FoldSegment[]
+    /** Only a book-style vertical hinge divides into a diptych; a flip's
+     *  horizontal hinge is flex territory (single photograph), never two. */
+    orientation?: 'VERTICAL' | 'HORIZONTAL'
   }
   ios?: {
     horizontalSizeClass: FoldSizeClass
@@ -125,6 +128,24 @@ const chromiumSegmentPair = (segments: readonly FoldSegment[], viewport: FoldVie
   const stacked = first.x === 0 && second.x === 0 && first.y === 0 &&
     first.width === viewport.width && second.width === viewport.width &&
     second.y > first.y + first.height
+  return sideBySide || stacked ? pair : null
+}
+
+/** The native source is trusted geometry from WindowManager: a verified
+ *  hinge line may be zero-width (a continuous book-fold display), so the two
+ *  halves may touch. They must still be exactly two, non-overlapping, and
+ *  span the viewport. The web source keeps its stricter positive-gap rule. */
+const nativeSegmentPair = (segments: readonly FoldSegment[], viewport: FoldViewport): readonly [FoldSegment, FoldSegment] | null => {
+  const pair = orderedPair(segments, viewport)
+  if (!pair) return null
+  const [first, second] = pair
+  if (first.width <= 0 || second.width <= 0 || first.height <= 0 || second.height <= 0) return null
+  const sideBySide = first.x === 0 && first.y === 0 && second.y === 0 &&
+    first.height === viewport.height && second.height === viewport.height &&
+    second.x >= first.x + first.width
+  const stacked = first.x === 0 && second.x === 0 && first.y === 0 &&
+    first.width === viewport.width && second.width === viewport.width &&
+    second.y >= first.y + first.height
   return sideBySide || stacked ? pair : null
 }
 
@@ -245,7 +266,9 @@ export const resolveFoldLayout = (input: FoldDetectionInput): FoldLayout => {
     return singleLayout(viewport, 'ios', input.ios)
   }
 
-  const nativeFoldPair = input.native ? chromiumSegmentPair(input.native.segments, viewport) : null
+  const nativeFoldPair = input.native && input.native.orientation !== 'HORIZONTAL'
+    ? nativeSegmentPair(input.native.segments, viewport)
+    : null
   if (nativeFoldPair) {
     return layout('diptych', 'native', viewport, nativeFoldPair, undefined, input.safeAreaInsets)
   }

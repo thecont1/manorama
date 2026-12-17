@@ -177,8 +177,23 @@ describe('native fold source (P3-4)', () => {
     expect(layout.mode).toBe('diptych')
     expect(layout.source).toBe('native')
   })
-  test('a zero-width hinge (continuous flex fold) stays single-pane', () => {
-    const layout = resolveFoldLayout({ viewport, native: { segments: [
+  test('a zero-width vertical hinge (continuous book fold) divides into a diptych', () => {
+    const layout = resolveFoldLayout({ viewport, native: { orientation: 'VERTICAL', segments: [
+      { x: 0, y: 0, width: 400, height: 600 },
+      { x: 400, y: 0, width: 400, height: 600 },
+    ] } })
+    expect(layout.mode).toBe('diptych')
+    expect(layout.source).toBe('native')
+  })
+  test('a horizontal hinge (flip / flex) never diptychs', () => {
+    const layout = resolveFoldLayout({ viewport, native: { orientation: 'HORIZONTAL', segments: [
+      { x: 0, y: 0, width: 800, height: 300 },
+      { x: 0, y: 300, width: 800, height: 300 },
+    ] } })
+    expect(layout.mode).toBe('single')
+  })
+  test('the web source still requires a positive gap', () => {
+    const layout = resolveFoldLayout({ viewport, chromium: { mediaQueryMatches: true, segments: [
       { x: 0, y: 0, width: 400, height: 600 },
       { x: 400, y: 0, width: 400, height: 600 },
     ] } })
