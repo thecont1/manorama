@@ -2,8 +2,6 @@ import type { GalleryMediaItem, GalleryManifest } from './imagesource'
 
 export type ViewerMode = 'strip' | 'vertical' | 'single' | 'spread'
 
-export const autoSpreadInBookPose = false
-
 export type GallerySettings = {
   title: string
   caption: string
@@ -13,11 +11,18 @@ export type GallerySettings = {
   defaultMode: ViewerMode
   defaultShowCaptions: boolean
   defaultShowArrows: boolean
+  autoSpreadInBookPose: boolean
   imageCaptions: Record<string, string>
   imageAlts: Record<string, string>
 }
 
 export const settingsStorageKey = (slug: string) => `manorama:gallery-settings:${slug}`
+
+/** Whether a verified book-pose diptych should auto-enter Spread. Opt-in and
+ *  default off: folding alone never chooses a mode, and Spread still requires
+ *  a regular-width native layout (`spreadAvailable`). */
+export const shouldAutoSpread = (settings: GallerySettings, foldMode: string | undefined, spreadAvailable: boolean) =>
+  settings.autoSpreadInBookPose && spreadAvailable && foldMode === 'diptych'
 
 export const defaultGallerySettings = (manifest: GalleryManifest): GallerySettings => ({
   title: manifest.title,
@@ -28,6 +33,7 @@ export const defaultGallerySettings = (manifest: GalleryManifest): GallerySettin
   defaultMode: 'strip',
   defaultShowCaptions: false,
   defaultShowArrows: false,
+  autoSpreadInBookPose: false,
   imageCaptions: Object.fromEntries(manifest.images.map((image) => [image.id, image.caption ?? ''])),
   imageAlts: Object.fromEntries(manifest.images.map((image) => [image.id, image.alt])),
 })
@@ -51,6 +57,7 @@ const normalizeWithDefaults = (value: unknown, defaults: GallerySettings): Galle
     defaultMode: mode(candidate.defaultMode, defaults.defaultMode),
     defaultShowCaptions: bool(candidate.defaultShowCaptions, defaults.defaultShowCaptions),
     defaultShowArrows: bool(candidate.defaultShowArrows, defaults.defaultShowArrows),
+    autoSpreadInBookPose: bool(candidate.autoSpreadInBookPose, defaults.autoSpreadInBookPose),
     imageCaptions: record(candidate.imageCaptions, defaults.imageCaptions),
     imageAlts: record(candidate.imageAlts, defaults.imageAlts),
   }

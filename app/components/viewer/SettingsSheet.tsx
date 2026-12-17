@@ -28,6 +28,10 @@ export type SettingsSheetProps = {
   onBackground: (background: BackgroundPreference) => void
   arrowsOn: boolean
   onArrows: (on: boolean) => void
+  /** Opt-in: auto-enter Spread when a verified book-pose diptych is detected.
+   *  Shown only where Spread is available; default off. */
+  autoSpreadInBookPose?: boolean
+  onAutoSpreadInBookPose?: (on: boolean) => void
   fullscreenAvailable: boolean
   fullscreenActive: boolean
   onFullscreen: () => void
@@ -54,11 +58,13 @@ export type SettingsSheetProps = {
 
 export default function SettingsSheet({
   open, onClose, mode, onMode, spreadAvailable = false, background, onBackground, arrowsOn, onArrows,
+  autoSpreadInBookPose = false, onAutoSpreadInBookPose,
   fullscreenAvailable, fullscreenActive, onFullscreen, showShortcuts,
   actions, quickPanel, galleryPanel, galleryIntro, onOpenShortcuts, panelStyle,
 }: SettingsSheetProps) {
   const arrowsDescId = `m-desc-${useId()}`
   const fsDescId = `m-desc-${useId()}`
+  const bookPoseDescId = `m-desc-${useId()}`
   const [page, setPage] = useState<'view' | 'gallery'>('view')
   const galleryHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const galleryRowWrapRef = useRef<HTMLDivElement | null>(null)
@@ -126,6 +132,17 @@ export default function SettingsSheet({
                       ...(spreadAvailable ? [{ value: 'spread' as const, label: 'Spread' }] : []),
                     ]}
                   />
+                  {spreadAvailable && onAutoSpreadInBookPose ? (
+                    <div class="m-sheet-field">
+                      <Switch
+                        checked={autoSpreadInBookPose}
+                        onChange={onAutoSpreadInBookPose}
+                        label="Spread in book pose"
+                        describedBy={bookPoseDescId}
+                      />
+                      <span class="m-sheet-hint" id={bookPoseDescId}>Open flat-folded galleries in Spread automatically</span>
+                    </div>
+                  ) : null}
                 </div>
               </section>
               <section class="m-sheet-section">

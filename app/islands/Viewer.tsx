@@ -5,7 +5,7 @@ import { encryptedSourceFromGalleryHash, type MediaReference } from '../../packa
 import { rewriteGalleryHistory } from '../lib/gallery-url'
 import type { EncryptedMediaResolver } from '../lib/encrypted-resolver'
 import type { WebGalleryKeyStore } from '../lib/key-store'
-import { imageWithSettings, loadStoredGallerySettings, type GallerySettings, type ViewerMode } from '../lib/gallery-settings'
+import { imageWithSettings, loadStoredGallerySettings, saveGallerySettings, shouldAutoSpread, type GallerySettings, type ViewerMode } from '../lib/gallery-settings'
 import { attachMagnifier, magnifierSupported, type MagnifierHandle } from '../lib/magnifier'
 import { deviceImageDpr, effectiveImageDpr, imageStageSize, videoStageSize } from '../lib/image-staging'
 import VideoSlide, { formatDuration } from './VideoSlide'
@@ -442,6 +442,17 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     : stageSize.width >= 1024
   const spreadAvailable = !embedded && regularWidth && Boolean(foldRenderer)
   const effectiveMode: Mode = mode === 'spread' && !spreadAvailable ? 'strip' : mode
+  // Opt-in: a verified book-pose diptych auto-enters Spread on the transition
+  // into the pose, not on every render, so a manual exit sticks until the pose
+  // is left and re-entered. Default off — folding alone never chooses a mode.
+  const prevBookPoseRef = useRef(false)
+  useEffect(() => {
+    const inBookPose = foldLayout?.mode === 'diptych'
+    if (inBookPose && !prevBookPoseRef.current && shouldAutoSpread(settings, foldLayout?.mode, spreadAvailable)) {
+      setMode('spread')
+    }
+    prevBookPoseRef.current = inBookPose
+  }, [foldLayout?.mode, settings, spreadAvailable])
   // Under a visible background (Light/Dark) every image carries a 10px
   // margin: strip frames stage against a stage 20px shorter so height-fit
   // images get 10px bands top and bottom, vertical rows against a stage
@@ -4198,6 +4209,12 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             onBackground={(next) => { setBackground(next); writeViewPrefs(slug, { background: next }) }}
             arrowsOn={arrowsOn}
             onArrows={(on) => { if (effectiveMode === 'vertical') setShowArrowsVertical(on); else setShowArrows(on) }}
+            autoSpreadInBookPose={settings.autoSpreadInBookPose}
+            onAutoSpreadInBookPose={(on) => {
+              const next = { ...settings, autoSpreadInBookPose: on }
+              setSettings(next)
+              if (!embedded) { try { saveGallerySettings(slug, next) } catch { /* best-effort */ } }
+            }}
             fullscreenAvailable={fullscreenAvailable}
             fullscreenActive={fullscreenActive}
             onFullscreen={() => { void toggleFullscreen() }}
