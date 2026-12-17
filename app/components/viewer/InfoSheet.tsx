@@ -26,6 +26,8 @@ export type InfoSheetProps = {
    *  field is present. */
   exif?: ExifData
   credentialState: CredentialPanelState | undefined
+  /** True only when the native HDR stage verified a gain map for this file. */
+  hdrVerified?: boolean
   credentialStore: unknown
   onRetryCredentials: () => void
   panelStyle?: Record<string, string | undefined> | undefined
@@ -33,7 +35,7 @@ export type InfoSheetProps = {
 
 export default function InfoSheet({
   open, onClose, index, total, image, isVideo, mimeType, durationSeconds,
-  caption, exif, credentialState, credentialStore,
+  caption, exif, credentialState, credentialStore, hdrVerified,
   onRetryCredentials, panelStyle,
 }: InfoSheetProps) {
   const title = `${isVideo ? 'Video' : 'Photograph'} ${index + 1} of ${total}`
@@ -63,6 +65,12 @@ export default function InfoSheet({
           </dl>
         </section>
 
+        {hdrVerified ? (
+          <section class="m-sheet-section" data-hdr-badge>
+            <h3 class="m-sheet-label">HDR</h3>
+            <p class="m-quiet-copy">This photograph carries a gain map and is shown with extended brightness on this device.</p>
+          </section>
+        ) : null}
         <section class="m-sheet-section" data-c2pa-panel>
           <div class="m-sheet-labelrow">
             <h3 class="m-sheet-label">Content Credentials</h3>

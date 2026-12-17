@@ -64,7 +64,7 @@ export const nativeManifest = (manifest: GalleryManifest, apiBase: string): Gall
   images: manifest.images.map((item) => rewriteItem(item, apiBase)),
 })
 
-const bearerHeaders = async (): Promise<{ Authorization: string } | undefined> => {
+export const bearerHeaders = async (): Promise<{ Authorization: string } | undefined> => {
   const token = await getSessionToken()
   return token ? { Authorization: `Bearer ${token}` } : undefined
 }

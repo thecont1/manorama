@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { probeHdr, type HdrReport, type HdrVerdict } from './hdr'
+import { nativeHdrReport, probeHdr, type HdrReport, type HdrVerdict } from './hdr'
 
 const mq = (yes: string[]) => (query: string) => yes.includes(query)
 
@@ -10,6 +10,7 @@ const SDR: HdrReport = {
   canvasSupportsP3: false,
   wideGamut: false,
   hdr: 'sdr',
+  source: 'web-probe',
 }
 
 describe('probeHdr', () => {
@@ -64,5 +65,27 @@ describe('probeHdr', () => {
     expect(probeHdr(mq(['(color-gamut: rec2020)', '(color-gamut: p3)']), () => false).gamut).toBe(
       'rec2020',
     )
+  })
+})
+
+describe('nativeHdrReport', () => {
+  const doc = { createElement: () => ({ getContext: () => null }) } as unknown as Pick<Document, 'createElement'>
+  test('a gain-mapped file on a capable device is verified from the native capability', () => {
+    const r = nativeHdrReport(doc, { gainMapSupported: true, fileHasGainMap: true })
+    expect(r.hdr).toBe('verified')
+    expect(r.source).toBe('native-capability')
+  })
+  test('a capable device with an SDR file stays fail-closed web-probe', () => {
+    const r = nativeHdrReport(doc, { gainMapSupported: true, fileHasGainMap: false })
+    expect(r.hdr).not.toBe('verified')
+    expect(r.source).toBe('web-probe')
+  })
+  test('an incapable device never verifies even with a gain-mapped file', () => {
+    const r = nativeHdrReport(doc, { gainMapSupported: false, fileHasGainMap: true })
+    expect(r.hdr).not.toBe('verified')
+    expect(r.source).toBe('web-probe')
+  })
+  test('no native capability falls back to the web probe', () => {
+    expect(nativeHdrReport(doc, null).source).toBe('web-probe')
   })
 })

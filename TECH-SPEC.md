@@ -234,6 +234,24 @@ Each item has a stable ID, an optional provider `ref` (Drive file ID, iCloud pho
 
 The asset pipeline treats Content Credentials and ICC profiles as part of the image bytes. Originals are never recompressed, cropped, stretched, upscaled, or converted into a sole alternate format. C2PA verification remains client-side and lazy-loaded.
 
+**Gain maps (HDR).** Which provider paths preserve a gain map follows which
+serve original bytes: Dropbox, Google Drive, MEGA and Proton originals carry
+it; iCloud shared-album derivatives and Google Photos renditions do not, and
+no provider thumbnail does. On Android the WebView clamps Ultra HDR to SDR
+(Spike A, `docs/android-hdr/spike-a-report.md`), so the settled active
+photograph is shown by `HdrStagePlugin` — a native `ImageView` behind a
+transparent WebView, above a native ground painting the gallery canvas and
+doodle tile. The original is fetched as the viewer fetches it, decoded once,
+never re-encoded or persisted; `Bitmap.hasGainmap()` (Android 14+, API 34)
+switches the window to `COLOR_MODE_HDR` and back on hide. Below Android 14,
+and on any plugin error, the web `<img>` renders the SDR base. Apple Adaptive
+HDR HEIC gain maps are not exposed by `ImageDecoder` on this platform
+(recorded in the report); the canvas HEIC path is unchanged. Android event
+thumbnails re-encode to JPEG 90 and drop gain maps — acceptable for
+thumbnails, never for viewer originals. `native/lib/hdr.ts` reports
+`verified` only from the native capability; the Info sheet's HDR indicator
+shows only for a gain-mapped file with that verified report.
+
 A Google Photos video enters the manifest as `type: 'video'`, `ref` = the item uid, `src` = the direct `lh3` `=m22` URL, `mimeType: 'video/mp4'`, a poster served through `/api/gphotos/image`, `durationSeconds` where the descriptor knows it, and `fidelity: 'display-derivative'` — the rendition is a derivative, never the original.
 
 ## Viewer contract

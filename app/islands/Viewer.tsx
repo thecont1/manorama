@@ -481,6 +481,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // adding a body class does not rerender the active VideoSlide, so a
   // video-first gallery would remain mounted and autoplay behind the
   // curtain (or never start after entry, depending on mount timing).
+  const [hdrNativeKey, setHdrNativeKey] = useState<string | null>(null)
   const [galleryEntered, setGalleryEntered] = useState(() =>
     !embedded && typeof document !== 'undefined' && document.body.classList.contains('gallery-entered'))
   const suspendedRef = useRef(suspended)
@@ -3049,6 +3050,77 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     }
   }, [effectiveMode])
 
+  // Spike B (P2-3): on Android the WebView clamps Ultra HDR to SDR, so the
+  // settled active photograph is carried by a native ImageView behind a
+  // transparent WebView. Android-only and dynamically imported so the web
+  // bundle never pulls the plugin in. During a drag or glide the web <img>
+  // stays the renderer; the native surface swaps in only once the frame is
+  // still, and any plugin error falls back to the web <img>.
+  useEffect(() => {
+    const stage = stageRef.current
+    const platform = (window as unknown as { Capacitor?: { getPlatform(): string } }).Capacitor?.getPlatform?.()
+    if (!stage || platform !== 'android' || !galleryEntered || (effectiveMode !== 'strip' && effectiveMode !== 'single' && effectiveMode !== 'vertical')) return
+    let cancelled = false
+    let frame = 0
+    let detach: (() => void) | null = null
+    void (async () => {
+      const { createHdrStageController, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
+      const { bearerHeaders } = await import('../../native/lib/api')
+      if (cancelled) return
+      const controller = createHdrStageController()
+      // No gain-map capability: never start the tick loop at all.
+      if (!shouldUseNativeStage('android', await controller.capabilities())) return
+      if (cancelled) return
+      let lastKey = ''
+      let stableRect = ''
+      let shownRect = ''
+      let stableCount = 0
+      const hide = () => { stableCount = 0; stableRect = ''; shownRect = ''; document.documentElement.classList.remove('hdr-native-active'); setHdrNativeKey(null); void controller.hide() }
+      const onInput = () => hide()
+      stage.addEventListener('pointerdown', onInput)
+      stage.addEventListener('wheel', onInput, { passive: true })
+      const tick = () => {
+        if (cancelled) return
+        frame = requestAnimationFrame(tick)
+        if (draggingRef.current || momentumRef.current !== null || singleFadeBusyRef.current) { if (controller.isShowing()) hide(); return }
+        const img = stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
+        if (!img || !img.complete || img.naturalWidth === 0) { if (controller.isShowing()) hide(); return }
+        const rect = img.getBoundingClientRect()
+        const key = `${img.currentSrc || img.src}`
+        const geometry = `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.width.toFixed(1)},${rect.height.toFixed(1)}`
+        if (key !== lastKey) { lastKey = key; stableCount = 0; stableRect = ''; if (controller.isShowing()) hide(); return }
+        // The surface is pinned to the geometry it was shown at; a settled
+        // move (a pan that stopped elsewhere) must re-show at the new box.
+        if (controller.isShowing() && geometry !== shownRect) { hide(); return }
+        if (geometry !== stableRect) { stableRect = geometry; stableCount = 0; return }
+        stableCount += 1
+        if (stableCount === 3 && !controller.isShowing()) {
+          const url = new URL(img.currentSrc || img.src, window.location.href).href
+          const ground = getComputedStyle(stage).getPropertyValue('--gallery-canvas').trim() || '#101010'
+          const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+          void bearerHeaders().then(async (headers) => {
+            const shown = await controller.show(key, url, box, headers, ground)
+            if (shown) shownRect = geometry
+            document.documentElement.classList.toggle('hdr-native-active', shown)
+            setHdrNativeKey(shown ? key : null)
+          })
+        }
+      }
+      frame = requestAnimationFrame(tick)
+      detach = () => {
+        stage.removeEventListener('pointerdown', onInput)
+        stage.removeEventListener('wheel', onInput)
+        void controller.hide()
+      }
+    })()
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+      document.documentElement.classList.remove('hdr-native-active')
+      detach?.()
+    }
+  }, [galleryEntered, effectiveMode])
+
   // Vertical mode scrolls natively for touch and wheel; map a mouse or
   // pen drag onto scrollTop so the feed answers a grabbed drag too.
   // Presses that land on a control are left to the control, never
@@ -4157,6 +4229,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             durationSeconds={currentVideo?.durationSeconds}
             caption={currentImage?.caption}
             exif={infoExif}
+            hdrVerified={!!currentImage && hdrNativeKey !== null && hdrNativeKey === new URL(currentImage.src, typeof window !== 'undefined' ? window.location.href : 'https://manorama.xyz').href}
             credentialState={currentImage ? credentialState[currentImage.id] : undefined}
             credentialStore={currentImage ? credentialStores[currentImage.id] : undefined}
             onRetryCredentials={openCredentials}

@@ -21,8 +21,12 @@ Dropbox share "uhdr fixtures" (original bytes; Dropbox preserves them).
 | `Ultra_HDR_Samples_Originals_03/06.jpg`, `IMG_0371/0375.HEIC`, `IMG_20260131_181505.jpg` | yes | additional references in the share |
 
 All five JPEGs and the HEIC pass `scripts/hdr-fixture-check.ts`. The proxy
-serves the originals intact (verified by downloading through
-`/api/dropbox/file` and re-checking markers).
+serves the originals intact **byte-for-byte**: each file downloaded through
+`/api/dropbox/file` was compared with `cmp` against the owner's local Dropbox
+source (`uhdr_fixtures/`) — all six identical (sample 01 2,746,718 B; 03
+7,110,323 B; 06 6,238,247 B; Razr 0130 21,317,333 B; 0131 11,495,492 B;
+HEIC 966,165 B), and the HEIC also matches the committed P1-5 fixture. The
+two SDR controls match the extracted primaries byte-for-byte.
 
 ## Device settings during the test
 
@@ -81,3 +85,53 @@ cover HDR and SDR, HEIC; OnePlus HDR / SDR / HEIC. Probe JSON recorded via
 `bun scripts/android-cdp/run.ts hdr-render --device <serial> --label … --out …`.
 A short Razr comparison video against Google Photos is required for the
 final PR (owner to record).
+
+---
+
+## Spike B (P2-3) — native HDR stage surface: built and verified
+
+`HdrStagePlugin` (Kotlin, registered in `MainActivity`) decodes the original
+bytes fetched exactly as the viewer fetches them (proxy URL + bearer), never
+re-encoded, never persisted, one bitmap at a time, recycled on hide/destroy.
+With a gain map (`Bitmap.hasGainmap()`, API 34+) the window goes
+`COLOR_MODE_HDR`; otherwise default. The settled active photograph is shown
+in an `ImageView` behind a transparent WebView, above a native ground that
+paints the gallery canvas colour with the approved doodle tile repeated at
+its 512 CSS px size (rasterised from `app-canvas-*.svg`). During a drag,
+glide or single-mode fade the web `<img>` stays the renderer; the native
+surface swaps in only once the frame is still, and any plugin error falls
+back to the web `<img>`. Web side: `native/lib/hdr-stage.ts` (controller with
+a generation token so a hide cancels an in-flight show) and an Android-gated,
+dynamically-imported effect in `Viewer.tsx` for strip, single and vertical.
+
+**Verified on the Razr 60 Ultra (Android 17):**
+- Owner: "HDR now matches Photos and is definitely Ultra HDR"; the doodle
+  wall is back around the photograph (native ground).
+- Window `colorMode=COLOR_MODE_HDR` while the native surface is up; restored
+  on hide.
+- Vertical mode holds HDR across swipes; re-engagement after swipe verified.
+- Instrumented: 16/16 pass on the Razr, including `show`/`hide`/colour-mode
+  and the real Ultra HDR fixture decoding with a gain map while its SDR
+  primary does not. (The OnePlus's EventBridge tests fail to grant
+  permissions on that device — pre-existing, unrelated; the HdrStage tests
+  pass there and the gain-map decode test skips below API 34.)
+
+**Known follow-ups (not blockers for the HDR proof):**
+- The native surface re-fetches the original on each engagement (the WebView
+  already has the bytes); a byte cache keyed by URL would remove the latency
+  the owner noticed as "SDR for a moment after a swipe".
+- Strip / One-by-one re-engagement to be confirmed by the owner on the
+  reinstalled build (the instrumented run uninstalls the app afterwards).
+- HEIC (P2-5): the stage still shows the capped thumbnail; `ImageDecoder`
+  on the Apple fixture is the next experiment.
+
+## P2-5 — HEIC with a gain map: recorded result
+
+`ImageDecoder` on the Razr (Android 17) decodes the Apple Adaptive HDR HEIC
+(`IMG_0384.heic`) to its base image but `hasGainmap()` is **false** — the
+platform decoder does not expose Apple's auxiliary gain map. Per the work
+order the canvas path is left alone and no transcode is invented; HEIC HDR
+is a documented platform limitation. (Separately, the web HEIC stage on
+Android currently stays on the capped provider thumbnail — the libheif
+conversion never completes — which is a pre-existing defect outside P2-5's
+gain-map scope.)

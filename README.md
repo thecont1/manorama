@@ -4,7 +4,7 @@ Manorama is a photography-first way to share beautiful galleries with friends an
 
 Your photos stay where they are. Manorama keeps only a list of what's in the folder and streams the pictures through when someone views the gallery — nothing is copied, re-compressed, or cropped, and removing a gallery never deletes anything at the source.
 
-And it meets you where you are: the same galleries open on the web, in the iOS app, and in the desktop app for macOS and Windows — one account, one namespace, everywhere.
+And it meets you where you are: the same galleries open on the web, in the iOS app, in the Android app, and in the desktop app for macOS and Windows — one account, one namespace, everywhere. On Android 14 and later, photographs that carry an HDR gain map are shown with their full brightness through a native stage surface; older Android shows the SDR base.
 
 ## Look before you sign in
 
