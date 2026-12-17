@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { resolveFoldLayout, type FoldDetectionInput, type FoldInsets, type FoldLayout, type FoldReservedRegion, type FoldSegment, type FoldSizeClass, type FoldVerticalBarEdge } from '../../packages/core/fold'
 
 export type IOSLayoutRuntime = {
@@ -15,6 +16,7 @@ export type FoldRuntimeEnvironment = {
   cssValue(name: string): string
   safeAreaInsets: FoldInsets
   ios?: IOSLayoutRuntime
+  native?: { segments: readonly FoldSegment[] }
 }
 
 const readPixels = (value: string): number => {
@@ -110,6 +112,7 @@ export const foldInputFromRuntime = (runtime: FoldRuntimeEnvironment): FoldDetec
       mediaQueryMatches: runtime.chromiumMediaQueryMatches,
       segments: [0, 1].map((index) => segmentFromCss(runtime.cssValue, index, runtime.viewport)),
     },
+    native: runtime.native,
     ios: ios ? {
       horizontalSizeClass: ios.horizontalSizeClass,
       verticalSizeClass: ios.verticalSizeClass,
@@ -141,6 +144,7 @@ export const readRuntimeFoldLayout = (): FoldLayout => {
     // properties: those hold unevaluated env() tokens (see measureSafeAreaInsets).
     safeAreaInsets: measureSafeAreaInsets(),
     ios: window.__MANORAMA_IOS_LAYOUT__,
+    native: nativeFoldInput({ width: window.innerWidth, height: window.innerHeight }),
   }))
 }
 
@@ -154,6 +158,9 @@ export const subscribeToRuntimeFoldLayout = (onChange: (layout: FoldLayout) => v
       onChange(readRuntimeFoldLayout())
     })
   }
+  // Android's native fold source (P3-4): the plugin's events re-resolve the
+  // layout through the same path as the web media queries.
+  void subscribeNativeFold(sync)
   const horizontalMedia = window.matchMedia?.('(horizontal-viewport-segments: 2)')
   const verticalMedia = window.matchMedia?.('(vertical-viewport-segments: 2)')
   window.addEventListener('resize', sync)
@@ -179,3 +186,69 @@ declare global {
 }
 
 export const __private__ = { readPixels, segmentFromCss }
+
+/** P3-4: the native fold source (Android WindowManager via FoldPlugin). The
+ *  WebView exposes no viewport segments on Android, so the plugin's
+ *  FoldingFeature becomes a second, validated source. The core still demands
+ *  exactly two non-overlapping segments spanning the viewport with a gap — a
+ *  continuous flex fold (zero-width hinge) fails that and stays single-pane. */
+export type NativeFoldReading = {
+  none: boolean
+  state?: 'FLAT' | 'HALF_OPENED'
+  orientation?: 'VERTICAL' | 'HORIZONTAL'
+  isSeparating?: boolean
+  bounds?: { left: number; top: number; right: number; bottom: number }
+}
+
+export type FoldPluginBridge = {
+  current(): Promise<NativeFoldReading>
+  addListener(event: 'fold', listener: (reading: NativeFoldReading) => void): Promise<{ remove(): void }>
+}
+
+/** Two candidate segments from a hinge: the regions either side of it. The
+ *  core validates them; a zero-width/height hinge yields touching segments
+ *  that fail the gap rule, which is the fail-closed path for flex folds. */
+export const segmentsFromFold = (reading: NativeFoldReading, viewport: { width: number; height: number }): readonly FoldSegment[] => {
+  if (reading.none || !reading.bounds) return []
+  const b = reading.bounds
+  if (reading.orientation === 'VERTICAL') {
+    return [
+      { x: 0, y: 0, width: b.left, height: viewport.height },
+      { x: b.right, y: 0, width: viewport.width - b.right, height: viewport.height },
+    ]
+  }
+  return [
+    { x: 0, y: 0, width: viewport.width, height: b.top },
+    { x: 0, y: b.bottom, width: viewport.width, height: viewport.height - b.bottom },
+  ]
+}
+
+let latestNative: NativeFoldReading = { none: true }
+let subscribed = false
+
+/** Subscribe once to the plugin; every reading updates the shared source and
+ *  notifies the caller (the viewer re-resolves). Android-only; elsewhere the
+ *  web/iOS sources stand alone. */
+export const subscribeNativeFold = async (
+  onChange: () => void,
+  deps: { bridge?: FoldPluginBridge; platform?: string } = {},
+): Promise<() => void> => {
+  const platform = deps.platform ?? Capacitor.getPlatform()
+  if (platform !== 'android') return () => {}
+  const bridge = deps.bridge ?? registerPlugin<FoldPluginBridge>('Fold')
+  latestNative = await bridge.current().catch(() => ({ none: true }))
+  if (!subscribed) {
+    subscribed = true
+    await bridge.addListener('fold', (reading) => {
+      latestNative = reading
+      onChange()
+    }).catch(() => { subscribed = false })
+  }
+  onChange()
+  return () => {}
+}
+
+export const nativeFoldInput = (viewport: { width: number; height: number }) => {
+  const segments = segmentsFromFold(latestNative, viewport)
+  return segments.length ? { segments } : undefined
+}

@@ -44,6 +44,13 @@ export type FoldDetectionInput = {
     mediaQueryMatches: boolean
     segments: readonly FoldSegment[]
   }
+  /** A native fold source (Android WindowManager via FoldPlugin). Validated
+   *  with the same exactly-two-non-overlapping rule as the web segments; a
+   *  flip's continuous flex fold must not produce a diptych unless its
+   *  geometry validates. Preferred over chromium when both are present. */
+  native?: {
+    segments: readonly FoldSegment[]
+  }
   ios?: {
     horizontalSizeClass: FoldSizeClass
     verticalSizeClass: FoldSizeClass
@@ -53,7 +60,7 @@ export type FoldDetectionInput = {
   }
 }
 
-export type FoldSource = 'chromium' | 'ios' | 'fallback'
+export type FoldSource = 'chromium' | 'ios' | 'native' | 'fallback'
 
 export type FoldLayout = {
   mode: 'single' | 'diptych'
@@ -236,6 +243,11 @@ export const resolveFoldLayout = (input: FoldDetectionInput): FoldLayout => {
       if (pair) return layout('diptych', 'ios', viewport, pair, input.ios)
     }
     return singleLayout(viewport, 'ios', input.ios)
+  }
+
+  const nativeFoldPair = input.native ? chromiumSegmentPair(input.native.segments, viewport) : null
+  if (nativeFoldPair) {
+    return layout('diptych', 'native', viewport, nativeFoldPair, undefined, input.safeAreaInsets)
   }
 
   const chromiumFoldPair = input.chromium?.mediaQueryMatches

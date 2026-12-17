@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(EventClusteringPlugin.class);
         registerPlugin(NetworkStatusPlugin.class);
         registerPlugin(HdrStagePlugin.class);
+        registerPlugin(FoldPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

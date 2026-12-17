@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { foldInputFromRuntime, measureSafeAreaInsets, safeAreaInsetsFromProbeStyle, __private__ } from './fold'
+import { foldInputFromRuntime, measureSafeAreaInsets, safeAreaInsetsFromProbeStyle, segmentsFromFold, __private__ } from './fold'
 
 const values: Record<string, string> = {
   '--manorama-segment-left-0': '0px',
@@ -174,5 +174,26 @@ describe('fold runtime adapter', () => {
     const runtime = source.match(/export const readRuntimeFoldLayout[\s\S]*?\n\}/)?.[0] ?? ''
     expect(runtime).toContain('measureSafeAreaInsets()')
     expect(runtime).not.toContain("cssValue('--native-safe-")
+  })
+})
+
+describe('segmentsFromFold (P3-4 coordinate conversion)', () => {
+  const viewport = { width: 841, height: 701 }
+  test('a vertical hinge becomes left/right regions with the hinge as the gap', () => {
+    const segments = segmentsFromFold({ none: false, orientation: 'VERTICAL', bounds: { left: 400, top: 0, right: 441, bottom: 701 } }, viewport)
+    expect(segments).toEqual([
+      { x: 0, y: 0, width: 400, height: 701 },
+      { x: 441, y: 0, width: 400, height: 701 },
+    ])
+  })
+  test('a horizontal hinge becomes stacked regions', () => {
+    const segments = segmentsFromFold({ none: false, orientation: 'HORIZONTAL', bounds: { left: 0, top: 300, right: 841, bottom: 340 } }, viewport)
+    expect(segments).toEqual([
+      { x: 0, y: 0, width: 841, height: 300 },
+      { x: 0, y: 340, width: 841, height: 361 },
+    ])
+  })
+  test('no feature yields no segments', () => {
+    expect(segmentsFromFold({ none: true }, viewport)).toEqual([])
   })
 })
