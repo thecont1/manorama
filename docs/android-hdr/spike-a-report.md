@@ -1,0 +1,83 @@
+# Spike A — HDR rendering on Android (P2-1) and the decision gate (P2-2)
+
+**Decision: FAIL — the WebView clamps Ultra HDR to SDR on the Razr 60 Ultra.**
+Proceed to P2-3 (Spike B, native HDR stage surface), then P2-4 and P2-5.
+Owner sign-off: **given 2026-12-17** — "I want to see Ultra HDR images show correctly in manorama". Per the gate's FAIL rule (HDR is a must-have, never accepted as a limitation), proceed to Spike B.
+
+Recorded 2026-12-17 on the Motorola Razr 60 Ultra (Android 17, SDK 37,
+WebView 159.0.8154.58, Chrome 159.0.8154.107) and the OnePlus 8 Pro
+(Android 13, SDK 33, WebView 159.0.8154.58). Fixture gallery:
+`manorama.xyz/thecontrarian/uhdr-fixtures`, fed by the owner's private
+Dropbox share "uhdr fixtures" (original bytes; Dropbox preserves them).
+
+## Fixtures
+
+| File | Gain map | Notes |
+|---|---|---|
+| `Ultra_HDR_Samples_Originals_01.jpg` (Google sample, 4080×3072) | yes — MPF + `hdrgm`, `HDRCapacityMax 2.657` (≈6.3×) | the HDR reference |
+| `Ultra_HDR_Samples_Originals_01_SDR.jpg` | no | byte-exact primary of the above, marker segments removed; same scene |
+| `IMG_20260130_120438.jpg` / `_SDR.jpg` (Razr camera) | yes / no | second same-scene pair |
+| `IMG_0384.heic` (iPhone 16 Plus) | yes — Apple `hdrgainmap` auxiliary | P1-5 fixture |
+| `Ultra_HDR_Samples_Originals_03/06.jpg`, `IMG_0371/0375.HEIC`, `IMG_20260131_181505.jpg` | yes | additional references in the share |
+
+All five JPEGs and the HEIC pass `scripts/hdr-fixture-check.ts`. The proxy
+serves the originals intact (verified by downloading through
+`/api/dropbox/file` and re-checking markers).
+
+## Device settings during the test
+
+- Razr: adaptive brightness off (`screen_brightness_mode=0`), brightness at
+  the OEM maximum (`screen_brightness=184` after requesting 255 — Motorola
+  clamps to its own scale), `hdr_brightness_enabled=1` ("Enhanced HDR
+  brightness" ON), `user_disabled_hdr_formats=` empty,
+  `display_color_mode=300`. Panel: `mSupportedHdrTypes=[1,2,3,4]`,
+  `mMaxLuminance=2000`, `hdrSdrRatio=1`.
+- OnePlus: panel `mSupportedHdrTypes=[2,3,4]`, `mMaxLuminance=540`.
+  Android 13 — Ultra HDR display requires Android 14+, so SDR is expected.
+
+## Results
+
+| Case | Razr inner | Razr cover | OnePlus (Android 13) |
+|---|---|---|---|
+| Ultra HDR JPEG, original bytes: shows headroom? | **No — SDR.** Owner: both the HDR file and its SDR twin look SDR in Manorama while Google Photos shows the same file in HDR ("100%"). Measured: HDR vs SDR top-1% luminance 0.8586 vs 0.8583, peak 0.9955 vs 0.9944 — indistinguishable. | **No — SDR.** HDR vs SDR top-1% 0.9545 vs 0.9541, peak 1 vs 1. | Expected SDR: HDR vs SDR top-1% 0.6311 vs 0.6315, peak 0.6941 both. Clean fallback, no clipping (`clippedChannels=0`), no colour shift. |
+| SDR control: unchanged? | Yes — identical to its own pixels; no clipping. | Yes. | Yes. |
+| HEIC with gain map: shows headroom? | **No — and not even original pixels.** The stage shows the capped provider thumbnail (`…&size=w2048h1536`, decoded 1024×768); the libheif conversion to the original never completes (still pending after 40 s). | Same thumbnail. | Same thumbnail (expected SDR). |
+| Follows system HDR boost control? | No change with "Enhanced HDR brightness" off/on — Manorama is SDR regardless. Google Photos **does** follow the toggle. | not separately toggled (SDR regardless). | n/a (Android 13). |
+| Matches Google Photos on the same phone? | **No — Manorama is dimmer.** Google Photos shows headroom on the same file; Chrome 159 also showed the file as SDR in this session. | No. | n/a. |
+
+Supporting probe output (`hdr-render`, `display-caps`): on both Razr screens
+the WebView reports `(dynamic-range: standard)`, `(color-gamut: srgb)`,
+`screen.colorDepth 24`, canvas `display-p3` available; `probeHdrInShell`
+verdict `sdr`. Screenshots are tone-mapped, so the luminance figures are
+SDR-ceiling evidence; the owner's side-by-side comparison is the pass
+criterion and it fails.
+
+## Reading
+
+The WebView on this device does not apply JPEG gain maps: an Ultra HDR
+original and its byte-exact SDR primary render identically, while Google
+Photos renders the same original with headroom and follows the system
+boost. This is a platform/WebView limitation, not a fixture or pipeline
+problem — the bytes arriving at the `<img>` carry the gain map.
+
+The HEIC path has a second, separate defect: the stage never leaves the
+capped thumbnail on Android (conversion pending indefinitely), so HEIC
+originals are not shown at all, gain map or not. P2-5 must test
+`ImageDecoder` on the Apple fixture before any code.
+
+## Decision (P2-2)
+
+**Fail** → P2-3 (Spike B: native HDR stage surface under a transparent
+WebView), then P2-4 (`hdr.ts` verified capability + Info-sheet indicator,
+owner chose **product feature**) and P2-5 (HEIC via `ImageDecoder`, record
+the result first).
+
+Owner sign-off: given — HDR must display correctly; proceed to Spike B.  date: 2026-12-17
+
+## Evidence
+
+Captures (tone-mapped, attached to the PR, not committed): Razr inner /
+cover HDR and SDR, HEIC; OnePlus HDR / SDR / HEIC. Probe JSON recorded via
+`bun scripts/android-cdp/run.ts hdr-render --device <serial> --label … --out …`.
+A short Razr comparison video against Google Photos is required for the
+final PR (owner to record).
