@@ -166,3 +166,37 @@ describe('resolveFoldLayout', () => {
     })
   })
 })
+
+describe('native fold source (P3-4)', () => {
+  const viewport = { width: 800, height: 600 }
+  test('two validated non-overlapping segments produce a native diptych', () => {
+    const layout = resolveFoldLayout({ viewport, native: { segments: [
+      { x: 0, y: 0, width: 380, height: 600 },
+      { x: 420, y: 0, width: 380, height: 600 },
+    ] } })
+    expect(layout.mode).toBe('diptych')
+    expect(layout.source).toBe('native')
+  })
+  test('a zero-width hinge (continuous flex fold) stays single-pane', () => {
+    const layout = resolveFoldLayout({ viewport, native: { segments: [
+      { x: 0, y: 0, width: 400, height: 600 },
+      { x: 400, y: 0, width: 400, height: 600 },
+    ] } })
+    expect(layout.mode).toBe('single')
+  })
+  test('native is preferred over chromium when both validate', () => {
+    const layout = resolveFoldLayout({
+      viewport,
+      native: { segments: [{ x: 0, y: 0, width: 380, height: 600 }, { x: 420, y: 0, width: 380, height: 600 }] },
+      chromium: { mediaQueryMatches: true, segments: [{ x: 0, y: 0, width: 390, height: 600 }, { x: 410, y: 0, width: 390, height: 600 }] },
+    })
+    expect(layout.source).toBe('native')
+  })
+  test('overlapping segments never produce a diptych', () => {
+    const layout = resolveFoldLayout({ viewport, native: { segments: [
+      { x: 0, y: 0, width: 500, height: 600 },
+      { x: 400, y: 0, width: 400, height: 600 },
+    ] } })
+    expect(layout.mode).toBe('single')
+  })
+})
