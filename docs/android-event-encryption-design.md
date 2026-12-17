@@ -89,6 +89,20 @@ owner-only permissions, but no encryption.
 - Instrumented: write→read round-trip, key-loss recovery, tamper rejection;
   existing `EventBridgeInstrumentationTest.kt` stays green.
 
+## Verified on the Razr 60 Ultra (2026-12-17, debug build)
+
+- **`run-as` header check ✅** — generated event thumbnails start with
+  `28 ac 0c e5` / `28 ab 46 fe` (the Tink streaming-AEAD ciphertext header),
+  not JPEG or PNG magic.
+- **Camera Roll grid loads ✅** — "All photos" source (7,800 photographs),
+  event groups rendered, previews decode and display at 409×512 through the
+  provider (`https://localhost/_capacitor_content_/…eventassets/event-thumbs/…`).
+- **Cold-start** — the keyset unwrap was made lazy (off the plugin-load path);
+  the provider does no crypto at startup. Fastest runs 926–944 ms match the
+  P1 baseline median of 928 ms; the median of a warm batch was 995 ms with the
+  CPU at 66 °C (thermal status 2–3 induced by repeated launches). No
+  meaningful regression attributable to the encryption.
+
 ## Open dependencies
 
 - Tink + Keystore master-key behaviour must be verified on the Razr (API 37)
