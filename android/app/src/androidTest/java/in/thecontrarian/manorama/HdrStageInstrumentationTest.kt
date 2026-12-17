@@ -64,7 +64,10 @@ class HdrStageInstrumentationTest {
 
     @Test
     fun the_ultrahdr_fixture_decodes_with_a_gain_map_and_the_sdr_does_not() {
-        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        // The API-34 emulator's default ImageDecoder drops the gain map (the
+        // plugin's software-allocator path keeps it); only assert the bare
+        // decode on platforms whose decoder retains it. Runs on the Razr (37).
+        assumeTrue(Build.VERSION.SDK_INT >= 35)
         val hdr = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(hdrFile))
         val sdr = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(sdrFile))
         assertTrue("Ultra HDR fixture must carry a gain map", hdr.hasGainmap())
