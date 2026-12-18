@@ -68,12 +68,16 @@ owner-only permissions, but no encryption.
    A custom `WebViewLocalServer.PathHandler` was tried first but Capacitor's
    generic root-wildcard file handler wins the `UriMatcher` match, so the
    provider route (which needs no custom routing) is used instead. The
-   provider reads the current keyset per load, so a key recovery is picked up
-   without a process restart. No plaintext copy is written to disk.
-4. **Key loss / keystore reset.** Treat the cache as disposable: a decrypt
-   failure (key gone, GCM tag mismatch, tamper) is a cache **miss** — delete
-   the file and regenerate silently, never crash. `sweepLaunch` already wipes
-   originals; extend it to drop unreadable thumbs.
+   provider and service share one process-wide keyset holder. Decrypt failures
+   invalidate and reload it without a process restart; unavailable instances
+   are not cached. No plaintext copy is written to disk.
+4. **Key loss / keystore reset.** Retry opening the keyset once. Remove it
+   only for an undecryptable keyset or a confirmed missing master key;
+   transient failures (including I/O errors) preserve it. Failed thumbnail
+   reads invalidate the cached file under the service's cache lock so the next
+   request regenerates it. Original leases remain owned by `release()`.
+   `sweepLaunch` clears legacy thumbnails once, using an encryption-version
+   marker, without accessing the Keystore; subsequent launches retain them.
 5. **Thumbnails.** Keep the existing JPEG **q90** re-encode (thumbnail-only,
    per the standing rule). Encryption wraps the encoded bytes; the re-encode
    itself is unchanged.

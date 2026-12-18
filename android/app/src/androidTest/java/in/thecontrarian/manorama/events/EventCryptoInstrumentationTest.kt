@@ -33,7 +33,7 @@ class EventCryptoInstrumentationTest {
 
     private fun encryptedFile(plain: ByteArray): File {
         val file = File(context.cacheDir, "event-crypto-${UUID.randomUUID()}.bin")
-        val crypto = EventCrypto(context)
+        val crypto = EventCrypto.current(context)
         assertTrue("encryption key must be available", crypto.available)
         file.outputStream().use { fileOut ->
             crypto.encryptingStream(fileOut).use { it.write(plain) }
@@ -52,7 +52,7 @@ class EventCryptoInstrumentationTest {
             val png = raw[0] == 0x89.toByte() && raw[1] == 0x50.toByte()
             assertFalse("ciphertext must not start with JPEG magic", jpeg)
             assertFalse("ciphertext must not start with PNG magic", png)
-            val decrypted = EventCrypto(context).decrypt(file).use { it.readBytes() }
+            val decrypted = EventCrypto.current(context).decrypt(file).use { it.readBytes() }
             assertArrayEquals(plain, decrypted)
         } finally {
             file.delete()
@@ -67,7 +67,7 @@ class EventCryptoInstrumentationTest {
             raw[raw.size / 2] = (raw[raw.size / 2].toInt() xor 0x01).toByte()
             file.writeBytes(raw)
             try {
-                EventCrypto(context).decrypt(file).use { it.readBytes() }
+                EventCrypto.current(context).decrypt(file).use { it.readBytes() }
                 fail("a modified ciphertext byte must fail authentication")
             } catch (_: Exception) {
                 // expected: GCM tag mismatch
@@ -78,16 +78,25 @@ class EventCryptoInstrumentationTest {
     }
 
     @Test
+    fun transient_errors_do_not_qualify_for_keyset_deletion() {
+        assertFalse(EventCrypto.isUndecryptableKeyset(java.io.IOException("temporarily unavailable")))
+        assertFalse(EventCrypto.isUndecryptableKeyset(java.security.GeneralSecurityException("temporarily unavailable")))
+        assertFalse(EventCrypto.isUndecryptableKeyset(java.security.GeneralSecurityException("cannot decrypt keyset", java.io.IOException())))
+        assertTrue(EventCrypto.isUndecryptableKeyset(javax.crypto.AEADBadTagException()))
+    }
+
+    @Test
     fun key_loss_regenerates_and_the_old_cache_is_a_miss() {
         val file = encryptedFile(jpegBytes())
         try {
             // Simulate a keystore reset / restore without the master key.
             val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val preferences = context.getSharedPreferences("manorama_event_keys", Context.MODE_PRIVATE)
+            val stored = preferences.getString("event_keyset", null)
             keyStore.deleteEntry("manorama_event_master")
-            context.getSharedPreferences("manorama_event_keys", Context.MODE_PRIVATE)
-                .edit().remove("event_keyset").apply()
-
-            val reborn = EventCrypto(context)
+            org.junit.Assert.assertEquals(stored, preferences.getString("event_keyset", null))
+            EventCrypto.invalidate(EventCrypto.current(context))
+            val reborn = EventCrypto.current(context)
             assertTrue("a fresh key must regenerate after key loss", reborn.available)
             try {
                 reborn.decrypt(file).use { it.readBytes() }

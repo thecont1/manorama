@@ -37,6 +37,50 @@ class EventAssetReadHandlerInstrumentationTest {
     }
 
     @Test
+    fun launch_migration_clears_legacy_thumbnails_only_once() {
+        val preferences = context.getSharedPreferences("manorama_event_cache", Context.MODE_PRIVATE)
+        preferences.edit().remove("encryption_version").commit()
+        val service = EventAssetService(context, MediaStoreSource(context)) { _, _ -> }
+        val file = File(context.cacheDir, "event-thumbs/${"a".repeat(64)}.jpg")
+        try {
+            file.writeBytes(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte()))
+            service.sweepLaunch()
+            assertFalse(file.exists())
+            val crypto = EventCrypto.current(context)
+            file.outputStream().use { out -> crypto.encryptingStream(out).use { it.write(byteArrayOf(1, 2, 3)) } }
+            val ciphertext = file.readBytes()
+            service.sweepLaunch()
+            assertArrayEquals(ciphertext, file.readBytes())
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun provider_invalidates_tampered_thumbnails_but_preserves_original_leases() {
+        val service = EventAssetService(context, MediaStoreSource(context)) { _, _ -> }
+        try {
+            val thumbnail = File(context.cacheDir, "event-thumbs/${"b".repeat(64)}.jpg")
+            val directory = File(context.cacheDir, "event-originals/${UUID.randomUUID()}").apply { mkdirs() }
+            val original = File(directory, "${UUID.randomUUID()}.jpg")
+            for (file in listOf(thumbnail, original)) {
+                file.outputStream().use { out -> EventCrypto.current(context).encryptingStream(out).use { it.write(ByteArray(8192)) } }
+                val ciphertext = file.readBytes()
+                ciphertext[ciphertext.lastIndex] = (ciphertext.last().toInt() xor 1).toByte()
+                file.writeBytes(ciphertext)
+                val path = file.relativeTo(context.cacheDir).path
+                context.contentResolver.openInputStream(Uri.parse("content://${EventAssetService.CONTENT_AUTHORITY}/$path"))!!.use { it.readBytes() }
+            }
+            assertFalse(thumbnail.exists())
+            assertTrue(original.exists())
+            thumbnail.outputStream().use { out -> EventCrypto.current(context).encryptingStream(out).use { it.write(byteArrayOf(1, 2, 3)) } }
+            assertArrayEquals(byteArrayOf(1, 2, 3), EventCrypto.current(context).decrypt(thumbnail).use { it.readBytes() })
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
     fun the_content_provider_streams_decrypted_plaintext_for_an_event_thumbnail() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             var bridge: Bridge? = null
