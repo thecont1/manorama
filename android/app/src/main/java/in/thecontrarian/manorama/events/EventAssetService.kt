@@ -30,8 +30,12 @@ internal class EventAssetService(
     private val afterThumbnailInstall: (String) -> Unit = {},
     private val progress: (String, Double) -> Unit,
 ) {
+    private val appContext = context.applicationContext
     private val thumbs = EventPrivateFiles.directory(File(context.cacheDir, "event-thumbs"))
     private val originals = EventPrivateFiles.directory(File(context.cacheDir, "event-originals"))
+    // Lazy: the Keystore keyset unwrap must not sit on the cold-start path;
+    // it is paid on the first event read, not at plugin load.
+    private val crypto by lazy { EventCrypto(appContext) }
     private val executor: ExecutorService = Executors.newFixedThreadPool(2)
     private val lock = Any()
     @Volatile private var purgeGeneration = 0L
@@ -146,20 +150,28 @@ internal class EventAssetService(
         synchronized(lock) { partial.getOrPut(id to generation) { mutableSetOf() }.add(target) }
         return try {
             input.use { stream ->
-                FileOutputStream(target).use { output ->
-                    afterCopyOpen(id)
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var copied = 0L
-                    while (true) {
-                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                        val count = stream.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        copied += count
-                        if (total > 0) progress(id, (copied.toDouble() / total).coerceIn(0.0, 0.95))
+                FileOutputStream(target).use { fileOut ->
+                    // Tink's encrypting stream closes its underlying stream on
+                    // close(); shield that so the fd stays open for fsync after
+                    // the final ciphertext segment is written.
+                    val shield = object : java.io.FilterOutputStream(fileOut) {
+                        override fun close() { flush() }
                     }
-                    output.flush()
-                    output.fd.sync()
+                    crypto.encryptingStream(shield).use { output ->
+                        afterCopyOpen(id)
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var copied = 0L
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            copied += count
+                            if (total > 0) progress(id, (copied.toDouble() / total).coerceIn(0.0, 0.95))
+                        }
+                        output.flush()
+                    }
+                    fileOut.fd.sync()
                 }
             }
             target.setReadable(false, false)
@@ -171,7 +183,7 @@ internal class EventAssetService(
                 issuedOriginals[target.absolutePath] = target
             }
             progress(id, 1.0)
-            EventAssetReply(id, "ready", record.width, record.height, target.toUri().toString()).json()
+            EventAssetReply(id, "ready", record.width, record.height, target.toUri().toString(), contentSrc(target)).json()
         } catch (_: Exception) {
             target.delete()
             directory.delete()
@@ -186,9 +198,9 @@ internal class EventAssetService(
         synchronized(lock) {
             if (cached.isFile && cached.length() > 0) {
                 cached.setLastModified(System.currentTimeMillis())
-                val dimensions = bitmapBounds(cached)
+                val dimensions = encryptedBounds(cached)
                 if (dimensions.first > 0 && dimensions.second > 0) {
-                    return EventAssetReply(record.id, "ready", dimensions.first, dimensions.second, cached.toUri().toString()).json()
+                    return EventAssetReply(record.id, "ready", dimensions.first, dimensions.second, cached.toUri().toString(), contentSrc(cached)).json()
                 }
                 cached.delete()
             }
@@ -219,7 +231,9 @@ internal class EventAssetService(
                 true,
             ) else oriented
             if (bitmap !== oriented) oriented.recycle()
-            FileOutputStream(target).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            FileOutputStream(target).use { fileOut ->
+                crypto.encryptingStream(fileOut).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            }
             val dimensions = bitmap.width to bitmap.height
             bitmap.recycle()
             beforeThumbnailInstall(record.id)
@@ -237,7 +251,7 @@ internal class EventAssetService(
             }
             afterThumbnailInstall(record.id)
             if (!installed) return EventAssetReply.failed(record.id).json()
-            EventAssetReply(record.id, "ready", dimensions.first, dimensions.second, cached.toUri().toString()).json()
+            EventAssetReply(record.id, "ready", dimensions.first, dimensions.second, cached.toUri().toString(), contentSrc(cached)).json()
         } catch (_: Exception) {
             target.delete()
             EventAssetReply(record.id, "failed", record.width, record.height).json()
@@ -314,9 +328,28 @@ internal class EventAssetService(
         }
     }
 
+    /** The display URL the WebView loads: a content:// lease the shell's
+     *  ContentProvider decrypts on read. The file:// `url` still drives
+     *  validation and release. */
+    private fun contentSrc(file: File): String =
+        "content://$CONTENT_AUTHORITY/${file.relativeTo(thumbs.parentFile).path}"
+
     private fun bitmapBounds(file: File): Pair<Int, Int> = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         .let { BitmapFactory.decodeFile(file.absolutePath, it); it.outWidth to it.outHeight }
         .let { (width, height) -> width.coerceAtLeast(0) to height.coerceAtLeast(0) }
+
+    /** Bounds of an encrypted thumbnail: decrypt, then decode bounds. A key
+     *  loss or tampered tag fails to decrypt and reads as (0, 0) — a miss the
+     *  caller regenerates, never a crash. */
+    private fun encryptedBounds(file: File): Pair<Int, Int> = try {
+        crypto.decrypt(file).use { stream ->
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeStream(stream, null, options)
+            options.outWidth.coerceAtLeast(0) to options.outHeight.coerceAtLeast(0)
+        }
+    } catch (_: Exception) {
+        0 to 0
+    }
 
     private fun sampleSize(width: Int, height: Int, target: Int): Int {
         if (width <= 0 || height <= 0) return 1
@@ -353,10 +386,11 @@ internal class EventAssetService(
         else -> record.displayName?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9]{1,10}")) } ?: "jpg"
     }
 
-    private data class EventAssetReply(val id: String, val state: String, val width: Int, val height: Int, val url: String? = null) {
+    private data class EventAssetReply(val id: String, val state: String, val width: Int, val height: Int, val url: String? = null, val srcUrl: String? = null) {
         fun json(): JSONObject = JSONObject()
             .put("id", id)
             .put("url", url ?: JSONObject.NULL)
+            .put("srcUrl", srcUrl ?: JSONObject.NULL)
             .put("width", width)
             .put("height", height)
             .put("state", state)
@@ -369,6 +403,7 @@ internal class EventAssetService(
 
     companion object {
         const val CACHE_BUDGET = 200L * 1024 * 1024
+        const val CONTENT_AUTHORITY = "in.thecontrarian.manorama.eventassets"
         val THUMB_FILE = Regex("[0-9a-f]{64}\\.jpg")
         val ORIGINAL_URL = Regex("file:///.*/event-originals/[0-9a-f-]{36}/[0-9a-f-]{36}\\.[a-zA-Z0-9]{1,10}")
     }

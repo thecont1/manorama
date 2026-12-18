@@ -54,7 +54,7 @@ export type RawDumpStatus = {
 
 export type EventPhotosAuthorization = 'notDetermined' | 'denied' | 'restricted' | 'limited' | 'authorized'
 export type EventAssetState = 'ready' | 'cloudOnly' | 'downloading' | 'failed' | 'missing'
-export type EventAssetImage = { id: string; url: string | null; width: number; height: number; state: EventAssetState }
+export type EventAssetImage = { id: string; url: string | null; width: number; height: number; state: EventAssetState; srcUrl?: string | null }
 export type EventAssetRequest = { ids: string[]; purpose: 'thumbnail' | 'viewer'; maxPixelSize?: number; allowNetwork?: boolean }
 export type EventAssetProgress = { id: string; fraction: number }
 export const MAX_EVENT_ASSET_BATCH = 64
@@ -94,6 +94,20 @@ export const isEventAssetLeaseUrl = (value: unknown): value is string =>
   typeof value === 'string'
   && /^(?:manorama-event:\/\/localhost\/|http:\/\/manorama-event\.localhost\/)[0-9a-fA-F]{32}$/.test(value)
 
+/** Android decrypt-on-read: the shell's ContentProvider serves plaintext from
+ *  the encrypted cache through Capacitor's content handling. The display URL
+ *  is a content:// lease under the provider authority; the file:// `url` still
+ *  drives validation and release. */
+export const EVENT_ASSET_CONTENT_AUTHORITY = 'in.thecontrarian.manorama.eventassets'
+export const isEventAssetContentUrl = (value: unknown): value is string => {
+  if (typeof value !== 'string' || value.length > 8192) return false
+  if (!value.startsWith(`content://${EVENT_ASSET_CONTENT_AUTHORITY}/`)) return false
+  const rawPath = value.slice(`content://${EVENT_ASSET_CONTENT_AUTHORITY}/`.length)
+  if (/[\u0000-\u001f\u007f\\?#]/.test(rawPath) || rawPath.split('/').some((part) => part === '.' || part === '..' || !part)) return false
+  return /^event-thumbs\/[0-9a-f]{64}\.jpg$/.test(rawPath)
+    || /^event-originals\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.[a-zA-Z0-9]+$/.test(rawPath)
+}
+
 export const isEventAssetUrl = (value: unknown): value is string =>
   isEventAssetLeaseUrl(value) || isEventAssetFileUrl(value)
 
@@ -110,7 +124,9 @@ export const parseEventAssetImages = (value: unknown, ids: readonly string[]): E
       || !Number.isInteger(item.width) || !Number.isInteger(item.height)
       || (item.width as number) < 0 || (item.height as number) < 0) return null
     if (item.state === 'ready' ? (!isEventAssetUrl(item.url) || (item.width as number) <= 0 || (item.height as number) <= 0) : item.url !== null) return null
-    result.push({ id: item.id, url: item.url as string | null, width: item.width as number, height: item.height as number, state: item.state as EventAssetState })
+    const srcUrl = item.srcUrl === undefined || item.srcUrl === null ? null : item.srcUrl
+    if (srcUrl !== null && !isEventAssetContentUrl(srcUrl)) return null
+    result.push({ id: item.id, url: item.url as string | null, width: item.width as number, height: item.height as number, state: item.state as EventAssetState, srcUrl })
   }
   return result
 }

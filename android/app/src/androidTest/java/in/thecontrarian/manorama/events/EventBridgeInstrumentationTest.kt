@@ -144,11 +144,17 @@ class EventBridgeInstrumentationTest {
         assertEquals(80, thumbnail.getInt("width"))
         assertEquals(40, thumbnail.getInt("height"))
         assertTrue(thumbnail.getString("url").contains("/cache/event-thumbs/"))
+        val thumbFile = File(Uri.parse(thumbnail.getString("url")).path!!)
+        assertFalse("thumbnail cache must be ciphertext", hasImageMagic(thumbFile.readBytes()))
 
         val original = assets.request(listOf("101"), listOf(record), "viewer", 1000, false) { error("No network") }.getJSONObject(0)
         assertEquals("ready", original.getString("state"))
         val lease = File(Uri.parse(original.getString("url")).path!!)
-        assertTrue(bytes.contentEquals(lease.readBytes()))
+        // P4-1: the lease is ciphertext on disk; fidelity is byte-for-byte
+        // after decryption, and the raw file must not carry image magic.
+        assertFalse(hasImageMagic(lease.readBytes()))
+        val decrypted = EventCrypto(context).decrypt(lease).use { it.readBytes() }
+        assertTrue(bytes.contentEquals(decrypted))
         assertTrue(lease.setReadable(false, false))
         assertFalse(lease.canWrite())
         assets.release(listOf(original.getString("url")))
@@ -284,7 +290,9 @@ class EventBridgeInstrumentationTest {
             assertEquals("ready", reply.getString("state"))
             val lease = File(Uri.parse(reply.getString("url")).path!!)
             assertTrue(lease.isFile)
-            assertTrue(bytes.contentEquals(lease.readBytes()))
+            assertFalse(hasImageMagic(lease.readBytes()))
+            val decrypted = EventCrypto(context).decrypt(lease).use { it.readBytes() }
+            assertTrue(bytes.contentEquals(decrypted))
             assets.release(listOf(reply.getString("url")))
         } finally {
             releaseFirst.countDown()
@@ -324,6 +332,14 @@ class EventBridgeInstrumentationTest {
             release.countDown()
             caller.shutdownNow()
         }
+    }
+
+    /** JPEG (FFD8FF) or PNG (89504E47) magic — an encrypted cache file must
+     *  start with neither. */
+    private fun hasImageMagic(bytes: ByteArray): Boolean {
+        val jpeg = bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        val png = bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        return jpeg || png
     }
 
     private fun localRecord(id: String, width: Int, height: Int): MediaRecord {

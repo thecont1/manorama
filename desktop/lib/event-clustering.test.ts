@@ -56,7 +56,7 @@ const status = {
 }
 const lease = 'manorama-event://localhost/0123456789abcdef0123456789abcdef'
 const ready = (id: string, url = lease) => ({
-  id, url, width: 4032, height: 3024, state: 'ready',
+  id, url, width: 4032, height: 3024, state: 'ready', srcUrl: null,
 })
 
 describe('raw dump commands', () => {
