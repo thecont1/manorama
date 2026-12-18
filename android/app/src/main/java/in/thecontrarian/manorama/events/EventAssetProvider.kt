@@ -46,11 +46,28 @@ class EventAssetProvider : ContentProvider() {
         val ctx = context!!
         val worker = Thread {
             try {
-                // Read the current keyset per load so a key recovery (keystore
-                // reset, restore) is picked up without a process restart.
-                val input: InputStream = EventCrypto(ctx).decrypt(canonical)
+                val crypto = EventCrypto.current(ctx)
+                fun failedRead() {
+                    EventCrypto.invalidate(crypto)
+                    if (underThumbs) EventAssetService.invalidateThumbnail(ctx, canonical)
+                    EventCrypto.current(ctx)
+                }
+                val input: InputStream = try { crypto.decrypt(canonical) } catch (error: Exception) {
+                    failedRead()
+                    throw error
+                }
                 input.use { source ->
-                    FileOutputStream(writeSide.fileDescriptor).use { source.copyTo(it) }
+                    FileOutputStream(writeSide.fileDescriptor).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val count = try { source.read(buffer) } catch (error: Exception) {
+                                failedRead()
+                                throw error
+                            }
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 // Tamper or key loss: closing the write side ends the stream;

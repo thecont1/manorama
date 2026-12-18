@@ -33,11 +33,9 @@ internal class EventAssetService(
     private val appContext = context.applicationContext
     private val thumbs = EventPrivateFiles.directory(File(context.cacheDir, "event-thumbs"))
     private val originals = EventPrivateFiles.directory(File(context.cacheDir, "event-originals"))
-    // Lazy: the Keystore keyset unwrap must not sit on the cold-start path;
-    // it is paid on the first event read, not at plugin load.
-    private val crypto by lazy { EventCrypto(appContext) }
+    private val crypto get() = EventCrypto.current(appContext)
     private val executor: ExecutorService = Executors.newFixedThreadPool(2)
-    private val lock = Any()
+    private val lock = cacheLock
     @Volatile private var purgeGeneration = 0L
     private val generations = mutableMapOf<String, Int>()
     private val pending = mutableMapOf<String, Future<*>>()
@@ -304,6 +302,12 @@ internal class EventAssetService(
         EventPrivateFiles.deleteTree(originals)
         EventPrivateFiles.directory(originals)
         synchronized(lock) {
+            val preferences = appContext.getSharedPreferences("manorama_event_cache", Context.MODE_PRIVATE)
+            if (preferences.getInt("encryption_version", 0) < 1) {
+                EventPrivateFiles.deleteTree(thumbs)
+                EventPrivateFiles.directory(thumbs)
+                check(preferences.edit().putInt("encryption_version", 1).commit())
+            }
             issuedOriginals.clear()
             trimCache(0)
         }
@@ -341,14 +345,20 @@ internal class EventAssetService(
     /** Bounds of an encrypted thumbnail: decrypt, then decode bounds. A key
      *  loss or tampered tag fails to decrypt and reads as (0, 0) — a miss the
      *  caller regenerates, never a crash. */
-    private fun encryptedBounds(file: File): Pair<Int, Int> = try {
-        crypto.decrypt(file).use { stream ->
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeStream(stream, null, options)
-            options.outWidth.coerceAtLeast(0) to options.outHeight.coerceAtLeast(0)
+    private fun encryptedBounds(file: File): Pair<Int, Int> {
+        val current = crypto
+        return try {
+            current.decrypt(file).use { stream ->
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(stream, null, options)
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (stream.read(buffer) != -1) { }
+                options.outWidth.coerceAtLeast(0) to options.outHeight.coerceAtLeast(0)
+            }
+        } catch (_: Exception) {
+            EventCrypto.invalidate(current)
+            0 to 0
         }
-    } catch (_: Exception) {
-        0 to 0
     }
 
     private fun sampleSize(width: Int, height: Int, target: Int): Int {
@@ -402,6 +412,14 @@ internal class EventAssetService(
     }
 
     companion object {
+        private val cacheLock = Any()
+
+        fun invalidateThumbnail(context: Context, file: File) = synchronized(cacheLock) {
+            val root = File(context.cacheDir, "event-thumbs").canonicalFile
+            val canonical = file.canonicalFile
+            if (canonical.parentFile == root && THUMB_FILE.matches(canonical.name)) canonical.delete()
+        }
+
         const val CACHE_BUDGET = 200L * 1024 * 1024
         const val CONTENT_AUTHORITY = "in.thecontrarian.manorama.eventassets"
         val THUMB_FILE = Regex("[0-9a-f]{64}\\.jpg")
