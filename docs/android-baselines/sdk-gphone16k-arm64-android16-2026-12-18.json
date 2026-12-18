@@ -1,0 +1,316 @@
+{
+  "model": "sdk_gphone16k_arm64",
+  "androidRelease": "16",
+  "sdk": 36,
+  "webviewVersion": "159.0.8154.58",
+  "recordedAt": "2026-12-18T04:38:14.027Z",
+  "poses": {
+    "flat": {
+      "env-info": {
+        "model": "sdk_gphone16k_arm64",
+        "androidRelease": "16",
+        "sdk": 36,
+        "webviewVersion": "159.0.8154.58",
+        "userAgent": "Mozilla/5.0 (Linux; Android 16; sdk_gphone16k_arm64 Build/BE4B.251210.005; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.58 Safari/537.36",
+        "devicePixelRatio": 2.625,
+        "viewport": {
+          "innerWidth": 841,
+          "innerHeight": 701
+        },
+        "screen": {
+          "width": 842,
+          "height": 701
+        },
+        "visualViewport": {
+          "width": 841.1428833007812,
+          "height": 700.952392578125,
+          "scale": 1
+        },
+        "url": "https://localhost/",
+        "platform": "android"
+      },
+      "safe-area": {
+        "env": [
+          {
+            "expr": "env(safe-area-inset-top, 0px)",
+            "px": 29
+          },
+          {
+            "expr": "env(safe-area-inset-right, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(safe-area-inset-bottom, 0px)",
+            "px": 32
+          },
+          {
+            "expr": "env(safe-area-inset-left, 0px)",
+            "px": 0
+          }
+        ],
+        "appProbe": {
+          "top": 29,
+          "right": 0,
+          "bottom": 32,
+          "left": 0
+        },
+        "libraryLayout": null
+      },
+      "blur": {
+        "sheetOpened": false,
+        "surfaces": {
+          "sheet": null,
+          "sheetScrim": null,
+          "chromePill": null,
+          "pickerBar": null,
+          "endCard": null,
+          "libraryTopScrim": null
+        },
+        "withBackdropFilter": [],
+        "shellAttributes": [
+          "data-android-shell",
+          "data-android-glass"
+        ]
+      },
+      "fold-segments": {
+        "segmentEnv": [
+          {
+            "expr": "env(viewport-segment-left 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 1, 0px)",
+            "px": 0
+          }
+        ],
+        "media": {
+          "(horizontal-viewport-segments: 2)": false,
+          "(vertical-viewport-segments: 2)": false,
+          "(horizontal-viewport-segments: 1)": false,
+          "(vertical-viewport-segments: 1)": false,
+          "(device-posture: folded)": false,
+          "(device-posture: continuous)": false
+        },
+        "appFoldLayout": {
+          "mode": "single",
+          "source": "fallback",
+          "viewport": {
+            "width": 841,
+            "height": 701
+          },
+          "horizontalSizeClass": "unspecified",
+          "verticalSizeClass": "unspecified",
+          "verticalBarEdge": "unspecified",
+          "safeAreaInsets": {
+            "top": 29,
+            "right": 0,
+            "bottom": 32,
+            "left": 0
+          },
+          "segments": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 841,
+              "height": 701
+            }
+          ],
+          "controlRegions": [
+            {
+              "x": 0,
+              "y": 29,
+              "width": 841,
+              "height": 640
+            }
+          ]
+        },
+        "viewport": {
+          "innerWidth": 841,
+          "innerHeight": 701
+        },
+        "iosLayoutSnapshot": false
+      },
+      "display-caps": {
+        "media": {
+          "(dynamic-range: high)": false,
+          "(dynamic-range: standard)": true,
+          "(video-dynamic-range: high)": false,
+          "(color-gamut: srgb)": true,
+          "(color-gamut: p3)": false,
+          "(color-gamut: rec2020)": false,
+          "(min-monochrome: 0)": true
+        },
+        "canvasDisplayP3": true,
+        "canvasColorSpace": "display-p3",
+        "screenColorDepth": 24,
+        "appHdrReport": {
+          "claimsDynamicRange": false,
+          "claimsVideoDynamicRange": false,
+          "gamut": "srgb",
+          "canvasSupportsP3": true,
+          "wideGamut": false,
+          "hdr": "sdr",
+          "source": "web-probe"
+        }
+      },
+      "fps": {
+        "warm": {
+          "frames": 30,
+          "durationMs": 483.2000000000007,
+          "framesPerSecond": 60.016556291390636
+        },
+        "sample": {
+          "frames": 120,
+          "durationMs": 1983.3999999999996,
+          "framesPerSecond": 59.997983261066864
+        },
+        "visibility": "visible",
+        "hasFocus": true
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 1070000000,
+          "totalJSHeapSize": 10000000,
+          "usedJSHeapSize": 10000000
+        },
+        "images": 1,
+        "frames": 0,
+        "pid": 9964,
+        "totalPssKb": 173729,
+        "meminfoKb": {
+          "Native Heap": 25822,
+          "Dalvik Heap": 3977,
+          "Stack": 2400,
+          ".so mmap": 5599,
+          ".apk mmap": 32949,
+          ".art mmap": 11253,
+          "Java Heap": 14880,
+          "Code": 19824,
+          "Graphics": 0,
+          "TOTAL PSS": 173729,
+          "TOTAL RSS": 337360,
+          "TOTAL SWAP PSS": 88
+        },
+        "meminfoAvailable": true
+      }
+    }
+  },
+  "coldStart": {
+    "runsMs": [
+      4440,
+      5441,
+      6698,
+      5471,
+      5579
+    ],
+    "medianMs": 5471
+  },
+  "fixtures": {
+    "100": {
+      "count": 100,
+      "mounted": {
+        "images": 110,
+        "frames": 100
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 1070000000,
+          "totalJSHeapSize": 15200000,
+          "usedJSHeapSize": 11900000
+        },
+        "images": 110,
+        "frames": 100,
+        "pid": 10159,
+        "totalPssKb": 188984,
+        "meminfoKb": {
+          "Native Heap": 21680,
+          "Dalvik Heap": 4827,
+          "Stack": 2464,
+          ".so mmap": 5965,
+          ".apk mmap": 34575,
+          ".art mmap": 11294,
+          "Java Heap": 15760,
+          "Code": 19056,
+          "Graphics": 0,
+          "TOTAL PSS": 188984,
+          "TOTAL RSS": 370144,
+          "TOTAL SWAP PSS": 93
+        },
+        "meminfoAvailable": true
+      }
+    },
+    "1000": {
+      "count": 1000,
+      "mounted": {
+        "images": 1045,
+        "frames": 1000
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 1070000000,
+          "totalJSHeapSize": 35100000,
+          "usedJSHeapSize": 16100000
+        },
+        "images": 1045,
+        "frames": 1000,
+        "pid": 10298,
+        "totalPssKb": 189540,
+        "meminfoKb": {
+          "Native Heap": 21871,
+          "Dalvik Heap": 4827,
+          "Stack": 2592,
+          ".so mmap": 5925,
+          ".apk mmap": 34364,
+          ".art mmap": 11278,
+          "Java Heap": 15744,
+          "Code": 19072,
+          "Graphics": 0,
+          "TOTAL PSS": 189540,
+          "TOTAL RSS": 370416,
+          "TOTAL SWAP PSS": 93
+        },
+        "meminfoAvailable": true
+      }
+    }
+  }
+}

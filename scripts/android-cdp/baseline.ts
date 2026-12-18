@@ -25,7 +25,7 @@ const port = Number(flag('port') ?? 9223)
 const launch = () => {
   adb(['shell', 'input', 'keyevent', 'WAKEUP'], device.serial)
   adb(['shell', 'am', 'force-stop', PACKAGE], device.serial)
-  adb(['shell', 'monkey', '-p', PACKAGE, '-c', 'android.intent.category.LAUNCHER', '1'], device.serial)
+  adb(['shell', 'am', 'start', '-n', `${PACKAGE}/.MainActivity`], device.serial)
 }
 
 const coldStarts = (runs: number) => {

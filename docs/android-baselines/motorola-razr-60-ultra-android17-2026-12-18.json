@@ -1,0 +1,865 @@
+{
+  "model": "motorola razr 60 ultra",
+  "androidRelease": "17",
+  "sdk": 37,
+  "webviewVersion": "159.0.8154.58",
+  "recordedAt": "2026-12-18T04:51:12.025Z",
+  "poses": {
+    "flat": {
+      "env-info": {
+        "model": "motorola razr 60 ultra",
+        "androidRelease": "17",
+        "sdk": 37,
+        "webviewVersion": "159.0.8154.58",
+        "userAgent": "Mozilla/5.0 (Linux; Android 17; motorola razr 60 ultra Build/A171VLH.48-18-19; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.58 Mobile Safari/537.36",
+        "devicePixelRatio": 3,
+        "viewport": {
+          "innerWidth": 408,
+          "innerHeight": 997
+        },
+        "screen": {
+          "width": 408,
+          "height": 998
+        },
+        "visualViewport": {
+          "width": 408,
+          "height": 997.3333129882812,
+          "scale": 1
+        },
+        "url": "https://localhost/",
+        "platform": "android"
+      },
+      "safe-area": {
+        "env": [
+          {
+            "expr": "env(safe-area-inset-top, 0px)",
+            "px": 49
+          },
+          {
+            "expr": "env(safe-area-inset-right, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(safe-area-inset-bottom, 0px)",
+            "px": 24
+          },
+          {
+            "expr": "env(safe-area-inset-left, 0px)",
+            "px": 0
+          }
+        ],
+        "appProbe": {
+          "top": 49,
+          "right": 0,
+          "bottom": 24,
+          "left": 0
+        },
+        "libraryLayout": {
+          "paddingTop": "49px",
+          "paddingRight": "0px",
+          "paddingBottom": "24px",
+          "paddingLeft": "0px",
+          "inlineStyle": "padding: 49px 0px 24px;"
+        }
+      },
+      "blur": {
+        "sheetOpened": true,
+        "surfaces": {
+          "sheet": {
+            "selector": ".m-sheet",
+            "backdropFilter": "blur(24px) saturate(1.4)",
+            "visible": true,
+            "classes": "m-sheet m-sheet--half"
+          },
+          "sheetScrim": {
+            "selector": ".m-sheet-host .m-scrim",
+            "backdropFilter": "none",
+            "visible": true,
+            "classes": "m-scrim  m-scrim--open"
+          },
+          "chromePill": null,
+          "pickerBar": null,
+          "endCard": null,
+          "libraryTopScrim": {
+            "selector": ".native-library-top-scrim",
+            "backdropFilter": "none",
+            "visible": true,
+            "classes": "native-library-top-scrim"
+          }
+        },
+        "withBackdropFilter": [
+          {
+            "tag": "div",
+            "classes": "m-sheet m-sheet--half",
+            "backdropFilter": "blur(24px) saturate(1.4)"
+          }
+        ],
+        "shellAttributes": [
+          "data-android-shell",
+          "data-android-glass"
+        ]
+      },
+      "fold-segments": {
+        "segmentEnv": [
+          {
+            "expr": "env(viewport-segment-left 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 1, 0px)",
+            "px": 0
+          }
+        ],
+        "media": {
+          "(horizontal-viewport-segments: 2)": false,
+          "(vertical-viewport-segments: 2)": false,
+          "(horizontal-viewport-segments: 1)": false,
+          "(vertical-viewport-segments: 1)": false,
+          "(device-posture: folded)": false,
+          "(device-posture: continuous)": false
+        },
+        "appFoldLayout": {
+          "mode": "single",
+          "source": "fallback",
+          "viewport": {
+            "width": 408,
+            "height": 997
+          },
+          "horizontalSizeClass": "unspecified",
+          "verticalSizeClass": "unspecified",
+          "verticalBarEdge": "unspecified",
+          "safeAreaInsets": {
+            "top": 49,
+            "right": 0,
+            "bottom": 24,
+            "left": 0
+          },
+          "segments": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 408,
+              "height": 997
+            }
+          ],
+          "controlRegions": [
+            {
+              "x": 0,
+              "y": 49,
+              "width": 408,
+              "height": 924
+            }
+          ]
+        },
+        "viewport": {
+          "innerWidth": 408,
+          "innerHeight": 997
+        },
+        "iosLayoutSnapshot": false
+      },
+      "display-caps": {
+        "media": {
+          "(dynamic-range: high)": false,
+          "(dynamic-range: standard)": true,
+          "(video-dynamic-range: high)": false,
+          "(color-gamut: srgb)": true,
+          "(color-gamut: p3)": false,
+          "(color-gamut: rec2020)": false,
+          "(min-monochrome: 0)": true
+        },
+        "canvasDisplayP3": true,
+        "canvasColorSpace": "display-p3",
+        "screenColorDepth": 24,
+        "appHdrReport": {
+          "claimsDynamicRange": false,
+          "claimsVideoDynamicRange": false,
+          "gamut": "srgb",
+          "canvasSupportsP3": true,
+          "wideGamut": false,
+          "hdr": "sdr",
+          "source": "web-probe"
+        }
+      },
+      "fps": {
+        "warm": {
+          "frames": 30,
+          "durationMs": 241.5,
+          "framesPerSecond": 120.08281573498965
+        },
+        "sample": {
+          "frames": 120,
+          "durationMs": 990.6000000000004,
+          "framesPerSecond": 120.12921461740355
+        },
+        "visibility": "visible",
+        "hasFocus": true
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 3760000000,
+          "totalJSHeapSize": 31200000,
+          "usedJSHeapSize": 20500000
+        },
+        "images": 9,
+        "frames": 0,
+        "pid": 28481,
+        "totalPssKb": 316042,
+        "meminfoKb": {
+          "Native Heap": 34959,
+          "Dalvik Heap": 13466,
+          "Stack": 3388,
+          ".so mmap": 3970,
+          ".apk mmap": 16211,
+          ".art mmap": 8894,
+          "EGL mtrack": 136540,
+          "GL mtrack": 1152,
+          "Java Heap": 21944,
+          "Code": 59624,
+          "Graphics": 141572,
+          "TOTAL PSS": 316042,
+          "TOTAL RSS": 510688,
+          "TOTAL SWAP PSS": 113
+        },
+        "meminfoAvailable": true
+      }
+    },
+    "half-fold": {
+      "env-info": {
+        "model": "motorola razr 60 ultra",
+        "androidRelease": "17",
+        "sdk": 37,
+        "webviewVersion": "159.0.8154.58",
+        "userAgent": "Mozilla/5.0 (Linux; Android 17; motorola razr 60 ultra Build/A171VLH.48-18-19; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.58 Mobile Safari/537.36",
+        "devicePixelRatio": 3,
+        "viewport": {
+          "innerWidth": 408,
+          "innerHeight": 997
+        },
+        "screen": {
+          "width": 408,
+          "height": 998
+        },
+        "visualViewport": {
+          "width": 408,
+          "height": 997.3333129882812,
+          "scale": 1
+        },
+        "url": "https://localhost/",
+        "platform": "android"
+      },
+      "safe-area": {
+        "env": [
+          {
+            "expr": "env(safe-area-inset-top, 0px)",
+            "px": 49
+          },
+          {
+            "expr": "env(safe-area-inset-right, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(safe-area-inset-bottom, 0px)",
+            "px": 24
+          },
+          {
+            "expr": "env(safe-area-inset-left, 0px)",
+            "px": 0
+          }
+        ],
+        "appProbe": {
+          "top": 49,
+          "right": 0,
+          "bottom": 24,
+          "left": 0
+        },
+        "libraryLayout": {
+          "paddingTop": "49px",
+          "paddingRight": "0px",
+          "paddingBottom": "24px",
+          "paddingLeft": "0px",
+          "inlineStyle": "padding: 49px 0px 24px;"
+        }
+      },
+      "blur": {
+        "sheetOpened": true,
+        "surfaces": {
+          "sheet": {
+            "selector": ".m-sheet",
+            "backdropFilter": "blur(24px) saturate(1.4)",
+            "visible": true,
+            "classes": "m-sheet m-sheet--half"
+          },
+          "sheetScrim": {
+            "selector": ".m-sheet-host .m-scrim",
+            "backdropFilter": "none",
+            "visible": true,
+            "classes": "m-scrim  m-scrim--open"
+          },
+          "chromePill": null,
+          "pickerBar": null,
+          "endCard": null,
+          "libraryTopScrim": {
+            "selector": ".native-library-top-scrim",
+            "backdropFilter": "none",
+            "visible": true,
+            "classes": "native-library-top-scrim"
+          }
+        },
+        "withBackdropFilter": [
+          {
+            "tag": "div",
+            "classes": "m-sheet m-sheet--half",
+            "backdropFilter": "blur(24px) saturate(1.4)"
+          }
+        ],
+        "shellAttributes": [
+          "data-android-shell",
+          "data-android-glass"
+        ]
+      },
+      "fold-segments": {
+        "segmentEnv": [
+          {
+            "expr": "env(viewport-segment-left 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 1, 0px)",
+            "px": 0
+          }
+        ],
+        "media": {
+          "(horizontal-viewport-segments: 2)": false,
+          "(vertical-viewport-segments: 2)": false,
+          "(horizontal-viewport-segments: 1)": false,
+          "(vertical-viewport-segments: 1)": false,
+          "(device-posture: folded)": false,
+          "(device-posture: continuous)": false
+        },
+        "appFoldLayout": {
+          "mode": "single",
+          "source": "fallback",
+          "viewport": {
+            "width": 408,
+            "height": 997
+          },
+          "horizontalSizeClass": "unspecified",
+          "verticalSizeClass": "unspecified",
+          "verticalBarEdge": "unspecified",
+          "safeAreaInsets": {
+            "top": 49,
+            "right": 0,
+            "bottom": 24,
+            "left": 0
+          },
+          "segments": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 408,
+              "height": 997
+            }
+          ],
+          "controlRegions": [
+            {
+              "x": 0,
+              "y": 49,
+              "width": 408,
+              "height": 924
+            }
+          ]
+        },
+        "viewport": {
+          "innerWidth": 408,
+          "innerHeight": 997
+        },
+        "iosLayoutSnapshot": false
+      },
+      "display-caps": {
+        "media": {
+          "(dynamic-range: high)": false,
+          "(dynamic-range: standard)": true,
+          "(video-dynamic-range: high)": false,
+          "(color-gamut: srgb)": true,
+          "(color-gamut: p3)": false,
+          "(color-gamut: rec2020)": false,
+          "(min-monochrome: 0)": true
+        },
+        "canvasDisplayP3": true,
+        "canvasColorSpace": "display-p3",
+        "screenColorDepth": 24,
+        "appHdrReport": {
+          "claimsDynamicRange": false,
+          "claimsVideoDynamicRange": false,
+          "gamut": "srgb",
+          "canvasSupportsP3": true,
+          "wideGamut": false,
+          "hdr": "sdr",
+          "source": "web-probe"
+        }
+      },
+      "fps": {
+        "warm": {
+          "frames": 30,
+          "durationMs": 241.39999999999964,
+          "framesPerSecond": 120.13256006628022
+        },
+        "sample": {
+          "frames": 120,
+          "durationMs": 990.5,
+          "framesPerSecond": 120.14134275618375
+        },
+        "visibility": "visible",
+        "hasFocus": true
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 3760000000,
+          "totalJSHeapSize": 31200000,
+          "usedJSHeapSize": 20500000
+        },
+        "images": 9,
+        "frames": 0,
+        "pid": 28481,
+        "totalPssKb": 313647,
+        "meminfoKb": {
+          "Native Heap": 33367,
+          "Dalvik Heap": 10461,
+          "Stack": 3412,
+          ".so mmap": 3970,
+          ".apk mmap": 16425,
+          ".art mmap": 9704,
+          "EGL mtrack": 136540,
+          "GL mtrack": 1152,
+          "Java Heap": 14608,
+          "Code": 59700,
+          "Graphics": 141780,
+          "TOTAL PSS": 313647,
+          "TOTAL RSS": 509796,
+          "TOTAL SWAP PSS": 60
+        },
+        "meminfoAvailable": true
+      }
+    },
+    "cover": {
+      "env-info": {
+        "model": "motorola razr 60 ultra",
+        "androidRelease": "17",
+        "sdk": 37,
+        "webviewVersion": "159.0.8154.58",
+        "userAgent": "Mozilla/5.0 (Linux; Android 17; motorola razr 60 ultra Build/A171VLH.48-18-19; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.58 Mobile Safari/537.36",
+        "devicePixelRatio": 3,
+        "viewport": {
+          "innerWidth": 408,
+          "innerHeight": 997
+        },
+        "screen": {
+          "width": 408,
+          "height": 998
+        },
+        "visualViewport": {
+          "width": 408,
+          "height": 997.3333129882812,
+          "scale": 1
+        },
+        "url": "https://localhost/",
+        "platform": "android"
+      },
+      "safe-area": {
+        "env": [
+          {
+            "expr": "env(safe-area-inset-top, 0px)",
+            "px": 49
+          },
+          {
+            "expr": "env(safe-area-inset-right, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(safe-area-inset-bottom, 0px)",
+            "px": 24
+          },
+          {
+            "expr": "env(safe-area-inset-left, 0px)",
+            "px": 0
+          }
+        ],
+        "appProbe": {
+          "top": 49,
+          "right": 0,
+          "bottom": 24,
+          "left": 0
+        },
+        "libraryLayout": {
+          "paddingTop": "49px",
+          "paddingRight": "0px",
+          "paddingBottom": "24px",
+          "paddingLeft": "0px",
+          "inlineStyle": "padding: 49px 0px 24px;"
+        }
+      },
+      "blur": {
+        "sheetOpened": true,
+        "surfaces": {
+          "sheet": {
+            "selector": ".m-sheet",
+            "backdropFilter": "blur(24px) saturate(1.4)",
+            "visible": true,
+            "classes": "m-sheet m-sheet--half"
+          },
+          "sheetScrim": {
+            "selector": ".m-sheet-host .m-scrim",
+            "backdropFilter": "none",
+            "visible": true,
+            "classes": "m-scrim  m-scrim--open"
+          },
+          "chromePill": null,
+          "pickerBar": null,
+          "endCard": null,
+          "libraryTopScrim": {
+            "selector": ".native-library-top-scrim",
+            "backdropFilter": "none",
+            "visible": true,
+            "classes": "native-library-top-scrim"
+          }
+        },
+        "withBackdropFilter": [
+          {
+            "tag": "div",
+            "classes": "m-sheet m-sheet--half",
+            "backdropFilter": "blur(24px) saturate(1.4)"
+          }
+        ],
+        "shellAttributes": [
+          "data-android-shell",
+          "data-android-glass"
+        ]
+      },
+      "fold-segments": {
+        "segmentEnv": [
+          {
+            "expr": "env(viewport-segment-left 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 1 0, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-left 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-top 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-width 0 1, 0px)",
+            "px": 0
+          },
+          {
+            "expr": "env(viewport-segment-height 0 1, 0px)",
+            "px": 0
+          }
+        ],
+        "media": {
+          "(horizontal-viewport-segments: 2)": false,
+          "(vertical-viewport-segments: 2)": false,
+          "(horizontal-viewport-segments: 1)": false,
+          "(vertical-viewport-segments: 1)": false,
+          "(device-posture: folded)": false,
+          "(device-posture: continuous)": false
+        },
+        "appFoldLayout": {
+          "mode": "single",
+          "source": "fallback",
+          "viewport": {
+            "width": 408,
+            "height": 997
+          },
+          "horizontalSizeClass": "unspecified",
+          "verticalSizeClass": "unspecified",
+          "verticalBarEdge": "unspecified",
+          "safeAreaInsets": {
+            "top": 49,
+            "right": 0,
+            "bottom": 24,
+            "left": 0
+          },
+          "segments": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 408,
+              "height": 997
+            }
+          ],
+          "controlRegions": [
+            {
+              "x": 0,
+              "y": 49,
+              "width": 408,
+              "height": 924
+            }
+          ]
+        },
+        "viewport": {
+          "innerWidth": 408,
+          "innerHeight": 997
+        },
+        "iosLayoutSnapshot": false
+      },
+      "display-caps": {
+        "media": {
+          "(dynamic-range: high)": false,
+          "(dynamic-range: standard)": true,
+          "(video-dynamic-range: high)": false,
+          "(color-gamut: srgb)": true,
+          "(color-gamut: p3)": false,
+          "(color-gamut: rec2020)": false,
+          "(min-monochrome: 0)": true
+        },
+        "canvasDisplayP3": true,
+        "canvasColorSpace": "display-p3",
+        "screenColorDepth": 24,
+        "appHdrReport": {
+          "claimsDynamicRange": false,
+          "claimsVideoDynamicRange": false,
+          "gamut": "srgb",
+          "canvasSupportsP3": true,
+          "wideGamut": false,
+          "hdr": "sdr",
+          "source": "web-probe"
+        }
+      },
+      "fps": {
+        "warm": {
+          "frames": 30,
+          "durationMs": 241.40000000000146,
+          "framesPerSecond": 120.13256006627931
+        },
+        "sample": {
+          "frames": 120,
+          "durationMs": 990.7000000000044,
+          "framesPerSecond": 120.11708892702077
+        },
+        "visibility": "visible",
+        "hasFocus": true
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 3760000000,
+          "totalJSHeapSize": 31200000,
+          "usedJSHeapSize": 20500000
+        },
+        "images": 9,
+        "frames": 0,
+        "pid": 28481,
+        "totalPssKb": 311050,
+        "meminfoKb": {
+          "Native Heap": 33459,
+          "Dalvik Heap": 10241,
+          "Stack": 3300,
+          ".so mmap": 3972,
+          ".apk mmap": 16362,
+          ".art mmap": 9704,
+          "EGL mtrack": 136540,
+          "GL mtrack": 1152,
+          "Java Heap": 14388,
+          "Code": 59636,
+          "Graphics": 141896,
+          "TOTAL PSS": 311050,
+          "TOTAL RSS": 507332,
+          "TOTAL SWAP PSS": 60
+        },
+        "meminfoAvailable": true
+      }
+    }
+  },
+  "coldStart": {
+    "runsMs": [
+      981,
+      1139,
+      1094,
+      1094,
+      1104
+    ],
+    "medianMs": 1094
+  },
+  "fixtures": {
+    "100": {
+      "count": 100,
+      "mounted": {
+        "images": 110,
+        "frames": 100
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 3760000000,
+          "totalJSHeapSize": 42100000,
+          "usedJSHeapSize": 17100000
+        },
+        "images": 110,
+        "frames": 100,
+        "pid": 28888,
+        "totalPssKb": 296928,
+        "meminfoKb": {
+          "Native Heap": 38383,
+          "Dalvik Heap": 12546,
+          "Stack": 3436,
+          ".so mmap": 3993,
+          ".apk mmap": 14838,
+          ".art mmap": 8895,
+          "EGL mtrack": 96932,
+          "GL mtrack": 1152,
+          "Java Heap": 21024,
+          "Code": 58316,
+          "Graphics": 105624,
+          "TOTAL PSS": 296928,
+          "TOTAL RSS": 507104,
+          "TOTAL SWAP PSS": 113
+        },
+        "meminfoAvailable": true
+      }
+    },
+    "1000": {
+      "count": 1000,
+      "mounted": {
+        "images": 1045,
+        "frames": 1000
+      },
+      "memory": {
+        "performanceMemory": {
+          "jsHeapSizeLimit": 3760000000,
+          "totalJSHeapSize": 91700000,
+          "usedJSHeapSize": 50400000
+        },
+        "images": 1045,
+        "frames": 1000,
+        "pid": 29201,
+        "totalPssKb": 288708,
+        "meminfoKb": {
+          "Native Heap": 35403,
+          "Dalvik Heap": 7486,
+          "Stack": 3512,
+          ".so mmap": 3987,
+          ".apk mmap": 14786,
+          ".art mmap": 8895,
+          "EGL mtrack": 96932,
+          "GL mtrack": 1152,
+          "Java Heap": 15964,
+          "Code": 58304,
+          "Graphics": 105148,
+          "TOTAL PSS": 288708,
+          "TOTAL RSS": 498900,
+          "TOTAL SWAP PSS": 113
+        },
+        "meminfoAvailable": true
+      }
+    }
+  }
+}

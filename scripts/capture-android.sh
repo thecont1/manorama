@@ -118,7 +118,7 @@ launch() {
   adb -s "$SERIAL" shell input keyevent WAKEUP >/dev/null 2>&1 || true
   adb -s "$SERIAL" shell wm dismiss-keyguard >/dev/null 2>&1 || true
   adb -s "$SERIAL" shell am force-stop "$PKG" >/dev/null 2>&1 || true
-  adb -s "$SERIAL" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+  adb -s "$SERIAL" shell am start -n "$ACTIVITY" >/dev/null 2>&1
 }
 
 # --- the two builds -------------------------------------------------------------
