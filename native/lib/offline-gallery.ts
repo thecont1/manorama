@@ -12,7 +12,7 @@ import { EncryptedSourceLockedError, EncryptedSourceMismatchError, persistEncryp
 import { nativeGalleryKeyStore } from './gallery-key-store'
 import type { CacheFillItem } from './cache-fill'
 import { cacheFillRegistry } from './cache-fill'
-import { keylessSourceUrl, manifestIsEncryptedSource, type MediaReference } from '../../packages/core/encrypted-source'
+import { isEncryptedSourceUrl, keylessSourceUrl, manifestIsEncryptedSource, type MediaReference } from '../../packages/core/encrypted-source'
 
 const METADATA_VERSION = 1
 const METADATA_ENTRY_ID = 'offline-gallery:metadata:v1'
@@ -38,6 +38,34 @@ export type OfflineCacheItemReady = CacheFillItem
 export type OfflineCacheInspection =
   | { status: 'complete'; images: number }
   | { status: 'missing' | 'incomplete' | 'corrupt'; images: 0 }
+
+/** Custody evidence for one committed Vault copy. Unlike `inspect`, this is
+ *  purely descriptive: it never repairs or reorders the Vault, and a copy
+ *  whose manifest carries owner-hidden items still describes that custody.
+ *  `corrupt` names an unreadable or identity-mismatched commit record;
+ *  `incomplete` names a readable commit whose media entries are absent. */
+export type OfflineCopyInspection =
+  | { status: 'missing' | 'corrupt' | 'incomplete' }
+  | {
+    status: 'complete'
+    owner: string
+    slug: string
+    galleryId: string
+    manifest: GalleryManifest
+    settings: GallerySettings
+    /** The verified association the copy was committed with — the only
+     *  identity ownership evidence may key on. Absent on copies cached
+     *  before the caller supplied one; those copies cannot prove custody. */
+    association?: OfflineSourceAssociation
+    sourceDigest?: string
+  }
+
+/** Kept separate from `OfflineGalleryStore`: that interface is implemented
+ *  by several test doubles which only need the viewing/cache surface, while
+ *  ownership evidence needs the concrete non-mutating custody probe. */
+export interface OfflineCopyInspector {
+  inspectCopy(selection: GallerySelection): Promise<OfflineCopyInspection>
+}
 
 export type OfflineGalleryLease = NativeGalleryResponse & {
   source: 'offline'
@@ -147,6 +175,10 @@ type OfflineMetadata = {
   manifest: GalleryManifest
   settings: GallerySettings
   images: CachedImage[]
+  /** Verified ownership association, present only on copies committed by a
+   *  caller that supplied the stable id and source. Security-critical
+   *  encrypted metadata — ownership digests derive from it alone. */
+  association?: OfflineSourceAssociation
 }
 
 type MetadataRead =
@@ -173,6 +205,53 @@ export const offlineGalleryId = async (selection: GallerySelection): Promise<str
   const { owner, slug } = requireSelection(selection)
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${owner}\u0000${slug}`)))
   return `offline-gallery:v1:${[...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+/** The verified ownership association persisted inside encrypted Vault
+ *  metadata: the server's immutable gallery id plus the provider source it
+ *  was published from. The public manifest endpoint supplies neither for
+ *  ordinary providers, so these fields come from the caller-verified
+ *  selection at cache-commit time — never from the fetched manifest, which
+ *  is display data a relinked or re-shared source could rewrite. */
+export type OfflineSourceAssociation = { id: string; sourceUrl: string }
+
+/** Derive the association encrypted metadata may carry. Both inputs are the
+ *  verified values desktop callers already pass in `GallerySelection`
+ *  (`galleryId: gallery.id`, `sourceUrl: gallery.sourceUrl`). An encrypted
+ *  provider URL is persisted keyless — its fragment is the gallery key and
+ *  must never enter metadata, so a canonicalization failure omits the whole
+ *  association rather than risking a secret. An ordinary provider URL is
+ *  the exact trimmed verified string: fragments there are legitimate share
+ *  content (iCloud tokens live in them), never to be stripped. When either
+ *  input is absent the copy is simply under-associated — it can cache and
+ *  open, but it can never prove ownership. */
+export const offlineSourceAssociation = (id: string | undefined, sourceUrl: string | undefined): OfflineSourceAssociation | undefined => {
+  if (typeof id !== 'string' || typeof sourceUrl !== 'string') return undefined
+  const trimmedId = id.trim()
+  const trimmedUrl = sourceUrl.trim()
+  if (!trimmedId || !trimmedUrl) return undefined
+  if (isEncryptedSourceUrl(trimmedUrl)) {
+    try {
+      return { id: trimmedId, sourceUrl: keylessSourceUrl(trimmedUrl) }
+    } catch {
+      return undefined
+    }
+  }
+  return { id: trimmedId, sourceUrl: trimmedUrl }
+}
+
+/** Digest of the exact committed manifest and source association a scoped
+ *  lease may be pinned to. The association is explicit — the committed
+ *  manifest's own id/sourceUrl fields are never consulted, because the
+ *  manifest is fetched display data while the association is the verified
+ *  custody fact encrypted metadata was committed with. */
+export const offlineSourceDigest = async (manifest: GalleryManifest, association: OfflineSourceAssociation | undefined): Promise<string | undefined> => {
+  if (!association) return undefined
+  const { id, sourceUrl } = association
+  if (typeof id !== 'string' || id.trim().length === 0 || typeof sourceUrl !== 'string' || sourceUrl.trim().length === 0) return undefined
+  const input = encoder.encode(JSON.stringify([id, sourceUrl, manifest]))
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input))
+  return Array.from(hash, n => n.toString(16).padStart(2, '0')).join('')
 }
 
 export const openNativeEncryptedSession = async (selection: GallerySelection, compareWith?: string): Promise<EncryptedClientSession> => {
@@ -246,6 +325,17 @@ const isSettings = (value: unknown): value is GallerySettings => {
     isStringRecord(value.imageCaptions) && isStringRecord(value.imageAlts)
 }
 
+/** The association is exactly two nonempty string fields or absent entirely.
+ *  Anything in between — an extra key, an empty id, a missing source — is a
+ *  corrupt commit record, never a quietly ignored ownership claim. */
+const isAssociation = (value: unknown): value is OfflineSourceAssociation => {
+  if (!isRecord(value)) return false
+  const keys = Object.keys(value)
+  return keys.length === 2 && keys.every((key) => key === 'id' || key === 'sourceUrl') &&
+    typeof value.id === 'string' && value.id.trim().length > 0 &&
+    typeof value.sourceUrl === 'string' && value.sourceUrl.trim().length > 0
+}
+
 /** Structural validation without a claimed identity: the catalog reads owner
  *  and slug out of the encrypted record rather than comparing against one. */
 const isMetadataRecord = (value: unknown): value is OfflineMetadata => {
@@ -255,6 +345,7 @@ const isMetadataRecord = (value: unknown): value is OfflineMetadata => {
   const manifest = value.manifest
   if (!isManifest(manifest) || !isSettings(value.settings) || !Array.isArray(value.images) ||
     value.images.length !== manifest.images.length) return false
+  if (value.association !== undefined && !isAssociation(value.association)) return false
   return value.images.every((candidate, index) => {
     if (!isRecord(candidate)) return false
     const manifestImage = manifest.images[index]
@@ -323,7 +414,7 @@ const throwIfAborted = (signal?: AbortSignal): void => {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
 }
 
-export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
+export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, OfflineCopyInspector {
   private readonly vault: OfflineVault
   private readonly fetchImage: OfflineImageFetch
   private readonly openEncrypted?: (selection: GallerySelection) => Promise<EncryptedClientSession>
@@ -522,6 +613,11 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     // repopulating the vault — the fill dies on its next write instead.
     const guard = { since: this.vault.epoch() }
     const selection = requireSelection(rawSelection)
+    // The ownership association is a fact of the verified selection, fixed
+    // for the whole fill: the unchanged-commit refresh and the full-fill
+    // commit write it identically, an under-associated selection writes
+    // none, and the manifest itself is never mutated to carry one.
+    const association = offlineSourceAssociation(selection.galleryId, selection.sourceUrl)
     // A *legacy* encrypted manifest names an encrypted source but carries
     // only server-mediated refs — the web handles those galleries, and a
     // fill starting here would fail after the commit record was removed
@@ -594,6 +690,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
           manifest: gallery.manifest,
           settings: gallery.settings,
           images: priorImages,
+          ...(association ? { association } : {}),
         } satisfies OfflineMetadata))
         try {
           // The commit record still refreshes: title or settings edits land
@@ -734,6 +831,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
       manifest: gallery.manifest,
       settings: gallery.settings,
       images: cachedImages,
+      ...(association ? { association } : {}),
     }
     const metadataBytes = encoder.encode(JSON.stringify(metadata))
     try {
@@ -772,6 +870,33 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     return { status: 'complete', images: metadata.value.images.length }
   }
 
+  /** Ownership-evidence probe. Every Vault operation is read-only: corrupt
+   *  metadata is reported rather than repaired, presence is established with
+   *  the read-only touch path, no byte is fetched or adopted, and the LRU is
+   *  never rewritten. Hidden manifest items are custody facts here, not a
+   *  reason to disown the copy — the scoped viewer remains responsible for
+   *  refusing them. */
+  async inspectCopy(rawSelection: GallerySelection): Promise<OfflineCopyInspection> {
+    const selection = requireSelection(rawSelection)
+    const galleryId = await offlineGalleryId(selection)
+    const metadata = await this.readMetadata(selection, galleryId, false, true)
+    if (metadata.status !== 'ready') return { status: metadata.status }
+    const entryIds = metadata.value.images.flatMap((image) => image.videoEntryId ? [image.entryId, image.videoEntryId] : [image.entryId])
+    const missing = await this.vault.touch(galleryId, entryIds, { readOnly: true })
+    if (missing.length > 0) return { status: 'incomplete' }
+    const sourceDigest = await offlineSourceDigest(metadata.value.manifest, metadata.value.association)
+    return {
+      status: 'complete',
+      owner: metadata.value.owner,
+      slug: metadata.value.slug,
+      galleryId,
+      manifest: metadata.value.manifest,
+      settings: metadata.value.settings,
+      ...(metadata.value.association === undefined ? {} : { association: metadata.value.association }),
+      ...(sourceDigest === undefined ? {} : { sourceDigest }),
+    }
+  }
+
   async invalidate(rawSelection: GallerySelection): Promise<void> {
     const selection = requireSelection(rawSelection)
     const galleryId = await offlineGalleryId(selection)
@@ -785,11 +910,12 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     const metadata = await this.readMetadata(selection, galleryId, !readOnly, readOnly)
     if (metadata.status !== 'ready') return undefined
     if (expectedSourceDigest !== undefined) {
-      const { id, sourceUrl } = metadata.value.manifest
-      if (!readOnly || !id || !sourceUrl || typeof sourceUrl !== 'string') return undefined
-      const input = encoder.encode(JSON.stringify([id, sourceUrl, metadata.value.manifest]))
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input))
-      if (Array.from(hash, n => n.toString(16).padStart(2, '0')).join('') !== expectedSourceDigest) return undefined
+      if (!readOnly) return undefined
+      // Fails closed when the commit carries no association: a copy that
+      // cannot prove its verified source is never a digest-pinned lease,
+      // whatever id/sourceUrl fields the fetched manifest itself claims.
+      const sourceDigest = await offlineSourceDigest(metadata.value.manifest, metadata.value.association)
+      if (!sourceDigest || sourceDigest !== expectedSourceDigest) return undefined
     }
     if (readOnly && metadata.value.manifest.images.some(item => item.hidden !== undefined && item.hidden !== false)) return undefined
 
