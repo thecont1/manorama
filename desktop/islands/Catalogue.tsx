@@ -9,6 +9,8 @@ import type { GalleryManifest } from '../../app/lib/imagesource'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/lib/imagesource'
 import { LibraryUnlock } from './LibraryUnlock'
 import { launchPolicy, type LaunchPolicy } from '../lib/offline-key-store'
+import { revokeDesktopOfflineLibrary } from '../lib/offline-access'
+import { syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
 import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
@@ -121,6 +123,7 @@ import {
   normalizeApiBase,
   storeSession,
   checkDesktopAccount,
+  offlineSessionProofFromToken,
   type AuthProvider,
   type DesktopSession,
 } from '../lib/session'
@@ -1396,6 +1399,25 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
     [base],
   )
 
+  // Offline revocation and release of folder/event authority are one local
+  // maintenance transition. The renderer queue orders this behind any earlier
+  // unlock/rebind and before a following sign-in's rebind; the online session
+  // file is cleared only after this promise has run.
+  const revokeOfflineAccess = useCallback(async (): Promise<void> => {
+    let failed = false
+    try {
+      await revokeDesktopOfflineLibrary()
+    } catch {
+      failed = true
+    }
+    try {
+      await invoke('library_online', { online: false })
+    } catch {
+      failed = true
+    }
+    if (failed) setRepair(true)
+  }, [])
+
   const verifyStoredSession = useCallback(async (candidate: DesktopSession, alive: () => boolean = () => true): Promise<boolean> => {
     const run = ++sessionVerificationRun.current
     sessionRef.current = null
@@ -1408,6 +1430,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
     if (!current()) return false
     setSessionResolved(true)
     if (proof.status === 'verified') {
+      const offlineProof = await offlineSessionProofFromToken(base, candidate.token, proof.ownerSlug)
+        .catch(() => null)
+      if (offlineProof) {
+        try {
+          await syncDesktopOfflineLibrarySession({ session: offlineProof })
+        } catch {
+          if (current()) setRepair(true)
+        }
+      }
+      if (!current()) return false
       try {
         await invoke('library_online', { online: true })
       } catch {
@@ -1425,18 +1457,19 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
       return true
     }
     if (outcome === 'rejected') {
-      void invoke('library_online', { online: false }).catch(() => setRepair(true))
+      const clearing = clearSession({ beforeDelete: revokeOfflineAccess })
+      if (!current()) return false
       setUnverifiedSession(null)
       setSessionVerification('rejected')
       setAuthError('Your sign-in is no longer valid. Sign in again to open your Library.')
-      await clearSession().catch(() => { if (current()) setRepair(true) })
+      await clearing.catch(() => { if (current()) setRepair(true) })
       return false
     }
     setUnverifiedSession(candidate)
     setSessionVerification('unreachable')
     setAuthError('manorama could not verify your sign-in. Check your connection, or try again in a moment.')
     return false
-  }, [base, runSync])
+  }, [base, revokeOfflineAccess, runSync])
 
   // The dims backfill runs after the Library is up — catalogues scanned
   // before the shell reported image dims carry nothing but the 1200×800
@@ -2881,7 +2914,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
   }
 
   const signOut = () => {
-    void invoke('library_online', { online: false }).catch(() => setRepair(true))
     sessionRef.current = null
     inbox.queued.length = 0
     setHiddenOpen(false)
@@ -2899,7 +2931,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
     setSavedThumbs(savedThumbsRef.current)
     setCatalogue(null)
     catalogueRef.current = null
-    void clearSession().catch(() => setRepair(true))
+    void clearSession({ beforeDelete: revokeOfflineAccess }).catch(() => setRepair(true))
     // Sign-out releases leases and stops fills, but the vault itself stays:
     // custody is the device's Keychain, not the account — same as iOS,
     // where only "Forget everything" destroys saved copies.

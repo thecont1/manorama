@@ -9,6 +9,8 @@ import { offlineGalleryId } from '../../native/lib/offline-gallery'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { coverSourceIdentity } from '../../native/lib/library-media'
 import { desktopOfflineStore } from '../lib/offline-gallery'
+import type { LibraryLockMaterial } from '../lib/library-lock-ipc'
+import { storeSession } from '../lib/session'
 import Catalogue from './Catalogue'
 
 /**
@@ -135,12 +137,77 @@ let pickedFolder: string | null
 let vaultFiles: Map<string, Uint8Array>
 let vaultKeys: Map<string, string>
 let eventsEnabled: boolean
+let sessionToken: string
+let lockMaterial: LibraryLockMaterial | null
+let lockInventory: 'absent' | 'protected' | 'repair' | null
+let lockRevokeGate: Gate | null
+
+const encodeJwtPart = (value: unknown) => btoa(JSON.stringify(value)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+
+/** A structurally valid seven-day desktop bearer. The server response remains
+ *  the authentication; this shape merely lets the launch path exercise the
+ *  offline-grant synchronization that real sign-in tokens always have. */
+const validSessionToken = (account = 'account'): string => {
+  const now = Math.floor(Date.now() / 1000)
+  return [
+    encodeJwtPart({ alg: 'HS256' }),
+    encodeJwtPart({ sub: account, iat: now, exp: now + 604800 }),
+    'a'.repeat(43),
+  ].join('.')
+}
+
+const base64Bytes = (byte: number, length: number) =>
+  btoa(String.fromCharCode(...Array.from({ length }, () => byte)))
+
+const hexDigest = async (value: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+let lockRevision = 0
+const nextLockSlot = async (label: string): Promise<string> => {
+  lockRevision += 1
+  return `account-${await hexDigest(`account-${label}-${lockRevision}`)}-${await hexDigest(`record-${label}-${lockRevision}`)}`
+}
+
+const activeLockMaterial = async (overrides: Partial<LibraryLockMaterial> = {}): Promise<LibraryLockMaterial> => {
+  const now = Math.floor(Date.now() / 1000)
+  return {
+    slot: await nextLockSlot('initial'),
+    account: 'account',
+    backend: 'macos-keychain',
+    device: DEVICE_ID,
+    origin: 'https://manorama.xyz',
+    state: 'active',
+    digest: base64Bytes(1, 32),
+    fingerprint: base64Bytes(2, 32),
+    iat: now - 60,
+    highestIat: now - 60,
+    exp: now + 604740,
+    trustedAt: now,
+    observedAt: now,
+    failedAttempts: 0,
+    nextAttemptAt: 0,
+    passwordGeneration: 1,
+    snapshotGeneration: 1,
+    kdf: {
+      alg: 'PBKDF2',
+      dkLen: 32,
+      hash: 'SHA-256',
+      iterations: 600000,
+      normalization: 'NFKC',
+      salt: base64Bytes(3, 16),
+      version: 1,
+    },
+    ...overrides,
+  }
+}
 
 const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown>, tier: 'free' | 'pro' = 'pro', extraFiles?: Record<string, string>, withEvents = false) => {
   files = {
     'catalogue.json': JSON.stringify({ version: 1, deviceId: DEVICE_ID, deviceLabel: 'This Mac', galleries: [record] }),
     ...(extraFiles ?? {}),
-    ...(signedIn ? { 'session.json': JSON.stringify({ token: 'token', ownerSlug: 'thecontrarian', tier }) } : {}),
+    ...(signedIn ? { 'session.json': JSON.stringify({ token: sessionToken, ownerSlug: 'thecontrarian', tier }) } : {}),
     ...(providerTokens ? { 'providers.json': JSON.stringify(providerTokens) } : {}),
   }
   dirs = {
@@ -221,7 +288,38 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
       if (command === 'vault_key_set') { vaultKeys.set(String((args as Record<string, unknown>)?.name), String((args as Record<string, unknown>)?.value)); return null }
       if (command === 'vault_key_remove') { vaultKeys.delete(String((args as Record<string, unknown>)?.name)); return null }
       const params = args as Record<string, unknown> | undefined
-      if (command === 'library_lock_inventory') return 'absent'
+      if (command === 'library_lock_inventory') return lockInventory ?? (lockMaterial ? 'protected' : 'absent')
+      if (command === 'library_lock_material') return lockMaterial ? JSON.parse(JSON.stringify(lockMaterial)) : null
+      if (command === 'library_lock_rebind') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const session = params.session as { account: string; fingerprint: string; iat: number; exp: number }
+        if (lockMaterial.state !== 'active' || session.account !== lockMaterial.account) throw Error('library-lock-invalid')
+        const now = Math.floor(Date.now() / 1000)
+        lockMaterial = {
+          ...lockMaterial,
+          fingerprint: session.fingerprint,
+          iat: session.iat,
+          highestIat: session.iat,
+          exp: session.exp,
+          trustedAt: now,
+          observedAt: now,
+          slot: await nextLockSlot('rebind'),
+        }
+        return { slot: lockMaterial.slot, accepted: true }
+      }
+      if (command === 'library_lock_revoke') {
+        if (lockRevokeGate) await lockRevokeGate.promise
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        if (lockMaterial.state === 'active') {
+          lockMaterial = {
+            ...lockMaterial,
+            state: 'revoked',
+            observedAt: Math.floor(Date.now() / 1000),
+            slot: await nextLockSlot('revoke'),
+          }
+        }
+        return { slot: lockMaterial.slot, accepted: true }
+      }
       if (command === 'read_private_file') {
         // A gate can hold the catalogue read open so a drop can land while
         // the Library is still loading — the queue path's whole point.
@@ -446,6 +544,12 @@ afterAll(() => {
 
 beforeEach(() => {
   frames = []
+  sessionToken = 'token'
+  lockMaterial = null
+  lockInventory = null
+  lockRevokeGate?.reject(new Error('test teardown'))
+  lockRevokeGate = null
+  lockRevision = 0
   readFileGate?.reject(new Error('test teardown'))
   readFileGate = null
   catalogueGate?.reject(new Error('test teardown'))
@@ -461,6 +565,8 @@ beforeEach(() => {
 
 afterEach(() => {
   releaseAllOverlays()
+  lockRevokeGate?.reject(new Error('test teardown'))
+  lockRevokeGate = null
   readFileGate?.reject(new Error('test teardown'))
   readFileGate = null
   catalogueGate?.reject(new Error('test teardown'))
@@ -888,6 +994,11 @@ describe('desktop catalogue workbench', () => {
   })
 
   test('an expired or invalid stored session asks for sign-in and never opens the catalogue', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    // The startup unlock chooser is a later release lane; these tests isolate
+    // session wiring by holding that unfinished gate at its unenrolled path.
+    lockInventory = 'absent'
     const defaultFetch = globals.fetch
     const calls: string[] = []
     globals.fetch = (async (url: string) => {
@@ -903,6 +1014,13 @@ describe('desktop catalogue workbench', () => {
       expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
       expect(container.querySelector('.landing-note')?.textContent).toContain('sign-in is no longer valid')
       expect(files['session.json']).toBeUndefined()
+      expect(lockMaterial?.state).toBe('revoked')
+      const revokeIndex = invokeCalls.findIndex((call) => call.command === 'library_lock_revoke')
+      const clearIndex = invokeCalls.findIndex((call) =>
+        call.command === 'delete_private_file' && call.args?.name === 'session.json')
+      expect(revokeIndex).toBeGreaterThanOrEqual(0)
+      expect(clearIndex).toBeGreaterThan(revokeIndex)
+      expect(invokeCalls.some((call) => call.command === 'library_lock_rebind')).toBe(false)
       expect([...container.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Try again')).toBe(false)
       expect(calls.filter((path) => path.endsWith('/api/account'))).toHaveLength(1)
       expect(calls.some((path) => path.includes('/api/galleries') || path.includes('/api/device-galleries'))).toBe(false)
@@ -921,6 +1039,11 @@ describe('desktop catalogue workbench', () => {
   })
 
   test('an unreachable verification keeps the session locked behind the welcome surface until retry succeeds', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    // The startup unlock chooser is a later release lane; this test isolates
+    // verification wiring from that unfinished gate.
+    lockInventory = 'absent'
     const defaultFetch = globals.fetch
     const calls: { url: string; method?: string }[] = []
     let unreachable = true
@@ -937,6 +1060,8 @@ describe('desktop catalogue workbench', () => {
       expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
       expect(container.querySelector('.landing-note')?.textContent).toContain('could not verify your sign-in')
       expect(files['session.json']).toBeDefined()
+      expect(lockMaterial?.state).toBe('active')
+      expect(invokeCalls.some((call) => call.command === 'library_lock_revoke')).toBe(false)
       const retry = [...container.querySelectorAll<HTMLButtonElement>('button')]
         .find((button) => button.textContent?.trim() === 'Try again')
       expect(retry).toBeDefined()
@@ -949,6 +1074,88 @@ describe('desktop catalogue workbench', () => {
     } finally {
       globals.fetch = defaultFetch
     }
+  })
+
+  test('a verified same-account sign-in rebinds active offline access', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    lockInventory = 'absent'
+    const container = await mount(true)
+    expect(container.querySelector('.admin-page')).not.toBeNull()
+    expect(invokeCalls.filter((call) => call.command === 'library_lock_rebind')).toHaveLength(1)
+    expect(lockMaterial?.state).toBe('active')
+  })
+
+  test('a verified sign-in never reactivates a revoked offline grant', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial({ state: 'revoked' })
+    lockInventory = 'absent'
+    const container = await mount(true)
+    expect(container.querySelector('.admin-page')).not.toBeNull()
+    expect(invokeCalls.some((call) => call.command === 'library_lock_reactivate')).toBe(false)
+    expect(invokeCalls.some((call) => call.command === 'library_lock_rebind')).toBe(false)
+    expect(lockMaterial?.state).toBe('revoked')
+  })
+
+  test('a verified sign-in from another account revokes the existing offline grant', async () => {
+    sessionToken = validSessionToken('new-account')
+    lockMaterial = await activeLockMaterial({ account: 'old-account' })
+    lockInventory = 'absent'
+    const container = await mount(true)
+    expect(container.querySelector('.admin-page')).not.toBeNull()
+    expect(lockMaterial?.state).toBe('revoked')
+    expect(invokeCalls.some((call) => call.command === 'library_lock_revoke')).toBe(true)
+    expect(invokeCalls.some((call) => call.command === 'library_lock_rebind')).toBe(false)
+  })
+
+  test('sign-out revokes offline access before the online session file disappears', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    lockInventory = 'absent'
+    const container = await mount(true)
+    expect(invokeCalls.some((call) => call.command === 'library_lock_rebind')).toBe(true)
+
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+    invokeCalls = []
+    byText(container, 'Sign out')!.click()
+    await settle()
+
+    expect(files['session.json']).toBeUndefined()
+    expect(lockMaterial?.state).toBe('revoked')
+    const revokeIndex = invokeCalls.findIndex((call) => call.command === 'library_lock_revoke')
+    const clearIndex = invokeCalls.findIndex((call) =>
+      call.command === 'delete_private_file' && call.args?.name === 'session.json')
+    expect(revokeIndex).toBeGreaterThanOrEqual(0)
+    expect(clearIndex).toBeGreaterThan(revokeIndex)
+  })
+
+  test('a slow sign-out cannot delete the next sign-in’s serialized session', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    lockInventory = 'absent'
+    const container = await mount(true)
+    expect(invokeCalls.some((call) => call.command === 'library_lock_rebind')).toBe(true)
+
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+    lockRevokeGate = deferred()
+    byText(container, 'Sign out')!.click()
+    await settle()
+    // Revocation is still inside the older sign-out's serialized session
+    // slot. A completing replacement sign-in therefore queues behind both the
+    // revocation and the old file deletion rather than being deleted by them.
+    expect(lockMaterial?.state).toBe('active')
+    expect(files['session.json']).toBeDefined()
+    const replacement = storeSession({ token: 'replacement-token', ownerSlug: 'thecontrarian', tier: 'pro' })
+    await settle()
+    expect(files['session.json']).not.toContain('replacement-token')
+
+    lockRevokeGate.resolve()
+    await replacement
+    await settle()
+    expect(lockMaterial?.state).toBe('revoked')
+    expect(files['session.json']).toContain('replacement-token')
   })
 
   test('a Proton-backed gallery open failure stays in-app — the web can never open it', async () => {

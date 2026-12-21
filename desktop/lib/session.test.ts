@@ -10,6 +10,7 @@ import {
   createDesktopSignInCompleter,
   verifyDesktopSession,
   proveOfflineSession,
+  offlineSessionProofFromToken,
 } from './session'
 
 describe('verifyDesktopSession', () => {
@@ -27,6 +28,11 @@ describe('verifyDesktopSession', () => {
     for (const status of [201, 401, 503]) expect(await attempt({}, status)).toBeNull()
     expect(await attempt({}, 200, 'none')).toBeNull()
     expect(await attempt({}, 200, 'HS256', ' ')).toBeNull()
+
+    const token = [encode({ alg: 'HS256' }), encode({ sub: 'account', iat: now, exp: now + 604800 }), 'a'.repeat(43)].join('.')
+    expect(await offlineSessionProofFromToken('https://manorama.xyz/', token, 'renamed'))
+      .toMatchObject({ account: 'account', ownerSlug: 'renamed', origin: 'https://manorama.xyz' })
+    expect(await offlineSessionProofFromToken('https://manorama.xyz/', token, ' ')).toBeNull()
   })
   test('checks the bearer token against the account endpoint', async () => {
     const calls: { url: string; init?: RequestInit }[] = []

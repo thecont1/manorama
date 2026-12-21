@@ -110,16 +110,17 @@ export const checkDesktopAccount = async (
 export const verifyDesktopSession = async (...args: Parameters<typeof checkDesktopAccount>): Promise<DesktopSessionVerification> =>
   (await checkDesktopAccount(...args)).status
 
-// The server establishes authenticity. Decode only the very same credential
-// after a 200; never turn decoding into a substitute for verification.
-export const proveOfflineSession = async (
-  ...args: Parameters<typeof checkDesktopAccount>
+/** Decode the already server-verified bearer into the offline grant's
+ *  session proof. This helper performs no authentication itself: callers must
+ *  first receive the exact `/api/account` 200 whose owner slug they pass here. */
+export const offlineSessionProofFromToken = async (
+  apiBase: string,
+  token: string,
+  ownerSlug: string,
 ) => {
-  const [base, token] = args
-  const proof = await checkDesktopAccount(...args)
-  if (proof.status !== 'verified') return null
   const parts = token.split('.')
-  if (parts.length !== 3 || parts[2].length !== 43 || parts.some(p => !/^[A-Za-z0-9_-]+$/.test(p))) return null
+  if (parts.length !== 3 || parts[2].length !== 43 || parts.some(p => !/^[A-Za-z0-9_-]+$/.test(p)) ||
+      typeof ownerSlug !== 'string' || !ownerSlug.trim()) return null
   const decode = (segment: string) => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(
     Uint8Array.from(atob(segment.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)),
   ))
@@ -132,9 +133,20 @@ export const proveOfflineSession = async (
         !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || iat < 0 || iat > now ||
         iat >= exp || exp - iat > 604800 || now >= exp) return null
     const fingerprint = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
-    return { account: sub as string, iat: iat as number, exp: exp as number, ownerSlug: proof.ownerSlug,
-      origin: new URL(base).origin, fingerprint: btoa(String.fromCharCode(...new Uint8Array(fingerprint))) }
+    return { account: sub as string, iat: iat as number, exp: exp as number, ownerSlug: ownerSlug.trim(),
+      origin: new URL(apiBase).origin, fingerprint: btoa(String.fromCharCode(...new Uint8Array(fingerprint))) }
   } catch { return null }
+}
+
+// The server establishes authenticity. Decode only the very same credential
+// after a 200; never turn decoding into a substitute for verification.
+export const proveOfflineSession = async (
+  ...args: Parameters<typeof checkDesktopAccount>
+) => {
+  const [base, token] = args
+  const proof = await checkDesktopAccount(...args)
+  if (proof.status !== 'verified') return null
+  return offlineSessionProofFromToken(base, token, proof.ownerSlug)
 }
 
 const randomBase64Url = (bytes: number): string => {
@@ -266,13 +278,19 @@ const serializeSession = (work: () => Promise<void>) => {
 export const storeSession = (session: DesktopSession): Promise<void> =>
   serializeSession(() => invoke<void>('write_private_file', { name: SESSION_FILE, contents: JSON.stringify(session) }))
 
-export const clearSession = async (): Promise<void> => {
-  // Only the macOS shell has the embedded auth sheet; where the command is
-  // absent its rejection resolves the same cleanup promise.
+export const clearSession = async (options: { beforeDelete?: () => Promise<void> } = {}): Promise<void> => {
+  // Invalidation and the provider-sheet wipe begin synchronously, before the
+  // first await: a fast relaunch of sign-in can never slip through merely
+  // because local maintenance is slow. The file operation itself is enqueued
+  // in sessionIO at the same moment, so a later store can never be deleted by
+  // this older sign-out. `beforeDelete` runs inside that serialized slot —
+  // offline revocation can therefore be proven before the credential vanishes
+  // without reopening the race.
   forgetProviderSession()
   pendingSignIn = null
   completeDesktopSignIn.invalidate()
   await serializeSession(async () => {
+    await options.beforeDelete?.()
     await invoke('delete_private_file', { name: SESSION_FILE })
     if (await invoke('read_private_file', { name: SESSION_FILE }) !== null) throw Error('Sign-out could not be confirmed')
   })
