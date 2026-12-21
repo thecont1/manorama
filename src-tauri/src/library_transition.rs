@@ -33,12 +33,25 @@ const PENDING_DOMAIN: &[u8] = b"manorama.library-lock.v1/pending\0";
 const PENDING_MAX: usize = 1200;
 const SLOT_LEN: usize = 137;
 
+/// What one password verification may be used for. The verifier is shared
+/// by design, but only a Library attempt may satisfy the expiring offline
+/// grant; Hidden-gallery reauthentication remains valid after that grant
+/// expires or is revoked and can never itself reactivate it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttemptPurpose {
+    Library,
+    Hidden,
+}
+
 /// The mutation a caller asks the record to undergo.
 pub enum Change {
     /// A password-verification attempt. `candidate` is the derived 32-byte
     /// verifier candidate; it is compared against the stored verifier in
     /// constant time and never persisted.
-    Attempt { candidate: [u8; 32] },
+    Attempt {
+        candidate: [u8; 32],
+        purpose: AttemptPurpose,
+    },
     /// Revoke the offline grant. Commits even after expiry or clock
     /// rollback; preserves the verifier and the failure counters.
     Revoke,
@@ -567,14 +580,15 @@ pub fn transition(
     let mut new_body = old.clone();
     let mut accepted = true;
     match change {
-        Change::Attempt { candidate } => {
-            // Active only, no clock rollback, rate-limit deadline honoured,
-            // and never past expiry.
-            if old.state != "active"
-                || now < old.observed_at
-                || now < old.next_attempt_at
-                || now >= old.exp
-            {
+        Change::Attempt { candidate, purpose } => {
+            // Clock rollback and the persistent deadline apply to both
+            // prompts. The expiring offline grant applies only to a Library
+            // attempt: Hidden reauthentication is the same password but not
+            // a way back into offline viewing after expiry or revocation.
+            if now < old.observed_at || now < old.next_attempt_at {
+                return Err(LockError::Invalid);
+            }
+            if purpose == AttemptPurpose::Library && (old.state != "active" || now >= old.exp) {
                 return Err(LockError::Invalid);
             }
             let verifier: [u8; 32] = STANDARD
@@ -1409,6 +1423,7 @@ mod tests {
             &old_slot,
             Change::Attempt {
                 candidate: candidate_for(&body),
+                purpose: AttemptPurpose::Library,
             },
             100,
         )
@@ -1441,6 +1456,7 @@ mod tests {
             &old_slot,
             Change::Attempt {
                 candidate: candidate_for(&body),
+                purpose: AttemptPurpose::Library,
             },
             100,
         )
@@ -1464,8 +1480,16 @@ mod tests {
         let wrong = [9u8; 32];
 
         // now == nextAttemptAt (23) is the earliest permitted attempt.
-        let failed =
-            transition(&store, &old_slot, Change::Attempt { candidate: wrong }, 23).unwrap();
+        let failed = transition(
+            &store,
+            &old_slot,
+            Change::Attempt {
+                candidate: wrong,
+                purpose: AttemptPurpose::Library,
+            },
+            23,
+        )
+        .unwrap();
         assert!(!failed.accepted);
         let after_fail = active_body(&store);
         assert_eq!(after_fail.failed_attempts, 2);
@@ -1478,7 +1502,10 @@ mod tests {
             transition(
                 &store,
                 &failed.slot,
-                Change::Attempt { candidate: right },
+                Change::Attempt {
+                    candidate: right,
+                    purpose: AttemptPurpose::Library,
+                },
                 26,
             ),
             Err(LockError::Invalid)
@@ -1487,7 +1514,10 @@ mod tests {
         let ok = transition(
             &store,
             &failed.slot,
-            Change::Attempt { candidate: right },
+            Change::Attempt {
+                candidate: right,
+                purpose: AttemptPurpose::Library,
+            },
             27,
         )
         .unwrap();
@@ -1508,7 +1538,10 @@ mod tests {
             transition(
                 &store,
                 &old_slot,
-                Change::Attempt { candidate: right },
+                Change::Attempt {
+                    candidate: right,
+                    purpose: AttemptPurpose::Library,
+                },
                 1010,
             ),
             Err(LockError::Invalid)
@@ -1530,14 +1563,72 @@ mod tests {
         assert_eq!(noop.slot, revoked.slot);
         assert!(store.slot_bytes(PENDING).is_none());
 
-        // An attempt on the revoked record is refused even with the right
-        // candidate inside the time window.
+        // A Library attempt on the revoked record is refused even with the
+        // right candidate inside the time window.
         assert_eq!(
             transition(
                 &store,
                 &revoked.slot,
-                Change::Attempt { candidate: right },
+                Change::Attempt {
+                    candidate: right,
+                    purpose: AttemptPurpose::Library,
+                },
                 2001,
+            ),
+            Err(LockError::Invalid)
+        );
+
+        // Hidden reauthentication is deliberately different: revocation and
+        // the offline grant's expiry do not erase the device's password gate.
+        // The accepted attempt updates only the counters/observation fields;
+        // it can never reactivate the revoked state.
+        let hidden = transition(
+            &store,
+            &revoked.slot,
+            Change::Attempt {
+                candidate: right,
+                purpose: AttemptPurpose::Hidden,
+            },
+            2001,
+        )
+        .unwrap();
+        assert!(hidden.accepted);
+        let hidden_body = active_body(&store);
+        assert_eq!(hidden_body.state, "revoked");
+        assert_eq!(hidden_body.observed_at, 2001);
+        assert_eq!(hidden_body.verifier, body.verifier);
+    }
+
+    #[test]
+    fn hidden_attempt_outlives_expiry_without_extending_the_grant() {
+        let (store, old_slot) = fresh_store();
+        let (_, _, body) = fixture();
+        let right = candidate_for(&body);
+        let out = transition(
+            &store,
+            &old_slot,
+            Change::Attempt {
+                candidate: right,
+                purpose: AttemptPurpose::Hidden,
+            },
+            1010,
+        )
+        .unwrap();
+        assert!(out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.state, "active");
+        assert_eq!(after.exp, body.exp);
+        assert_eq!(after.observed_at, 1010);
+        // The same moment is still refusal for offline Library access.
+        assert_eq!(
+            transition(
+                &store,
+                &out.slot,
+                Change::Attempt {
+                    candidate: right,
+                    purpose: AttemptPurpose::Library,
+                },
+                1010,
             ),
             Err(LockError::Invalid)
         );
@@ -1555,6 +1646,7 @@ mod tests {
             &old_slot,
             Change::Attempt {
                 candidate: candidate_for(&body),
+                purpose: AttemptPurpose::Library,
             },
             100,
         )
@@ -1585,10 +1677,28 @@ mod tests {
         let (store, old_slot) = fresh_store();
         let (_, _, body) = fixture();
         let candidate = candidate_for(&body);
-        let first = transition(&store, &old_slot, Change::Attempt { candidate }, 100).unwrap();
+        let first = transition(
+            &store,
+            &old_slot,
+            Change::Attempt {
+                candidate,
+                purpose: AttemptPurpose::Library,
+            },
+            100,
+        )
+        .unwrap();
         // The fixture revision is retired the moment the publish verifies.
         assert!(store.slot_bytes(&old_slot).is_none());
-        let second = transition(&store, &first.slot, Change::Attempt { candidate }, 101).unwrap();
+        let second = transition(
+            &store,
+            &first.slot,
+            Change::Attempt {
+                candidate,
+                purpose: AttemptPurpose::Library,
+            },
+            101,
+        )
+        .unwrap();
         assert!(store.slot_bytes(&first.slot).is_none());
         // Exactly one content-addressed record survives however many
         // attempts commit: the one the pointer names.
@@ -1616,6 +1726,7 @@ mod tests {
             &old_slot,
             Change::Attempt {
                 candidate: candidate_for(&body),
+                purpose: AttemptPurpose::Library,
             },
             100,
         )
@@ -1653,6 +1764,7 @@ mod tests {
             &old_slot,
             Change::Attempt {
                 candidate: candidate_for(&body),
+                purpose: AttemptPurpose::Library,
             },
             100,
         )

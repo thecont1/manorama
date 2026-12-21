@@ -162,6 +162,18 @@ export const attemptLibraryLock = async (
   return parseOutcome(await invokeCommand('library_lock_attempt', { expectedSlot, candidate }))
 }
 
+/** Verify the same password for the Hidden-gallery prompt. This is not an
+ *  offline-Library unlock: the native core keeps the grant's state/expiry
+ *  gate exclusive to `attemptLibraryLock`. */
+export const verifyLibraryLockPassword = async (
+  expectedSlot: string,
+  candidate: string,
+  invokeCommand: Invoke = invoke,
+): Promise<LibraryLockOutcome> => {
+  if (!SLOT.test(expectedSlot) || !canonicalLibraryLockBase64(candidate, 32)) throw Error('Invalid Library password verification')
+  return parseOutcome(await invokeCommand('library_lock_verify_password', { expectedSlot, candidate }))
+}
+
 export const revokeLibraryLock = async (
   expectedSlot: string,
   invokeCommand: Invoke = invoke,

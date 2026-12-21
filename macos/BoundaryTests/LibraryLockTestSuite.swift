@@ -172,12 +172,13 @@ enum LibraryLockTestSuite {
             return NativeBridge.LibraryRecord.authenticatedActive(
                 recordRaw, key: key, backend: "macos-keychain", device: "device", slot: name)
         }
-        func attempt(_ store: LibraryLockMemoryStore, _ expected: String, _ candidate: [UInt8], _ now: UInt64)
+        func attempt(_ store: LibraryLockMemoryStore, _ expected: String, _ candidate: [UInt8], _ now: UInt64,
+                     purpose: LibraryLockAttemptPurpose = .library)
             -> Result<LibraryLockOutcome, LibraryLockError> {
             do {
                 return .success(try LibraryLockCore.transition(
                     store: store, expectedSlot: expected,
-                    change: .attempt(candidate: candidate), now: now))
+                    change: .attempt(candidate: candidate, purpose: purpose), now: now))
             } catch let error as LibraryLockError {
                 return .failure(error)
             } catch {
@@ -342,9 +343,40 @@ enum LibraryLockTestSuite {
             case .failure(let error):
                 check("lock rollback revoke is a no-op", false, "threw \(error)")
             }
-            expectError("lock attempt on revoked refused", attempt(s4, revoked.slot, right, 2001), .invalid)
+            expectError("lock Library attempt on revoked refused", attempt(s4, revoked.slot, right, 2001), .invalid)
+            switch attempt(s4, revoked.slot, right, 2001, purpose: .hidden) {
+            case .success(let hidden):
+                check("lock Hidden attempt survives revocation", hidden.accepted, "")
+                if let body = activeBody(s4) {
+                    check("lock Hidden attempt cannot reactivate",
+                          body.state == "revoked" && body.observedAt == 2001
+                            && body.verifier == fixtureBody.verifier, "")
+                } else {
+                    check("lock Hidden revoked record authenticates", false, "")
+                }
+            case .failure(let error):
+                check("lock Hidden attempt survives revocation", false, "threw \(error)")
+            }
         case .failure(let error):
             check("lock revoke commits after expiry", false, "threw \(error)")
+        }
+
+        // 4b. Hidden reauthentication also outlives offline expiry without
+        //     moving that expiry; the Library purpose remains refused.
+        let (s4h, old4h) = freshStore()
+        switch attempt(s4h, old4h, right, 1010, purpose: .hidden) {
+        case .success(let hidden):
+            check("lock Hidden attempt accepted after expiry", hidden.accepted, "")
+            if let body = activeBody(s4h) {
+                check("lock Hidden attempt does not extend expiry",
+                      body.state == "active" && body.exp == fixtureBody.exp && body.observedAt == 1010, "")
+            } else {
+                check("lock Hidden expired record authenticates", false, "")
+            }
+            expectError("lock Library attempt still refused after expiry",
+                        attempt(s4h, hidden.slot, right, 1010), .invalid)
+        case .failure(let error):
+            check("lock Hidden attempt accepted after expiry", false, "threw \(error)")
         }
 
         // 5. An attempt interrupted before the publish recovers forward —

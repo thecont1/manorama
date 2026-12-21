@@ -14,8 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::library_record;
 use crate::library_transition::{
-    enroll, pointer_slot, recover_pending, transition, Change, EnrollmentKdf, EnrollmentOutcome,
-    EnrollmentProof, LockError, LockStore, OsStore, Outcome,
+    enroll, pointer_slot, recover_pending, transition, AttemptPurpose, Change, EnrollmentKdf,
+    EnrollmentOutcome, EnrollmentProof, LockError, LockStore, OsStore, Outcome,
 };
 
 fn error_kind(error: LockError) -> &'static str {
@@ -221,7 +221,44 @@ pub async fn library_lock_attempt(
     let candidate = decode_candidate(&candidate).map_err(lock_error)?;
     let now = now_seconds().map_err(lock_error)?;
     tauri::async_runtime::spawn_blocking(move || {
-        transition(&OsStore, &expected_slot, Change::Attempt { candidate }, now).map_err(lock_error)
+        transition(
+            &OsStore,
+            &expected_slot,
+            Change::Attempt {
+                candidate,
+                purpose: AttemptPurpose::Library,
+            },
+            now,
+        )
+        .map_err(lock_error)
+    })
+    .await
+    .map_err(|_| join_error())?
+}
+
+/// One persistent-rate-limited verification for the Hidden-gallery prompt.
+/// This uses the same verifier and counters but deliberately does not check
+/// the offline grant's expiry or active state. It can never itself reactivate
+/// offline viewing: the record state and the Library-purpose gate remain
+/// authoritative for that transition.
+#[tauri::command]
+pub async fn library_lock_verify_password(
+    expected_slot: String,
+    candidate: String,
+) -> Result<Outcome, String> {
+    let candidate = decode_candidate(&candidate).map_err(lock_error)?;
+    let now = now_seconds().map_err(lock_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transition(
+            &OsStore,
+            &expected_slot,
+            Change::Attempt {
+                candidate,
+                purpose: AttemptPurpose::Hidden,
+            },
+            now,
+        )
+        .map_err(lock_error)
     })
     .await
     .map_err(|_| join_error())?

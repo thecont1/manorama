@@ -859,7 +859,20 @@ final class NativeBridge {
                 else { throw LibraryLockError.invalid }
                 let outcome = try LibraryLockCore.transition(
                     store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
-                    change: .attempt(candidate: [UInt8](candidateData)), now: libraryLockNow())
+                    change: .attempt(candidate: [UInt8](candidateData), purpose: .library), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_verify_password":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String,
+                      let encoded = args["candidate"] as? String,
+                      let candidateData = Data(base64Encoded: encoded),
+                      candidateData.count == 32,
+                      candidateData.base64EncodedString() == encoded
+                else { throw LibraryLockError.invalid }
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .attempt(candidate: [UInt8](candidateData), purpose: .hidden), now: libraryLockNow())
                 return ["slot": outcome.slot, "accepted": outcome.accepted]
             } catch { throw libraryLockBridgeError(error) }
         case "library_lock_revoke":
@@ -2583,11 +2596,19 @@ enum LibraryLockError: Error, Equatable {
     case unavailable, absent, corrupt, stale, pending, invalid, repair, overflow
 }
 
+/// What one password verification may be used for. The verifier is shared
+/// by design, but only a Library attempt may satisfy the expiring offline
+/// grant; Hidden-gallery reauthentication remains valid after that grant
+/// expires or is revoked and can never itself reactivate it.
+enum LibraryLockAttemptPurpose {
+    case library, hidden
+}
+
 /// The mutation a caller asks the record to undergo.
 enum LibraryLockChange {
     /// A password-verification attempt; `candidate` is the derived 32-byte
     /// verifier candidate, compared in constant time and never persisted.
-    case attempt(candidate: [UInt8])
+    case attempt(candidate: [UInt8], purpose: LibraryLockAttemptPurpose)
     /// Revoke the offline grant; commits even after expiry or clock
     /// rollback and preserves the verifier and failure counters.
     case revoke
@@ -2885,12 +2906,16 @@ enum LibraryLockCore {
         var newBody = old
         var accepted = true
         switch change {
-        case .attempt(let candidate):
-            // Active only, no clock rollback, rate-limit deadline honoured,
-            // and never past expiry.
-            guard old.state == "active", now >= old.observedAt,
-                  now >= old.nextAttemptAt, now < old.exp
+        case .attempt(let candidate, let purpose):
+            // Clock rollback and the persistent deadline apply to both
+            // prompts. The expiring offline grant applies only to a Library
+            // attempt: Hidden reauthentication is the same password but not
+            // a way back into offline viewing after expiry or revocation.
+            guard now >= old.observedAt, now >= old.nextAttemptAt
             else { throw LibraryLockError.invalid }
+            if purpose == .library {
+                guard old.state == "active", now < old.exp else { throw LibraryLockError.invalid }
+            }
             guard candidate.count == 32,
                   let verifier = Data(base64Encoded: old.verifier), verifier.count == 32
             else { throw LibraryLockError.corrupt }

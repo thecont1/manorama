@@ -7,6 +7,7 @@ import {
   readLibraryLockMaterial,
   recoverLibraryLock,
   revokeLibraryLock,
+  verifyLibraryLockPassword,
   type LibraryLockEnrollmentProof,
   type LibraryLockMaterial,
 } from './library-lock-ipc'
@@ -77,11 +78,13 @@ test('commands use narrow names and validate their structured answers', async ()
   expect(await readLibraryLockMaterial(invoke)).toEqual(material())
   expect(await enrollLibraryLock(proof(), invoke)).toEqual({ slot })
   expect(await attemptLibraryLock(slot, b64(4), invoke)).toEqual({ slot, accepted: true })
+  expect(await verifyLibraryLockPassword(slot, b64(4), invoke)).toEqual({ slot, accepted: true })
   expect(await revokeLibraryLock(slot, invoke)).toEqual({ slot, accepted: true })
   expect(calls).toEqual([
     { command: 'library_lock_material', args: undefined },
     { command: 'library_lock_enroll', args: { proof: proof() } },
     { command: 'library_lock_attempt', args: { expectedSlot: slot, candidate: b64(4) } },
+    { command: 'library_lock_verify_password', args: { expectedSlot: slot, candidate: b64(4) } },
     { command: 'library_lock_revoke', args: { expectedSlot: slot } },
   ])
 })

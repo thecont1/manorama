@@ -879,6 +879,7 @@ pub fn run() {
             library_commands::library_lock_material,
             library_commands::library_lock_enroll,
             library_commands::library_lock_attempt,
+            library_commands::library_lock_verify_password,
             library_commands::library_lock_revoke,
             library_commands::library_lock_recover,
             vault_key_set,
