@@ -118,6 +118,7 @@ import {
   linkResultFromDeepLink,
   normalizeApiBase,
   storeSession,
+  verifyDesktopSession,
   type AuthProvider,
   type DesktopSession,
 } from '../lib/session'
@@ -664,8 +665,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [accountAd, setAccountAd] = useState<AdFrame | null>(null)
   const [adsShow, setAdsShow] = useState(true)
   const [session, setSession] = useState<DesktopSession | null>(null)
-  // Resolved once the stored session has been read — until then "no session"
-  // means "still looking", not "signed out".
+  const [sessionVerification, setSessionVerification] = useState<'checking' | 'signed-out' | 'verified' | 'rejected' | 'unreachable'>('checking')
+  const [unverifiedSession, setUnverifiedSession] = useState<DesktopSession | null>(null)
+  // Resolved once the stored session has been read and, when present, verified
+  // — until then "no session" means "still looking", not "signed out".
   const [sessionResolved, setSessionResolved] = useState(false)
   const [accountGalleries, setAccountGalleries] = useState<GallerySummary[] | null>(null)
   const [deviceRows, setDeviceRows] = useState<DeviceGallery[]>([])
@@ -794,6 +797,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // the only way it can sync the catalogue as it is THEN, not as it was.
   const catalogueRef = useRef<LocalCatalogue | null>(null)
   const sessionRef = useRef<DesktopSession | null>(null)
+  const sessionVerificationRun = useRef(0)
   useEffect(() => {
     catalogueRef.current = catalogue
   }, [catalogue])
@@ -1348,6 +1352,37 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     [base],
   )
 
+  const verifyStoredSession = useCallback(async (candidate: DesktopSession, alive: () => boolean = () => true): Promise<boolean> => {
+    const run = ++sessionVerificationRun.current
+    sessionRef.current = null
+    setSession(null)
+    setSessionVerification('checking')
+    setAuthError(null)
+    const outcome = await verifyDesktopSession(base, candidate.token)
+    const current = () => alive() && sessionVerificationRun.current === run
+    if (!current()) return false
+    if (outcome === 'verified') {
+      setUnverifiedSession(null)
+      setSessionVerification('verified')
+      sessionRef.current = candidate
+      setSession(candidate)
+      setAuthError(null)
+      if (catalogueRef.current) void runSync(catalogueRef.current, candidate)
+      return true
+    }
+    if (outcome === 'rejected') {
+      setUnverifiedSession(null)
+      setSessionVerification('rejected')
+      setAuthError('Your sign-in is no longer valid. Sign in again to open your Library.')
+      await clearSession()
+      return false
+    }
+    setUnverifiedSession(candidate)
+    setSessionVerification('unreachable')
+    setAuthError('manorama could not verify your sign-in. Check your connection, or try again in a moment.')
+    return false
+  }, [base, runSync])
+
   // The dims backfill runs after the Library is up — catalogues scanned
   // before the shell reported image dims carry nothing but the 1200×800
   // render guess, and the picker's matrix cells mis-size off it. Each
@@ -1396,16 +1431,23 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
   }
 
-  // Launch: restore session + catalogue, re-grant the runtime scopes for
-  // every saved root (both scopes reset each launch), then probe which
-  // sources are still mounted.
+  // Launch: restore and verify the session before the catalogue can surface,
+  // re-grant the runtime scopes for every saved root (both scopes reset each
+  // launch), then probe which sources are still mounted.
   useEffect(() => {
     let active = true
     let cleanup: (() => Promise<void>) | undefined
     void (async () => {
       const storedSession = await getSession()
-      if (storedSession && active) setSession(storedSession)
-      if (active) setSessionResolved(true)
+      if (!active) return
+      let verifiedSession: DesktopSession | null = null
+      if (storedSession) {
+        verifiedSession = await verifyStoredSession(storedSession, () => active) ? storedSession : null
+      } else {
+        setSessionVerification('signed-out')
+      }
+      if (!active) return
+      setSessionResolved(true)
       const deviceLabel = await resolveDeviceLabel()
       // Resolve identity before the catalogue: the hardware-anchored id a
       // shell can offer survives reinstalls, the persisted device.json
@@ -1440,10 +1482,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                 migrated = true
               }
             } else if (kind === 'account' || kind === 'device') {
-              if (!storedSession) { remaining.push(key); continue }
+              if (!verifiedSession) { remaining.push(key); continue }
               const setter = kind === 'account' ? setAccountGalleryHidden : setDeviceGalleryHidden
               try {
-                await setter(base, storedSession.token, id, true)
+                await setter(base, verifiedSession.token, id, true)
               } catch {
                 remaining.push(key)
               }
@@ -1491,10 +1533,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       void backfillDims(next, avail)
       // Pin the ref before the sync starts — its result lands only while
       // the same account holds the session.
-      if (storedSession) { sessionRef.current = storedSession; void runSync(next, storedSession) }
+      if (verifiedSession) { sessionRef.current = verifiedSession; void runSync(next, verifiedSession) }
       cleanup = await installDesktopAuth(
         base,
         (signedIn) => {
+          sessionVerificationRun.current += 1
+          setUnverifiedSession(null)
+          setSessionVerification('verified')
           setSession(signedIn)
           setAuthError(null)
           void runSync(catalogueRef.current ?? next, signedIn)
@@ -1522,7 +1567,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       active = false
       void cleanup?.()
     }
-  }, [base, runSync])
+  }, [base, runSync, verifyStoredSession])
 
   // The account's galleries join the list once a session exists — the iOS
   // Library's feeds, applied as each one lands rather than batched: the cloud
@@ -2755,6 +2800,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!url) return
     void completeDesktopSignIn(url, base)
       .then((signedIn) => {
+        sessionVerificationRun.current += 1
+        setUnverifiedSession(null)
+        setSessionVerification('verified')
         setSession(signedIn)
         setPasteUrl('')
         if (catalogue) void runSync(catalogue, signedIn)
@@ -2762,6 +2810,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       .catch((reason: unknown) =>
         setAuthError(reason instanceof Error ? reason.message : 'Sign-in could not be completed. Please try again.'),
       )
+  }
+
+  const retrySessionVerification = () => {
+    if (!unverifiedSession || sessionVerification === 'checking') return
+    void verifyStoredSession(unverifiedSession)
   }
 
   const signOut = () => {
@@ -2781,6 +2834,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
     setSettingsOpen(false)
     setSettingsClosing(false)
+    sessionVerificationRun.current += 1
+    setUnverifiedSession(null)
+    setSessionVerification('signed-out')
     setSession(null)
     setSyncState('idle')
   }
@@ -3525,7 +3581,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     return (
       <main class="desktop-shell" aria-busy="true">
         <div class="desktop-titlebar" data-tauri-drag-region />
-        <p class="desktop-notice" role="status">Loading your catalogue…</p>
+        <p class="desktop-notice" role="status">{sessionVerification === 'checking' ? 'Checking your sign-in…' : 'Loading your catalogue…'}</p>
       </main>
     )
   }
@@ -3579,6 +3635,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               </>
             )}
             {authError ? <p class="landing-note" role="alert">{authError}</p> : null}
+            {unverifiedSession ? (
+              <button type="button" class="desktop-verify-retry" onClick={retrySessionVerification} disabled={sessionVerification === 'checking'}>
+                {sessionVerification === 'checking' ? 'Checking…' : 'Try again'}
+              </button>
+            ) : null}
             {notice ? <p class="landing-note">{notice}</p> : null}
             {pasteForm}
           </div>

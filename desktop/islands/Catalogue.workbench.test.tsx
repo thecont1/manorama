@@ -822,9 +822,14 @@ describe('desktop catalogue workbench', () => {
 
   test('a failed slug refresh warns and falls back to the saved slug', async () => {
     const defaultFetch = globals.fetch
+    let accountReads = 0
     globals.fetch = (async (url: string) => {
       const path = String(url)
-      if (path.endsWith('/api/account')) return new Response('down', { status: 500 })
+      if (path.endsWith('/api/account')) {
+        accountReads += 1
+        if (accountReads > 1) return new Response('down', { status: 500 })
+        return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
+      }
       if (path.endsWith('/api/galleries')) {
         return new Response(JSON.stringify({
           galleries: [{
@@ -854,13 +859,83 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a failed account fetch leaves the local catalogue untouched', async () => {
+  test('the Library stays closed until a stored session is verified', async () => {
     const defaultFetch = globals.fetch
-    globals.fetch = (async () => new Response('down', { status: 500 })) as unknown as typeof fetch
+    const accountGate = deferred()
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      if (path.endsWith('/api/account')) return accountGate.promise as unknown as Promise<Response>
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
     try {
       const container = await mount(true)
-      expect(container.querySelector('.desktop-toast-stack .admin-toast')?.textContent).toContain('could not be loaded')
+      expect(container.querySelector('.desktop-shell')?.textContent).toContain('Checking your sign-in')
+      expect(container.querySelector('.admin-page')).toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+      expect(calls.filter((path) => path.endsWith('/api/account'))).toHaveLength(1)
+      expect(calls.some((path) => path.includes('/api/galleries') || path.includes('/api/device-galleries'))).toBe(false)
+      accountGate.resolve(new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 }))
+      await settle()
+      expect(container.querySelector('.admin-page')).not.toBeNull()
       expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
+    } finally {
+      accountGate.resolve(new Response('{}', { status: 200 }))
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('an expired or invalid stored session asks for sign-in and never opens the catalogue', async () => {
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string) => {
+      const path = String(url)
+      calls.push(path)
+      if (path.endsWith('/api/account')) return new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401 })
+      return new Response(JSON.stringify({ galleries: [] }), { status: 200 })
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(container.querySelector('.landing-page.desktop-welcome')).not.toBeNull()
+      expect(container.querySelector('.admin-page')).toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+      expect(container.querySelector('.landing-note')?.textContent).toContain('sign-in is no longer valid')
+      expect(files['session.json']).toBeUndefined()
+      expect([...container.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Try again')).toBe(false)
+      expect(calls.filter((path) => path.endsWith('/api/account'))).toHaveLength(1)
+      expect(calls.some((path) => path.includes('/api/galleries') || path.includes('/api/device-galleries'))).toBe(false)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('an unreachable verification keeps the session locked behind the welcome surface until retry succeeds', async () => {
+    const defaultFetch = globals.fetch
+    const calls: { url: string; method?: string }[] = []
+    let unreachable = true
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push({ url: path, method: init?.method })
+      if (unreachable && path.endsWith('/api/account')) return new Response('down', { status: 503 })
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(container.querySelector('.landing-page.desktop-welcome')).not.toBeNull()
+      expect(container.querySelector('.admin-page')).toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+      expect(container.querySelector('.landing-note')?.textContent).toContain('could not verify your sign-in')
+      expect(files['session.json']).toBeDefined()
+      const retry = [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent?.trim() === 'Try again')
+      expect(retry).toBeDefined()
+      unreachable = false
+      retry!.click()
+      await settle()
+      expect(container.querySelector('.admin-page')).not.toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
+      expect(calls.some((call) => call.method === 'PUT' && call.url.includes(`/api/device-galleries/${GALLERY_ID}`))).toBe(true)
     } finally {
       globals.fetch = defaultFetch
     }
@@ -2188,6 +2263,7 @@ describe('desktop catalogue workbench', () => {
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string, init?: { method?: string }) => {
       calls.push({ url: String(url), method: init?.method })
+      if (String(url).endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
       return new Response(JSON.stringify({ galleries: [] }), { status: 200 })
     }) as unknown as typeof fetch
     try {
@@ -2239,6 +2315,7 @@ describe('desktop catalogue workbench', () => {
     const puts: { url: string; body: { hidden?: boolean } }[] = []
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string, init?: { method?: string; body?: string }) => {
+      if (String(url).endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
       if (String(url).includes('/api/device-galleries') && init?.method === 'PUT') {
         puts.push({ url: String(url), body: JSON.parse(init.body ?? '{}') })
       }
@@ -2293,6 +2370,7 @@ describe('desktop catalogue workbench', () => {
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string, init?: { method?: string; body?: string }) => {
       calls.push({ url: String(url), method: init?.method, body: init?.body })
+      if (String(url).endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
       if (String(url).includes('/api/galleries/kashmir/hide')) {
         kashmirHidden = JSON.parse(init?.body ?? '{}').hidden === true
       }
@@ -2335,7 +2413,10 @@ describe('desktop catalogue workbench', () => {
 
   test('a password gate on Hidden galleries asks before the section opens', async () => {
     const defaultFetch = globals.fetch
-    globals.fetch = (async () => new Response(JSON.stringify({ galleries: [] }), { status: 200 })) as unknown as typeof fetch
+    globals.fetch = (async (url: string) => {
+      if (String(url).endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
+      return new Response(JSON.stringify({ galleries: [] }), { status: 200 })
+    }) as unknown as typeof fetch
     try {
       const container = await mount(true, undefined, 'pro', {
         'library-prefs.json': JSON.stringify({

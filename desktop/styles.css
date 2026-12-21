@@ -161,6 +161,18 @@ body.manorama-desktop {
 .desktop-signin-button svg { width: 20px; height: 20px; flex: none; }
 .desktop-signin-button:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; }
 .desktop-welcome .landing-note { color: rgba(var(--ink), .7); }
+.desktop-verify-retry {
+  margin-top: 14px;
+  padding: 9px 16px;
+  border: 1px solid rgba(var(--ink), .28);
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(var(--ink));
+  font: inherit;
+  cursor: pointer;
+}
+.desktop-verify-retry:disabled { cursor: wait; opacity: .58; }
+.desktop-verify-retry:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; }
 .desktop-notice { color: rgba(var(--ink), .68); }
 
 /* ── The catalogue workbench ──────────────────────────────────────────────

@@ -56,6 +56,52 @@ let providerSessionWipe: Promise<void> | null = null
 
 export const normalizeApiBase = (value: string): string => value.replace(/\/+$/, '')
 
+export type DesktopSessionVerification = 'verified' | 'rejected' | 'unreachable'
+
+export const verifyDesktopSession = async (
+  apiBase: string,
+  token: string,
+  options: { fetcher?: typeof fetch; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<DesktopSessionVerification> => {
+  const fetcher = options.fetcher ?? fetch
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (options.signal?.aborted) return 'unreachable'
+  options.signal?.addEventListener('abort', abort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const request = (async (): Promise<DesktopSessionVerification> => {
+    try {
+      const response = await fetcher(`${normalizeApiBase(apiBase)}/api/account`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: controller.signal,
+      })
+      if (response.status === 401) return 'rejected'
+      if (!response.ok) return 'unreachable'
+      const payload = await response.json().catch(() => ({})) as { ownerSlug?: unknown }
+      return typeof payload.ownerSlug === 'string' && payload.ownerSlug ? 'verified' : 'unreachable'
+    } catch {
+      return 'unreachable'
+    }
+  })()
+  try {
+    return await Promise.race([
+      request,
+      new Promise<DesktopSessionVerification>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort()
+          resolve('unreachable')
+        }, options.timeoutMs ?? 8000)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+    options.signal?.removeEventListener('abort', abort)
+    controller.abort()
+  }
+}
+
 const randomBase64Url = (bytes: number): string => {
   const buffer = new Uint8Array(bytes)
   crypto.getRandomValues(buffer)

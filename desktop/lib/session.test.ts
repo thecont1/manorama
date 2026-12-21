@@ -8,7 +8,43 @@ import {
   pkceChallenge,
   DESKTOP_AUTH_PROVIDERS,
   createDesktopSignInCompleter,
+  verifyDesktopSession,
 } from './session'
+
+describe('verifyDesktopSession', () => {
+  test('checks the bearer token against the account endpoint', async () => {
+    const calls: { url: string; init?: RequestInit }[] = []
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, init })
+      return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
+    }) as typeof fetch
+    await expect(verifyDesktopSession('https://manorama.xyz/', 'token', { fetcher })).resolves.toBe('verified')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe('https://manorama.xyz/api/account')
+    expect(calls[0]!.init?.headers).toEqual({ Authorization: 'Bearer token' })
+    expect(calls[0]!.init?.cache).toBe('no-store')
+    expect(calls[0]!.init?.credentials).toBe('omit')
+  })
+
+  test('a 401 rejects the stored session; server and network failure are only unreachable', async () => {
+    const rejected = (async () => new Response('{"error":"Authentication required"}', { status: 401 })) as typeof fetch
+    await expect(verifyDesktopSession('https://manorama.xyz', 'expired', { fetcher: rejected })).resolves.toBe('rejected')
+
+    const down = (async () => new Response('down', { status: 503 })) as typeof fetch
+    await expect(verifyDesktopSession('https://manorama.xyz', 'token', { fetcher: down })).resolves.toBe('unreachable')
+
+    const offline = (async () => { throw new TypeError('network down') }) as typeof fetch
+    await expect(verifyDesktopSession('https://manorama.xyz', 'token', { fetcher: offline })).resolves.toBe('unreachable')
+
+    const wrongBody = (async () => new Response('{}', { status: 200 })) as typeof fetch
+    await expect(verifyDesktopSession('https://manorama.xyz', 'token', { fetcher: wrongBody })).resolves.toBe('unreachable')
+  })
+
+  test('a verification that never answers times out as unreachable', async () => {
+    const hanging = (async () => new Promise<Response>(() => {})) as typeof fetch
+    await expect(verifyDesktopSession('https://manorama.xyz', 'token', { fetcher: hanging, timeoutMs: 1 })).resolves.toBe('unreachable')
+  })
+})
 
 describe('PKCE', () => {
   test('verifier is 43 base64url characters inside the RFC 7636 window', () => {
