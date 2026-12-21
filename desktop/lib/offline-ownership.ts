@@ -10,6 +10,7 @@ import {
   type OfflineSourceAssociation,
 } from '../../native/lib/offline-gallery'
 import { canonicalSavedRows, type Attestation, type SavedCloudRow, type SavedRow } from './offline-library'
+import { evidenceForLocalSavedRows, type LocalOwnershipVerificationInput } from './offline-local-ownership'
 
 /** The copy inspector is the concrete Vault probe, behind the smallest
  *  interface these pure builders need. Tests can substitute a fixture
@@ -335,14 +336,14 @@ export const buildCloudOwnershipSnapshot = async (
 export const evidenceForSavedRows = async (
   rows: readonly SavedRow[],
   inspector: CloudCopyInspector,
+  local?: LocalOwnershipVerificationInput,
 ): Promise<Attestation[]> => {
   const canonical = canonicalSavedRows(rows)
   if (!inspector || typeof inspector.inspectCopy !== 'function') invalidInspection()
   const evidence: Attestation[] = []
   for (const row of canonical) {
-    // Folder rows have no Vault copy locator. Their live-folder evidence is
-    // a separate resolver boundary; until then they simply have no cloud
-    // attestation rather than being mistaken for cloud rows.
+    // Folder rows have no Vault copy locator. Their live-folder attestations
+    // are appended below; they must never be mistaken for cloud custody.
     if (row.kind !== 'cloud') continue
     const copy = requireCopyInspection(await inspector.inspectCopy({ owner: row.owner, slug: row.slug }))
     if (copy.status !== 'complete') continue
@@ -363,6 +364,9 @@ export const evidenceForSavedRows = async (
       complete: true,
       confirmed: true,
     })
+  }
+  if (local && canonical.some((row) => row.kind !== 'cloud')) {
+    evidence.push(...await evidenceForLocalSavedRows(canonical, local))
   }
   return evidence
 }

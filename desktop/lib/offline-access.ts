@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import {
   attemptLibraryLock,
   libraryLockErrorKind,
@@ -7,13 +7,16 @@ import {
   type LibraryLockMaterial,
 } from './library-lock-ipc'
 import { LIBRARY_PREFS_FILE } from './library-prefs'
-import { openSavedSnapshot, type Attestation, type SavedRow } from './offline-library'
+import { deserializeLocalCatalogue } from './catalogue'
+import { openSavedSnapshot, type Attestation, type SavedLocalRow, type SavedMirrorRow, type SavedRow } from './offline-library'
 import { evidenceForSavedRows } from './offline-ownership'
+import { openLocalSavedRow } from './offline-local-resolver'
+import type { LocalOwnershipProbe, LocalProbeReply } from './offline-local-ownership'
 import { desktopOfflineStore } from './offline-gallery'
 import { desktopPrivateDocuments } from './offline-enrollment'
 import { enqueueOfflineLibraryWork } from './offline-queue'
 import { deriveLibraryKeys, type GrantClock, type SnapshotBinding } from './offline-unlock'
-import type { OfflineGalleryStore } from '../../native/lib/offline-gallery'
+import type { OfflineGalleryLease, OfflineGalleryStore } from '../../native/lib/offline-gallery'
 
 const OFFLINE_LIBRARY_FILE = 'offline-library.json'
 
@@ -54,7 +57,11 @@ export type OfflineUnlockIO = {
   }
   readNativeMaterial(): Promise<LibraryLockMaterial | null>
   attemptNative(expectedSlot: string, candidate: string): Promise<{ slot: string; accepted: boolean }>
-  evidence(rows: readonly SavedRow[]): Promise<readonly Attestation[]>
+  evidence(rows: readonly SavedRow[], device: string): Promise<readonly Attestation[]>
+  /** Live-folder resolver bound by the caller to the authenticated device
+   *  identity. It is optional for cloud-only test embeddings; production
+   *  supplies it for mirror and explicitly confirmed local rows. */
+  openLocal?(row: SavedMirrorRow | SavedLocalRow, device: string): Promise<OfflineGalleryLease | undefined>
   store: Pick<OfflineGalleryStore, 'open'>
 }
 
@@ -121,6 +128,7 @@ export const unlockOfflineLibrary = async (
   if (!input || typeof input !== 'object' || typeof input.password !== 'string' ||
       !io || !io.documents || typeof io.readNativeMaterial !== 'function' ||
       typeof io.attemptNative !== 'function' || typeof io.evidence !== 'function' ||
+      (io.openLocal !== undefined && typeof io.openLocal !== 'function') ||
       !io.store || typeof io.store.open !== 'function') invalid()
   const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
   if (!Number.isSafeInteger(nowSeconds)) invalid()
@@ -158,12 +166,14 @@ export const unlockOfflineLibrary = async (
 
   const authorized = input.authorized ?? (() => true)
   const onLock = input.onLock ?? (() => undefined)
+  const openLocal = io.openLocal
   let scope
   try {
     scope = await openSavedSnapshot(
       {
         grant: grantFor(material),
-        evidence: io.evidence,
+        evidence: (rows) => io.evidence(rows, material.device),
+        ...(openLocal ? { openLocal: (row: SavedMirrorRow | SavedLocalRow) => openLocal(row, material.device) } : {}),
         authorized,
         onLock,
       },
@@ -253,11 +263,73 @@ export const createOfflineUnlocker = (io: OfflineUnlockIO) => {
 const nativeInvoke = async <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
   invoke<T>(command, args)
 
+const desktopLocalOwnershipProbe: LocalOwnershipProbe = async (rootPath, itemIds) =>
+  nativeInvoke<LocalProbeReply>('probe_local_gallery_root', {
+    path: rootPath,
+    itemIds: [...itemIds],
+  })
+
+const unavailableLocalOwnershipProbe: LocalOwnershipProbe = async () => {
+  throw Error('Local gallery grants are unavailable')
+}
+
+/** Re-read the renderer-untrusted catalogue for one proof. Malformed or
+ *  unreadable state is no local evidence at all; cloud custody must not be
+ *  poisoned by a damaged folder catalogue, and nothing is repaired offline. */
+const readCatalogueForOfflineProof = async (): Promise<unknown> => {
+  try {
+    const contents = await nativeInvoke<string | null>('read_private_file', { name: 'catalogue.json' })
+    return contents === null ? null : deserializeLocalCatalogue(contents)
+  } catch {
+    return null
+  }
+}
+
+/** Restore the shell's runtime folder scopes after authentication. The shell
+ *  still independently requires picker provenance; this command cannot create
+ *  a root, only re-activate roots the picker previously approved. Without it
+ *  the macOS probe correctly refuses to call those roots live. */
+const restoreLocalRootAccess = async (): Promise<boolean> => {
+  try {
+    await nativeInvoke('register_saved_gallery_roots')
+    return true
+  } catch {
+    return false
+  }
+}
+
+const desktopOfflineEvidence = async (rows: readonly SavedRow[], device: string): Promise<readonly Attestation[]> => {
+  if (!rows.some((row) => row.kind !== 'cloud')) return evidenceForSavedRows(rows, desktopOfflineStore)
+  const [catalogue, restored] = await Promise.all([
+    readCatalogueForOfflineProof(),
+    restoreLocalRootAccess(),
+  ])
+  return evidenceForSavedRows(rows, desktopOfflineStore, {
+    catalogue,
+    nativeDeviceId: device,
+    probe: restored ? desktopLocalOwnershipProbe : unavailableLocalOwnershipProbe,
+  })
+}
+
+const openDesktopLocalSavedRow = async (
+  row: SavedMirrorRow | SavedLocalRow,
+  device: string,
+): Promise<OfflineGalleryLease | undefined> => {
+  if (!(await restoreLocalRootAccess())) return undefined
+  return openLocalSavedRow(row, {
+    catalogue: await readCatalogueForOfflineProof(),
+    nativeDeviceId: device,
+    probe: desktopLocalOwnershipProbe,
+    srcFor: convertFileSrc,
+  })
+}
+
 const productionOfflineUnlocker = createOfflineUnlocker({
   documents: desktopPrivateDocuments,
   readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
   attemptNative: (expectedSlot, candidate) => attemptLibraryLock(expectedSlot, candidate, nativeInvoke),
-  evidence: (rows) => evidenceForSavedRows(rows, desktopOfflineStore),
+  evidence: desktopOfflineEvidence,
+  openLocal: openDesktopLocalSavedRow,
   store: desktopOfflineStore,
 })
 

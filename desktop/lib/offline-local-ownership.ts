@@ -3,7 +3,7 @@ import { MAX_GALLERY_ITEMS } from '../../packages/core/imagesource'
 import { UUID_PATTERN, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import { normalizeRootPath } from './folder-drop'
 import { isDesktopImageName, joinPath } from './local-scan'
-import type { SavedLocalRow, SavedMirrorRow } from './offline-library'
+import { canonicalSavedRows, type Attestation, type SavedLocalRow, type SavedMirrorRow, type SavedRow } from './offline-library'
 
 /** The narrow native evidence reply for one committed folder scan. Device
  *  and inode numbers are unsigned decimal strings because JS numbers cannot
@@ -243,6 +243,129 @@ const digestLocalSource = async (
   ]))
 }
 
+export type LocalOwnershipProof =
+  | { status: 'ready'; normalizedRoot: string; digest: string }
+  | { status: 'scan-referenced' | 'scanner-inconsistent' | 'probe-unavailable' }
+
+/** Prove one catalogue record against the live filesystem without deciding
+ *  whether its server mirror is exact. The helper is shared by enrollment —
+ *  where an unproven but otherwise eligible record may be explicitly
+ *  confirmed — and by offline reopening, where only an exact digest match
+ *  against an authenticated row is evidence. A native shape violation still
+ *  invalidates the evidence machinery; an ordinary missing or moved folder
+ *  is only `probe-unavailable`. */
+export const proveLocalRecordOwnership = async (input: {
+  record: LocalGalleryRecord
+  nativeDeviceId: string
+  probe: LocalOwnershipProbe
+}): Promise<LocalOwnershipProof> => {
+  if (!input || typeof input !== 'object' || !isRecord(input.record) ||
+      typeof input.nativeDeviceId !== 'string' || !UUID_PATTERN.test(input.nativeDeviceId) ||
+      typeof input.probe !== 'function') invalidInput()
+  const record = input.record
+  if (record.reference) return { status: 'scan-referenced' }
+  const normalizedRoot = normalizeRootPath(record.rootPath)
+  if (!scanConsistent(record, normalizedRoot)) return { status: 'scanner-inconsistent' }
+
+  const itemIds = record.items.map((item) => item.id)
+  let proof: LocalProbeReply
+  try {
+    proof = requireProbeReply(await input.probe(normalizedRoot, itemIds), itemIds)
+  } catch (error) {
+    if (error instanceof LocalProbeShapeError) throw error
+    return { status: 'probe-unavailable' }
+  }
+  return {
+    status: 'ready',
+    normalizedRoot,
+    digest: await digestLocalSource(input.nativeDeviceId, record, normalizedRoot, proof),
+  }
+}
+
+export type LocalOwnershipVerificationInput = {
+  /** Untrusted current catalogue state. Malformed or foreign-device state
+   *  proves nothing; it is never repaired or substituted offline. */
+  catalogue: unknown
+  nativeDeviceId: string
+  probe: LocalOwnershipProbe
+}
+
+export type VerifiedLocalSavedRow = {
+  record: LocalGalleryRecord
+  normalizedRoot: string
+  digest: string
+}
+
+/** Re-prove one authenticated folder row against current catalogued state.
+ *  The row itself supplies the account, stable id, hidden state and digest;
+ *  the catalogue supplies only the path and scan facts being tested. Any
+ *  ambiguity or drift is absence of evidence, never a repair. */
+export const verifyLocalSavedRow = async (
+  row: SavedMirrorRow | SavedLocalRow,
+  input: LocalOwnershipVerificationInput,
+): Promise<VerifiedLocalSavedRow | null> => {
+  if (!isRecord(row) || (row.kind !== 'mirror' && row.kind !== 'local') ||
+      typeof row.account !== 'string' || !row.account.trim() ||
+      typeof row.id !== 'string' || !UUID_PATTERN.test(row.id) ||
+      typeof row.sourceDigest !== 'string' || !/^[0-9a-f]{64}$/.test(row.sourceDigest) ||
+      typeof row.hidden !== 'boolean' || typeof row.title !== 'string' || !row.title.trim()) invalidInput()
+  if (!input || typeof input !== 'object' ||
+      typeof input.nativeDeviceId !== 'string' || !UUID_PATTERN.test(input.nativeDeviceId) ||
+      typeof input.probe !== 'function') invalidInput()
+
+  let catalogue: LocalCatalogue
+  try {
+    catalogue = requireCatalogue(input.catalogue)
+  } catch {
+    return null
+  }
+  if (catalogue.deviceId !== input.nativeDeviceId) return null
+  const matches = catalogue.galleries.filter((record) => record.id === row.id)
+  if (matches.length !== 1) return null
+  const record = matches[0]
+  if (Boolean(record.hiddenAt) !== row.hidden) return null
+
+  const proof = await proveLocalRecordOwnership({
+    record,
+    nativeDeviceId: input.nativeDeviceId,
+    probe: input.probe,
+  })
+  if (proof.status !== 'ready' || proof.digest !== row.sourceDigest) return null
+  return { record, normalizedRoot: proof.normalizedRoot, digest: proof.digest }
+}
+
+/** Current live-folder evidence for the folder rows inside an authenticated
+ *  snapshot. Cloud rows are ignored here; the Vault copy inspector is their
+ *  separate custody boundary. Missing, malformed, duplicate, foreign-device,
+ *  scan-referenced, changed or unavailable folders simply produce no
+ *  attestation. A malformed probe reply remains exceptional because it means
+ *  the evidence machinery itself cannot be trusted. */
+export const evidenceForLocalSavedRows = async (
+  rows: readonly SavedRow[],
+  input: LocalOwnershipVerificationInput,
+): Promise<Attestation[]> => {
+  const canonical = canonicalSavedRows(rows)
+  if (!input || typeof input !== 'object' ||
+      typeof input.nativeDeviceId !== 'string' || !UUID_PATTERN.test(input.nativeDeviceId) ||
+      typeof input.probe !== 'function') invalidInput()
+  const evidence: Attestation[] = []
+  for (const row of canonical) {
+    if (row.kind === 'cloud') continue
+    const verified = await verifyLocalSavedRow(row, input)
+    if (!verified) continue
+    evidence.push({
+      kind: row.kind,
+      account: row.account,
+      id: row.id,
+      sourceDigest: row.sourceDigest,
+      hidden: row.hidden,
+      complete: true,
+      confirmed: true,
+    })
+  }
+  return evidence
+}
+
 const mirrorProjectionMatches = (
   record: LocalGalleryRecord,
   deviceId: string,
@@ -326,26 +449,16 @@ export const buildLocalOwnershipSnapshot = async (
       exclusions.push({ recordId: record.id, reason: 'scanner-inconsistent' })
       continue
     }
-    if (record.reference) {
-      exclusions.push({ recordId: record.id, reason: 'scan-referenced' })
+    const proof = await proveLocalRecordOwnership({
+      record,
+      nativeDeviceId: input.nativeDeviceId,
+      probe: input.probe,
+    })
+    if (proof.status !== 'ready') {
+      exclusions.push({ recordId: record.id, reason: proof.status })
       continue
     }
-    const normalizedRoot = normalizeRootPath(record.rootPath)
-    if (!scanConsistent(record, normalizedRoot)) {
-      exclusions.push({ recordId: record.id, reason: 'scanner-inconsistent' })
-      continue
-    }
-
-    const itemIds = record.items.map((item) => item.id)
-    let proof: LocalProbeReply
-    try {
-      proof = requireProbeReply(await input.probe(normalizedRoot, itemIds), itemIds)
-    } catch (error) {
-      if (error instanceof LocalProbeShapeError) throw error
-      exclusions.push({ recordId: record.id, reason: 'probe-unavailable' })
-      continue
-    }
-    const digest = await digestLocalSource(input.nativeDeviceId, record, normalizedRoot, proof)
+    const digest = proof.digest
     const title = record.title.trim()
     const hidden = Boolean(record.hiddenAt)
     const candidates = mirrorsById.get(record.id) ?? []

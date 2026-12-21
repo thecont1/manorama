@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { createSavedScope, openSavedSnapshot, type Attestation, type SavedCloudRow, type SavedRow } from './offline-library'
+import { createSavedScope, openSavedSnapshot, type Attestation, type SavedCloudRow, type SavedMirrorRow, type SavedRow } from './offline-library'
 import { deriveLibraryKeys, sealSnapshot } from './offline-unlock'
 import type { OfflineGalleryLease, OfflineGalleryStore } from '../../native/lib/offline-gallery'
 
@@ -122,6 +122,50 @@ test('open passes the row-derived locator with read-only digest-pinned options',
     locator: { owner: 'owner', slug: 'trip' },
     options: { readOnly: true, expectedSourceDigest: digest('a') },
   }])
+})
+
+test('open delegates folder rows to the scoped local resolver, never the cloud Vault locator', async () => {
+  const folder: SavedMirrorRow = {
+    kind: 'mirror',
+    account: 'owner',
+    id: '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc',
+    sourceDigest: digest('c'),
+    hidden: false,
+    title: 'Folder',
+  }
+  const localLease = lease(folder.id)
+  const localCalls: SavedMirrorRow[] = []
+  const { input } = makeInput([folder], {
+    openLocal: async (row) => {
+      localCalls.push(row as SavedMirrorRow)
+      return asLease(localLease)
+    },
+  })
+  const h = harness()
+  const { store, calls } = makeStore()
+  const scope = create(input, store, h)
+  expect(await scope.open(folder.id)).toBeDefined()
+  expect(localCalls).toHaveLength(1)
+  expect(localCalls[0]).toEqual(folder)
+  expect(calls).toEqual([])
+  expect(localLease.disposed).toBe(0)
+})
+
+test('a folder row without a scoped local resolver does not fall back to cloud custody', async () => {
+  const folder: SavedMirrorRow = {
+    kind: 'mirror',
+    account: 'owner',
+    id: '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc',
+    sourceDigest: digest('c'),
+    hidden: false,
+    title: 'Folder',
+  }
+  const { input } = makeInput([folder])
+  const h = harness()
+  const { store, calls } = makeStore()
+  const scope = create(input, store, h)
+  expect(await scope.open(folder.id)).toBeUndefined()
+  expect(calls).toEqual([])
 })
 
 test('open never reaches the store for unknown, hidden, unproven, ambiguous or stale rows', async () => {

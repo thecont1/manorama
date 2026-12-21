@@ -166,6 +166,10 @@ export function createSavedScope(
     rows: readonly SavedRow[]
     grant: GrantClock
     evidence: (rows: readonly SavedRow[]) => Promise<readonly Attestation[]>
+    /** Scoped live-folder resolver. It is optional only so a cloud-only
+     *  embedding can exist; without it folder rows remain evidence and are
+     *  never opened through the cloud Vault locator. */
+    openLocal?: (row: SavedMirrorRow | SavedLocalRow) => Promise<OfflineGalleryLease | undefined>
     authorized: () => boolean
     onLock: () => void
   },
@@ -183,7 +187,8 @@ export function createSavedScope(
   }
   if (!Array.isArray(input.rows)) invalid()
   if (typeof input.evidence !== 'function' || typeof input.authorized !== 'function' ||
-      typeof input.onLock !== 'function') invalid()
+      typeof input.onLock !== 'function' ||
+      (input.openLocal !== undefined && typeof input.openLocal !== 'function')) invalid()
   const rows: readonly SavedRow[] = canonicalSavedRows(input.rows).map(row => Object.freeze(row))
   if (rows.some(row => row.account !== account)) invalid()
 
@@ -293,16 +298,16 @@ export function createSavedScope(
       return undefined
     }
     if (!eligibleNow.includes(row)) return undefined
-    // Folder rows are ownership evidence only at this stage: the scoped
-    // local resolver and live-folder re-proof are a later boundary. Until
-    // one exists they cannot be opened through the cloud Vault locator.
-    if (row.kind !== 'cloud') return undefined
     let candidate: OfflineGalleryLease | undefined
     try {
-      candidate = await store.open(
-        { owner: row.owner, slug: row.slug },
-        { readOnly: true, expectedSourceDigest: row.sourceDigest },
-      )
+      candidate = row.kind === 'cloud'
+        ? await store.open(
+            { owner: row.owner, slug: row.slug },
+            { readOnly: true, expectedSourceDigest: row.sourceDigest },
+          )
+        : input.openLocal
+          ? await input.openLocal(row)
+          : undefined
     } catch {
       // The open itself failed, but the wait may have outlived the
       // authorization or the clock — observing that is terminal for the

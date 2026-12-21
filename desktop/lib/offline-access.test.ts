@@ -227,9 +227,9 @@ test('known authorization loss happens before the native attempt; loss during op
   const during = await makeIO()
   let allowed = true
   const originalEvidence = during.io.evidence
-  during.io.evidence = async rows => {
+  during.io.evidence = async (rows, device) => {
     allowed = false
-    return originalEvidence(rows)
+    return originalEvidence(rows, device)
   }
   let locks = 0
   const result = await unlockOfflineLibrary({

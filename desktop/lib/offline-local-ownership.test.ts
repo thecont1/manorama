@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { LocalCatalogue, LocalGalleryRecord } from './catalogue'
-import { buildLocalOwnershipSnapshot, type LocalOwnershipProbe, type LocalProbeReply } from './offline-local-ownership'
+import { buildLocalOwnershipSnapshot, evidenceForLocalSavedRows, verifyLocalSavedRow, type LocalOwnershipProbe, type LocalProbeReply } from './offline-local-ownership'
 
 const ACCOUNT = 'aa68d9db-6a6c-46b1-b7db-a17f30383f2e'
 const DEVICE = 'fd4152db-7d7f-462d-80d6-033e82e60049'
@@ -381,5 +381,106 @@ describe('buildLocalOwnershipSnapshot', () => {
       probe: probeReturning(new Map([[ROOT, replyFor(record())]])),
       confirmation: { confirmedIds: [SECOND_RECORD_ID], complete: true },
     })).rejects.toThrow('Invalid local ownership input')
+  })
+})
+
+
+describe('offline folder row re-proof', () => {
+  const mirroredRow = async (current = record()) => {
+    const proof = replyFor(current)
+    const built = await buildLocalOwnershipSnapshot({
+      account: ACCOUNT,
+      catalogue: catalogue([current]),
+      nativeDeviceId: DEVICE,
+      mirrors: [mirror()],
+      probe: async () => proof,
+    })
+    const row = built.rows[0]
+    if (!row || row.kind !== 'mirror') throw Error('fixture did not build a mirror row')
+    return { row, proof }
+  }
+
+  test('an unchanged live folder produces exactly one matching attestation', async () => {
+    const current = record()
+    const { row, proof } = await mirroredRow(current)
+    const seen: Array<{ path: string; ids: readonly string[] }> = []
+    const evidence = await evidenceForLocalSavedRows([row], {
+      catalogue: catalogue([current]),
+      nativeDeviceId: DEVICE,
+      probe: async (path, ids) => {
+        seen.push({ path, ids: [...ids] })
+        return proof
+      },
+    })
+
+    expect(evidence).toEqual([{
+      kind: 'mirror',
+      account: ACCOUNT,
+      id: RECORD_ID,
+      sourceDigest: row.sourceDigest,
+      hidden: false,
+      complete: true,
+      confirmed: true,
+    }])
+    expect(seen).toEqual([{ path: ROOT, ids: ['zeta.jpg', 'alpha.png'] }])
+  })
+
+  test('membership, identity, ordering or concealed-set drift removes the evidence', async () => {
+    const enrolled = record()
+    const { row, proof } = await mirroredRow(enrolled)
+    const reordered = record({ items: [...enrolled.items].reverse() })
+    const driftedCases: Array<[string, LocalGalleryRecord, LocalProbeReply]> = [
+      ['member inode drift', enrolled, { ...proof, items: [proof.items[0], { ...proof.items[1], inode: '9999' }] }],
+      ['persisted order drift', reordered, { ...proof, items: [...proof.items].reverse() }],
+      ['concealed-set drift', record({ hidden: ['alpha.png'] }), proof],
+    ]
+    for (const [label, current, currentProof] of driftedCases) {
+      const verified = await verifyLocalSavedRow(row, {
+        catalogue: catalogue([current]),
+        nativeDeviceId: DEVICE,
+        probe: async () => currentProof,
+      })
+      expect(verified).toBeNull()
+      expect(await evidenceForLocalSavedRows([row], {
+        catalogue: catalogue([current]),
+        nativeDeviceId: DEVICE,
+        probe: async () => currentProof,
+      })).toEqual([])
+    }
+  })
+
+  test('hidden-state, duplicate, foreign-device, scan-reference and missing-folder states prove nothing', async () => {
+    const enrolled = record()
+    const { row, proof } = await mirroredRow(enrolled)
+    const catalogues: Array<[string, unknown]> = [
+      ['gallery hidden-state drift', catalogue([record({ hiddenAt: '2026-12-21T00:00:00.000Z' })])],
+      ['duplicate catalogue id', catalogue([record(), record()])],
+      ['foreign-device catalogue', { ...catalogue([record()]), deviceId: OTHER_DEVICE }],
+      ['scan-referenced record', catalogue([record({ reference: { kind: 'event-scan' } })])],
+      ['malformed catalogue', { version: 1, deviceId: DEVICE }],
+      ['absent catalogue', null],
+    ]
+    for (const [label, currentCatalogue] of catalogues) {
+      expect(await verifyLocalSavedRow(row, {
+        catalogue: currentCatalogue,
+        nativeDeviceId: DEVICE,
+        probe: async () => proof,
+      })).toBeNull()
+    }
+
+    expect(await verifyLocalSavedRow(row, {
+      catalogue: catalogue([enrolled]),
+      nativeDeviceId: DEVICE,
+      probe: async () => { throw Error('folder missing') },
+    })).toBeNull()
+  })
+
+  test('a malformed probe remains exceptional evidence machinery', async () => {
+    const { row } = await mirroredRow()
+    await expect(verifyLocalSavedRow(row, {
+      catalogue: catalogue(),
+      nativeDeviceId: DEVICE,
+      probe: async () => ({ root: { device: '17' }, items: [] }) as never,
+    })).rejects.toThrow('Invalid local probe')
   })
 })
