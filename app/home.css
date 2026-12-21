@@ -65,10 +65,10 @@ html.light {
 }
 
 html {
-  /* The sticky header is 64px tall. The scroll offset lives here, once,
-     so a link lands its section directly under the header instead of a
-     header's height below it. */
-  scroll-padding-top: var(--home-header-h);
+  /* The sticky header is at least 64px tall; its media can make it a few
+     pixels taller. Eight pixels of air keep an anchored heading below that
+     actual bottom edge instead of sliding underneath it. */
+  scroll-padding-top: calc(var(--home-header-h) + 8px);
 }
 
 /*

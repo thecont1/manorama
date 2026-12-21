@@ -25,6 +25,15 @@ const open = async (page: import('@playwright/test').Page) => {
   await expect(page.locator('.home main#content')).toBeVisible()
 }
 
+const waitForScrollToSettle = async (page: import('@playwright/test').Page, locator: import('@playwright/test').Locator) => {
+  await expect.poll(async () => {
+    const first = await locator.boundingBox()
+    await page.waitForTimeout(100)
+    const second = await locator.boundingBox()
+    return Boolean(first && second && Math.abs(first.y - second.y) < 0.5)
+  }).toBe(true)
+}
+
 test.describe('the marketing homepage', () => {
   for (const viewport of MATRIX) {
     test(`the account panel opens from the header at ${viewport.width}px`, async ({ page }) => {
@@ -312,10 +321,11 @@ test.describe('the marketing homepage', () => {
   test('the pricing link scrolls to a heading that is not hidden under the header', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await open(page)
+    await page.evaluate(() => document.fonts.ready)
     await page.locator('.home-nav a[href="#pricing"]').click()
     const heading = page.locator('#pricing h2')
     await expect(heading).toBeVisible()
-    await expect.poll(async () => (await heading.boundingBox())!.y).toBeLessThan(900)
+    await waitForScrollToSettle(page, heading)
     const box = await heading.boundingBox()
     const header = await page.locator('.home-header').boundingBox()
     expect(box!.y).toBeGreaterThanOrEqual(header!.height - 1)
@@ -337,15 +347,14 @@ test.describe('the marketing homepage', () => {
       await page.evaluate(() => window.scrollTo(0, 0))
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
       await link.click()
+      const target = page.locator(href)
+      await waitForScrollToSettle(page, target)
       const header = await page.locator('.home-header').boundingBox()
-      await expect.poll(async () => {
-        const box = await page.locator(href).boundingBox()
-        return box ? Math.round(box.y) : -1
-      }).toBeLessThan(header!.height + 120)
-      const section = await page.locator(href).boundingBox()
+      const section = await target.boundingBox()
       // The section lands at the document's configured sticky-header offset.
       const offset = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop))
       expect(section!.y, `${label} → ${href}`).toBeGreaterThanOrEqual(offset - 1)
+      expect(section!.y, `${label} → ${href}`).toBeLessThan(header!.height + 120)
     }
   })
 
