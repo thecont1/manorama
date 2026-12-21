@@ -1,0 +1,340 @@
+import { invoke } from '@tauri-apps/api/core'
+import { fetchAccountGalleries, fetchAccountGallery } from './account'
+import {
+  canonicalLibraryLockBase64,
+  enrollLibraryLock,
+  libraryLockErrorKind,
+  readLibraryLockMaterial,
+  validLibraryLockEnrollmentProof,
+  type LibraryLockEnrollmentProof,
+  type LibraryLockMaterial,
+} from './library-lock-ipc'
+import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from './library-prefs'
+import { buildCloudOwnershipSnapshot, snapshotPayload, type CloudOnlineGalleryLoader } from './offline-ownership'
+import { desktopOfflineStore } from './offline-gallery'
+import { sealSnapshot, type SnapshotBinding } from './offline-unlock'
+import { normalizeApiBase } from './session'
+import type { SavedRow } from './offline-library'
+
+const OFFLINE_LIBRARY_FILE = 'offline-library.json'
+
+export type OfflineEnrollmentErrorKind =
+  | 'invalid-input'
+  | 'incorrect-password'
+  | 'already-enrolled'
+  | 'needs-repair'
+  | 'native-unavailable'
+
+export class OfflineEnrollmentError extends Error {
+  constructor(readonly kind: OfflineEnrollmentErrorKind, message: string) {
+    super(message)
+    this.name = 'OfflineEnrollmentError'
+  }
+}
+
+const invalid = (message = 'Invalid offline enrollment'): never => {
+  throw new OfflineEnrollmentError('invalid-input', message)
+}
+const repair = (): never => {
+  throw new OfflineEnrollmentError('needs-repair', 'Offline Library access needs repair')
+}
+const unavailable = (): never => {
+  throw new OfflineEnrollmentError('native-unavailable', 'Secure storage is unavailable')
+}
+
+export type OfflineSessionProof = {
+  account: string
+  ownerSlug: string
+  origin: string
+  fingerprint: string
+  iat: number
+  exp: number
+}
+
+/** The smallest private-document surface the cross-store enrollment
+ *  transaction needs. Production is the native 0600 private-file writer;
+ *  tests can keep every byte in memory. */
+export type PrivateDocuments = {
+  read(name: typeof LIBRARY_PREFS_FILE | typeof OFFLINE_LIBRARY_FILE): Promise<string | null>
+  write(name: typeof LIBRARY_PREFS_FILE | typeof OFFLINE_LIBRARY_FILE, contents: string): Promise<void>
+}
+
+export type OfflineEnrollmentIO = {
+  documents: PrivateDocuments
+  /** The native device identity used inside the authenticated record. The
+   *  production command may mint it during an explicit enrollment, but the
+   *  unlock path never does. */
+  deviceId(): Promise<string>
+  readNativeMaterial(): Promise<LibraryLockMaterial | null>
+  enrollNative(proof: LibraryLockEnrollmentProof): Promise<{ slot: string }>
+}
+
+export type EnrollOfflineLibraryInput = {
+  /** Fresh owner-verified online session proof. `exp` is the hard outer
+   *  boundary of offline access; enrollment never extends it. */
+  session: OfflineSessionProof
+  /** The new single Library password. If a legacy Hidden-galleries password
+   *  exists, `legacyPassword` must verify against it before migration. */
+  password: string
+  legacyPassword?: string
+  /** Ownership rows already constructed from current online state and
+   *  complete Vault custody. They are sealed as canonical plaintext. */
+  rows: readonly SavedRow[]
+  /** Test/frozen clock in Unix seconds. Native enrollment independently
+   *  applies the shell clock; this check only prevents writes we already
+   *  know cannot activate. */
+  nowSeconds?: number
+}
+
+const validSession = (session: OfflineSessionProof, nowSeconds: number): boolean =>
+  Boolean(session) &&
+  typeof session.account === 'string' && session.account.trim().length > 0 &&
+  typeof session.ownerSlug === 'string' && session.ownerSlug.trim().length > 0 &&
+  session.origin === 'https://manorama.xyz' &&
+  canonicalLibraryLockBase64(session.fingerprint, 32) &&
+  Number.isSafeInteger(session.iat) && Number.isSafeInteger(session.exp) &&
+  session.iat >= 0 && session.iat <= nowSeconds && nowSeconds < session.exp &&
+  session.iat < session.exp && session.exp - session.iat <= 604800
+
+const readFailure = (error: unknown): never => {
+  const kind = libraryLockErrorKind(error)
+  if (kind === 'pending' || kind === 'corrupt' || kind === 'repair') repair()
+  throw new OfflineEnrollmentError('native-unavailable', 'Secure storage is unavailable')
+}
+
+const enrollFailure = (error: unknown): never => {
+  const kind = libraryLockErrorKind(error)
+  if (kind === 'pending' || kind === 'corrupt' || kind === 'repair' || kind === 'stale') repair()
+  if (kind === 'invalid' || kind === 'overflow') invalid()
+  throw new OfflineEnrollmentError('native-unavailable', 'Secure storage is unavailable')
+}
+
+const sameKdf = (material: LibraryLockMaterial, spec: LibraryLockEnrollmentProof['kdf']): boolean =>
+  material.kdf.alg === spec.alg && material.kdf.dkLen === spec.dkLen &&
+  material.kdf.hash === spec.hash && material.kdf.iterations === spec.iterations &&
+  material.kdf.normalization === spec.normalization && material.kdf.salt === spec.salt &&
+  material.kdf.version === spec.version
+
+const writePrefsReplacing = async (
+  documents: PrivateDocuments,
+  expected: string | null,
+  contents: string,
+): Promise<void> => {
+  // This is the strongest ordering the current private-file command offers:
+  // a same-process serialization point, an exact pre-write comparison, an
+  // atomic replacement and exact read-back. Native enrollment remains the
+  // access-control fact if an outside writer wins a race against this file.
+  try {
+    if (await documents.read(LIBRARY_PREFS_FILE) !== expected) repair()
+    await documents.write(LIBRARY_PREFS_FILE, contents)
+    if (await documents.read(LIBRARY_PREFS_FILE) !== contents) repair()
+  } catch (error) {
+    if (error instanceof OfflineEnrollmentError) throw error
+    repair()
+  }
+}
+
+/** Commit a fresh offline enrollment across the encrypted snapshot file,
+ *  the authenticated native record and the preferences marker.
+ *
+ *  Ordering is deliberate:
+ *
+ *  1. every input and both current stores are validated before a write;
+ *  2. the canonical encrypted envelope is written and read back;
+ *  3. native enrollment publishes the authenticated record through its own
+ *     crash-safe pending transaction;
+ *  4. the exact committed material is re-authenticated and compared with
+ *     the session, binding and envelope digest;
+ *  5. only then does the v2 preferences marker replace the legacy file.
+ *
+ *  There is no compensating delete after a partial commit. Deleting state
+ *  after a crash can be the operation an attacker wanted, so every failure
+ *  leaves the fail-closed repair surface to the authenticated native
+ *  recovery flow. */
+export const enrollOfflineLibrary = async (
+  input: EnrollOfflineLibraryInput,
+  io: OfflineEnrollmentIO,
+): Promise<{ slot: string; rows: number }> => {
+  if (!input || typeof input !== 'object') invalid()
+  const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
+  if (!Number.isSafeInteger(nowSeconds) || !validSession(input.session, nowSeconds) ||
+      !Array.isArray(input.rows)) invalid()
+  if (!io || !io.documents || typeof io.deviceId !== 'function' ||
+      typeof io.readNativeMaterial !== 'function' || typeof io.enrollNative !== 'function') invalid()
+
+  let nativeBefore: LibraryLockMaterial | null = null
+  try {
+    nativeBefore = await io.readNativeMaterial()
+  } catch (error) {
+    if (error instanceof OfflineEnrollmentError) throw error
+    readFailure(error)
+  }
+  if (nativeBefore !== null) {
+    throw new OfflineEnrollmentError('already-enrolled', 'Offline Library access is already enrolled')
+  }
+
+  let before: string | null = null
+  let prefs: LibraryPrefs = { version: 1, hidden: [] }
+  try {
+    before = await io.documents.read(LIBRARY_PREFS_FILE)
+    prefs = requireLibraryPrefs(before)
+  } catch { repair() }
+  if (prefs.version !== 1 || prefs.lockRequired) repair()
+  if (prefs.hiddenPassword) {
+    if (!input.legacyPassword || !await verifyPassword(input.legacyPassword, prefs.hiddenPassword)) {
+      throw new OfflineEnrollmentError('incorrect-password', 'Incorrect Library password')
+    }
+  }
+
+  const account = input.session.account
+  let plaintext = ''
+  let rowCount = 0
+  try {
+    if (input.rows.some(row => row.account !== account || row.owner !== input.session.ownerSlug)) invalid()
+    rowCount = input.rows.length
+    plaintext = snapshotPayload(input.rows)
+  } catch (error) {
+    if (error instanceof OfflineEnrollmentError) throw error
+    invalid()
+  }
+  if (typeof input.password !== 'string' || Array.from(input.password.normalize('NFKC')).length < 12) invalid()
+  let device = ''
+  try {
+    device = await io.deviceId()
+  } catch { unavailable() }
+  if (typeof device !== 'string' || !device.trim()) repair()
+
+  const binding: SnapshotBinding = {
+    account,
+    device,
+    origin: input.session.origin,
+    passwordGeneration: 1,
+    snapshotGeneration: 1,
+  }
+
+  const sealed = await sealSnapshot(input.password, binding, plaintext)
+    .catch((error: unknown) => invalid(error instanceof Error ? error.message : 'Invalid offline enrollment'))
+
+  try {
+    await io.documents.write(OFFLINE_LIBRARY_FILE, sealed.envelope)
+    if (await io.documents.read(OFFLINE_LIBRARY_FILE) !== sealed.envelope) repair()
+  } catch (error) {
+    if (error instanceof OfflineEnrollmentError) throw error
+    repair()
+  }
+
+  const nativeProof: LibraryLockEnrollmentProof = {
+    account,
+    origin: input.session.origin as 'https://manorama.xyz',
+    fingerprint: input.session.fingerprint,
+    iat: input.session.iat,
+    exp: input.session.exp,
+    kdf: sealed.spec,
+    verifier: sealed.verifier,
+    digest: sealed.digest,
+  }
+  if (!validLibraryLockEnrollmentProof(nativeProof)) invalid()
+
+  const outcome = await io.enrollNative(nativeProof)
+    .catch((error: unknown) => enrollFailure(error))
+
+  const material = await io.readNativeMaterial()
+    .catch((error: unknown) => readFailure(error))
+  if (!material || material.slot !== outcome.slot || material.account !== account ||
+      material.device !== device || material.origin !== input.session.origin ||
+      material.state !== 'active' || material.digest !== sealed.digest ||
+      material.fingerprint !== input.session.fingerprint ||
+      material.iat !== input.session.iat || material.highestIat !== input.session.iat ||
+      material.exp !== input.session.exp ||
+      material.passwordGeneration !== 1 || material.snapshotGeneration !== 1 ||
+      !sameKdf(material, sealed.spec)) repair()
+
+  const { hiddenPassword: _legacy, ...rest } = prefs
+  const after = serializeLibraryPrefs({ ...rest, version: 2, lockRequired: true })
+  await writePrefsReplacing(io.documents, before, after)
+
+  // Final read-back is part of activation, not a diagnostic: all three
+  // stores must still describe the exact transaction that was committed.
+  try {
+    if (await io.documents.read(OFFLINE_LIBRARY_FILE) !== sealed.envelope ||
+        await io.documents.read(LIBRARY_PREFS_FILE) !== after) repair()
+    const finalMaterial = await io.readNativeMaterial()
+    if (!finalMaterial || finalMaterial.slot !== outcome.slot ||
+        finalMaterial.digest !== sealed.digest || finalMaterial.state !== 'active') repair()
+  } catch (error) {
+    if (error instanceof OfflineEnrollmentError) throw error
+    repair()
+  }
+  return { slot: outcome.slot, rows: rowCount }
+}
+
+/** Owner-verified online loader for cloud custody evidence. Hidden items
+ *  must be requested explicitly: the bearer session is what lets the server
+ *  answer them, and a public manifest cannot verify custody of a copy that
+ *  correctly records hidden state. */
+export const desktopCloudOnlineLoader = (
+  apiBase: string,
+  token: string,
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+): CloudOnlineGalleryLoader => async ({ owner, slug }) =>
+  fetchAccountGallery(apiBase, owner, slug, token, fetcher, signal, { includeHidden: true })
+
+/** Fetch the account's current summaries and build cloud rows through the
+ *  real Vault inspector and owner-verified online manifests. This step is
+ *  intentionally outside the cross-store transaction: network freshness is
+ *  gathered first, then the local commit is short and ordered. */
+export const buildDesktopCloudOwnership = async (input: {
+  apiBase: string
+  token: string
+  account: string
+  owner: string
+  fetcher?: typeof fetch
+  signal?: AbortSignal
+}) => {
+  const fetcher = input.fetcher ?? fetch
+  const summaries = await fetchAccountGalleries(input.apiBase, input.token, fetcher, input.signal)
+  return buildCloudOwnershipSnapshot({
+    account: input.account,
+    owner: input.owner,
+    summaries,
+    inspector: desktopOfflineStore,
+    loadOnline: desktopCloudOnlineLoader(input.apiBase, input.token, fetcher, input.signal),
+  })
+}
+
+const nativeInvoke = async <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  invoke<T>(command, args)
+
+export const desktopPrivateDocuments: PrivateDocuments = {
+  read: (name) => nativeInvoke<string | null>('read_private_file', { name }),
+  write: async (name, contents) => {
+    await nativeInvoke<void>('write_private_file', { name, contents })
+  },
+}
+
+/** Production enrollment IO. The explicit device-id command runs inside the
+ *  enrollment commit and may mint the identity on a first explicit enrollment;
+ *  the unlock path never mints or guesses one. */
+export const enrollDesktopOfflineLibrary = async (
+  input: EnrollOfflineLibraryInput,
+): Promise<{ slot: string; rows: number }> =>
+  enrollOfflineLibrary(input, {
+    documents: desktopPrivateDocuments,
+    deviceId: async () => {
+      const device = await nativeInvoke<unknown>('device_id')
+      if (typeof device !== 'string') throw Error('Secure storage unavailable')
+      return device
+    },
+    readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
+    enrollNative: (proof) => enrollLibraryLock(proof, nativeInvoke),
+  })
+
+/** The API origin must still be the production origin pinned by the native
+ *  record. Centralizing the check keeps a development server from producing
+ *  an envelope that can never activate. */
+export const enrollmentCapableApiBase = (apiBase: string): boolean => {
+  try {
+    return new URL(normalizeApiBase(apiBase)).origin === 'https://manorama.xyz'
+  } catch { return false }
+}

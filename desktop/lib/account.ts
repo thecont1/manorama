@@ -92,9 +92,10 @@ export const fetchAccountGallery = async (
   token?: string,
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
+  options?: { includeHidden?: boolean },
 ): Promise<{ manifest: GalleryManifest; settings: GallerySettings }> => {
   const response = await fetcher(
-    `${normalizeApiBase(apiBase)}/api/gallery/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(slug)}`,
+    `${normalizeApiBase(apiBase)}/api/gallery/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(slug)}${options?.includeHidden ? '?includeHidden=1' : ''}`,
     { headers: token ? bearer(token) : undefined, signal },
   )
   const payload = await response.json().catch(() => ({})) as {

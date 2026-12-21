@@ -16,13 +16,13 @@ import type { Attestation, SavedRow } from './offline-library'
  *  without constructing encrypted storage. */
 export type CloudCopyInspector = OfflineCopyInspector
 
-/** Loads the owner-verified online state for one cloud gallery: the same
- *  viewing contract the cache fill committed — the manifest the verified
- *  owner is served, with whatever hidden-item representation that viewing
- *  endpoint applies (desktop fills today cache the viewing manifest, hidden
- *  items filtered). Freshness means `offlineManifestMatches` against exactly
- *  that contract; how hidden items are represented inside the scoped viewer
- *  is a separate unresolved question, not something this loader must solve. */
+/** Loads the owner-verified online state for one cloud gallery. The caller
+ *  must use the owner-authenticated `includeHidden=1` contract: a public
+ *  manifest filters hidden items away and therefore cannot prove whether a
+ *  committed copy's hidden flags are current. Freshness means
+ *  `offlineManifestMatches` against exactly that contract. How the scoped
+ *  viewer admits hidden items after reauthentication is a separate viewer
+ *  question, not something this loader may blur. */
 export type CloudOnlineGalleryLoader = (request: {
   owner: string
   slug: string

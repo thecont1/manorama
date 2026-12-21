@@ -18,7 +18,7 @@ const nonempty = (value: unknown): value is string => typeof value === 'string' 
 const safeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SAFE
 
-const canonicalBase64 = (value: unknown, length: number): value is string => {
+export const canonicalLibraryLockBase64 = (value: unknown, length: number): value is string => {
   if (typeof value !== 'string') return false
   try {
     const bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0))
@@ -89,7 +89,7 @@ const validKdf = (value: unknown): value is LibraryLockKdf => {
   if (!isRecord(value) || !exactKeys(value, kdfKeys)) return false
   return value.alg === 'PBKDF2' && value.dkLen === 32 && value.hash === 'SHA-256' &&
     value.iterations === 600000 && value.normalization === 'NFKC' && value.version === 1 &&
-    canonicalBase64(value.salt, 16)
+    canonicalLibraryLockBase64(value.salt, 16)
 }
 
 export const parseLibraryLockMaterial = (value: unknown): LibraryLockMaterial | null => {
@@ -100,7 +100,7 @@ export const parseLibraryLockMaterial = (value: unknown): LibraryLockMaterial | 
       !nonempty(body.account) || typeof body.backend !== 'string' || !BACKENDS.has(body.backend) ||
       !nonempty(body.device) || body.origin !== 'https://manorama.xyz' ||
       (body.state !== 'active' && body.state !== 'revoked') ||
-      !canonicalBase64(body.digest, 32) || !canonicalBase64(body.fingerprint, 32) ||
+      !canonicalLibraryLockBase64(body.digest, 32) || !canonicalLibraryLockBase64(body.fingerprint, 32) ||
       !validKdf(body.kdf)) invalid()
   const times = [body.iat, body.highestIat, body.exp, body.trustedAt, body.observedAt,
     body.failedAttempts, body.nextAttemptAt, body.passwordGeneration, body.snapshotGeneration]
@@ -118,10 +118,10 @@ export const parseLibraryLockMaterial = (value: unknown): LibraryLockMaterial | 
   return body as unknown as LibraryLockMaterial
 }
 
-const validProof = (proof: LibraryLockEnrollmentProof): boolean =>
+export const validLibraryLockEnrollmentProof = (proof: LibraryLockEnrollmentProof): boolean =>
   isRecord(proof) && exactKeys(proof, ['account', 'origin', 'fingerprint', 'iat', 'exp', 'kdf', 'verifier', 'digest']) &&
   nonempty(proof.account) && proof.origin === 'https://manorama.xyz' &&
-  canonicalBase64(proof.fingerprint, 32) && canonicalBase64(proof.verifier, 32) && canonicalBase64(proof.digest, 32) &&
+  canonicalLibraryLockBase64(proof.fingerprint, 32) && canonicalLibraryLockBase64(proof.verifier, 32) && canonicalLibraryLockBase64(proof.digest, 32) &&
   validKdf(proof.kdf) && safeInteger(proof.iat) && safeInteger(proof.exp) && proof.iat < proof.exp && proof.exp - proof.iat <= 604800
 
 const parseOutcome = (value: unknown): LibraryLockOutcome => {
@@ -149,7 +149,7 @@ export const enrollLibraryLock = async (
   proof: LibraryLockEnrollmentProof,
   invokeCommand: Invoke = invoke,
 ): Promise<{ slot: string }> => {
-  if (!validProof(proof)) throw Error('Invalid offline enrollment')
+  if (!validLibraryLockEnrollmentProof(proof)) throw Error('Invalid offline enrollment')
   return parseEnrollmentOutcome(await invokeCommand('library_lock_enroll', { proof }))
 }
 
@@ -158,7 +158,7 @@ export const attemptLibraryLock = async (
   candidate: string,
   invokeCommand: Invoke = invoke,
 ): Promise<LibraryLockOutcome> => {
-  if (!SLOT.test(expectedSlot) || !canonicalBase64(candidate, 32)) throw Error('Invalid offline unlock attempt')
+  if (!SLOT.test(expectedSlot) || !canonicalLibraryLockBase64(candidate, 32)) throw Error('Invalid offline unlock attempt')
   return parseOutcome(await invokeCommand('library_lock_attempt', { expectedSlot, candidate }))
 }
 
