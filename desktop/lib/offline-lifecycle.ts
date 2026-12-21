@@ -18,6 +18,7 @@ import { desktopPrivateDocuments, type OfflineSessionProof, type PrivateDocument
 import { snapshotPayload } from './offline-ownership'
 import { decryptSnapshot, deriveLibraryKeys, sealSnapshot, type SnapshotBinding } from './offline-unlock'
 import { revokeOfflineLibrary } from './offline-access'
+import { enqueueOfflineLibraryWork } from './offline-queue'
 import type { SavedRow } from './offline-library'
 
 const OFFLINE_LIBRARY_FILE = 'offline-library.json'
@@ -398,11 +399,11 @@ const desktopLifecycleIO: OfflineLifecycleIO = {
 
 export const syncDesktopOfflineLibrarySession = (
   input: { session: OfflineSessionProof; nowSeconds?: number },
-) => syncOfflineLibrarySession(input, desktopLifecycleIO)
+) => enqueueOfflineLibraryWork(() => syncOfflineLibrarySession(input, desktopLifecycleIO))
 
 export const reactivateDesktopOfflineLibrary = (
   input: { session: OfflineSessionProof; nowSeconds?: number },
-) => reactivateOfflineLibrary(input, desktopLifecycleIO)
+) => enqueueOfflineLibraryWork(() => reactivateOfflineLibrary(input, desktopLifecycleIO))
 
 export const changeDesktopOfflineLibraryPassword = (
   input: {
@@ -411,7 +412,7 @@ export const changeDesktopOfflineLibraryPassword = (
     newPassword: string
     nowSeconds?: number
   },
-) => changeOfflineLibraryPassword(input, desktopLifecycleIO)
+) => enqueueOfflineLibraryWork(() => changeOfflineLibraryPassword(input, desktopLifecycleIO))
 
 export const resetDesktopOfflineLibraryPassword = (
   input: {
@@ -420,4 +421,4 @@ export const resetDesktopOfflineLibraryPassword = (
     rows: readonly SavedRow[]
     nowSeconds?: number
   },
-) => resetOfflineLibraryPassword(input, desktopLifecycleIO)
+) => enqueueOfflineLibraryWork(() => resetOfflineLibraryPassword(input, desktopLifecycleIO))

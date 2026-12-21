@@ -11,6 +11,7 @@ import { openSavedSnapshot, type Attestation, type SavedRow } from './offline-li
 import { evidenceForSavedRows } from './offline-ownership'
 import { desktopOfflineStore } from './offline-gallery'
 import { desktopPrivateDocuments } from './offline-enrollment'
+import { enqueueOfflineLibraryWork } from './offline-queue'
 import { deriveLibraryKeys, type GrantClock, type SnapshotBinding } from './offline-unlock'
 import type { OfflineGalleryStore } from '../../native/lib/offline-gallery'
 
@@ -250,9 +251,7 @@ export const createOfflineUnlocker = (io: OfflineUnlockIO) => {
 const nativeInvoke = async <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
   invoke<T>(command, args)
 
-/** Production unlocker bound to the real native record, private 0600 envelope,
- *  Vault store and cloud-copy evidence inspector. */
-export const unlockDesktopOfflineLibrary = createOfflineUnlocker({
+const productionOfflineUnlocker = createOfflineUnlocker({
   documents: desktopPrivateDocuments,
   readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
   attemptNative: (expectedSlot, candidate) => attemptLibraryLock(expectedSlot, candidate, nativeInvoke),
@@ -260,11 +259,18 @@ export const unlockDesktopOfflineLibrary = createOfflineUnlocker({
   store: desktopOfflineStore,
 })
 
+/** Production unlocker bound to the real native record, private 0600 envelope,
+ *  Vault store and cloud-copy evidence inspector. It shares the renderer-side
+ *  ordering point with lifecycle maintenance and revocation. */
+export const unlockDesktopOfflineLibrary: typeof productionOfflineUnlocker = (input) =>
+  enqueueOfflineLibraryWork(() => productionOfflineUnlocker(input))
+
 /** Production revocation binding for sign-out, explicit disablement and known
  *  server rejection. Callers must serialize this before clearing the online
  *  session so a failure can be surfaced rather than silently leaving a live
  *  offline grant behind. */
-export const revokeDesktopOfflineLibrary = (): Promise<OfflineRevocation> => revokeOfflineLibrary({
-  readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
-  revokeNative: (expectedSlot) => revokeLibraryLock(expectedSlot, nativeInvoke),
-})
+export const revokeDesktopOfflineLibrary = (): Promise<OfflineRevocation> =>
+  enqueueOfflineLibraryWork(() => revokeOfflineLibrary({
+    readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
+    revokeNative: (expectedSlot) => revokeLibraryLock(expectedSlot, nativeInvoke),
+  }))
