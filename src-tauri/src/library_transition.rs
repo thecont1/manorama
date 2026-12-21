@@ -6,7 +6,7 @@
 //! and new slots under a separate HMAC domain, the active pointer is
 //! published only after the intent verifies, and the intent is removed only
 //! after the publish verifies. `recover_pending` finishes or refuses an
-//! interrupted intent; it never rolls a revoked record back to active.
+//! interrupted intent, including the one authenticated reactivation path.
 //!
 //! Enrollment uses the same boundary but writes its authenticated intent
 //! before staging, so a crash before the record exists can be cleaned up
@@ -43,6 +43,42 @@ pub enum AttemptPurpose {
     Hidden,
 }
 
+/// A newly verified session binding. The existing authenticated record is
+/// still the account binding; carrying the account here lets the native core
+/// refuse cross-account proof rather than trusting the caller's comparison.
+#[derive(Clone)]
+pub struct SessionRebinding {
+    pub account: String,
+    pub fingerprint: String,
+    pub iat: u64,
+    pub exp: u64,
+}
+
+/// Authenticated password rotation. The candidate proves possession of the
+/// old verifier in the same atomic transition that installs the new KDF,
+/// verifier and snapshot digest; a wrong candidate is an ordinary persistent
+/// failure and rotates nothing.
+#[derive(Clone)]
+pub struct PasswordRotation {
+    pub session: SessionRebinding,
+    pub candidate: [u8; 32],
+    pub kdf: EnrollmentKdf,
+    pub verifier: String,
+    pub digest: String,
+}
+
+/// Forgotten-password reset after fresh online proof for the same account.
+/// The session binding is carried into the same transaction so the reset
+/// cannot be replayed against an older issuance. The record's active or
+/// revoked state is preserved exactly.
+#[derive(Clone)]
+pub struct PasswordReset {
+    pub session: SessionRebinding,
+    pub kdf: EnrollmentKdf,
+    pub verifier: String,
+    pub digest: String,
+}
+
 /// The mutation a caller asks the record to undergo.
 pub enum Change {
     /// A password-verification attempt. `candidate` is the derived 32-byte
@@ -52,6 +88,20 @@ pub enum Change {
         candidate: [u8; 32],
         purpose: AttemptPurpose,
     },
+    /// Replace the session binding for the same account while the grant is
+    /// active. This is the approved fresh-sign-in exception and moves the
+    /// absolute expiry only because the server proved a new token.
+    RebindSession(SessionRebinding),
+    /// Explicitly re-enable offline access after revocation using a newly
+    /// verified same-account session. Hidden verification alone can never
+    /// perform this transition.
+    Reactivate(SessionRebinding),
+    /// Rotate password verifier and encrypted snapshot material while
+    /// installing the fresh server-verified session binding atomically.
+    RotatePassword(PasswordRotation),
+    /// Reset a forgotten password after fresh online proof, preserving the
+    /// record's active/revoked state.
+    ResetPassword(PasswordReset),
     /// Revoke the offline grant. Commits even after expiry or clock
     /// rollback; preserves the verifier and the failure counters.
     Revoke,
@@ -364,38 +414,122 @@ fn finish_enrollment_publish(store: &impl LockStore, new: &str) -> Result<(), Lo
     }
 }
 
+fn valid_kdf(kdf: &EnrollmentKdf) -> bool {
+    kdf.version == 1
+        && kdf.alg == "PBKDF2"
+        && kdf.hash == "SHA-256"
+        && kdf.normalization == "NFKC"
+        && kdf.iterations == 600000
+        && kdf.dk_len == 32
+        && library_record::binary(&kdf.salt, 16)
+}
+
+fn validate_password_material(
+    kdf: &EnrollmentKdf,
+    verifier: &str,
+    digest: &str,
+) -> Result<(), LockError> {
+    if !valid_kdf(kdf)
+        || !library_record::binary(verifier, 32)
+        || !library_record::binary(digest, 32)
+    {
+        return Err(LockError::Invalid);
+    }
+    Ok(())
+}
+
+fn validate_session(session: &SessionRebinding, now: u64) -> Result<(), LockError> {
+    if session.iat > library_record::MAX_SAFE
+        || session.exp > library_record::MAX_SAFE
+        || now > library_record::MAX_SAFE
+    {
+        return Err(LockError::Overflow);
+    }
+    if session.account.trim().is_empty()
+        || !library_record::binary(&session.fingerprint, 32)
+        || session.iat >= session.exp
+    {
+        return Err(LockError::Invalid);
+    }
+    let latest_exp = session.iat.checked_add(604800).ok_or(LockError::Overflow)?;
+    if session.exp > latest_exp || now >= session.exp || session.iat > now {
+        return Err(LockError::Invalid);
+    }
+    Ok(())
+}
+
+fn apply_session(body: &mut library_record::Body, session: SessionRebinding, now: u64) {
+    body.fingerprint = session.fingerprint;
+    body.iat = session.iat;
+    body.highest_iat = session.iat;
+    body.exp = session.exp;
+    body.trusted_at = now;
+    body.observed_at = now;
+}
+
+fn apply_failed_attempt(
+    body: &mut library_record::Body,
+    old: &library_record::Body,
+    now: u64,
+) -> Result<(), LockError> {
+    let count = old
+        .failed_attempts
+        .checked_add(1)
+        .filter(|n| *n <= library_record::MAX_SAFE)
+        .ok_or(LockError::Overflow)?;
+    // min(2^count, 60) seconds, all in checked arithmetic.
+    let delay = if count >= 6 { 60 } else { 1u64 << count };
+    body.failed_attempts = count;
+    body.next_attempt_at = now
+        .checked_add(delay)
+        .filter(|n| *n <= library_record::MAX_SAFE)
+        .ok_or(LockError::Overflow)?;
+    Ok(())
+}
+
+fn stored_verifier(body: &library_record::Body) -> Result<[u8; 32], LockError> {
+    STANDARD
+        .decode(&body.verifier)
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .ok_or(LockError::Corrupt)
+}
+
+fn record_kdf(kdf: EnrollmentKdf) -> library_record::Kdf {
+    library_record::Kdf {
+        alg: kdf.alg,
+        dk_len: kdf.dk_len,
+        hash: kdf.hash,
+        iterations: kdf.iterations,
+        normalization: kdf.normalization,
+        salt: kdf.salt,
+        version: kdf.version,
+    }
+}
+
+fn increment_generation(value: u64) -> Result<u64, LockError> {
+    value
+        .checked_add(1)
+        .filter(|n| *n <= library_record::MAX_SAFE)
+        .ok_or(LockError::Overflow)
+}
+
 /// Strictly validate proof material before any write — including the
 /// possible device-key write — may occur. This mirrors the authenticated v1
 /// record gate rather than broadening it: fixed KDF parameters, canonical
 /// fixed-length base64, the production origin and the one-week grant window.
 fn validate_enrollment(proof: &EnrollmentProof, now: u64) -> Result<(), LockError> {
-    if proof.iat > library_record::MAX_SAFE
-        || proof.exp > library_record::MAX_SAFE
-        || now > library_record::MAX_SAFE
-    {
-        return Err(LockError::Overflow);
-    }
-    let kdf = &proof.kdf;
-    if proof.account.trim().is_empty()
-        || proof.origin != "https://manorama.xyz"
-        || kdf.version != 1
-        || kdf.alg != "PBKDF2"
-        || kdf.hash != "SHA-256"
-        || kdf.normalization != "NFKC"
-        || kdf.iterations != 600000
-        || kdf.dk_len != 32
-        || !library_record::binary(&kdf.salt, 16)
-        || !library_record::binary(&proof.verifier, 32)
-        || !library_record::binary(&proof.digest, 32)
-        || !library_record::binary(&proof.fingerprint, 32)
-    {
-        return Err(LockError::Invalid);
-    }
-    if proof.iat >= proof.exp {
-        return Err(LockError::Invalid);
-    }
-    let latest_exp = proof.iat.checked_add(604800).ok_or(LockError::Overflow)?;
-    if proof.exp > latest_exp || now >= proof.exp || proof.iat > now {
+    validate_password_material(&proof.kdf, &proof.verifier, &proof.digest)?;
+    validate_session(
+        &SessionRebinding {
+            account: proof.account.clone(),
+            fingerprint: proof.fingerprint.clone(),
+            iat: proof.iat,
+            exp: proof.exp,
+        },
+        now,
+    )?;
+    if proof.account.trim().is_empty() || proof.origin != "https://manorama.xyz" {
         return Err(LockError::Invalid);
     }
     Ok(())
@@ -591,30 +725,96 @@ pub fn transition(
             if purpose == AttemptPurpose::Library && (old.state != "active" || now >= old.exp) {
                 return Err(LockError::Invalid);
             }
-            let verifier: [u8; 32] = STANDARD
-                .decode(&old.verifier)
-                .ok()
-                .and_then(|v| v.try_into().ok())
-                .ok_or(LockError::Corrupt)?;
+            let verifier = stored_verifier(&old)?;
             accepted = constant_time_eq(&candidate, &verifier);
             new_body.observed_at = now;
             if accepted {
                 new_body.failed_attempts = 0;
                 new_body.next_attempt_at = 0;
             } else {
-                let count = old
-                    .failed_attempts
-                    .checked_add(1)
-                    .filter(|n| *n <= library_record::MAX_SAFE)
-                    .ok_or(LockError::Overflow)?;
-                // min(2^count, 60) seconds, all in checked arithmetic.
-                let delay = if count >= 6 { 60 } else { 1u64 << count };
-                new_body.failed_attempts = count;
-                new_body.next_attempt_at = now
-                    .checked_add(delay)
-                    .filter(|n| *n <= library_record::MAX_SAFE)
-                    .ok_or(LockError::Overflow)?;
+                apply_failed_attempt(&mut new_body, &old, now)?;
             }
+        }
+        Change::RebindSession(session) => {
+            // Fresh server proof may replace the binding of an active grant.
+            // It never revives a revoked grant and never rewinds issuance or
+            // the observed clock; throttling is irrelevant because this is
+            // not a password attempt.
+            if old.state != "active" || now < old.observed_at {
+                return Err(LockError::Invalid);
+            }
+            validate_session(&session, now)?;
+            if session.account != old.account || session.iat < old.highest_iat {
+                return Err(LockError::Invalid);
+            }
+            apply_session(&mut new_body, session, now);
+        }
+        Change::Reactivate(session) => {
+            // Explicit online reactivation is the one revoked -> active
+            // transition. It requires fresh same-account proof in the same
+            // transaction; Hidden verification has no path here.
+            if old.state != "revoked" || now < old.observed_at {
+                return Err(LockError::Invalid);
+            }
+            validate_session(&session, now)?;
+            if session.account != old.account || session.iat < old.highest_iat {
+                return Err(LockError::Invalid);
+            }
+            new_body.state = "active".into();
+            apply_session(&mut new_body, session, now);
+        }
+        Change::RotatePassword(rotation) => {
+            // Rotation is itself a password attempt, so rollback and the
+            // persistent deadline apply. A wrong candidate only increments
+            // the ordinary counter: no session binding, verifier, digest or
+            // generation moves. A correct one installs the fresh online
+            // binding and rotation atomically while preserving active or
+            // revoked state exactly.
+            if now < old.observed_at || now < old.next_attempt_at {
+                return Err(LockError::Invalid);
+            }
+            validate_session(&rotation.session, now)?;
+            if rotation.session.account != old.account || rotation.session.iat < old.highest_iat {
+                return Err(LockError::Invalid);
+            }
+            validate_password_material(&rotation.kdf, &rotation.verifier, &rotation.digest)?;
+            let verifier = stored_verifier(&old)?;
+            accepted = constant_time_eq(&rotation.candidate, &verifier);
+            new_body.observed_at = now;
+            if accepted {
+                apply_session(&mut new_body, rotation.session, now);
+                new_body.failed_attempts = 0;
+                new_body.next_attempt_at = 0;
+                new_body.kdf = record_kdf(rotation.kdf);
+                new_body.verifier = rotation.verifier;
+                new_body.digest = rotation.digest;
+                new_body.password_generation = increment_generation(old.password_generation)?;
+                new_body.snapshot_generation = increment_generation(old.snapshot_generation)?;
+            } else {
+                apply_failed_attempt(&mut new_body, &old, now)?;
+            }
+        }
+        Change::ResetPassword(reset) => {
+            // Forgotten-password reset is the deliberate escape from the
+            // attempt counter, but only with fresh same-account proof in the
+            // same transaction. It preserves active/revoked state: reset of
+            // the password never itself re-enables offline viewing.
+            if now < old.observed_at {
+                return Err(LockError::Invalid);
+            }
+            validate_session(&reset.session, now)?;
+            if reset.session.account != old.account || reset.session.iat < old.highest_iat {
+                return Err(LockError::Invalid);
+            }
+            validate_password_material(&reset.kdf, &reset.verifier, &reset.digest)?;
+            apply_session(&mut new_body, reset.session, now);
+            new_body.failed_attempts = 0;
+            new_body.next_attempt_at = 0;
+            new_body.kdf = record_kdf(reset.kdf);
+            new_body.verifier = reset.verifier;
+            new_body.digest = reset.digest;
+            new_body.password_generation = increment_generation(old.password_generation)?;
+            new_body.snapshot_generation = increment_generation(old.snapshot_generation)?;
         }
         Change::Revoke => {
             // No state, expiry or clock gate: revocation must always land.
@@ -673,6 +873,42 @@ pub fn recover_pending(store: &impl LockStore) -> Result<(), LockError> {
     }
 }
 
+fn same_kdf(left: &library_record::Kdf, right: &library_record::Kdf) -> bool {
+    left.alg == right.alg
+        && left.dk_len == right.dk_len
+        && left.hash == right.hash
+        && left.iterations == right.iterations
+        && left.normalization == right.normalization
+        && left.salt == right.salt
+        && left.version == right.version
+}
+
+/// The only revoked -> active shape recovery may roll forward: exactly the
+/// reactivation transition's effects. Password material, generations and
+/// counters are unchanged; the fresh session binding is monotonic; and the
+/// trusted/observed native times move together and never backwards. This
+/// does not trust a state direction alone — an arbitrary authenticated
+/// record pair is still left for repair.
+fn valid_reactivation(old: &library_record::Body, new: &library_record::Body) -> bool {
+    old.state == "revoked"
+        && new.state == "active"
+        && new.trusted_at == new.observed_at
+        && new.observed_at >= old.observed_at
+        && new.iat >= old.highest_iat
+        && new.account == old.account
+        && new.backend == old.backend
+        && new.device == old.device
+        && new.origin == old.origin
+        && new.digest == old.digest
+        && new.verifier == old.verifier
+        && same_kdf(&new.kdf, &old.kdf)
+        && new.failed_attempts == old.failed_attempts
+        && new.next_attempt_at == old.next_attempt_at
+        && new.password_generation == old.password_generation
+        && new.snapshot_generation == old.snapshot_generation
+        && new.version == old.version
+}
+
 /// The update recovery path, unchanged by enrollment: the intent's old or
 /// new slot must be the current pointer before anything moves.
 fn recover_update(
@@ -707,10 +943,13 @@ fn recover_update(
         let old_body =
             library_record::authenticated_active(&old_raw, key, backend, device, &pending.old_slot)
                 .ok_or(LockError::Corrupt)?;
-        // Roll-forward must never resurrect an active record over a revoked
-        // one: no legitimate intent binds revoked -> active, so refuse and
-        // leave the intent for repair.
-        if old_body.state == "revoked" && new_body.state != "revoked" {
+        // Reactivation is the single legitimate revoked -> active intent,
+        // and only in exactly the transition shape `valid_reactivation`
+        // pins down. Any other state reversal stays for repair.
+        if old_body.state == "revoked"
+            && new_body.state != "revoked"
+            && !valid_reactivation(&old_body, &new_body)
+        {
             return Err(LockError::Repair);
         }
         store.write_slot(ACTIVE, pending.new_slot.as_bytes())?;
@@ -1629,6 +1868,246 @@ mod tests {
                     purpose: AttemptPurpose::Library,
                 },
                 1010,
+            ),
+            Err(LockError::Invalid)
+        );
+    }
+
+    fn session(iat: u64, exp: u64, byte: u8) -> SessionRebinding {
+        SessionRebinding {
+            account: "fixture".into(),
+            fingerprint: STANDARD.encode([byte; 32]),
+            iat,
+            exp,
+        }
+    }
+
+    fn rotation_material(byte: u8) -> (EnrollmentKdf, String, String) {
+        (
+            EnrollmentKdf {
+                alg: "PBKDF2".into(),
+                dk_len: 32,
+                hash: "SHA-256".into(),
+                iterations: 600000,
+                normalization: "NFKC".into(),
+                salt: STANDARD.encode([byte; 16]),
+                version: 1,
+            },
+            STANDARD.encode([byte + 1; 32]),
+            STANDARD.encode([byte + 2; 32]),
+        )
+    }
+
+    #[test]
+    fn rebind_replaces_only_the_fresh_session_binding() {
+        let (store, old_slot) = fresh_store();
+        let (_, _, body) = fixture();
+        let out = transition(
+            &store,
+            &old_slot,
+            Change::RebindSession(session(20, 1000, 2)),
+            100,
+        )
+        .unwrap();
+        assert!(out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.state, "active");
+        assert_eq!(after.fingerprint, STANDARD.encode([2; 32]));
+        assert_eq!(after.iat, 20);
+        assert_eq!(after.highest_iat, 20);
+        assert_eq!(after.exp, 1000);
+        assert_eq!(after.trusted_at, 100);
+        assert_eq!(after.observed_at, 100);
+        // Rebinding is not a password attempt: backoff evidence survives.
+        assert_eq!(after.failed_attempts, body.failed_attempts);
+        assert_eq!(after.next_attempt_at, body.next_attempt_at);
+        assert_eq!(after.digest, body.digest);
+        assert_eq!(after.verifier, body.verifier);
+
+        assert_eq!(
+            transition(
+                &store,
+                &out.slot,
+                Change::RebindSession(session(19, 1000, 3)),
+                101,
+            ),
+            Err(LockError::Invalid)
+        );
+        let mut cross_account = session(20, 1000, 3);
+        cross_account.account = "another-account".into();
+        assert_eq!(
+            transition(&store, &out.slot, Change::RebindSession(cross_account), 101),
+            Err(LockError::Invalid)
+        );
+        assert_eq!(active_body(&store).account, body.account);
+    }
+
+    #[test]
+    fn reactivation_requires_revoked_state_and_preserves_password_evidence() {
+        let (store, old_slot) = fresh_store();
+        let (_, _, body) = fixture();
+        assert_eq!(
+            transition(
+                &store,
+                &old_slot,
+                Change::Reactivate(session(20, 1000, 2)),
+                100,
+            ),
+            Err(LockError::Invalid)
+        );
+        let revoked = transition(&store, &old_slot, Change::Revoke, 500).unwrap();
+        let out = transition(
+            &store,
+            &revoked.slot,
+            Change::Reactivate(session(20, 1000, 2)),
+            600,
+        )
+        .unwrap();
+        let after = active_body(&store);
+        assert_eq!(after.state, "active");
+        assert_eq!(after.trusted_at, 600);
+        assert_eq!(after.observed_at, 600);
+        assert_eq!(after.iat, 20);
+        assert_eq!(after.highest_iat, 20);
+        assert_eq!(after.failed_attempts, body.failed_attempts);
+        assert_eq!(after.next_attempt_at, body.next_attempt_at);
+        assert_eq!(after.verifier, body.verifier);
+        assert_eq!(after.digest, body.digest);
+        assert!(out.slot != revoked.slot);
+    }
+
+    #[test]
+    fn interrupted_reactivation_recovers_forward() {
+        let (store, old_slot) = fresh_store();
+        let revoked = transition(&store, &old_slot, Change::Revoke, 500).unwrap();
+        store.writes.set(0);
+        store.fail_write_at.set(3);
+        assert!(transition(
+            &store,
+            &revoked.slot,
+            Change::Reactivate(session(20, 1000, 2)),
+            600,
+        )
+        .is_err());
+        assert_eq!(store.pointer().unwrap(), revoked.slot);
+        recover_pending(&store).unwrap();
+        let after = active_body(&store);
+        assert_eq!(after.state, "active");
+        assert_eq!(after.trusted_at, 600);
+        assert!(store.slot_bytes(PENDING).is_none());
+    }
+
+    #[test]
+    fn correct_rotation_updates_password_snapshot_and_session_atomically() {
+        let (store, old_slot) = fresh_store();
+        let (_, _, body) = fixture();
+        let (kdf, verifier, digest) = rotation_material(2);
+        let out = transition(
+            &store,
+            &old_slot,
+            Change::RotatePassword(PasswordRotation {
+                session: session(20, 1000, 2),
+                candidate: candidate_for(&body),
+                kdf,
+                verifier: verifier.clone(),
+                digest: digest.clone(),
+            }),
+            100,
+        )
+        .unwrap();
+        assert!(out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.verifier, verifier);
+        assert_eq!(after.digest, digest);
+        assert_eq!(after.kdf.salt, STANDARD.encode([2; 16]));
+        assert_eq!(after.password_generation, 2);
+        assert_eq!(after.snapshot_generation, 2);
+        assert_eq!(after.failed_attempts, 0);
+        assert_eq!(after.next_attempt_at, 0);
+        assert_eq!(after.iat, 20);
+        assert_eq!(after.exp, 1000);
+        assert_eq!(after.trusted_at, 100);
+        assert_eq!(after.observed_at, 100);
+        assert_eq!(after.state, "active");
+    }
+
+    #[test]
+    fn wrong_rotation_is_only_a_persistent_password_failure() {
+        let (store, old_slot) = fresh_store();
+        let (_, _, body) = fixture();
+        let (kdf, verifier, digest) = rotation_material(2);
+        let out = transition(
+            &store,
+            &old_slot,
+            Change::RotatePassword(PasswordRotation {
+                session: session(20, 1000, 2),
+                candidate: [9; 32],
+                kdf,
+                verifier,
+                digest,
+            }),
+            100,
+        )
+        .unwrap();
+        assert!(!out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.verifier, body.verifier);
+        assert_eq!(after.digest, body.digest);
+        assert_eq!(after.password_generation, 1);
+        assert_eq!(after.snapshot_generation, 1);
+        assert_eq!(after.iat, body.iat);
+        assert_eq!(after.exp, body.exp);
+        assert_eq!(after.trusted_at, body.trusted_at);
+        assert_eq!(after.observed_at, 100);
+        assert_eq!(after.failed_attempts, 2);
+        assert_eq!(after.next_attempt_at, 104);
+    }
+
+    #[test]
+    fn reset_preserves_revocation_while_replacing_password_and_binding() {
+        let (store, old_slot) = fresh_store();
+        let revoked = transition(&store, &old_slot, Change::Revoke, 500).unwrap();
+        let (kdf, verifier, digest) = rotation_material(4);
+        let out = transition(
+            &store,
+            &revoked.slot,
+            Change::ResetPassword(PasswordReset {
+                session: session(20, 1000, 2),
+                kdf,
+                verifier: verifier.clone(),
+                digest: digest.clone(),
+            }),
+            600,
+        )
+        .unwrap();
+        assert!(out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.state, "revoked");
+        assert_eq!(after.verifier, verifier);
+        assert_eq!(after.digest, digest);
+        assert_eq!(after.password_generation, 2);
+        assert_eq!(after.snapshot_generation, 2);
+        assert_eq!(after.failed_attempts, 0);
+        assert_eq!(after.next_attempt_at, 0);
+        assert_eq!(after.iat, 20);
+        assert_eq!(after.trusted_at, 600);
+        assert_eq!(after.observed_at, 600);
+
+        // Resetting Hidden's password did not silently re-enable Library
+        // offline access; explicit reactivation is still required.
+        assert_eq!(
+            transition(
+                &store,
+                &out.slot,
+                Change::Attempt {
+                    candidate: STANDARD
+                        .decode(&after.verifier)
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                    purpose: AttemptPurpose::Library,
+                },
+                601,
             ),
             Err(LockError::Invalid)
         );

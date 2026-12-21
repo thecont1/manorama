@@ -15,7 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::library_record;
 use crate::library_transition::{
     enroll, pointer_slot, recover_pending, transition, AttemptPurpose, Change, EnrollmentKdf,
-    EnrollmentOutcome, EnrollmentProof, LockError, LockStore, OsStore, Outcome,
+    EnrollmentOutcome, EnrollmentProof, LockError, LockStore, OsStore, Outcome, PasswordReset,
+    PasswordRotation, SessionRebinding,
 };
 
 fn error_kind(error: LockError) -> &'static str {
@@ -75,6 +76,20 @@ pub struct EnrollmentProofInput {
     digest: String,
 }
 
+impl From<EnrollmentKdfInput> for EnrollmentKdf {
+    fn from(input: EnrollmentKdfInput) -> Self {
+        Self {
+            alg: input.alg,
+            dk_len: input.dk_len,
+            hash: input.hash,
+            iterations: input.iterations,
+            normalization: input.normalization,
+            salt: input.salt,
+            version: input.version,
+        }
+    }
+}
+
 impl From<EnrollmentProofInput> for EnrollmentProof {
     fn from(input: EnrollmentProofInput) -> Self {
         Self {
@@ -83,19 +98,50 @@ impl From<EnrollmentProofInput> for EnrollmentProof {
             fingerprint: input.fingerprint,
             iat: input.iat,
             exp: input.exp,
-            kdf: EnrollmentKdf {
-                alg: input.kdf.alg,
-                dk_len: input.kdf.dk_len,
-                hash: input.kdf.hash,
-                iterations: input.kdf.iterations,
-                normalization: input.kdf.normalization,
-                salt: input.kdf.salt,
-                version: input.kdf.version,
-            },
+            kdf: input.kdf.into(),
             verifier: input.verifier,
             digest: input.digest,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionRebindingInput {
+    account: String,
+    fingerprint: String,
+    iat: u64,
+    exp: u64,
+}
+
+impl From<SessionRebindingInput> for SessionRebinding {
+    fn from(input: SessionRebindingInput) -> Self {
+        Self {
+            account: input.account,
+            fingerprint: input.fingerprint,
+            iat: input.iat,
+            exp: input.exp,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PasswordRotationInput {
+    session: SessionRebindingInput,
+    candidate: String,
+    kdf: EnrollmentKdfInput,
+    verifier: String,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PasswordResetInput {
+    session: SessionRebindingInput,
+    kdf: EnrollmentKdfInput,
+    verifier: String,
+    digest: String,
 }
 
 #[derive(Serialize)]
@@ -259,6 +305,102 @@ pub async fn library_lock_verify_password(
             now,
         )
         .map_err(lock_error)
+    })
+    .await
+    .map_err(|_| join_error())?
+}
+
+/// Replace the active grant's session binding after fresh online proof. The
+/// authenticated record remains the account boundary: the native core compares
+/// the supplied account and refuses cross-account proof.
+#[tauri::command]
+pub async fn library_lock_rebind(
+    expected_slot: String,
+    session: SessionRebindingInput,
+) -> Result<Outcome, String> {
+    let now = now_seconds().map_err(lock_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transition(
+            &OsStore,
+            &expected_slot,
+            Change::RebindSession(session.into()),
+            now,
+        )
+        .map_err(lock_error)
+    })
+    .await
+    .map_err(|_| join_error())?
+}
+
+/// Explicitly re-enable offline viewing after revocation using fresh online
+/// proof for the same account. Hidden verification has no path to this
+/// transition.
+#[tauri::command]
+pub async fn library_lock_reactivate(
+    expected_slot: String,
+    session: SessionRebindingInput,
+) -> Result<Outcome, String> {
+    let now = now_seconds().map_err(lock_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transition(
+            &OsStore,
+            &expected_slot,
+            Change::Reactivate(session.into()),
+            now,
+        )
+        .map_err(lock_error)
+    })
+    .await
+    .map_err(|_| join_error())?
+}
+
+/// Rotate the password verifier and authenticated snapshot digest in one
+/// transition. The old-verifier candidate is part of the transaction: a wrong
+/// answer is only the ordinary persistent failure and rotates nothing.
+#[tauri::command]
+pub async fn library_lock_rotate_password(
+    expected_slot: String,
+    rotation: PasswordRotationInput,
+) -> Result<Outcome, String> {
+    let candidate = decode_candidate(&rotation.candidate).map_err(lock_error)?;
+    let rotation = PasswordRotation {
+        session: rotation.session.into(),
+        candidate,
+        kdf: rotation.kdf.into(),
+        verifier: rotation.verifier,
+        digest: rotation.digest,
+    };
+    let now = now_seconds().map_err(lock_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transition(
+            &OsStore,
+            &expected_slot,
+            Change::RotatePassword(rotation),
+            now,
+        )
+        .map_err(lock_error)
+    })
+    .await
+    .map_err(|_| join_error())?
+}
+
+/// Reset a forgotten password after fresh online proof. The native transition
+/// preserves active/revoked state, so this cannot itself re-enable offline
+/// viewing.
+#[tauri::command]
+pub async fn library_lock_reset_password(
+    expected_slot: String,
+    reset: PasswordResetInput,
+) -> Result<Outcome, String> {
+    let reset = PasswordReset {
+        session: reset.session.into(),
+        kdf: reset.kdf.into(),
+        verifier: reset.verifier,
+        digest: reset.digest,
+    };
+    let now = now_seconds().map_err(lock_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transition(&OsStore, &expected_slot, Change::ResetPassword(reset), now).map_err(lock_error)
     })
     .await
     .map_err(|_| join_error())?

@@ -24,6 +24,7 @@ final class LibraryLockMemoryStore: LibraryLockStore {
     }
 
     func seed(_ slot: String, _ bytes: Data) { slots[slot] = bytes }
+    func resetCounters() { writes = 0; deletes = 0; failWriteAt = 0; failDeleteAt = 0 }
 
     func macKey() throws -> Data {
         guard let key else { throw LibraryLockError.absent }
@@ -184,6 +185,29 @@ enum LibraryLockTestSuite {
             } catch {
                 return .failure(.unavailable)
             }
+        }
+        func mutate(_ store: LibraryLockMemoryStore, _ expected: String, _ change: LibraryLockChange, _ now: UInt64)
+            -> Result<LibraryLockOutcome, LibraryLockError> {
+            do {
+                return .success(try LibraryLockCore.transition(
+                    store: store, expectedSlot: expected, change: change, now: now))
+            } catch let error as LibraryLockError {
+                return .failure(error)
+            } catch {
+                return .failure(.unavailable)
+            }
+        }
+        func session(_ iat: UInt64, _ exp: UInt64, _ byte: UInt8) -> LibraryLockSessionRebinding {
+            LibraryLockSessionRebinding(
+                account: "fixture",
+                fingerprint: Data(repeating: byte, count: 32).base64EncodedString(), iat: iat, exp: exp)
+        }
+        func rotationMaterial(_ byte: UInt8) -> (LibraryLockEnrollmentKdf, String, String) {
+            (LibraryLockEnrollmentKdf(
+                alg: "PBKDF2", dkLen: 32, hash: "SHA-256", iterations: 600000,
+                normalization: "NFKC", salt: Data(repeating: byte, count: 16).base64EncodedString(), version: 1),
+             Data(repeating: byte + 1, count: 32).base64EncodedString(),
+             Data(repeating: byte + 2, count: 32).base64EncodedString())
         }
         func revoke(_ store: LibraryLockMemoryStore, _ expected: String, _ now: UInt64)
             -> Result<LibraryLockOutcome, LibraryLockError> {
@@ -377,6 +401,153 @@ enum LibraryLockTestSuite {
                         attempt(s4h, hidden.slot, right, 1010), .invalid)
         case .failure(let error):
             check("lock Hidden attempt accepted after expiry", false, "threw \(error)")
+        }
+
+        // 4c. Fresh online proof rebinds an active grant without touching
+        //     password material or backoff evidence; older issuance is refused.
+        let (sr, oldr) = freshStore()
+        switch mutate(sr, oldr, .rebind(session: session(20, 1000, 2)), 100) {
+        case .success(let rebound):
+            if let body = activeBody(sr) {
+                check("lock rebind replaces only session",
+                      body.state == "active" && body.fingerprint == Data(repeating: 2, count: 32).base64EncodedString()
+                        && body.iat == 20 && body.highestIat == 20 && body.exp == 1000
+                        && body.trustedAt == 100 && body.observedAt == 100
+                        && body.failedAttempts == fixtureBody.failedAttempts
+                        && body.nextAttemptAt == fixtureBody.nextAttemptAt
+                        && body.digest == fixtureBody.digest && body.verifier == fixtureBody.verifier, "")
+                expectError("lock older rebind refused", mutate(sr, rebound.slot, .rebind(session: session(19, 1000, 3)), 101), .invalid)
+                var crossAccount = session(20, 1000, 3)
+                crossAccount.account = "another-account"
+                expectError("lock cross-account rebind refused", mutate(sr, rebound.slot, .rebind(session: crossAccount), 101), .invalid)
+            } else {
+                check("lock rebound record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("lock rebind commits", false, "threw \(error)")
+        }
+
+        // 4d. Reactivation is the sole revoked -> active transition. It
+        //     preserves password evidence and recovers forward if interrupted.
+        let (sx, oldx) = freshStore()
+        expectError("lock reactivation while active refused",
+                    mutate(sx, oldx, .reactivate(session: session(20, 1000, 2)), 100), .invalid)
+        guard case .success(let revokedX) = revoke(sx, oldx, 500) else {
+            check("lock reactivation fixture revokes", false, "")
+            return
+        }
+        switch mutate(sx, revokedX.slot, .reactivate(session: session(20, 1000, 2)), 600) {
+        case .success(let reactivated):
+            check("lock reactivation commits", reactivated.slot != revokedX.slot, "")
+            if let body = activeBody(sx) {
+                check("lock reactivation preserves password evidence",
+                      body.state == "active" && body.trustedAt == 600 && body.observedAt == 600
+                        && body.iat == 20 && body.highestIat == 20
+                        && body.failedAttempts == fixtureBody.failedAttempts
+                        && body.nextAttemptAt == fixtureBody.nextAttemptAt
+                        && body.verifier == fixtureBody.verifier && body.digest == fixtureBody.digest, "")
+            } else {
+                check("lock reactivated record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("lock reactivation commits", false, "threw \(error)")
+        }
+
+        let (sy, oldy) = freshStore()
+        guard case .success(let revokedY) = revoke(sy, oldy, 500) else {
+            check("lock interrupted reactivation fixture revokes", false, "")
+            return
+        }
+        sy.resetCounters()
+        sy.failWriteAt = 3
+        _ = mutate(sy, revokedY.slot, .reactivate(session: session(20, 1000, 2)), 600)
+        check("lock interrupted reactivation keeps old pointer", pointer(sy) == revokedY.slot, "")
+        check("lock interrupted reactivation recovers", recover(sy) == nil, "")
+        if let body = activeBody(sy) {
+            check("lock recovered reactivation active", body.state == "active" && body.trustedAt == 600, "")
+        } else {
+            check("lock recovered reactivation authenticates", false, "")
+        }
+        check("lock reactivation recovery leaves no intent", sy.slots["pending"] == nil, "")
+
+        // 4e. Correct rotation changes verifier, snapshot digest and session
+        //     atomically; a wrong candidate is only a persistent failure.
+        let (so, oldo) = freshStore()
+        let rotationParts = rotationMaterial(2)
+        let rotation = LibraryLockPasswordRotation(
+            session: session(20, 1000, 2), candidate: right,
+            kdf: rotationParts.0, verifier: rotationParts.1, digest: rotationParts.2)
+        switch mutate(so, oldo, .rotate(rotation: rotation), 100) {
+        case .success(let out):
+            check("lock correct rotation accepted", out.accepted, "")
+            if let body = activeBody(so) {
+                check("lock rotation updates material atomically",
+                      body.verifier == rotationParts.1 && body.digest == rotationParts.2
+                        && body.kdf.salt == Data(repeating: 2, count: 16).base64EncodedString()
+                        && body.passwordGeneration == 2 && body.snapshotGeneration == 2
+                        && body.failedAttempts == 0 && body.nextAttemptAt == 0
+                        && body.iat == 20 && body.exp == 1000
+                        && body.trustedAt == 100 && body.observedAt == 100
+                        && body.state == "active", "")
+            } else {
+                check("lock rotated record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("lock correct rotation accepted", false, "threw \(error)")
+        }
+
+        let (sw, oldw) = freshStore()
+        let wrongRotation = LibraryLockPasswordRotation(
+            session: session(20, 1000, 2), candidate: wrong,
+            kdf: rotationParts.0, verifier: rotationParts.1, digest: rotationParts.2)
+        switch mutate(sw, oldw, .rotate(rotation: wrongRotation), 100) {
+        case .success(let out):
+            check("lock wrong rotation not accepted", !out.accepted, "")
+            if let body = activeBody(sw) {
+                check("lock wrong rotation rotates nothing",
+                      body.verifier == fixtureBody.verifier && body.digest == fixtureBody.digest
+                        && body.passwordGeneration == 1 && body.snapshotGeneration == 1
+                        && body.iat == fixtureBody.iat && body.exp == fixtureBody.exp
+                        && body.trustedAt == fixtureBody.trustedAt && body.observedAt == 100
+                        && body.failedAttempts == 2 && body.nextAttemptAt == 104, "")
+            } else {
+                check("lock wrong rotation record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("lock wrong rotation not accepted", false, "threw \(error)")
+        }
+
+        // 4f. Forgotten-password reset preserves revocation and therefore
+        //     still cannot itself reopen offline Library access.
+        let (sz, oldz) = freshStore()
+        guard case .success(let revokedZ) = revoke(sz, oldz, 500) else {
+            check("lock reset fixture revokes", false, "")
+            return
+        }
+        let resetParts = rotationMaterial(4)
+        let reset = LibraryLockPasswordReset(
+            session: session(20, 1000, 2),
+            kdf: resetParts.0, verifier: resetParts.1, digest: resetParts.2)
+        switch mutate(sz, revokedZ.slot, .reset(reset: reset), 600) {
+        case .success(let out):
+            check("lock reset commits", out.accepted, "")
+            if let body = activeBody(sz) {
+                check("lock reset preserves revocation",
+                      body.state == "revoked" && body.verifier == resetParts.1 && body.digest == resetParts.2
+                        && body.passwordGeneration == 2 && body.snapshotGeneration == 2
+                        && body.failedAttempts == 0 && body.nextAttemptAt == 0
+                        && body.iat == 20 && body.trustedAt == 600 && body.observedAt == 600, "")
+                if let verifier = Data(base64Encoded: body.verifier) {
+                    expectError("lock reset does not reactivate Library",
+                                attempt(sz, out.slot, Array(verifier), 601), .invalid)
+                } else {
+                    check("lock reset verifier decodes", false, "")
+                }
+            } else {
+                check("lock reset record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("lock reset commits", false, "threw \(error)")
         }
 
         // 5. An attempt interrupted before the publish recovers forward —

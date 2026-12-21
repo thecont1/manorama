@@ -875,6 +875,42 @@ final class NativeBridge {
                     change: .attempt(candidate: [UInt8](candidateData), purpose: .hidden), now: libraryLockNow())
                 return ["slot": outcome.slot, "accepted": outcome.accepted]
             } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_rebind":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
+                let session = try libraryLockSession(args["session"], label: "session")
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .rebind(session: session), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_reactivate":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
+                let session = try libraryLockSession(args["session"], label: "session")
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .reactivate(session: session), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_rotate_password":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
+                let rotation = try libraryLockRotation(args["rotation"])
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .rotate(rotation: rotation), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_reset_password":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
+                let reset = try libraryLockReset(args["reset"])
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .reset(reset: reset), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
         case "library_lock_revoke":
             do {
                 guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
@@ -2305,7 +2341,7 @@ final class NativeBridge {
             var account, backend, device, digest, fingerprint, origin, state, verifier: String
             var exp, failedAttempts, highestIat, iat, nextAttemptAt, observedAt: UInt64
             var passwordGeneration, snapshotGeneration, trustedAt, version: UInt64
-            let kdf: KDF
+            var kdf: KDF
         }
         let body: Body
         let tag: String
@@ -2604,11 +2640,56 @@ enum LibraryLockAttemptPurpose {
     case library, hidden
 }
 
+/// A newly verified session binding. The existing authenticated record is
+/// still the account binding; carrying the account here lets the native core
+/// refuse cross-account proof rather than trusting the caller's comparison.
+struct LibraryLockSessionRebinding {
+    var account: String
+    var fingerprint: String
+    var iat: UInt64
+    var exp: UInt64
+}
+
+/// Authenticated password rotation. The candidate proves possession of the
+/// old verifier in the same atomic transition that installs the new KDF,
+/// verifier and snapshot digest; a wrong candidate is an ordinary persistent
+/// failure and rotates nothing.
+struct LibraryLockPasswordRotation {
+    var session: LibraryLockSessionRebinding
+    var candidate: [UInt8]
+    var kdf: LibraryLockEnrollmentKdf
+    var verifier: String
+    var digest: String
+}
+
+/// Forgotten-password reset after fresh online proof for the same account.
+/// The session binding is carried into the same transaction so the reset
+/// cannot be replayed against an older issuance. The record's active or
+/// revoked state is preserved exactly.
+struct LibraryLockPasswordReset {
+    var session: LibraryLockSessionRebinding
+    var kdf: LibraryLockEnrollmentKdf
+    var verifier: String
+    var digest: String
+}
+
 /// The mutation a caller asks the record to undergo.
 enum LibraryLockChange {
     /// A password-verification attempt; `candidate` is the derived 32-byte
     /// verifier candidate, compared in constant time and never persisted.
     case attempt(candidate: [UInt8], purpose: LibraryLockAttemptPurpose)
+    /// Replace the session binding for the same account while the grant is
+    /// active. This is the approved fresh-sign-in exception.
+    case rebind(session: LibraryLockSessionRebinding)
+    /// Explicitly re-enable offline access after revocation using a newly
+    /// verified same-account session.
+    case reactivate(session: LibraryLockSessionRebinding)
+    /// Rotate password verifier and encrypted snapshot material while
+    /// preserving the record's active/revoked state.
+    case rotate(rotation: LibraryLockPasswordRotation)
+    /// Reset a forgotten password after fresh online proof, preserving the
+    /// record's active/revoked state.
+    case reset(reset: LibraryLockPasswordReset)
     /// Revoke the offline grant; commits even after expiry or clock
     /// rollback and preserves the verifier and failure counters.
     case revoke
@@ -2699,33 +2780,102 @@ enum LibraryLockCore {
         return encoder
     }
 
+    private static func binary(_ value: String, _ length: Int) -> Bool {
+        guard let data = Data(base64Encoded: value) else { return false }
+        return data.count == length && data.base64EncodedString() == value
+    }
+
+    private static func validKdf(_ kdf: LibraryLockEnrollmentKdf) -> Bool {
+        kdf.version == 1 && kdf.alg == "PBKDF2" && kdf.hash == "SHA-256"
+            && kdf.normalization == "NFKC" && kdf.iterations == 600000
+            && kdf.dkLen == 32 && binary(kdf.salt, 16)
+    }
+
+    private static func validatePasswordMaterial(
+        _ kdf: LibraryLockEnrollmentKdf, verifier: String, digest: String
+    ) throws {
+        guard validKdf(kdf), binary(verifier, 32), binary(digest, 32)
+        else { throw LibraryLockError.invalid }
+    }
+
+    private static func validateSession(_ session: LibraryLockSessionRebinding, now: UInt64) throws {
+        guard session.iat <= maxSafe, session.exp <= maxSafe, now <= maxSafe else {
+            throw LibraryLockError.overflow
+        }
+        guard !session.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              binary(session.fingerprint, 32), session.iat < session.exp
+        else { throw LibraryLockError.invalid }
+        let (latestExp, overflowed) = session.iat.addingReportingOverflow(604800)
+        guard !overflowed else { throw LibraryLockError.overflow }
+        guard session.exp <= latestExp, now < session.exp, session.iat <= now else {
+            throw LibraryLockError.invalid
+        }
+    }
+
+    private static func applySession(
+        _ body: inout NativeBridge.LibraryRecord.Body,
+        _ session: LibraryLockSessionRebinding,
+        now: UInt64
+    ) {
+        body.fingerprint = session.fingerprint
+        body.iat = session.iat
+        body.highestIat = session.iat
+        body.exp = session.exp
+        body.trustedAt = now
+        body.observedAt = now
+    }
+
+    private static func applyFailedAttempt(
+        _ body: inout NativeBridge.LibraryRecord.Body,
+        old: NativeBridge.LibraryRecord.Body,
+        now: UInt64
+    ) throws {
+        let (count, overflow) = old.failedAttempts.addingReportingOverflow(1)
+        guard !overflow, count <= maxSafe else { throw LibraryLockError.overflow }
+        // min(2^count, 60) seconds, all in checked arithmetic.
+        let delay: UInt64 = count >= 6 ? 60 : (UInt64(1) << count)
+        let (next, overflowed) = now.addingReportingOverflow(delay)
+        guard !overflowed, next <= maxSafe else { throw LibraryLockError.overflow }
+        body.failedAttempts = count
+        body.nextAttemptAt = next
+    }
+
+    private static func storedVerifier(_ body: NativeBridge.LibraryRecord.Body) throws -> Data {
+        guard let verifier = Data(base64Encoded: body.verifier), verifier.count == 32
+        else { throw LibraryLockError.corrupt }
+        return verifier
+    }
+
+    private static func recordKdf(_ kdf: LibraryLockEnrollmentKdf) -> NativeBridge.LibraryRecord.KDF {
+        NativeBridge.LibraryRecord.KDF(
+            alg: kdf.alg,
+            hash: kdf.hash,
+            normalization: kdf.normalization,
+            salt: kdf.salt,
+            dkLen: kdf.dkLen,
+            iterations: kdf.iterations,
+            version: kdf.version
+        )
+    }
+
+    private static func incrementGeneration(_ value: UInt64) throws -> UInt64 {
+        let (next, overflow) = value.addingReportingOverflow(1)
+        guard !overflow, next <= maxSafe else { throw LibraryLockError.overflow }
+        return next
+    }
+
     /// Strictly validate proof material before any write — including the
     /// possible device-key write — may occur. This mirrors the authenticated
     /// v1 record gate rather than broadening it: fixed KDF parameters,
     /// canonical fixed-length base64, the production origin and the one-week
     /// grant window.
     private static func validateEnrollment(_ proof: LibraryLockEnrollmentProof, now: UInt64) throws {
-        guard proof.iat <= maxSafe, proof.exp <= maxSafe, now <= maxSafe else {
-            throw LibraryLockError.overflow
-        }
-        func binary(_ value: String, _ length: Int) -> Bool {
-            guard let data = Data(base64Encoded: value) else { return false }
-            return data.count == length && data.base64EncodedString() == value
-        }
-        let kdf = proof.kdf
+        try validatePasswordMaterial(proof.kdf, verifier: proof.verifier, digest: proof.digest)
+        try validateSession(LibraryLockSessionRebinding(
+            account: proof.account, fingerprint: proof.fingerprint, iat: proof.iat, exp: proof.exp), now: now)
         guard !proof.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              proof.origin == "https://manorama.xyz",
-              kdf.version == 1, kdf.alg == "PBKDF2", kdf.hash == "SHA-256",
-              kdf.normalization == "NFKC", kdf.iterations == 600000, kdf.dkLen == 32,
-              binary(kdf.salt, 16), binary(proof.verifier, 32),
-              binary(proof.digest, 32), binary(proof.fingerprint, 32),
-              proof.iat < proof.exp
+              proof.origin == "https://manorama.xyz"
         else { throw LibraryLockError.invalid }
-        let (latestExp, overflowed) = proof.iat.addingReportingOverflow(604800)
-        guard !overflowed else { throw LibraryLockError.overflow }
-        guard proof.exp <= latestExp, now < proof.exp, proof.iat <= now else {
-            throw LibraryLockError.invalid
-        }
     }
 
     private static func osRandomKey() throws -> Data {
@@ -2792,15 +2942,7 @@ enum LibraryLockCore {
         }
         let backend = store.backend
 
-        let recordKdf = NativeBridge.LibraryRecord.KDF(
-            alg: proof.kdf.alg,
-            hash: proof.kdf.hash,
-            normalization: proof.kdf.normalization,
-            salt: proof.kdf.salt,
-            dkLen: proof.kdf.dkLen,
-            iterations: proof.kdf.iterations,
-            version: proof.kdf.version
-        )
+        let recordKdfValue = recordKdf(proof.kdf)
         let body = NativeBridge.LibraryRecord.Body(
             account: proof.account,
             backend: backend,
@@ -2820,7 +2962,7 @@ enum LibraryLockCore {
             snapshotGeneration: 1,
             trustedAt: now,
             version: 1,
-            kdf: recordKdf
+            kdf: recordKdfValue
         )
 
         let encoder = canonicalEncoder()
@@ -2916,24 +3058,82 @@ enum LibraryLockCore {
             if purpose == .library {
                 guard old.state == "active", now < old.exp else { throw LibraryLockError.invalid }
             }
-            guard candidate.count == 32,
-                  let verifier = Data(base64Encoded: old.verifier), verifier.count == 32
-            else { throw LibraryLockError.corrupt }
+            guard candidate.count == 32 else { throw LibraryLockError.corrupt }
+            let verifier = try storedVerifier(old)
             accepted = constantTimeEqual(candidate, verifier)
             newBody.observedAt = now
             if accepted {
                 newBody.failedAttempts = 0
                 newBody.nextAttemptAt = 0
             } else {
-                let (count, overflow) = old.failedAttempts.addingReportingOverflow(1)
-                guard !overflow, count <= maxSafe else { throw LibraryLockError.overflow }
-                // min(2^count, 60) seconds, all in checked arithmetic.
-                let delay: UInt64 = count >= 6 ? 60 : (UInt64(1) << count)
-                let (next, overflowed) = now.addingReportingOverflow(delay)
-                guard !overflowed, next <= maxSafe else { throw LibraryLockError.overflow }
-                newBody.failedAttempts = count
-                newBody.nextAttemptAt = next
+                try applyFailedAttempt(&newBody, old: old, now: now)
             }
+        case .rebind(let session):
+            // Fresh server proof may replace the binding of an active grant.
+            // It never revives a revoked grant and never rewinds issuance or
+            // the observed clock; throttling is irrelevant because this is
+            // not a password attempt.
+            guard old.state == "active", now >= old.observedAt else { throw LibraryLockError.invalid }
+            try validateSession(session, now: now)
+            guard session.account == old.account, session.iat >= old.highestIat
+            else { throw LibraryLockError.invalid }
+            applySession(&newBody, session, now: now)
+        case .reactivate(let session):
+            // Explicit online reactivation is the one revoked -> active
+            // transition. It requires fresh same-account proof in the same
+            // transaction; Hidden verification has no path here.
+            guard old.state == "revoked", now >= old.observedAt else { throw LibraryLockError.invalid }
+            try validateSession(session, now: now)
+            guard session.account == old.account, session.iat >= old.highestIat
+            else { throw LibraryLockError.invalid }
+            newBody.state = "active"
+            applySession(&newBody, session, now: now)
+        case .rotate(let rotation):
+            // Rotation is itself a password attempt, so rollback and the
+            // persistent deadline apply. A wrong candidate only increments
+            // the ordinary counter: no session binding, verifier, digest or
+            // generation moves. A correct one installs the fresh online
+            // binding and rotation atomically while preserving active or
+            // revoked state exactly.
+            guard now >= old.observedAt, now >= old.nextAttemptAt else { throw LibraryLockError.invalid }
+            try validateSession(rotation.session, now: now)
+            guard rotation.session.account == old.account, rotation.session.iat >= old.highestIat
+            else { throw LibraryLockError.invalid }
+            try validatePasswordMaterial(rotation.kdf, verifier: rotation.verifier, digest: rotation.digest)
+            guard rotation.candidate.count == 32 else { throw LibraryLockError.corrupt }
+            let verifier = try storedVerifier(old)
+            accepted = constantTimeEqual(rotation.candidate, verifier)
+            newBody.observedAt = now
+            if accepted {
+                applySession(&newBody, rotation.session, now: now)
+                newBody.failedAttempts = 0
+                newBody.nextAttemptAt = 0
+                newBody.kdf = recordKdf(rotation.kdf)
+                newBody.verifier = rotation.verifier
+                newBody.digest = rotation.digest
+                newBody.passwordGeneration = try incrementGeneration(old.passwordGeneration)
+                newBody.snapshotGeneration = try incrementGeneration(old.snapshotGeneration)
+            } else {
+                try applyFailedAttempt(&newBody, old: old, now: now)
+            }
+        case .reset(let reset):
+            // Forgotten-password reset is the deliberate escape from the
+            // attempt counter, but only with fresh same-account proof in the
+            // same transaction. It preserves active/revoked state: reset of
+            // the password never itself re-enables offline viewing.
+            guard now >= old.observedAt else { throw LibraryLockError.invalid }
+            try validateSession(reset.session, now: now)
+            guard reset.session.account == old.account, reset.session.iat >= old.highestIat
+            else { throw LibraryLockError.invalid }
+            try validatePasswordMaterial(reset.kdf, verifier: reset.verifier, digest: reset.digest)
+            applySession(&newBody, reset.session, now: now)
+            newBody.failedAttempts = 0
+            newBody.nextAttemptAt = 0
+            newBody.kdf = recordKdf(reset.kdf)
+            newBody.verifier = reset.verifier
+            newBody.digest = reset.digest
+            newBody.passwordGeneration = try incrementGeneration(old.passwordGeneration)
+            newBody.snapshotGeneration = try incrementGeneration(old.snapshotGeneration)
         case .revoke:
             // No state, expiry or clock gate: revocation must always land.
             // Verifier and counters are preserved byte for byte.
@@ -2990,6 +3190,41 @@ enum LibraryLockCore {
         }
     }
 
+    private static func sameKdf(
+        _ left: NativeBridge.LibraryRecord.KDF,
+        _ right: NativeBridge.LibraryRecord.KDF
+    ) -> Bool {
+        left.alg == right.alg && left.dkLen == right.dkLen && left.hash == right.hash
+            && left.iterations == right.iterations && left.normalization == right.normalization
+            && left.salt == right.salt && left.version == right.version
+    }
+
+    /// The only revoked -> active shape recovery may roll forward: exactly
+    /// the reactivation transition's effects. Password material, generations
+    /// and counters are unchanged; the fresh session binding is monotonic;
+    /// and the trusted/observed native times move together and never back.
+    private static func validReactivation(
+        _ old: NativeBridge.LibraryRecord.Body,
+        _ new: NativeBridge.LibraryRecord.Body
+    ) -> Bool {
+        old.state == "revoked" && new.state == "active"
+            && new.trustedAt == new.observedAt
+            && new.observedAt >= old.observedAt
+            && new.iat >= old.highestIat
+            && new.account == old.account
+            && new.backend == old.backend
+            && new.device == old.device
+            && new.origin == old.origin
+            && new.digest == old.digest
+            && new.verifier == old.verifier
+            && sameKdf(new.kdf, old.kdf)
+            && new.failedAttempts == old.failedAttempts
+            && new.nextAttemptAt == old.nextAttemptAt
+            && new.passwordGeneration == old.passwordGeneration
+            && new.snapshotGeneration == old.snapshotGeneration
+            && new.version == old.version
+    }
+
     /// The update recovery path, unchanged by enrollment: the intent's old
     /// or new slot must be the current pointer before anything moves.
     private static func recoverUpdate<S: LibraryLockStore>(
@@ -3018,9 +3253,10 @@ enum LibraryLockCore {
             guard let oldBody = NativeBridge.LibraryRecord.authenticatedActive(
                 oldRaw, key: key, backend: backend, device: device, slot: pending.oldSlot)
             else { throw LibraryLockError.corrupt }
-            // Roll-forward must never resurrect an active record over a
-            // revoked one: no legitimate intent binds revoked -> active.
-            if oldBody.state == "revoked" && newBody.state != "revoked" {
+            // Reactivation is the single legitimate revoked -> active
+            // intent, and only in exactly the pinned transition shape.
+            if oldBody.state == "revoked" && newBody.state != "revoked"
+                && !validReactivation(oldBody, newBody) {
                 throw LibraryLockError.repair
             }
             let published = Data(pending.newSlot.utf8)
@@ -3388,31 +3624,82 @@ private func libraryLockUInt(_ value: Any?, _ label: String) throws -> UInt64 {
     return UInt64(double)
 }
 
+private func libraryLockKdf(_ value: Any?, label: String) throws -> LibraryLockEnrollmentKdf {
+    guard let kdf = value as? [String: Any] else {
+        throw BridgeError.badArguments("\(label) must be an object")
+    }
+    try libraryLockRequireKeys(
+        kdf, ["alg", "dkLen", "hash", "iterations", "normalization", "salt", "version"], label)
+    return LibraryLockEnrollmentKdf(
+        alg: try libraryLockString(kdf["alg"], "\(label).alg"),
+        dkLen: try libraryLockUInt(kdf["dkLen"], "\(label).dkLen"),
+        hash: try libraryLockString(kdf["hash"], "\(label).hash"),
+        iterations: try libraryLockUInt(kdf["iterations"], "\(label).iterations"),
+        normalization: try libraryLockString(kdf["normalization"], "\(label).normalization"),
+        salt: try libraryLockString(kdf["salt"], "\(label).salt"),
+        version: try libraryLockUInt(kdf["version"], "\(label).version"))
+}
+
+private func libraryLockSession(_ value: Any?, label: String) throws -> LibraryLockSessionRebinding {
+    guard let session = value as? [String: Any] else {
+        throw BridgeError.badArguments("\(label) must be an object")
+    }
+    try libraryLockRequireKeys(session, ["account", "fingerprint", "iat", "exp"], label)
+    return LibraryLockSessionRebinding(
+        account: try libraryLockString(session["account"], "\(label).account"),
+        fingerprint: try libraryLockString(session["fingerprint"], "\(label).fingerprint"),
+        iat: try libraryLockUInt(session["iat"], "\(label).iat"),
+        exp: try libraryLockUInt(session["exp"], "\(label).exp"))
+}
+
+private func libraryLockCandidate(_ value: Any?, label: String) throws -> [UInt8] {
+    guard let encoded = value as? String,
+          let data = Data(base64Encoded: encoded),
+          data.count == 32,
+          data.base64EncodedString() == encoded
+    else { throw LibraryLockError.invalid }
+    return [UInt8](data)
+}
+
+private func libraryLockRotation(_ value: Any?) throws -> LibraryLockPasswordRotation {
+    guard let rotation = value as? [String: Any] else {
+        throw BridgeError.badArguments("rotation must be an object")
+    }
+    try libraryLockRequireKeys(rotation, ["session", "candidate", "kdf", "verifier", "digest"], "rotation")
+    return LibraryLockPasswordRotation(
+        session: try libraryLockSession(rotation["session"], label: "rotation.session"),
+        candidate: try libraryLockCandidate(rotation["candidate"], label: "rotation.candidate"),
+        kdf: try libraryLockKdf(rotation["kdf"], label: "rotation.kdf"),
+        verifier: try libraryLockString(rotation["verifier"], "rotation.verifier"),
+        digest: try libraryLockString(rotation["digest"], "rotation.digest"))
+}
+
+private func libraryLockReset(_ value: Any?) throws -> LibraryLockPasswordReset {
+    guard let reset = value as? [String: Any] else {
+        throw BridgeError.badArguments("reset must be an object")
+    }
+    try libraryLockRequireKeys(reset, ["session", "kdf", "verifier", "digest"], "reset")
+    return LibraryLockPasswordReset(
+        session: try libraryLockSession(reset["session"], label: "reset.session"),
+        kdf: try libraryLockKdf(reset["kdf"], label: "reset.kdf"),
+        verifier: try libraryLockString(reset["verifier"], "reset.verifier"),
+        digest: try libraryLockString(reset["digest"], "reset.digest"))
+}
+
 private func libraryLockEnrollmentProof(_ args: [String: Any]) throws -> LibraryLockEnrollmentProof {
     guard let proof = args["proof"] as? [String: Any] else {
         throw BridgeError.badArguments("library_lock_enroll needs proof")
     }
     try libraryLockRequireKeys(
         proof, ["account", "origin", "fingerprint", "iat", "exp", "kdf", "verifier", "digest"], "proof")
-    guard let kdf = proof["kdf"] as? [String: Any] else {
-        throw BridgeError.badArguments("proof.kdf must be an object")
-    }
-    try libraryLockRequireKeys(
-        kdf, ["alg", "dkLen", "hash", "iterations", "normalization", "salt", "version"], "proof.kdf")
+    let parsedKdf = try libraryLockKdf(proof["kdf"], label: "proof.kdf")
     return LibraryLockEnrollmentProof(
         account: try libraryLockString(proof["account"], "proof.account"),
         origin: try libraryLockString(proof["origin"], "proof.origin"),
         fingerprint: try libraryLockString(proof["fingerprint"], "proof.fingerprint"),
         iat: try libraryLockUInt(proof["iat"], "proof.iat"),
         exp: try libraryLockUInt(proof["exp"], "proof.exp"),
-        kdf: LibraryLockEnrollmentKdf(
-            alg: try libraryLockString(kdf["alg"], "proof.kdf.alg"),
-            dkLen: try libraryLockUInt(kdf["dkLen"], "proof.kdf.dkLen"),
-            hash: try libraryLockString(kdf["hash"], "proof.kdf.hash"),
-            iterations: try libraryLockUInt(kdf["iterations"], "proof.kdf.iterations"),
-            normalization: try libraryLockString(kdf["normalization"], "proof.kdf.normalization"),
-            salt: try libraryLockString(kdf["salt"], "proof.kdf.salt"),
-            version: try libraryLockUInt(kdf["version"], "proof.kdf.version")),
+        kdf: parsedKdf,
         verifier: try libraryLockString(proof["verifier"], "proof.verifier"),
         digest: try libraryLockString(proof["digest"], "proof.digest"))
 }

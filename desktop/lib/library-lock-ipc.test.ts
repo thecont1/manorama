@@ -5,8 +5,12 @@ import {
   libraryLockErrorKind,
   parseLibraryLockMaterial,
   readLibraryLockMaterial,
+  rebindLibraryLock,
+  reactivateLibraryLock,
   recoverLibraryLock,
+  resetLibraryLockPassword,
   revokeLibraryLock,
+  rotateLibraryLockPassword,
   verifyLibraryLockPassword,
   type LibraryLockEnrollmentProof,
   type LibraryLockMaterial,
@@ -42,6 +46,17 @@ const proof = (): LibraryLockEnrollmentProof => ({
   account: 'account-1', origin: 'https://manorama.xyz', fingerprint: b64(2), iat: 100, exp: 200,
   kdf: { alg: 'PBKDF2', dkLen: 32, hash: 'SHA-256', iterations: 600000, normalization: 'NFKC', salt, version: 1 },
   verifier: b64(4), digest: b64(1),
+})
+const session = () => ({ account: 'account-1', fingerprint: b64(2), iat: 100, exp: 200 })
+const rotation = () => ({
+  session: session(), candidate: b64(4),
+  kdf: { alg: 'PBKDF2', dkLen: 32, hash: 'SHA-256', iterations: 600000, normalization: 'NFKC', salt, version: 1 } as const,
+  verifier: b64(5), digest: b64(6),
+})
+const reset = () => ({
+  session: session(),
+  kdf: { alg: 'PBKDF2', dkLen: 32, hash: 'SHA-256', iterations: 600000, normalization: 'NFKC', salt, version: 1 } as const,
+  verifier: b64(5), digest: b64(6),
 })
 
 test('material accepts exactly the non-secret authenticated shape and null means absent', () => {
@@ -79,12 +94,20 @@ test('commands use narrow names and validate their structured answers', async ()
   expect(await enrollLibraryLock(proof(), invoke)).toEqual({ slot })
   expect(await attemptLibraryLock(slot, b64(4), invoke)).toEqual({ slot, accepted: true })
   expect(await verifyLibraryLockPassword(slot, b64(4), invoke)).toEqual({ slot, accepted: true })
+  expect(await rebindLibraryLock(slot, session(), invoke)).toEqual({ slot, accepted: true })
+  expect(await reactivateLibraryLock(slot, session(), invoke)).toEqual({ slot, accepted: true })
+  expect(await rotateLibraryLockPassword(slot, rotation(), invoke)).toEqual({ slot, accepted: true })
+  expect(await resetLibraryLockPassword(slot, reset(), invoke)).toEqual({ slot, accepted: true })
   expect(await revokeLibraryLock(slot, invoke)).toEqual({ slot, accepted: true })
   expect(calls).toEqual([
     { command: 'library_lock_material', args: undefined },
     { command: 'library_lock_enroll', args: { proof: proof() } },
     { command: 'library_lock_attempt', args: { expectedSlot: slot, candidate: b64(4) } },
     { command: 'library_lock_verify_password', args: { expectedSlot: slot, candidate: b64(4) } },
+    { command: 'library_lock_rebind', args: { expectedSlot: slot, session: session() } },
+    { command: 'library_lock_reactivate', args: { expectedSlot: slot, session: session() } },
+    { command: 'library_lock_rotate_password', args: { expectedSlot: slot, rotation: rotation() } },
+    { command: 'library_lock_reset_password', args: { expectedSlot: slot, reset: reset() } },
     { command: 'library_lock_revoke', args: { expectedSlot: slot } },
   ])
 })
@@ -94,6 +117,11 @@ test('command inputs and malformed outcomes fail before or after IPC exactly onc
   const invoke = async <T>(): Promise<T> => { count += 1; return { slot, accepted: 'yes' } as T }
   await expect(attemptLibraryLock('active', b64(4), invoke)).rejects.toThrow('Invalid offline unlock attempt')
   await expect(attemptLibraryLock(slot, 'not-base64', invoke)).rejects.toThrow('Invalid offline unlock attempt')
+  await expect(rebindLibraryLock(slot, { ...session(), exp: 100 }, invoke)).rejects.toThrow('Invalid offline session rebinding')
+  await expect(rebindLibraryLock(slot, { ...session(), account: '' }, invoke)).rejects.toThrow('Invalid offline session rebinding')
+  await expect(rebindLibraryLock(slot, { fingerprint: b64(2), iat: 100, exp: 200 } as never, invoke)).rejects.toThrow('Invalid offline session rebinding')
+  await expect(rotateLibraryLockPassword(slot, { ...rotation(), candidate: 'x' }, invoke)).rejects.toThrow('Invalid Library password rotation')
+  await expect(resetLibraryLockPassword(slot, { ...reset(), extra: true } as never, invoke)).rejects.toThrow('Invalid Library password reset')
   expect(count).toBe(0)
   await expect(attemptLibraryLock(slot, b64(4), invoke)).rejects.toThrow('Secure storage unavailable')
   expect(count).toBe(1)

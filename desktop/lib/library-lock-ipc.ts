@@ -76,6 +76,28 @@ export type LibraryLockEnrollmentProof = {
   digest: string
 }
 
+export type LibraryLockSessionRebinding = {
+  account: string
+  fingerprint: string
+  iat: number
+  exp: number
+}
+
+export type LibraryLockPasswordRotation = {
+  session: LibraryLockSessionRebinding
+  candidate: string
+  kdf: LibraryLockKdf
+  verifier: string
+  digest: string
+}
+
+export type LibraryLockPasswordReset = {
+  session: LibraryLockSessionRebinding
+  kdf: LibraryLockKdf
+  verifier: string
+  digest: string
+}
+
 export type LibraryLockOutcome = { slot: string; accepted: boolean }
 
 const materialKeys = [
@@ -118,11 +140,29 @@ export const parseLibraryLockMaterial = (value: unknown): LibraryLockMaterial | 
   return body as unknown as LibraryLockMaterial
 }
 
+const validSessionWindow = (value: { account?: unknown; fingerprint: unknown; iat: unknown; exp: unknown }): boolean =>
+  (value.account === undefined || nonempty(value.account)) &&
+  canonicalLibraryLockBase64(value.fingerprint, 32) && safeInteger(value.iat) && safeInteger(value.exp) &&
+  value.iat < value.exp && value.exp - value.iat <= 604800
+
 export const validLibraryLockEnrollmentProof = (proof: LibraryLockEnrollmentProof): boolean =>
   isRecord(proof) && exactKeys(proof, ['account', 'origin', 'fingerprint', 'iat', 'exp', 'kdf', 'verifier', 'digest']) &&
   nonempty(proof.account) && proof.origin === 'https://manorama.xyz' &&
-  canonicalLibraryLockBase64(proof.fingerprint, 32) && canonicalLibraryLockBase64(proof.verifier, 32) && canonicalLibraryLockBase64(proof.digest, 32) &&
-  validKdf(proof.kdf) && safeInteger(proof.iat) && safeInteger(proof.exp) && proof.iat < proof.exp && proof.exp - proof.iat <= 604800
+  canonicalLibraryLockBase64(proof.verifier, 32) && canonicalLibraryLockBase64(proof.digest, 32) &&
+  validKdf(proof.kdf) && validSessionWindow(proof)
+
+export const validLibraryLockSessionRebinding = (session: LibraryLockSessionRebinding): boolean =>
+  isRecord(session) && exactKeys(session, ['account', 'fingerprint', 'iat', 'exp']) && validSessionWindow(session)
+
+const validLibraryLockPasswordRotation = (rotation: LibraryLockPasswordRotation): boolean =>
+  isRecord(rotation) && exactKeys(rotation, ['session', 'candidate', 'kdf', 'verifier', 'digest']) &&
+  validLibraryLockSessionRebinding(rotation.session) && canonicalLibraryLockBase64(rotation.candidate, 32) &&
+  canonicalLibraryLockBase64(rotation.verifier, 32) && canonicalLibraryLockBase64(rotation.digest, 32) && validKdf(rotation.kdf)
+
+const validLibraryLockPasswordReset = (reset: LibraryLockPasswordReset): boolean =>
+  isRecord(reset) && exactKeys(reset, ['session', 'kdf', 'verifier', 'digest']) &&
+  validLibraryLockSessionRebinding(reset.session) &&
+  canonicalLibraryLockBase64(reset.verifier, 32) && canonicalLibraryLockBase64(reset.digest, 32) && validKdf(reset.kdf)
 
 const parseOutcome = (value: unknown): LibraryLockOutcome => {
   if (!isRecord(value) || !exactKeys(value, ['slot', 'accepted']) ||
@@ -172,6 +212,42 @@ export const verifyLibraryLockPassword = async (
 ): Promise<LibraryLockOutcome> => {
   if (!SLOT.test(expectedSlot) || !canonicalLibraryLockBase64(candidate, 32)) throw Error('Invalid Library password verification')
   return parseOutcome(await invokeCommand('library_lock_verify_password', { expectedSlot, candidate }))
+}
+
+export const rebindLibraryLock = async (
+  expectedSlot: string,
+  session: LibraryLockSessionRebinding,
+  invokeCommand: Invoke = invoke,
+): Promise<LibraryLockOutcome> => {
+  if (!SLOT.test(expectedSlot) || !validLibraryLockSessionRebinding(session)) throw Error('Invalid offline session rebinding')
+  return parseOutcome(await invokeCommand('library_lock_rebind', { expectedSlot, session }))
+}
+
+export const reactivateLibraryLock = async (
+  expectedSlot: string,
+  session: LibraryLockSessionRebinding,
+  invokeCommand: Invoke = invoke,
+): Promise<LibraryLockOutcome> => {
+  if (!SLOT.test(expectedSlot) || !validLibraryLockSessionRebinding(session)) throw Error('Invalid offline reactivation')
+  return parseOutcome(await invokeCommand('library_lock_reactivate', { expectedSlot, session }))
+}
+
+export const rotateLibraryLockPassword = async (
+  expectedSlot: string,
+  rotation: LibraryLockPasswordRotation,
+  invokeCommand: Invoke = invoke,
+): Promise<LibraryLockOutcome> => {
+  if (!SLOT.test(expectedSlot) || !validLibraryLockPasswordRotation(rotation)) throw Error('Invalid Library password rotation')
+  return parseOutcome(await invokeCommand('library_lock_rotate_password', { expectedSlot, rotation }))
+}
+
+export const resetLibraryLockPassword = async (
+  expectedSlot: string,
+  reset: LibraryLockPasswordReset,
+  invokeCommand: Invoke = invoke,
+): Promise<LibraryLockOutcome> => {
+  if (!SLOT.test(expectedSlot) || !validLibraryLockPasswordReset(reset)) throw Error('Invalid Library password reset')
+  return parseOutcome(await invokeCommand('library_lock_reset_password', { expectedSlot, reset }))
 }
 
 export const revokeLibraryLock = async (
