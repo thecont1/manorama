@@ -4966,6 +4966,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           session={session}
           deviceKind={deviceKind}
           legacyPasswordRequired={Boolean(prefs.hiddenPassword)}
+          verifyLegacyPassword={prefs.hiddenPassword
+            ? (candidate) => verifyPassword(candidate, prefs.hiddenPassword!)
+            : undefined}
           authorized={() => sessionRef.current?.token === session.token}
           onClose={() => setOfflineEnrollmentOpen(false)}
           onEnrolled={completeOfflineEnrollment}

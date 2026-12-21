@@ -3,7 +3,7 @@ import { Window } from 'happy-dom'
 import { unmountTracker } from '../../test/unmount'
 import { releaseAllOverlays } from '../../app/lib/overlay-stack'
 import { OfflineEnrollmentSheet, type OfflineEnrollmentOperations } from './OfflineEnrollment'
-import type { EnrollOfflineLibraryInput, OfflineSessionProof } from '../lib/offline-enrollment'
+import { OfflineEnrollmentError, type EnrollOfflineLibraryInput, type OfflineSessionProof } from '../lib/offline-enrollment'
 
 const globals = globalThis as Record<string, unknown>
 
@@ -49,7 +49,7 @@ type EnrollmentCall = EnrollOfflineLibraryInput
 const operations = (over: Partial<OfflineEnrollmentOperations> = {}) => ({
   checkStorage: async () => true,
   proveSession: async () => proof,
-  buildRows: async () => ({ rows: [], exclusions: [] }),
+  buildRows: async () => ({ rows: [], exclusions: [], confirmations: [] }),
   enroll: async () => ({ slot: 'slot', rows: 0 }),
   calls: {
     enrollments: [] as EnrollmentCall[],
@@ -67,6 +67,7 @@ const mount = (ops: OfflineEnrollmentOperations, over: Partial<Parameters<typeof
     session={{ token: 'token', ownerSlug: 'owner', tier: 'pro' }}
     deviceKind="mac"
     legacyPasswordRequired={false}
+    verifyLegacyPassword={async () => true}
     authorized={() => true}
     onClose={() => undefined}
     onEnrolled={(result) => enrolled.push(result)}
@@ -145,7 +146,7 @@ describe('OfflineEnrollmentSheet', () => {
     const { container } = mount(ops, { session: { token: tokenEndingAt(exp), ownerSlug: 'owner', tier: 'pro' } })
     await settle()
     const expected = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(exp * 1000))
-    expect(container.textContent).toContain(`Offline viewing ends when this sign-in ends, on ${expected}`)
+    expect(container.textContent).toContain(`Offline viewing ends when this sign-in ends: ${expected}`)
   })
 
   test('password policy and confirmation are enforced before verification or ownership network work', async () => {
@@ -153,7 +154,7 @@ describe('OfflineEnrollmentSheet', () => {
     let rows = 0
     const ops = operations({
       proveSession: async () => { proofs += 1; return proof },
-      buildRows: async () => { rows += 1; return { rows: [], exclusions: [] } },
+      buildRows: async () => { rows += 1; return { rows: [], exclusions: [], confirmations: [] } },
     })
     const { container } = mount(ops)
     await settle()
@@ -207,7 +208,7 @@ describe('OfflineEnrollmentSheet', () => {
       title: 'Mist',
     }
     const ops = operations({
-      buildRows: async () => ({ rows: [row], exclusions: [] }),
+      buildRows: async () => ({ rows: [row], exclusions: [], confirmations: [] }),
       enroll: async (input) => { enrollments.push(input); return { slot: 'slot', rows: input.rows.length } },
     })
     const { container, enrolled } = mount(ops, { legacyPasswordRequired: true })
@@ -276,7 +277,7 @@ describe('OfflineEnrollmentSheet', () => {
       proveSession: async (_apiBase, _token, signal) => new Promise<OfflineSessionProof | null>((_resolve, reject) => {
         signal?.addEventListener('abort', () => reject(Error('aborted')), { once: true })
       }),
-      buildRows: async () => { rows += 1; return { rows: [], exclusions: [] } },
+      buildRows: async () => { rows += 1; return { rows: [], exclusions: [], confirmations: [] } },
       enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
     })
     const { container } = mount(ops, { onClose: () => { closed += 1 } })
@@ -306,7 +307,7 @@ describe('OfflineEnrollmentSheet', () => {
       proveSession: async (_apiBase, _token, signal) => new Promise<OfflineSessionProof | null>((_resolve, reject) => {
         signal?.addEventListener('abort', () => reject(Error('aborted')), { once: true })
       }),
-      buildRows: async () => { rows += 1; return { rows: [], exclusions: [] } },
+      buildRows: async () => { rows += 1; return { rows: [], exclusions: [], confirmations: [] } },
       enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
     })
     const { container } = mount(ops, { onClose: () => { closed += 1 } })
@@ -369,7 +370,7 @@ describe('OfflineEnrollmentSheet', () => {
     let enrollments = 0
     const ops = operations({
       proveSession: async () => null,
-      buildRows: async () => { rows += 1; return { rows: [], exclusions: [] } },
+      buildRows: async () => { rows += 1; return { rows: [], exclusions: [], confirmations: [] } },
       enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
     })
     const { container } = mount(ops)
@@ -386,4 +387,326 @@ describe('OfflineEnrollmentSheet', () => {
     expect(enrollments).toBe(0)
     expect((dom.document.activeElement as unknown as HTMLElement | null)?.textContent).toContain('sign-in could not be verified')
   })
+
+  test('an unmirrored folder is shown without paths and binds only after explicit completion', async () => {
+    const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
+    const candidate = {
+      id,
+      title: 'Trip',
+      sourceKind: 'folder' as const,
+      itemCount: 2,
+      hidden: false,
+      reason: 'mirror-absent' as const,
+    }
+    const localRow = {
+      account: 'account-1',
+      hidden: false,
+      id,
+      kind: 'local' as const,
+      sourceDigest: 'c'.repeat(64),
+      title: 'Trip',
+    }
+    const builds: Array<Parameters<OfflineEnrollmentOperations['buildRows']>[0]> = []
+    const enrollments: EnrollmentCall[] = []
+    const ops = operations({
+      buildRows: async (input) => {
+        builds.push(input)
+        return builds.length === 1
+          ? { rows: [], exclusions: [], confirmations: [candidate] }
+          : { rows: [localRow], exclusions: [], confirmations: [] }
+      },
+      enroll: async (input) => { enrollments.push(input); return { slot: 'slot', rows: input.rows.length } },
+    })
+    const { container, enrolled } = mount(ops)
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+
+    expect(enrollments).toHaveLength(0)
+    expect(container.textContent).toContain('Choose local galleries to include')
+    expect(container.textContent).toContain('Trip')
+    expect(container.textContent).toContain('Folder · 2 photographs')
+    expect(container.textContent).toContain('manorama could not find this gallery in your account')
+    expect(container.textContent).not.toContain('/photos')
+    expect(container.textContent).not.toContain('zeta.jpg')
+    const checkbox = container.querySelector<HTMLInputElement>('.offline-enrollment-choice input')!
+    expect(dom.document.activeElement).toBe(checkbox)
+    expect(checkbox.checked).toBe(false)
+    const group = container.querySelector('fieldset')!
+    expect(group.querySelector('legend')?.textContent).toBe('Choose local galleries to include')
+    expect(group.getAttribute('aria-describedby')).toBeTruthy()
+    expect(checkbox.closest('label')?.textContent).toContain('Trip')
+    expect(checkbox.closest('label')?.textContent).toContain('manorama could not find this gallery in your account')
+
+    checkbox.click()
+    await settle()
+    expect(checkbox.checked).toBe(true)
+    sheetButton(container, 'Include selected gallery and continue')!.click()
+    await settle()
+    await settle()
+
+    expect(builds).toHaveLength(2)
+    expect(builds[1].confirmation).toEqual({ confirmedIds: [id], complete: true })
+    expect(enrollments).toHaveLength(1)
+    expect(enrollments[0].rows).toEqual([localRow])
+    expect(enrolled).toEqual([{ slot: 'slot', rows: 1, exclusions: 0 }])
+  })
+
+  test('continuing without selecting an unproven folder is an explicit exclusion, not a silent bind', async () => {
+    const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
+    const builds: Array<Parameters<OfflineEnrollmentOperations['buildRows']>[0]> = []
+    const enrollments: EnrollmentCall[] = []
+    const ops = operations({
+      buildRows: async (input) => {
+        builds.push(input)
+        return builds.length === 1
+          ? { rows: [], exclusions: [], confirmations: [{ id, title: 'Trip', sourceKind: 'card', itemCount: 1, hidden: true, reason: 'mirror-mismatch' }] }
+          : { rows: [], exclusions: [{ recordId: id, reason: 'owner-unconfirmed' }], confirmations: [] }
+      },
+      enroll: async (input) => { enrollments.push(input); return { slot: 'slot', rows: input.rows.length } },
+    })
+    const { container, enrolled } = mount(ops)
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+    expect(container.textContent).toContain('Card · 1 photograph · Hidden')
+
+    sheetButton(container, 'Continue without them')!.click()
+    await settle()
+    await settle()
+
+    expect(builds[1].confirmation).toEqual({ confirmedIds: [], complete: true })
+    expect(enrollments).toHaveLength(1)
+    expect(enrollments[0].rows).toEqual([])
+    expect(enrolled).toEqual([{ slot: 'slot', rows: 0, exclusions: 1 }])
+  })
+
+  test('a renewed confirmation request after completion fails closed before enrollment', async () => {
+    const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
+    const candidate = { id, title: 'Trip', sourceKind: 'folder' as const, itemCount: 2, hidden: false, reason: 'mirror-absent' as const }
+    let enrollments = 0
+    const ops = operations({
+      buildRows: async () => ({ rows: [], exclusions: [], confirmations: [candidate] }),
+      enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
+    })
+    const { container } = mount(ops)
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+    sheetButton(container, 'Continue without them')!.click()
+    await settle()
+    await settle()
+
+    expect(container.textContent).toContain('Saved galleries could not be checked')
+    expect(enrollments).toBe(0)
+  })
+
+  test('a wrong legacy password stops before ownership evidence can disclose hidden folder titles', async () => {
+    let proofs = 0
+    let rows = 0
+    const ops = operations({
+      proveSession: async () => { proofs += 1; return proof },
+      buildRows: async () => { rows += 1; return { rows: [], exclusions: [], confirmations: [] } },
+    })
+    const { container } = mount(ops, {
+      legacyPasswordRequired: true,
+      verifyLegacyPassword: async (candidate) => candidate === 'old hidden password',
+    })
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'wrong password')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[2]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+
+    expect(container.textContent).toContain('The current Hidden galleries password does not match')
+    expect(proofs).toBe(0)
+    expect(rows).toBe(0)
+    expect(container.textContent).not.toContain('Choose local galleries to include')
+  })
+
+  test('a slow legacy password check cannot be double submitted', async () => {
+    let checks = 0
+    let proofs = 0
+    let release: ((value: boolean) => void) | undefined
+    const ops = operations({
+      proveSession: async () => { proofs += 1; return proof },
+    })
+    const { container } = mount(ops, {
+      legacyPasswordRequired: true,
+      verifyLegacyPassword: () => {
+        checks += 1
+        return new Promise<boolean>((resolve) => { release = resolve })
+      },
+    })
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'old hidden password')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[2]!, 'correct horse battery')
+    await settle()
+
+    submit(container)
+    submit(container)
+    expect(checks).toBe(1)
+    release?.(true)
+    await settle()
+    await settle()
+
+    expect(proofs).toBe(1)
+  })
+
+  test('Back returns to the password step without carrying a confirmation selection forward', async () => {
+    const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
+    const candidate = { id, title: 'Trip', sourceKind: 'folder' as const, itemCount: 2, hidden: false, reason: 'mirror-absent' as const }
+    let builds = 0
+    let enrollments = 0
+    const ops = operations({
+      buildRows: async () => {
+        builds += 1
+        return { rows: [], exclusions: [], confirmations: [candidate] }
+      },
+      enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
+    })
+    const { container } = mount(ops)
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+    const checkbox = container.querySelector<HTMLInputElement>('.offline-enrollment-choice input')!
+    checkbox.click()
+    await settle()
+    expect(checkbox.checked).toBe(true)
+
+    sheetButton(container, 'Back')!.click()
+    await settle()
+    expect(passwordInputs(container)).toHaveLength(2)
+    expect(passwordInputs(container)[0]!.value).toBe('correct horse battery')
+    expect(dom.document.activeElement).toBe(passwordInputs(container)[1])
+
+    submit(container)
+    await settle()
+    await settle()
+    expect(builds).toBe(2)
+    expect(container.textContent).toContain('Choose local galleries to include')
+    expect(container.querySelector<HTMLInputElement>('.offline-enrollment-choice input')!.checked).toBe(false)
+    expect(enrollments).toBe(0)
+  })
+
+  test('a failed second pass keeps the completed confirmation state for retry', async () => {
+    const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
+    const candidate = { id, title: 'Trip', sourceKind: 'folder' as const, itemCount: 2, hidden: false, reason: 'mirror-absent' as const }
+    const confirmations: Array<Parameters<OfflineEnrollmentOperations['buildRows']>[0]['confirmation']> = []
+    let builds = 0
+    let enrollments = 0
+    const ops = operations({
+      buildRows: async (input) => {
+        builds += 1
+        confirmations.push(input.confirmation)
+        if (builds === 1) return { rows: [], exclusions: [], confirmations: [candidate] }
+        if (builds === 2) throw Error('network down')
+        return { rows: [], exclusions: [], confirmations: [] }
+      },
+      enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
+    })
+    const { container } = mount(ops)
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+    const checkbox = container.querySelector<HTMLInputElement>('.offline-enrollment-choice input')!
+    checkbox.click()
+    await settle()
+    sheetButton(container, 'Include selected gallery and continue')!.click()
+    await settle()
+    await settle()
+
+    expect(container.textContent).toContain('Saved galleries could not be checked')
+    expect(container.textContent).toContain('Choose local galleries to include')
+    expect(container.querySelector<HTMLInputElement>('.offline-enrollment-choice input')!.checked).toBe(true)
+    expect(enrollments).toBe(0)
+
+    sheetButton(container, 'Include selected gallery and continue')!.click()
+    await settle()
+    await settle()
+    expect(confirmations).toEqual([undefined, { confirmedIds: [id], complete: true }, { confirmedIds: [id], complete: true }])
+    expect(enrollments).toBe(1)
+  })
+
+
+  test('a native legacy-password rejection after confirmation returns to the existing field', async () => {
+    const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
+    const candidate = { id, title: 'Trip', sourceKind: 'folder' as const, itemCount: 2, hidden: false, reason: 'mirror-absent' as const }
+    let builds = 0
+    const ops = operations({
+      buildRows: async () => {
+        builds += 1
+        return builds === 1
+          ? { rows: [], exclusions: [], confirmations: [candidate] }
+          : { rows: [], exclusions: [], confirmations: [] }
+      },
+      enroll: async () => {
+        throw new OfflineEnrollmentError('incorrect-password', 'Incorrect Library password')
+      },
+    })
+    const { container } = mount(ops, { legacyPasswordRequired: true })
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'old hidden password')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[2]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+    const checkbox = container.querySelector<HTMLInputElement>('.offline-enrollment-choice input')!
+    checkbox.click()
+    await settle()
+    sheetButton(container, 'Include selected gallery and continue')!.click()
+    await settle()
+    await settle()
+
+    expect(container.textContent).toContain('The current Hidden galleries password does not match')
+    expect(container.textContent).not.toContain('Choose local galleries to include')
+    expect(passwordInputs(container)).toHaveLength(3)
+    expect(dom.document.activeElement).toBe(passwordInputs(container)[0])
+    expect(passwordInputs(container)[0]!.getAttribute('aria-invalid')).toBe('true')
+  })
+
 })

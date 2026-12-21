@@ -1186,3 +1186,67 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   gap: 10px;
   margin-top: 4px;
 }
+.offline-enrollment-confirmations {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 12px;
+}
+.offline-enrollment-confirmations legend {
+  padding: 0;
+  color: var(--m-ink);
+  font-size: 16px;
+  font-weight: 650;
+}
+.offline-enrollment-choice-list {
+  display: grid;
+  gap: 8px;
+}
+.offline-enrollment-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 11px 12px;
+  border: 1px solid var(--m-rule);
+  border-radius: var(--m-radius-card);
+  background: var(--m-raised);
+  cursor: pointer;
+}
+.offline-enrollment-choice input {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--m-data);
+  cursor: pointer;
+}
+.offline-enrollment-choice input:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 3px;
+}
+.offline-enrollment-choice input:disabled {
+  cursor: default;
+  opacity: .55;
+}
+.offline-enrollment-choice-text {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.offline-enrollment-choice-title {
+  color: var(--m-ink);
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.offline-enrollment-choice-meta,
+.offline-enrollment-choice-reason {
+  color: var(--m-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.offline-enrollment-choice-reason {
+  color: var(--m-meta);
+}
