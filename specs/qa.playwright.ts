@@ -2464,6 +2464,8 @@ test.describe("display and info sheets", () => {
       .click();
     const field = dialog.locator(".m-owner-edit input");
     await expect(field).toBeVisible();
+    await expect(field).toBeFocused();
+    await expect(field).not.toHaveValue("");
     await field.fill("Gallery ta");
     await page.keyboard.press("g");
     await expect(page.locator(".viewer-filmstrip")).toHaveCount(0);

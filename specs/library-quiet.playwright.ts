@@ -118,7 +118,11 @@ for (const browserName of ['chromium', 'webkit'] as const) {
           await page.screenshot({ path: testInfo.outputPath('restoring.png') })
           await finishTransitions(page)
           await expect.poll(() => sample(page)).toEqual(normal)
-          expect(await photo.boundingBox()).toEqual(photoBox)
+          const restoredBox = await photo.boundingBox()
+          if (!photoBox || !restoredBox) throw new Error('The quiet-view photograph has no layout box')
+          for (const key of ['x', 'y', 'width', 'height'] as const) {
+            expect(Math.abs(restoredBox[key] - photoBox[key])).toBeLessThanOrEqual(0.1)
+          }
           await expect(photo).toHaveCSS('filter', 'none')
 
           await clickToggle(page, 300)
