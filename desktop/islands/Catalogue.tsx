@@ -5,12 +5,14 @@ import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../..
 import EncryptedGallery from '../../app/islands/EncryptedGallery'
 import { defaultGallerySettings, type GallerySettings } from '../../app/lib/gallery-settings'
 import { houseAdFrameFor, type AdFrame } from '../../app/lib/adframe'
+import { announce } from '../../app/lib/announce'
 import type { GalleryManifest } from '../../app/lib/imagesource'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/lib/imagesource'
 import { LibraryUnlock } from './LibraryUnlock'
 import { revokeDesktopOfflineLibrary, unlockDesktopOfflineLibrary, type OfflineUnlockResult } from '../lib/offline-access'
 import { inspectDesktopOfflineLaunch, type OfflineLaunchInspection } from '../lib/offline-startup'
 import OfflineLibrary from './OfflineLibrary'
+import { OfflineEnrollmentSheet } from './OfflineEnrollment'
 import { syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
 import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
@@ -612,10 +614,16 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     />
   }
   const restricted = inspection?.kind !== 'unenrolled' && inspection?.kind !== 'enrolled'
-  return <OnlineCatalogue apiBase={apiBase} inbox={inbox} restricted={restricted} />
+  return <OnlineCatalogue apiBase={apiBase} inbox={inbox} restricted={restricted} offlineInspection={inspection} onOfflineInspection={setInspection} />
 }
 
-function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbox: AuthInbox; restricted: boolean }) {
+function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection }: {
+  apiBase: string
+  inbox: AuthInbox
+  restricted: boolean
+  offlineInspection: OfflineLaunchInspection | null
+  onOfflineInspection: (inspection: OfflineLaunchInspection) => void
+}) {
   const base = normalizeApiBase(apiBase)
   const [catalogue, setCatalogue] = useState<LocalCatalogue | null>(null)
   const [availability, setAvailability] = useState<Record<string, GalleryAvailability>>({})
@@ -770,12 +778,30 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
   const [galleriesFailed, setGalleriesFailed] = useState(false)
   const [devicesFailed, setDevicesFailed] = useState(false)
   const [slugFailed, setSlugFailed] = useState(false)
+  const accountNote = galleriesFailed || devicesFailed ? 'Cloud galleries could not be loaded — this Mac’s catalogue is unaffected.' : null
+  const slugNote = slugFailed ? 'Gallery links may open at an older account address — the saved URL name could not be refreshed.' : null
+  const serviceStatusNote = [accountNote, slugNote].filter(Boolean).join(' ')
+  useEffect(() => {
+    if (serviceStatusNote) announce(serviceStatusNote)
+  }, [serviceStatusNote])
   const [ownerSlug, setOwnerSlug] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNoticeState] = useState<string | null>(null)
+  // Visual toasts are conditional, so they are not reliable live regions.
+  // Every transient note goes through the persistent announcer instead; the
+  // toast remains the visual copy of the same message.
+  const setNotice = useCallback((message: string | null) => {
+    setNoticeState(message)
+    if (message) announce(message)
+  }, [])
+  // Per-photograph progress repaints the visual copy only. Announcing every
+  // count would flood a screen reader; completion and failure still use
+  // setNotice and therefore reach the persistent announcer.
+  const setProgressNotice = setNoticeState
   // Toasts retire themselves — a stale confirmation ("…is back in the
   // Library") sitting on screen reads as the result of whatever the user
-  // taps next.
+  // taps next. The derived account/slug warnings are not timed: they stay
+  // up until the underlying failure clears on the next refresh.
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(null), 5000)
@@ -864,6 +890,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
   // Signed-in gear opens the shared WebSettings — the same groups and
   // options the web dashboard shows, fed by bearer-token API calls.
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [offlineEnrollmentOpen, setOfflineEnrollmentOpen] = useState(false)
+  const offlineRowFocusRef = useRef<HTMLDivElement>(null)
   // The pane's exit is a fade, not a cut — it stays mounted for the
   // length of the animation, then the Library returns in the same commit.
   const [settingsClosing, setSettingsClosing] = useState(false)
@@ -939,14 +967,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
     setCatalogue(next)
     return true
   }
-  // Toasts are transient like the web dashboard's — five seconds, then
-  // gone. The derived account/slug warnings are not timed: they stay up
-  // until the underlying failure clears on the next refresh.
-  useEffect(() => {
-    if (!notice) return
-    const timer = setTimeout(() => setNotice(null), 5000)
-    return () => clearTimeout(timer)
-  }, [notice])
   // The interim house plate rides every open gallery, seeded by its id. The
   // master's day/region switch still suppresses it — the same fail-open
   // courtesy as the native viewer: unanswered means show, never a gate.
@@ -1268,6 +1288,34 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
 
   const hiddenPasswordSet = Boolean(prefs.hiddenPassword)
   const nativeLibraryLock = prefs.lockRequired === true
+
+  const openOfflineEnrollment = async () => {
+    // Settings can open before the asynchronous device registration lane has
+    // learned the shell platform. Enrollment must probe the credential
+    // backend for the real platform, never the Mac fallback used for copy.
+    const kind = await resolveDeviceKind()
+    setDeviceKind(kind)
+    setOfflineEnrollmentOpen(true)
+  }
+
+  const completeOfflineEnrollment = (result: { slot: string; rows: number; exclusions: number }) => {
+    setOfflineEnrollmentOpen(false)
+    setPrefs((current) => {
+      const { hiddenPassword: _legacy, ...rest } = current
+      return { ...rest, version: 2, lockRequired: true }
+    })
+    setHiddenOpen(false)
+    setHiddenUnlocked(false)
+    void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
+    requestAnimationFrame(() => offlineRowFocusRef.current?.focus())
+    const enrolledNote = result.rows === 0
+      ? 'Offline viewing is set up. No saved galleries are ready yet.'
+      : `Offline viewing is set up for ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}.`
+    const excludedNote = result.exclusions === 0 ? ''
+      : ` ${result.exclusions === 1 ? 'One saved gallery' : `${result.exclusions} saved galleries`} could not be verified for offline viewing.`
+    const message = `${enrolledNote}${excludedNote}`
+    setNotice(message)
+  }
 
   const persistPrefs = async (next: LibraryPrefs) => {
     if (restricted) throw new Error('Secure storage unavailable')
@@ -3207,7 +3255,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
         fetchOnline: (signal) => fetchAccountGallery(base, owner, gallery.slug, session.token, fetch, signal),
         store: desktopOfflineStore,
         cachePolicy: galleryLoadOverride,
-        onProgress: (progress) => { if (progress.total > 0) setNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`) },
+        onProgress: (progress) => { if (progress.total > 0) setProgressNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`) },
         signal: abort.signal,
         openEncryptedSession: openDesktopEncryptedSession,
       })
@@ -3381,7 +3429,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
         { owner, slug: gallery.slug, galleryId: gallery.id, sourceUrl: gallery.sourceUrl ?? undefined },
         fetched,
         controller.signal,
-        (progress) => setNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`),
+        (progress) => setProgressNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`),
       )
       if (result.status === 'skipped-encrypted') setNotice('This gallery cannot be saved on this Mac yet — its encrypted form predates the vault.')
       else if (result.status === 'over-cap') setNotice('This gallery is larger than the encrypted vault can hold — raise the limit in Settings.')
@@ -4056,8 +4104,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
     if (accountGalleries === null && !galleriesFailed) return false
     return !(accountGalleries ?? []).some((gallery) => gallery.slug === saved.slug)
   })
-  const accountNote = galleriesFailed || devicesFailed ? 'Cloud galleries could not be loaded — this Mac’s catalogue is unaffected.' : null
-  const slugNote = slugFailed ? 'Gallery links may open at an older account address — the saved URL name could not be refreshed.' : null
   const galleryCount = accountProfile?.galleryCount ?? ((accountGalleries?.length ?? 0) + deviceRows.length)
   const accountGalleryLimit = accountProfile?.galleryLimit ?? galleryLimit(accountTier)
 
@@ -4674,6 +4720,30 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
                           Sends each local gallery's title and photograph count — never the photographs — so
                           your other devices can list this Mac's folders.
                         </p>
+                        <div ref={offlineRowFocusRef} tabIndex={-1} class="offline-settings-row-focus" role="group" aria-label="Offline viewing settings">
+                          <ActionRow
+                            label="Offline viewing"
+                            value={offlineInspection?.kind === 'enrolled' ? 'Set up'
+                              : offlineInspection?.kind === 'unenrolled' ? 'Not set up'
+                              : offlineInspection?.kind === 'unavailable' ? 'Unavailable'
+                              : offlineInspection ? 'Needs repair' : 'Checking…'}
+                            control={offlineInspection?.kind === 'unenrolled' ? (
+                              <Button
+                                variant="quiet"
+                                onClick={() => void openOfflineEnrollment()}
+                              >
+                                Set up
+                              </Button>
+                            ) : undefined}
+                          />
+                          <p class="m-note m-panel-note">
+                            {offlineInspection?.kind === 'enrolled'
+                              ? 'Offline viewing is set up on this device. Saved galleries stay read-only offline, and access ends when this sign-in ends.'
+                              : offlineInspection?.kind === 'unenrolled'
+                                ? 'Saved galleries can open without a network connection after setup. Access ends when this sign-in ends and can be restored by verifying online again.'
+                                : 'Offline viewing stays locked while secure storage needs attention.'}
+                          </p>
+                        </div>
                         <ActionRow
                           label="Hidden galleries"
                           value={nativeLibraryLock ? 'Locked' : hiddenPasswordSet ? 'Password protected' : 'Open to anyone'}
@@ -4890,6 +4960,17 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
           )}
         </Sheet>
       ) : null}
+      {offlineEnrollmentOpen && session ? (
+        <OfflineEnrollmentSheet
+          apiBase={base}
+          session={session}
+          deviceKind={deviceKind}
+          legacyPasswordRequired={Boolean(prefs.hiddenPassword)}
+          authorized={() => sessionRef.current?.token === session.token}
+          onClose={() => setOfflineEnrollmentOpen(false)}
+          onEnrolled={completeOfflineEnrollment}
+        />
+      ) : null}
       {passwordPrompt ? (
         <Sheet
           open
@@ -5048,9 +5129,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
           the rail stays clean of transient text. */}
       {notice || accountNote || slugNote ? (
         <div class="desktop-toast-stack">
-          {notice ? <div class="admin-toast" role="status" aria-live="polite">{notice}</div> : null}
-          {accountNote ? <div class="admin-toast" role="status">{accountNote}</div> : null}
-          {slugNote ? <div class="admin-toast" role="status">{slugNote}</div> : null}
+          {notice ? <div class="admin-toast">{notice}</div> : null}
+          {accountNote ? <div class="admin-toast">{accountNote}</div> : null}
+          {slugNote ? <div class="admin-toast">{slugNote}</div> : null}
         </div>
       ) : null}
       {cardDrag ? (

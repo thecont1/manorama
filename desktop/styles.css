@@ -1150,3 +1150,30 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   .offline-library-header { align-items: stretch; flex-direction: column; }
   .offline-library-actions { justify-content: start; }
 }
+
+.offline-settings-row-focus:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+.m-input[aria-invalid="true"] {
+  border-color: var(--m-negative);
+}
+.offline-enrollment-error:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.offline-enrollment-status:empty {
+  min-height: 0;
+}
+.offline-enrollment-form {
+  display: grid;
+  gap: 16px;
+}
+.offline-enrollment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}

@@ -14,6 +14,7 @@ import { buildCloudOwnershipSnapshot, snapshotPayload, type CloudOnlineGalleryLo
 import { desktopOfflineStore } from './offline-gallery'
 import { sealSnapshot, type SnapshotBinding } from './offline-unlock'
 import { normalizeApiBase } from './session'
+import { enqueueOfflineLibraryWork } from './offline-queue'
 import type { SavedRow } from './offline-library'
 
 const OFFLINE_LIBRARY_FILE = 'offline-library.json'
@@ -24,6 +25,7 @@ export type OfflineEnrollmentErrorKind =
   | 'already-enrolled'
   | 'needs-repair'
   | 'native-unavailable'
+  | 'authorization-lost'
 
 export class OfflineEnrollmentError extends Error {
   constructor(readonly kind: OfflineEnrollmentErrorKind, message: string) {
@@ -84,6 +86,10 @@ export type EnrollOfflineLibraryInput = {
    *  applies the shell clock; this check only prevents writes we already
    *  know cannot activate. */
   nowSeconds?: number
+  /** Synchronous application authorization checked before the first write.
+   *  A sign-out already serialized ahead of this work must not be followed
+   *  by a fresh grant for the account that was just left. */
+  authorized?: () => boolean
 }
 
 const validSession = (session: OfflineSessionProof, nowSeconds: number): boolean =>
@@ -161,6 +167,9 @@ export const enrollOfflineLibrary = async (
       !Array.isArray(input.rows)) invalid()
   if (!io || !io.documents || typeof io.deviceId !== 'function' ||
       typeof io.readNativeMaterial !== 'function' || typeof io.enrollNative !== 'function') invalid()
+  if (input.authorized && input.authorized() !== true) {
+    throw new OfflineEnrollmentError('authorization-lost', 'Offline Library authorization was lost')
+  }
 
   let nativeBefore: LibraryLockMaterial | null = null
   try {
@@ -319,7 +328,7 @@ export const desktopPrivateDocuments: PrivateDocuments = {
 export const enrollDesktopOfflineLibrary = async (
   input: EnrollOfflineLibraryInput,
 ): Promise<{ slot: string; rows: number }> =>
-  enrollOfflineLibrary(input, {
+  enqueueOfflineLibraryWork(() => enrollOfflineLibrary(input, {
     documents: desktopPrivateDocuments,
     deviceId: async () => {
       const device = await nativeInvoke<unknown>('device_id')
@@ -328,7 +337,7 @@ export const enrollDesktopOfflineLibrary = async (
     },
     readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
     enrollNative: (proof) => enrollLibraryLock(proof, nativeInvoke),
-  })
+  }))
 
 /** The API origin must still be the production origin pinned by the native
  *  record. Centralizing the check keeps a development server from producing

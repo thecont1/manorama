@@ -2251,9 +2251,37 @@ describe('desktop catalogue workbench', () => {
     await settle()
     const toast = container.querySelector<HTMLElement>('.desktop-toast-stack .admin-toast')
     expect(toast?.textContent).toContain('That folder has no photos')
+    // The visible toast is only a visual copy; the persistent announcer is
+    // the live region assistive technology relies on.
+    expect(toast?.getAttribute('role')).toBeNull()
+    const announcer = (Array.from(dom.document.querySelectorAll('.m-sr-only[aria-live]')) as unknown as HTMLElement[])
+      .find((region) => region.textContent?.includes('That folder has no photos'))
+    expect(announcer).toBeDefined()
     const rail = container.querySelector('.admin-rail')!
     expect(rail.textContent).not.toContain('That folder has no photos')
     expect(rail.querySelector('.admin-toast')).toBeNull()
+  })
+
+  test('offline enrollment setup opens from Settings but stays gated by storage qualification', async () => {
+    const container = await mount(true)
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+
+    const offlineRow = row(container, 'Offline viewing')
+    expect(offlineRow?.textContent).toContain('Not set up')
+    const deviceKindCallsBefore = invokeCalls.filter((call) => call.command === 'device_kind').length
+    const setup = [...offlineRow!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Set up')!
+    setup.click()
+    await settle()
+
+    expect(container.querySelector('.m-sheet')?.textContent).toContain('Offline viewing is not available on this device')
+    expect(container.querySelector('.m-sheet input[type="password"]')).toBeNull()
+    expect(invokeCalls.filter((call) => call.command === 'device_kind').length).toBeGreaterThan(deviceKindCallsBefore)
+    const commands = invokeCalls.map((call) => call.command)
+    expect(commands.lastIndexOf('device_kind')).toBeLessThan(commands.lastIndexOf('vault_key_selftest'))
+    expect(invokeCalls.some((call) => call.command === 'vault_key_selftest')).toBe(true)
+    expect(invokeCalls.some((call) => call.command === 'library_lock_enroll')).toBe(false)
+    expect(files['offline-library.json']).toBeUndefined()
   })
 
   test('the gear opens the shared Settings with the web groups and the Mac device rows', async () => {

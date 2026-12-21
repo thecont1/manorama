@@ -14,7 +14,7 @@ for (const inventory of ['protected', 'repair', 'unavailable'] as const) {
     })
     await page.goto(base)
     await expect(page.getByRole('alert')).toContainText(
-      inventory === 'unavailable' ? 'Secure storage unavailable' : 'Library needs repair')
+      inventory === 'unavailable' ? 'Secure storage is unavailable' : 'Library protection needs repair')
     await expect(page.locator('[data-gallery-card], .admin-page, video')).toHaveCount(0)
     if (inventory === 'unavailable') {
       await page.keyboard.press('Tab')

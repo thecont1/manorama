@@ -127,6 +127,19 @@ const legacyPrefs = async (legacy = 'old hidden password') => {
   })
 }
 
+test('an authorization already lost before enrollment writes nothing', async () => {
+  const f = fixture()
+  let failure: unknown
+  try {
+    await enrollOfflineLibrary({ ...f.input, authorized: () => false }, f.io)
+  } catch (error) { failure = error }
+  expect(failure).toBeInstanceOf(OfflineEnrollmentError)
+  expect((failure as OfflineEnrollmentError).kind).toBe('authorization-lost')
+  expect(f.events).toEqual([])
+  expect(f.files.size).toBe(0)
+  expect(f.nativeMaterial()).toBeNull()
+})
+
 test('fresh enrollment orders envelope, native commit and preferences activation exactly', async () => {
   const before = await legacyPrefs()
   const f = fixture({ prefs: before })
