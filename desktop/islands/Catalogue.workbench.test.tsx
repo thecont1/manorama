@@ -324,6 +324,17 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
         }
         return { slot: lockMaterial.slot, accepted }
       }
+      if (command === 'library_lock_verify_password') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const accepted = params?.candidate === lockVerifier
+        lockMaterial = {
+          ...lockMaterial,
+          failedAttempts: accepted ? 0 : lockMaterial.failedAttempts + 1,
+          observedAt: Math.floor(Date.now() / 1000),
+          slot: await nextLockSlot('verify'),
+        }
+        return { slot: lockMaterial.slot, accepted }
+      }
       if (command === 'library_lock_recover') {
         lockRecoverEffect?.()
         return null
@@ -1145,6 +1156,127 @@ describe('desktop catalogue workbench', () => {
     } finally {
       globals.fetch = defaultFetch
       URL.createObjectURL = priorCreateObjectURL
+    }
+  })
+
+  test('a hidden row stays concealed until the Library password clears the native re-prompt', async () => {
+    sessionToken = validSessionToken()
+    installTauri(true)
+    const owner = 'thecontrarian'
+    const associationFor = (id: string, sourceUrl: string) => ({ id, sourceUrl })
+    const still = (id: string) => ({
+      id, filename: `${id}.jpg`, src: `https://media.example/${id}.jpg`,
+      width: 4000, height: 3000, alt: id, c2pa: false,
+      placeholder: 'data:image/svg+xml,%3Csvg/%3E',
+    })
+    const settingsFor = (title: string) => ({
+      title, caption: '', date: '', curtainKicker: '', curtainPrompt: '',
+      defaultMode: 'strip', defaultShowCaptions: false, defaultShowArrows: true,
+      imageCaptions: {}, imageAlts: {},
+    })
+    const writeCopy = async (stableId: string, slug: string, title: string, frame: string) => {
+      const manifest = { slug, title, caption: '', date: '', images: [still(frame)] }
+      const association = associationFor(stableId, `https://www.dropbox.com/scl/fo/${stableId}`)
+      const { desktopVault } = await import('../lib/vault')
+      const vaultGalleryId = await offlineGalleryId({ owner, slug })
+      await desktopVault.write(vaultGalleryId, `thumb:${frame}`, new Uint8Array(64).fill(7))
+      await desktopVault.write(vaultGalleryId, 'offline-gallery:metadata:v1', new TextEncoder().encode(JSON.stringify({
+        version: 1,
+        owner,
+        slug,
+        manifest,
+        settings: settingsFor(title),
+        images: [{ id: frame, entryId: `thumb:${frame}`, mimeType: 'image/jpeg' }],
+        association,
+      })))
+      const sourceDigest = await offlineSourceDigest(manifest, association)
+      if (!sourceDigest) throw Error('fixture digest missing')
+      return sourceDigest
+    }
+    const visibleDigest = await writeCopy('visible-stable-id', 'visible-album', 'Visible Album', 'img-visible')
+    const hiddenDigest = await writeCopy('hidden-stable-id', 'hidden-album', 'Hidden Album', 'img-hidden')
+
+    const password = 'correct library password'
+    const rows = [
+      {
+        account: 'account', hidden: false, id: 'visible-stable-id', kind: 'cloud' as const,
+        owner, slug: 'visible-album', sourceDigest: visibleDigest, title: 'Visible Album',
+      },
+      {
+        account: 'account', hidden: true, id: 'hidden-stable-id', kind: 'cloud' as const,
+        owner, slug: 'hidden-album', sourceDigest: hiddenDigest, title: 'Hidden Album',
+      },
+    ]
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload(rows))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    files['offline-library.json'] = sealed.envelope
+
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push(String(url))
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = dom.document.createElement('div') as unknown as HTMLElement
+      dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
+      mounts.mount(<Catalogue apiBase="https://manorama.xyz" />, container)
+      await settle()
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('[data-offline-row="visible-stable-id"]'))).not.toBeNull()
+
+      // The hidden title never renders before the re-prompt, but the section
+      // header promises exactly the evidence-proven count.
+      expect(container.querySelector('[data-offline-row="hidden-stable-id"]')).toBeNull()
+      expect(container.textContent).not.toContain('Hidden Album')
+      const toggle = container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!
+      expect(toggle.textContent).toContain('(1)')
+
+      // A wrong answer consumes a persistent native failure and reveals nothing.
+      toggle.click()
+      await settle()
+      setInput(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'a wrong guess here')
+      await settle()
+      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
+      expect(await waitFor(() => container.textContent?.includes('Incorrect Library password'))).toBe(true)
+      expect(container.querySelector('[data-offline-row="hidden-stable-id"]')).toBeNull()
+      expect(lockMaterial?.failedAttempts).toBe(1)
+      expect(calls).toEqual([])
+
+      // The correct answer reveals through the same native verification,
+      // resets the counter and never touches the network.
+      setInput(container.querySelector<HTMLInputElement>('input[type="password"]')!, password)
+      await settle()
+      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
+      expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]'))).not.toBeNull()
+      expect(lockMaterial?.failedAttempts).toBe(0)
+      expect(calls).toEqual([])
+
+      // Collapsing relocks the section; opening a revealed row uses the same
+      // scoped vault viewer as any other row.
+      container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+      expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]') === null)).toBe(true)
+
+      container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+      await settle()
+      setInput(container.querySelector<HTMLInputElement>('input[type="password"]')!, password)
+      await settle()
+      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
+      expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]'))).not.toBeNull()
+      container.querySelector<HTMLButtonElement>('[data-offline-row="hidden-stable-id"]')!.click()
+      expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
+      expect(calls).toEqual([])
+    } finally {
+      globals.fetch = defaultFetch
     }
   })
 

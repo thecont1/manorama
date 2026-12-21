@@ -11,6 +11,7 @@ import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/
 import { LibraryUnlock } from './LibraryUnlock'
 import { revokeDesktopOfflineLibrary, unlockDesktopOfflineLibrary, type OfflineUnlockResult } from '../lib/offline-access'
 import { inspectDesktopOfflineLaunch, type OfflineLaunchInspection } from '../lib/offline-startup'
+import { verifyDesktopOfflineLibraryPassword } from '../lib/offline-access'
 import OfflineLibrary from './OfflineLibrary'
 import { OfflineEnrollmentSheet } from './OfflineEnrollment'
 import { syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
@@ -696,7 +697,12 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     </main>
   }
   if (offlineResult) {
-    return <OfflineLibrary result={offlineResult} onGoOnline={chooseOnline} onSignOut={signOutOffline} />
+    return <OfflineLibrary
+      result={offlineResult}
+      onGoOnline={chooseOnline}
+      onSignOut={signOutOffline}
+      verifyPassword={(password) => verifyDesktopOfflineLibraryPassword({ password })}
+    />
   }
   if (!onlineChosen) {
     return <LibraryUnlock

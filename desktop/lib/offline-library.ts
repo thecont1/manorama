@@ -204,6 +204,13 @@ export function createSavedScope(
   let generation = 0
   let lease: OfflineGalleryLease | undefined
   let leaseRow: SavedRow | undefined
+  // Hidden rows are evidence and stay invisible until the surface reveals
+  // them after a fresh password proof. The flag is screen privacy, not the
+  // security boundary — the rows are already inside the authenticated
+  // snapshot — but every list and open recomputes eligibility against the
+  // current state, so a concealed row cannot be opened or stay listed, and
+  // an open racing concealment is disposed rather than published.
+  let revealed = false
 
   // Terminal cleanup, exactly once. The flag lands before anything else so
   // a callback reentering the scope — from onLock, evidence or a listener —
@@ -248,7 +255,7 @@ export function createSavedScope(
   }
   // Eligibility always spans the whole snapshot — duplicate custody in the
   // evidence or ambiguity in the rows excludes a gallery, never selects it.
-  const eligibleRows = (evidence: readonly Attestation[]) => eligible(account, rows, evidence)
+  const eligibleRows = (evidence: readonly Attestation[]) => eligible(account, rows, evidence, revealed)
 
   const onPageHide = () => lock()
   const onVisibilityChange = () => {
@@ -265,8 +272,31 @@ export function createSavedScope(
   }
   let timerHandle: unknown = setTimer(() => lock(), delay)
 
-  const list = async (): Promise<{ id: string; title: string }[]> => {
-    if (!prove()) return []
+  const emptyListing = { rows: [] as { id: string; title: string }[], hiddenCount: 0 }
+  const list = async (): Promise<{ rows: { id: string; title: string }[]; hiddenCount: number }> => {
+    if (!prove()) return emptyListing
+    const evidence = await currentEvidence()
+    if (!prove()) return emptyListing
+    if (!evidence) {
+      lock()
+      return emptyListing
+    }
+    const eligibleNow = eligibleRows(evidence)
+    if (leaseRow && !eligibleNow.includes(leaseRow)) {
+      lock()
+      return emptyListing
+    }
+    // The count is evidence-accurate regardless of reveal state: what the
+    // section header promises is exactly what a reveal can show. Hidden
+    // rows themselves never appear in the main listing — the flag only
+    // decides whether the hidden eligibility proof can list or open them.
+    const visible = eligibleNow.filter(row => !row.hidden)
+    const hiddenCount = eligible(account, rows, evidence, true).filter(row => row.hidden).length
+    return { rows: visible.map(row => ({ id: row.id, title: row.title })), hiddenCount }
+  }
+
+  const listHidden = async (): Promise<{ id: string; title: string }[]> => {
+    if (!revealed || !prove()) return []
     const evidence = await currentEvidence()
     if (!prove()) return []
     if (!evidence) {
@@ -278,7 +308,7 @@ export function createSavedScope(
       lock()
       return []
     }
-    return eligibleNow.map(row => ({ id: row.id, title: row.title }))
+    return eligibleNow.filter(row => row.hidden).map(row => ({ id: row.id, title: row.title }))
   }
 
   const open = async (id: string): Promise<OfflineGalleryLease | undefined> => {
@@ -361,21 +391,40 @@ export function createSavedScope(
     }
   }
 
-  const close = () => {
-    // Pending opens lose their generation and dispose whatever they were
-    // about to keep; the current lease is released immediately.
-    generation += 1
+  const releaseLease = () => {
     const current = lease
     lease = undefined
     leaseRow = undefined
     current?.dispose()
   }
 
+  const close = () => {
+    // Pending opens lose their generation and dispose whatever they were
+    // about to keep; the current lease is released immediately.
+    generation += 1
+    releaseLease()
+  }
+
+  const reveal = () => {
+    if (!locked) revealed = true
+  }
+
+  const conceal = () => {
+    if (locked) return
+    revealed = false
+    // Only a hidden lease is released: concealing must never disrupt an
+    // open visible gallery, and a hidden one can no longer prove eligible
+    // under the new state. An in-flight hidden open needs no generation
+    // bump — its final eligibility proof is computed after the flag move,
+    // so the candidate is refused and disposed there.
+    if (leaseRow?.hidden) releaseLease()
+  }
+
   // A scope born on a hidden document is born locked — no change event is
   // coming to deliver the privacy lock the document already requires.
   if (doc?.visibilityState === 'hidden') lock()
 
-  return { list, open, close, lock }
+  return { list, listHidden, open, close, lock, reveal, conceal }
 }
 
 /** Open an authenticated snapshot envelope into a scoped read-only viewer.

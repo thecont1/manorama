@@ -4,6 +4,7 @@ import {
   libraryLockErrorKind,
   readLibraryLockMaterial,
   revokeLibraryLock,
+  verifyLibraryLockPassword,
   type LibraryLockMaterial,
 } from './library-lock-ipc'
 import { LIBRARY_PREFS_FILE } from './library-prefs'
@@ -196,6 +197,47 @@ export const unlockOfflineLibrary = async (
 
 export type OfflineUnlockResult = Awaited<ReturnType<typeof unlockOfflineLibrary>>
 
+export type OfflinePasswordVerificationIO = {
+  readNativeMaterial(): Promise<LibraryLockMaterial | null>
+  verifyNative(expectedSlot: string, candidate: string): Promise<{ slot: string; accepted: boolean }>
+}
+
+/** Verify the Library password for the Hidden re-prompt without opening
+ *  anything. The candidate travels the same persistent native transition as
+ *  a library attempt — the store records the purpose, and failure counters
+ *  and backoff are shared across both prompts exactly because one password
+ *  protects both doors. Every refusal the unlock flow can make applies here
+ *  too: an expired or revoked grant has no Hidden to reveal either. */
+export const verifyOfflineLibraryPassword = async (
+  input: { password: string; nowSeconds?: number },
+  io: OfflinePasswordVerificationIO,
+): Promise<{ revision: string }> => {
+  if (!input || typeof input !== 'object' || typeof input.password !== 'string' ||
+      !io || typeof io.readNativeMaterial !== 'function' || typeof io.verifyNative !== 'function') invalid()
+  const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
+  if (!Number.isSafeInteger(nowSeconds)) invalid()
+
+  const material = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+  if (!material) throw new OfflineUnlockError('not-enrolled', 'Offline Library access is not enrolled')
+  if (material.state === 'revoked') throw new OfflineUnlockError('revoked', 'Offline Library access was revoked')
+  if (nowSeconds >= material.exp) throw new OfflineUnlockError('expired', 'Offline Library access has expired')
+  if (nowSeconds < material.observedAt) {
+    throw new OfflineUnlockError('clock-rollback', 'The device clock moved backwards')
+  }
+  if (nowSeconds < material.nextAttemptAt) {
+    throw new OfflineUnlockError('throttled', 'Try the Library password again later', material.nextAttemptAt)
+  }
+
+  const { verifier } = await deriveLibraryKeys(input.password, material.kdf, { enforceMinimum: false })
+    .catch(() => invalid())
+  const attempt = await io.verifyNative(material.slot, verifier)
+    .catch((error: unknown) => attemptFailure(error))
+  if (!attempt.accepted) {
+    throw new OfflineUnlockError('incorrect-password', 'Incorrect Library password')
+  }
+  return { revision: attempt.slot }
+}
+
 export type OfflineRevocationIO = {
   readNativeMaterial(): Promise<LibraryLockMaterial | null>
   revokeNative(expectedSlot: string): Promise<{ slot: string; accepted: boolean }>
@@ -338,6 +380,18 @@ const productionOfflineUnlocker = createOfflineUnlocker({
  *  ordering point with lifecycle maintenance and revocation. */
 export const unlockDesktopOfflineLibrary: typeof productionOfflineUnlocker = (input) =>
   enqueueOfflineLibraryWork(() => productionOfflineUnlocker(input))
+
+/** Production Hidden-verification binding. It shares the renderer ordering
+ *  point with unlocks so a re-prompt cannot race a revocation or rotation:
+ *  the native compare-and-swap is authoritative, and serialization only
+ *  keeps the renderer's own error reporting honest. */
+export const verifyDesktopOfflineLibraryPassword = (
+  input: { password: string; nowSeconds?: number },
+): Promise<{ revision: string }> =>
+  enqueueOfflineLibraryWork(() => verifyOfflineLibraryPassword(input, {
+    readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
+    verifyNative: (expectedSlot, candidate) => verifyLibraryLockPassword(expectedSlot, candidate, nativeInvoke),
+  }))
 
 /** Production revocation binding for sign-out, explicit disablement and known
  *  server rejection. Callers must serialize this before clearing the online

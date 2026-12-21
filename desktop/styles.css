@@ -1238,6 +1238,32 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .offline-library-row:focus-visible .offline-library-row-action {
   color: var(--m-data);
 }
+.offline-hidden-section { margin-top: 26px; }
+.offline-hidden-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: rgb(var(--ink));
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.offline-hidden-toggle:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; border-radius: 4px; }
+.offline-hidden-chevron {
+  display: inline-block;
+  transition: transform .16s ease;
+  color: rgba(var(--ink), .55);
+}
+.offline-hidden-chevron--open { transform: rotate(90deg); }
+.offline-hidden-count { color: rgba(var(--ink), .55); }
+.offline-hidden-form { display: flex; flex-direction: column; gap: 12px; }
+.offline-hidden-note { color: rgb(209 84 84); margin: 0; font-size: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .offline-hidden-chevron { transition: none; }
+}
 .offline-library-error {
   max-width: 44rem;
   margin: -12px 0 18px;

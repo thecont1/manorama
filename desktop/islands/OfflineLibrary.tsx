@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'hono/jsx'
 import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
 import { houseAdFrameFor } from '../../app/lib/adframe'
-import type { OfflineUnlockResult } from '../lib/offline-access'
+import { Sheet } from '../../app/components/ui/Sheet'
+import { OfflineUnlockError, type OfflineUnlockResult } from '../lib/offline-access'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
 import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
 
@@ -38,12 +39,24 @@ function OfflineActions({ viewer = false, onGoOnline, onSignOut, onLock }: {
  *  by stable snapshot id through the scope itself, and the mounted Viewer
  *  gets no owner panel, edit store, bearer or API base — read-only is a
  *  property of the wiring, not merely of the visible chrome. */
-export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
+export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPassword }: {
   result: OfflineUnlockResult
   onGoOnline: () => void
   onSignOut: () => void
+  /** The native-verified Library-password check behind the Hidden re-prompt.
+   *  It rejects with OfflineUnlockError; the scope's own reveal flag only
+   *  moves after this succeeds, so rows are never exposed by the toggle
+   *  alone. */
+  verifyPassword: (password: string) => Promise<unknown>
 }) {
   const [rows, setRows] = useState<{ id: string; title: string }[] | null>(null)
+  const [hiddenCount, setHiddenCount] = useState(0)
+  const [hiddenRows, setHiddenRows] = useState<{ id: string; title: string }[] | null>(null)
+  const [hiddenPrompt, setHiddenPrompt] = useState(false)
+  const [hiddenDraft, setHiddenDraft] = useState('')
+  const [hiddenBusy, setHiddenBusy] = useState(false)
+  const [hiddenNote, setHiddenNote] = useState<string | null>(null)
+  const hiddenToggleRef = useRef<HTMLButtonElement | null>(null)
   const [openingId, setOpeningId] = useState<string | null>(null)
   const [openError, setOpenError] = useState<string | null>(null)
   const [viewer, setViewer] = useState<OpenViewer | null>(null)
@@ -55,10 +68,67 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
     ? { chromeRef, onChromeFocus: (control: ViewerChromeControl) => shellPost({ type: 'focus', control }) }
     : {}
 
+  // Mirror of the reveal state for callbacks: depending on hiddenRows
+  // itself would re-create refreshRows on every reveal and loop the mount
+  // effect. The scope remains authoritative — conceal also releases a held
+  // hidden lease there.
+  const hiddenRevealedRef = useRef(false)
   const refreshRows = useCallback(async () => {
-    const items = await result.scope.list()
-    if (aliveRef.current) setRows(items)
+    const listing = await result.scope.list()
+    if (!aliveRef.current) return
+    setRows(listing.rows)
+    setHiddenCount(listing.hiddenCount)
+    // A revealed section refreshes in place — evidence moving a hidden row
+    // out of eligibility must remove it here, not only at the next toggle.
+    if (hiddenRevealedRef.current) {
+      const hidden = await result.scope.listHidden()
+      if (aliveRef.current) setHiddenRows(hidden)
+    }
   }, [result.scope])
+
+  const concealHidden = useCallback(() => {
+    result.scope.conceal()
+    hiddenRevealedRef.current = false
+    setHiddenRows(null)
+    setHiddenPrompt(false)
+    setHiddenDraft('')
+    setHiddenNote(null)
+  }, [result.scope])
+
+  const toggleHidden = useCallback(() => {
+    if (hiddenRevealedRef.current) {
+      concealHidden()
+      return
+    }
+    setHiddenDraft('')
+    setHiddenNote(null)
+    setHiddenPrompt(true)
+  }, [concealHidden])
+
+  const submitHidden = useCallback(async (event: Event) => {
+    event.preventDefault()
+    if (hiddenBusy) return
+    const draft = hiddenDraft
+    setHiddenBusy(true)
+    setHiddenNote(null)
+    try {
+      await verifyPassword(draft)
+    } catch (error) {
+      setHiddenBusy(false)
+      setHiddenNote(error instanceof Error ? error.message : 'The password could not be checked')
+      return
+    }
+    // The password proof is the only way in: the scope flag moves after it,
+    // never on the toggle alone.
+    result.scope.reveal()
+    const hidden = await result.scope.listHidden()
+    if (!aliveRef.current) return
+    hiddenRevealedRef.current = true
+    setHiddenRows(hidden)
+    setHiddenBusy(false)
+    setHiddenPrompt(false)
+    setHiddenDraft('')
+  }, [hiddenBusy, hiddenDraft, result.scope, verifyPassword])
 
   useEffect(() => {
     aliveRef.current = true
@@ -159,6 +229,21 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
     )
   }
 
+  const renderRow = (row: { id: string; title: string }) => (
+    <li key={row.id}>
+      <button
+        type="button"
+        class="offline-library-row"
+        data-offline-row={row.id}
+        disabled={openingId !== null}
+        onClick={() => void openRow(row)}
+      >
+        <span class="offline-library-row-title">{row.title}</span>
+        <span class="offline-library-row-action">{openingId === row.id ? 'Opening…' : 'Open'}</span>
+      </button>
+    </li>
+  )
+
   return <main class="desktop-shell offline-library-shell">
     <div class="desktop-titlebar" data-tauri-drag-region />
     <header class="offline-library-header">
@@ -172,21 +257,56 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
     {rows === null ? <p role="status" class="desktop-notice">Opening saved galleries…</p> :
       rows.length ? (
         <ul class="offline-library-list" aria-label="Saved galleries available offline" aria-busy={openingId !== null}>
-          {rows.map((row) => (
-            <li key={row.id}>
-              <button
-                type="button"
-                class="offline-library-row"
-                data-offline-row={row.id}
-                disabled={openingId !== null}
-                onClick={() => void openRow(row)}
-              >
-                <span class="offline-library-row-title">{row.title}</span>
-                <span class="offline-library-row-action">{openingId === row.id ? 'Opening…' : 'Open'}</span>
-              </button>
-            </li>
-          ))}
+          {rows.map(renderRow)}
         </ul>
       ) : <p class="desktop-notice">No saved galleries are available offline.</p>}
+    {hiddenCount > 0 ? (
+      <section class="offline-hidden-section" aria-labelledby="offline-hidden-title">
+        <button
+          type="button"
+          id="offline-hidden-title"
+          ref={hiddenToggleRef}
+          class="offline-hidden-toggle"
+          aria-expanded={hiddenRows !== null ? 'true' : 'false'}
+          onClick={toggleHidden}
+        >
+          <span class={`offline-hidden-chevron${hiddenRows !== null ? ' offline-hidden-chevron--open' : ''}`} aria-hidden="true">›</span>
+          Hidden galleries
+          <span class="offline-hidden-count">({hiddenCount})</span>
+        </button>
+        {hiddenRows !== null ? (
+          hiddenRows.length ? (
+            <ul class="offline-library-list" aria-label="Hidden galleries" aria-busy={openingId !== null}>
+              {hiddenRows.map(renderRow)}
+            </ul>
+          ) : <p class="desktop-notice">These galleries are no longer available offline.</p>
+        ) : null}
+      </section>
+    ) : null}
+    {hiddenPrompt ? (
+      <Sheet
+        open
+        onClose={() => { setHiddenPrompt(false); setHiddenDraft(''); setHiddenNote(null) }}
+        title="Hidden galleries"
+        returnFocus={hiddenToggleRef.current}
+      >
+        <form class="offline-hidden-form" onSubmit={(event) => void submitHidden(event as unknown as Event)}>
+          <p class="m-note">Enter the Library password to reveal hidden galleries on this device.</p>
+          <input
+            type="password"
+            class="lib-menu-input"
+            value={hiddenDraft}
+            aria-label="Library password"
+            autoComplete="current-password"
+            disabled={hiddenBusy}
+            onInput={(event: Event) => setHiddenDraft((event.target as HTMLInputElement).value)}
+          />
+          {hiddenNote ? <p class="offline-hidden-note" role="alert">{hiddenNote}</p> : null}
+          <button type="submit" class="m-btn m-btn--primary" disabled={hiddenBusy || hiddenDraft.length === 0}>
+            {hiddenBusy ? 'Checking…' : 'Reveal'}
+          </button>
+        </form>
+      </Sheet>
+    ) : null}
   </main>
 }

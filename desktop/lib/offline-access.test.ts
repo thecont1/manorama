@@ -3,6 +3,7 @@ import {
   createOfflineUnlocker,
   revokeOfflineLibrary,
   unlockOfflineLibrary,
+  verifyOfflineLibraryPassword,
   OfflineUnlockError,
   type OfflineUnlockIO,
 } from './offline-access'
@@ -161,7 +162,7 @@ test('a correct password authenticates natively and opens the scoped snapshot', 
   }, f.io)
   expect(result.revision).toBe(slotB)
   expect(f.attempts).toEqual([{ expectedSlot: slotA, candidate: f.correct.verifier }])
-  expect(await result.scope.list()).toEqual([{ id: row.id, title: row.title }])
+  expect((await result.scope.list()).rows).toEqual([{ id: row.id, title: row.title }])
   expect(f.evidenceCalls[0]).toEqual([row])
   const opened = await result.scope.open(row.id)
   expect(opened).toBeDefined()
@@ -240,9 +241,9 @@ test('known authorization loss happens before the native attempt; loss during op
     nowSeconds: 150,
   }, during.io)
   expect(during.attempts).toHaveLength(1)
-  expect(await result.scope.list()).toEqual([])
+  expect((await result.scope.list()).rows).toEqual([])
   expect(locks).toBe(1)
-  expect(await result.scope.list()).toEqual([])
+  expect((await result.scope.list()).rows).toEqual([])
   expect(locks).toBe(1)
 })
 
@@ -328,3 +329,83 @@ test('revocation is absent or idempotent without a mutation and tampered read-ba
   }).catch(error => error)
   expect(failure.kind).toBe('needs-repair')
 })
+
+const makeVerifyIO = async (over: {
+  initialMaterial?: LibraryLockMaterial | null
+  verifyError?: string
+} = {}) => {
+  const { correct } = await fixture
+  const events: string[] = []
+  const attempts: { expectedSlot: string; candidate: string }[] = []
+  let current = over.initialMaterial === undefined ? material() : over.initialMaterial
+  let revision = current?.slot ?? slotA
+  const io = {
+    async readNativeMaterial() {
+      events.push('read:native')
+      return current ? { ...current, slot: revision } : null
+    },
+    async verifyNative(expectedSlot: string, candidate: string) {
+      events.push('verify:native')
+      attempts.push({ expectedSlot, candidate })
+      if (over.verifyError) throw Error(over.verifyError)
+      if (!current || expectedSlot !== revision) throw Error('library-lock-stale')
+      const accepted = candidate === correct.verifier
+      revision = revision === slotA ? slotB : slotA
+      current = {
+        ...current,
+        slot: revision,
+        failedAttempts: accepted ? 0 : current.failedAttempts + 1,
+        nextAttemptAt: 0,
+      }
+      return { slot: revision, accepted }
+    },
+  }
+  return { io, events, attempts, correct, current: () => current }
+}
+
+test('hidden verification accepts the correct password through the persistent native verifier', async () => {
+  const f = await makeVerifyIO()
+  const result = await verifyOfflineLibraryPassword({ password, nowSeconds: 150 }, f.io)
+  expect(result.revision).toBe(slotB)
+  expect(f.attempts).toEqual([{ expectedSlot: slotA, candidate: f.correct.verifier }])
+  expect(f.current()?.failedAttempts).toBe(0)
+}, 30000)
+
+test('hidden verification counts a wrong password without exposing which check failed', async () => {
+  const f = await makeVerifyIO()
+  const failure = await verifyOfflineLibraryPassword({ password: 'wrong horse battery staple', nowSeconds: 150 }, f.io)
+    .catch(error => error)
+  expect(failure).toBeInstanceOf(OfflineUnlockError)
+  expect(failure.kind).toBe('incorrect-password')
+  expect(f.current()?.failedAttempts).toBe(1)
+}, 30000)
+
+test('hidden verification refuses expired, revoked, throttled and absent records before any attempt', async () => {
+  const cases: [Partial<LibraryLockMaterial> | null, number, string][] = [
+    [{ exp: 700 }, 700, 'expired'],
+    [{ observedAt: 150 }, 149, 'clock-rollback'],
+    [{ nextAttemptAt: 200 }, 150, 'throttled'],
+    [{ state: 'revoked' }, 150, 'revoked'],
+    [null, 150, 'not-enrolled'],
+  ]
+  for (const [overMaterial, now, kind] of cases) {
+    const initial = overMaterial === null ? null : material(overMaterial)
+    const f = await makeVerifyIO({ initialMaterial: initial })
+    const failure = await verifyOfflineLibraryPassword({ password, nowSeconds: now }, f.io).catch(error => error)
+    expect(failure).toBeInstanceOf(OfflineUnlockError)
+    expect(failure.kind).toBe(kind)
+    expect(f.attempts).toEqual([])
+  }
+}, 30000)
+
+test('hidden verification classifies native pending, stale and unavailable failures', async () => {
+  const pending = await makeVerifyIO({ verifyError: 'library-lock-pending' })
+  const first = await verifyOfflineLibraryPassword({ password, nowSeconds: 150 }, pending.io).catch(error => error)
+  expect(first.kind).toBe('needs-repair')
+  const stale = await makeVerifyIO({ verifyError: 'library-lock-stale' })
+  const second = await verifyOfflineLibraryPassword({ password, nowSeconds: 150 }, stale.io).catch(error => error)
+  expect(second.kind).toBe('stale-revision')
+  const other = await makeVerifyIO({ verifyError: 'library-lock-overflow' })
+  const third = await verifyOfflineLibraryPassword({ password, nowSeconds: 150 }, other.io).catch(error => error)
+  expect(third.kind).toBe('attempt-refused')
+}, 30000)

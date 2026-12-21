@@ -107,7 +107,106 @@ test('list exposes only eligible visible rows across the whole snapshot', async 
   const h = harness()
   const { store } = makeStore()
   const scope = create(input, store, h)
-  expect(await scope.list()).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect((await scope.list()).rows).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect((await scope.list()).hiddenCount).toBe(1)
+})
+
+test('hidden rows are counted from evidence but never listed or opened while concealed', async () => {
+  const visible = row()
+  const hidden = row({ id: 'hidden-row', hidden: true, title: 'Hidden' })
+  const { input } = makeInput([visible, hidden])
+  const h = harness()
+  const { store, calls } = makeStore()
+  const scope = create(input, store, h)
+
+  const listing = await scope.list()
+  expect(listing.rows).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect(listing.hiddenCount).toBe(1)
+  expect(await scope.listHidden()).toEqual([])
+  expect(await scope.open('hidden-row')).toBeUndefined()
+  expect(calls).toEqual([])
+})
+
+test('a hidden row whose evidence is excluded is not counted', async () => {
+  const visible = row()
+  const hidden = row({ id: 'hidden-row', hidden: true, title: 'Hidden' })
+  const { input } = makeInput([visible, hidden], {
+    evidence: async () => [attestation(visible)],
+  })
+  const h = harness()
+  const scope = create(input, makeStore().store, h)
+  expect((await scope.list()).hiddenCount).toBe(0)
+  scope.reveal()
+  expect(await scope.listHidden()).toEqual([])
+})
+
+test('reveal exposes eligible hidden rows and conceal relocks them', async () => {
+  const visible = row()
+  const hidden = row({ id: 'hidden-row', hidden: true, title: 'Hidden', slug: 'hidden-trip' })
+  const { input } = makeInput([visible, hidden])
+  const h = harness()
+  const { store } = makeStore(async locator => asLease(lease(locator.slug === 'hidden-trip' ? 'hidden-row' : 'stable')))
+  const scope = create(input, store, h)
+
+  scope.reveal()
+  expect(await scope.listHidden()).toEqual([{ id: 'hidden-row', title: 'Hidden' }])
+  const listing = await scope.list()
+  expect(listing.rows).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect(listing.hiddenCount).toBe(1)
+  const opened = await scope.open('hidden-row')
+  expect(opened).toBeDefined()
+
+  scope.conceal()
+  expect(await scope.listHidden()).toEqual([])
+  expect(await scope.open('hidden-row')).toBeUndefined()
+  // Revealing again restores access without a new scope.
+  scope.reveal()
+  expect(await scope.listHidden()).toEqual([{ id: 'hidden-row', title: 'Hidden' }])
+})
+
+test('conceal disposes a held hidden lease but leaves a visible one open', async () => {
+  const visible = row()
+  const hidden = row({ id: 'hidden-row', hidden: true, title: 'Hidden', slug: 'hidden-trip' })
+  const { input } = makeInput([visible, hidden])
+  const h = harness()
+  const leases = new Map<string, ReturnType<typeof lease>>()
+  const { store } = makeStore(async locator => {
+    const id = locator.slug === 'trip' ? 'stable' : 'hidden-row'
+    const l = lease(id)
+    leases.set(id, l)
+    return asLease(l)
+  })
+  const scope = create(input, store, h)
+  scope.reveal()
+
+  await scope.open('hidden-row')
+  expect(leases.get('hidden-row')!.disposed).toBe(0)
+  scope.conceal()
+  expect(leases.get('hidden-row')!.disposed).toBe(1)
+
+  await scope.open('stable')
+  scope.reveal()
+  scope.conceal()
+  expect(leases.get('stable')!.disposed).toBe(0)
+})
+
+test('a hidden open in flight when conceal lands is never published', async () => {
+  const visible = row()
+  const hidden = row({ id: 'hidden-row', hidden: true, title: 'Hidden', slug: 'hidden-trip' })
+  const { input } = makeInput([visible, hidden])
+  const h = harness()
+  const pending = deferred<OfflineGalleryLease | undefined>()
+  const { store } = makeStore(async locator => locator.slug === 'hidden-trip' ? pending.promise : asLease(lease()))
+  const scope = create(input, store, h)
+  scope.reveal()
+
+  const opening = scope.open('hidden-row')
+  await tick()
+  scope.conceal()
+  const l = lease('hidden-row')
+  pending.resolve(asLease(l))
+  expect(await opening).toBeUndefined()
+  expect(l.disposed).toBe(1)
 })
 
 test('open passes the row-derived locator with read-only digest-pinned options', async () => {
@@ -243,7 +342,7 @@ test('losing authorization mid-open disposes the lease and locks the scope for g
   expect(locks).toEqual(['lock'])
   // Reauthorization cannot revive a locked scope.
   authorized = true
-  expect(await scope.list()).toEqual([])
+  expect((await scope.list()).rows).toEqual([])
   expect(await scope.open('stable')).toBeUndefined()
   expect(locks).toEqual(['lock'])
 })
@@ -305,7 +404,7 @@ test('lock is terminal, idempotent and side-effect-free', async () => {
   expect(h.timers[0].cleared).toBe(true)
   expect(h.win.map.get('pagehide')?.size ?? 0).toBe(0)
   expect(h.doc.map.get('visibilitychange')?.size ?? 0).toBe(0)
-  expect(await scope.list()).toEqual([])
+  expect((await scope.list()).rows).toEqual([])
   expect(await scope.open('stable')).toBeUndefined()
   const before = calls.length
   h.fireTimers()
@@ -328,7 +427,7 @@ test('expiry disposes the held lease and locks the scope exactly once', async ()
   h.fireTimers()
   expect(locks).toEqual(['lock'])
   expect(held.disposed).toBe(1)
-  expect(await scope.list()).toEqual([])
+  expect((await scope.list()).rows).toEqual([])
 })
 
 test('observing wall-clock expiry closes the scope even before the timer fires', async () => {
@@ -348,7 +447,7 @@ test('pagehide and a hidden document lock immediately; visible does not', async 
   const scope1 = create(first.input, makeStore().store, h1)
   h1.win.fire('pagehide')
   expect(first.locks).toEqual(['lock'])
-  expect(await scope1.list()).toEqual([])
+  expect((await scope1.list()).rows).toEqual([])
 
   const second = makeInput([row()])
   const h2 = harness()
@@ -358,7 +457,7 @@ test('pagehide and a hidden document lock immediately; visible does not', async 
   h2.doc.visibilityState = 'hidden'
   h2.doc.fire('visibilitychange')
   expect(second.locks).toEqual(['lock'])
-  expect(await scope2.list()).toEqual([])
+  expect((await scope2.list()).rows).toEqual([])
 })
 
 test('a scope constructed on an already hidden document is born locked', async () => {
@@ -368,7 +467,7 @@ test('a scope constructed on an already hidden document is born locked', async (
   const { store, calls } = makeStore()
   const scope = create(input, store, h)
   expect(locks).toEqual(['lock'])
-  expect(await scope.list()).toEqual([])
+  expect((await scope.list()).rows).toEqual([])
   expect(await scope.open('stable')).toBeUndefined()
   expect(calls).toEqual([])
 })
@@ -389,11 +488,11 @@ test('missing, throwing or malformed evidence is terminal, not a soft refusal', 
     const h = harness()
     const { store, calls } = makeStore()
     const scope = create(input, store, h)
-    expect(await scope.list()).toEqual([])
+    expect((await scope.list()).rows).toEqual([])
     expect(locks).toEqual(['lock'])
     expect(calls).toEqual([])
     // Terminal: recovery of the evidence cannot revive the scope.
-    expect(await scope.list()).toEqual([])
+    expect((await scope.list()).rows).toEqual([])
     expect(locks).toEqual(['lock'])
   }
 })
@@ -408,7 +507,7 @@ test('a held lease that new evidence no longer carries locks the scope when dete
   const scope = create(input, store, h)
   expect(await scope.open('stable')).toBeDefined()
   current = []
-  expect(await scope.list()).toEqual([])
+  expect((await scope.list()).rows).toEqual([])
   expect(locks).toEqual(['lock'])
   expect(held.disposed).toBe(1)
 })
@@ -462,7 +561,7 @@ test('throwing authorization is terminal and lock never throws, even when dispos
   scope2.lock()
   scope2.lock()
   expect(count).toBe(1)
-  expect(await scope2.list()).toEqual([])
+  expect((await scope2.list()).rows).toEqual([])
 })
 
 test('reentrant callbacks meet an already-dead scope', async () => {
@@ -497,10 +596,10 @@ test('the snapshot is immutable: mutating caller rows after construction changes
   mutable.slug = 'moved'
   mutable.title = 'Retitled'
   ;(mutable as { hidden: boolean }).hidden = true
-  expect(await scope.list()).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect((await scope.list()).rows).toEqual([{ id: 'stable', title: 'Trip' }])
   await scope.open('stable')
   expect((calls[0].locator as { slug: string }).slug).toBe('trip')
-  expect((await scope.list()).length).toBe(1)
+  expect((await scope.list()).rows.length).toBe(1)
 })
 
 test('authorization lost during a rejected second open disposes the held lease, locking once', async () => {
@@ -606,7 +705,7 @@ test('openSavedSnapshot decrypts a canonical envelope into a working scope', asy
   const { store, calls } = makeStore(async locator => asLease(lease(locator.slug === 'beta' ? 'second' : 'stable')))
   const scope = await openSavedSnapshot(input, binding, key, sealed.envelope, sealed.digest, store, h.env)
   expect(scope).toBeDefined()
-  expect(await scope!.list()).toEqual([
+  expect((await scope!.list()).rows).toEqual([
     { id: 'stable', title: 'Trip' },
     { id: 'second', title: 'Beta' },
   ])
