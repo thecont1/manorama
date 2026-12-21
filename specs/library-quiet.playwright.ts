@@ -90,6 +90,17 @@ for (const browserName of ['chromium', 'webkit'] as const) {
           expect(normal.length).toBeGreaterThan(3)
           for (const word of normal) expect(word.fill, word.text).toBe(word.color)
           const photo = page.locator(`${surface === 'native' ? '.native-list-card' : '.gallery-list'} img`).first()
+          // The library-level warm-up above proves some image has decoded,
+          // not necessarily this one. naturalWidth can answer as soon as the
+          // metadata arrives, before the load task whose handler corrects the
+          // aspect ratio; wait for completion too, then let that task render.
+          // Otherwise the box shift below is layout settling — not a Quiet
+          // regression.
+          await expect.poll(() => photo.evaluate(node => {
+            const image = node as HTMLImageElement
+            return image.complete && image.naturalWidth > 0
+          })).toBe(true)
+          await finishTransitions(page)
           const photoBox = await photo.boundingBox()
 
           await clickToggle(page)

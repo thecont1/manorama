@@ -2823,7 +2823,12 @@ test("owner admin lists galleries without a selector and remains noindex", async
   // the heading's — the "m" sits over the "L" of Library.
   const brandMark = page.locator(".admin-brand-mark");
   await expect(brandMark).toHaveAttribute("src", "/manorama-merged-logo.png");
-  const brandBox = (await brandMark.boundingBox())!;
+  const brandGeometry = () => brandMark.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { x: box.x, width: box.width, height: box.height };
+  });
+  await expect.poll(async () => (await brandGeometry()).width).toBeGreaterThanOrEqual(180);
+  const brandBox = await brandGeometry();
   const headingBox = (await page
     .locator("h1.admin-galleries-heading")
     .boundingBox())!;
