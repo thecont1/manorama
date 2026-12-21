@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   createOfflineUnlocker,
+  revokeOfflineLibrary,
   unlockOfflineLibrary,
   OfflineUnlockError,
   type OfflineUnlockIO,
@@ -287,3 +288,43 @@ test('the serialized unlocker lets a queued correct attempt use the revision com
   expect(f.attempts[0].expectedSlot).toBe(slotA)
   expect(f.attempts[1].expectedSlot).toBe(slotB)
 }, 30000)
+
+test('revocation commits through native storage and verifies the authenticated read-back', async () => {
+  const before = material()
+  let reads = 0
+  const revocations: string[] = []
+  const result = await revokeOfflineLibrary({
+    async readNativeMaterial() {
+      reads += 1
+      return reads === 1 ? before : { ...before, slot: slotB, state: 'revoked', observedAt: 151 }
+    },
+    async revokeNative(expectedSlot) {
+      revocations.push(expectedSlot)
+      return { slot: slotB, accepted: true }
+    },
+  })
+  expect(result).toBe('revoked')
+  expect(revocations).toEqual([slotA])
+  expect(reads).toBe(2)
+})
+
+test('revocation is absent or idempotent without a mutation and tampered read-back is repair', async () => {
+  expect(await revokeOfflineLibrary({
+    readNativeMaterial: async () => null,
+    revokeNative: async () => { throw Error('must not revoke') },
+  })).toBe('absent')
+  expect(await revokeOfflineLibrary({
+    readNativeMaterial: async () => material({ state: 'revoked' }),
+    revokeNative: async () => { throw Error('must not revoke') },
+  })).toBe('already-revoked')
+
+  let reads = 0
+  const failure = await revokeOfflineLibrary({
+    async readNativeMaterial() {
+      reads += 1
+      return reads === 1 ? material() : { ...material(), slot: slotB, state: 'revoked', digest: btoa(String.fromCharCode(...Array(32).fill(9))) }
+    },
+    revokeNative: async () => ({ slot: slotB, accepted: true }),
+  }).catch(error => error)
+  expect(failure.kind).toBe('needs-repair')
+})

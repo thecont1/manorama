@@ -3,6 +3,7 @@ import {
   attemptLibraryLock,
   libraryLockErrorKind,
   readLibraryLockMaterial,
+  revokeLibraryLock,
   type LibraryLockMaterial,
 } from './library-lock-ipc'
 import { LIBRARY_PREFS_FILE } from './library-prefs'
@@ -182,6 +183,57 @@ export const unlockOfflineLibrary = async (
   return { scope, material, revision: attempt.slot }
 }
 
+export type OfflineRevocationIO = {
+  readNativeMaterial(): Promise<LibraryLockMaterial | null>
+  revokeNative(expectedSlot: string): Promise<{ slot: string; accepted: boolean }>
+}
+
+export type OfflineRevocation = 'absent' | 'already-revoked' | 'revoked'
+
+/** Revoke the device-local offline grant and verify that the authenticated
+ *  record actually reached the revoked state. Revocation never deletes Vault
+ *  media or Hidden protection; it ends only the expiring Library grant. A
+ *  failure is deliberately explicit because best-effort sign-out cleanup
+ *  cannot prove that offline access ended. */
+export const revokeOfflineLibrary = async (io: OfflineRevocationIO): Promise<OfflineRevocation> => {
+  if (!io || typeof io.readNativeMaterial !== 'function' || typeof io.revokeNative !== 'function') invalid()
+  const material = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+  if (!material) return 'absent'
+  if (material.state === 'revoked') return 'already-revoked'
+
+  const outcome = await io.revokeNative(material.slot).catch((error: unknown) => attemptFailure(error))
+  if (!outcome.accepted) repair()
+
+  const after = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+  const unchanged = after !== null
+    && after.slot === outcome.slot
+    && after.state === 'revoked'
+    && after.account === material.account
+    && after.backend === material.backend
+    && after.device === material.device
+    && after.origin === material.origin
+    && after.fingerprint === material.fingerprint
+    && after.iat === material.iat
+    && after.exp === material.exp
+    && after.highestIat === material.highestIat
+    && after.digest === material.digest
+    && after.passwordGeneration === material.passwordGeneration
+    && after.snapshotGeneration === material.snapshotGeneration
+    && after.failedAttempts === material.failedAttempts
+    && after.nextAttemptAt === material.nextAttemptAt
+    && after.trustedAt === material.trustedAt
+    && after.observedAt >= material.observedAt
+    && after.kdf.alg === material.kdf.alg
+    && after.kdf.hash === material.kdf.hash
+    && after.kdf.iterations === material.kdf.iterations
+    && after.kdf.salt === material.kdf.salt
+    && after.kdf.dkLen === material.kdf.dkLen
+    && after.kdf.normalization === material.kdf.normalization
+    && after.kdf.version === material.kdf.version
+  if (!unchanged) repair()
+  return 'revoked'
+}
+
 /** Serialize attempts per native store. Without this, two overlapping correct
  *  attempts can race the compare-and-swap revision: the first commits and the
  *  second is merely stale even though its password was right. Serialization
@@ -206,4 +258,13 @@ export const unlockDesktopOfflineLibrary = createOfflineUnlocker({
   attemptNative: (expectedSlot, candidate) => attemptLibraryLock(expectedSlot, candidate, nativeInvoke),
   evidence: (rows) => evidenceForSavedRows(rows, desktopOfflineStore),
   store: desktopOfflineStore,
+})
+
+/** Production revocation binding for sign-out, explicit disablement and known
+ *  server rejection. Callers must serialize this before clearing the online
+ *  session so a failure can be surfaced rather than silently leaving a live
+ *  offline grant behind. */
+export const revokeDesktopOfflineLibrary = (): Promise<OfflineRevocation> => revokeOfflineLibrary({
+  readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
+  revokeNative: (expectedSlot) => revokeLibraryLock(expectedSlot, nativeInvoke),
 })
