@@ -81,7 +81,7 @@ pub struct EnrollmentProof {
 /// embeds the record hash, so it is the revision. `accepted` reports the
 /// verifier result for an attempt and is always true for a committed
 /// revocation. No secrets cross this boundary.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Outcome {
     pub slot: String,
     pub accepted: bool,
@@ -90,7 +90,7 @@ pub struct Outcome {
 /// What a committed enrollment leaves behind. There is no verifier result:
 /// enrollment writes the initial record but does not authenticate a password
 /// attempt.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct EnrollmentOutcome {
     pub slot: String,
 }
@@ -188,7 +188,7 @@ fn pending_mac(body: &PendingBody, key: &[u8]) -> Option<Hmac<Sha256>> {
 /// `account-<64 lowercase hex>-<64 lowercase hex>` — the only shape a slot
 /// name may take, whether it arrives as a pointer or inside a pending
 /// intent.
-fn slot_name_ok(slot: &str) -> bool {
+pub(crate) fn slot_name_ok(slot: &str) -> bool {
     let b = slot.as_bytes();
     let hex = |range: &[u8]| {
         range
@@ -202,7 +202,7 @@ fn slot_name_ok(slot: &str) -> bool {
         && hex(&b[73..])
 }
 
-fn pointer_slot(raw: &[u8]) -> Result<String, LockError> {
+pub(crate) fn pointer_slot(raw: &[u8]) -> Result<String, LockError> {
     let text = std::str::from_utf8(raw).map_err(|_| LockError::Corrupt)?;
     if !slot_name_ok(text) {
         return Err(LockError::Corrupt);

@@ -1,0 +1,175 @@
+import { invoke } from '@tauri-apps/api/core'
+
+type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
+
+const SLOT = /^account-[0-9a-f]{64}-[0-9a-f]{64}$/
+const MAX_SAFE = 9007199254740991
+const BACKENDS = new Set(['windows-native', 'sync-secret-service', 'macos-keychain'])
+
+const invalid = (): never => { throw Error('Secure storage unavailable') }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+const exactKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
+  Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key))
+
+const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
+const safeInteger = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SAFE
+
+const canonicalBase64 = (value: unknown, length: number): value is string => {
+  if (typeof value !== 'string') return false
+  try {
+    const bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0))
+    if (bytes.length !== length) return false
+    let binary = ''
+    for (let index = 0; index < bytes.length; index += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(index, index + 8192))
+    }
+    return btoa(binary) === value
+  } catch { return false }
+}
+
+export type LibraryLockKdf = {
+  alg: 'PBKDF2'
+  dkLen: 32
+  hash: 'SHA-256'
+  iterations: 600000
+  normalization: 'NFKC'
+  salt: string
+  version: 1
+}
+
+/** Everything the unlock flow may know about the authenticated native
+ *  record. The stored verifier is deliberately absent: candidates travel
+ *  into native storage, never out. */
+export type LibraryLockMaterial = {
+  slot: string
+  account: string
+  backend: 'windows-native' | 'sync-secret-service' | 'macos-keychain'
+  device: string
+  origin: 'https://manorama.xyz'
+  state: 'active' | 'revoked'
+  digest: string
+  fingerprint: string
+  iat: number
+  highestIat: number
+  exp: number
+  trustedAt: number
+  observedAt: number
+  failedAttempts: number
+  nextAttemptAt: number
+  passwordGeneration: number
+  snapshotGeneration: number
+  kdf: LibraryLockKdf
+}
+
+export type LibraryLockEnrollmentProof = {
+  account: string
+  origin: 'https://manorama.xyz'
+  fingerprint: string
+  iat: number
+  exp: number
+  kdf: LibraryLockKdf
+  verifier: string
+  digest: string
+}
+
+export type LibraryLockOutcome = { slot: string; accepted: boolean }
+
+const materialKeys = [
+  'slot', 'account', 'backend', 'device', 'origin', 'state', 'digest', 'fingerprint',
+  'iat', 'highestIat', 'exp', 'trustedAt', 'observedAt', 'failedAttempts', 'nextAttemptAt',
+  'passwordGeneration', 'snapshotGeneration', 'kdf',
+] as const
+const kdfKeys = ['alg', 'dkLen', 'hash', 'iterations', 'normalization', 'salt', 'version'] as const
+
+const validKdf = (value: unknown): value is LibraryLockKdf => {
+  if (!isRecord(value) || !exactKeys(value, kdfKeys)) return false
+  return value.alg === 'PBKDF2' && value.dkLen === 32 && value.hash === 'SHA-256' &&
+    value.iterations === 600000 && value.normalization === 'NFKC' && value.version === 1 &&
+    canonicalBase64(value.salt, 16)
+}
+
+export const parseLibraryLockMaterial = (value: unknown): LibraryLockMaterial | null => {
+  if (value === null) return null
+  if (!isRecord(value) || !exactKeys(value, materialKeys)) invalid()
+  const body = value as Record<string, unknown>
+  if (!SLOT.test(typeof body.slot === 'string' ? body.slot : '') ||
+      !nonempty(body.account) || typeof body.backend !== 'string' || !BACKENDS.has(body.backend) ||
+      !nonempty(body.device) || body.origin !== 'https://manorama.xyz' ||
+      (body.state !== 'active' && body.state !== 'revoked') ||
+      !canonicalBase64(body.digest, 32) || !canonicalBase64(body.fingerprint, 32) ||
+      !validKdf(body.kdf)) invalid()
+  const times = [body.iat, body.highestIat, body.exp, body.trustedAt, body.observedAt,
+    body.failedAttempts, body.nextAttemptAt, body.passwordGeneration, body.snapshotGeneration]
+  if (!times.every(safeInteger)) invalid()
+  const iat = body.iat as number
+  const highestIat = body.highestIat as number
+  const exp = body.exp as number
+  const trustedAt = body.trustedAt as number
+  const observedAt = body.observedAt as number
+  const passwordGeneration = body.passwordGeneration as number
+  const snapshotGeneration = body.snapshotGeneration as number
+  if (iat !== highestIat || iat >= exp || exp - iat > 604800 ||
+      iat > trustedAt || trustedAt > observedAt ||
+      passwordGeneration === 0 || snapshotGeneration === 0) invalid()
+  return body as unknown as LibraryLockMaterial
+}
+
+const validProof = (proof: LibraryLockEnrollmentProof): boolean =>
+  isRecord(proof) && exactKeys(proof, ['account', 'origin', 'fingerprint', 'iat', 'exp', 'kdf', 'verifier', 'digest']) &&
+  nonempty(proof.account) && proof.origin === 'https://manorama.xyz' &&
+  canonicalBase64(proof.fingerprint, 32) && canonicalBase64(proof.verifier, 32) && canonicalBase64(proof.digest, 32) &&
+  validKdf(proof.kdf) && safeInteger(proof.iat) && safeInteger(proof.exp) && proof.iat < proof.exp && proof.exp - proof.iat <= 604800
+
+const parseOutcome = (value: unknown): LibraryLockOutcome => {
+  if (!isRecord(value) || !exactKeys(value, ['slot', 'accepted']) ||
+      typeof value.slot !== 'string' || !SLOT.test(value.slot) || typeof value.accepted !== 'boolean') invalid()
+  return { slot: (value as { slot: string }).slot, accepted: (value as { accepted: boolean }).accepted }
+}
+
+const parseEnrollmentOutcome = (value: unknown): { slot: string } => {
+  if (!isRecord(value) || !exactKeys(value, ['slot']) ||
+      typeof value.slot !== 'string' || !SLOT.test(value.slot)) invalid()
+  return { slot: (value as { slot: string }).slot }
+}
+
+/** Stable machine-readable native failure kind, when the shell supplied one. */
+export const libraryLockErrorKind = (error: unknown): string | undefined => {
+  const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return /library-lock-(unavailable|absent|corrupt|stale|pending|invalid|repair|overflow)/.exec(text)?.[1]
+}
+
+export const readLibraryLockMaterial = async (invokeCommand: Invoke = invoke): Promise<LibraryLockMaterial | null> =>
+  parseLibraryLockMaterial(await invokeCommand('library_lock_material'))
+
+export const enrollLibraryLock = async (
+  proof: LibraryLockEnrollmentProof,
+  invokeCommand: Invoke = invoke,
+): Promise<{ slot: string }> => {
+  if (!validProof(proof)) throw Error('Invalid offline enrollment')
+  return parseEnrollmentOutcome(await invokeCommand('library_lock_enroll', { proof }))
+}
+
+export const attemptLibraryLock = async (
+  expectedSlot: string,
+  candidate: string,
+  invokeCommand: Invoke = invoke,
+): Promise<LibraryLockOutcome> => {
+  if (!SLOT.test(expectedSlot) || !canonicalBase64(candidate, 32)) throw Error('Invalid offline unlock attempt')
+  return parseOutcome(await invokeCommand('library_lock_attempt', { expectedSlot, candidate }))
+}
+
+export const revokeLibraryLock = async (
+  expectedSlot: string,
+  invokeCommand: Invoke = invoke,
+): Promise<LibraryLockOutcome> => {
+  if (!SLOT.test(expectedSlot)) throw Error('Invalid offline revocation')
+  return parseOutcome(await invokeCommand('library_lock_revoke', { expectedSlot }))
+}
+
+export const recoverLibraryLock = async (invokeCommand: Invoke = invoke): Promise<void> => {
+  await invokeCommand('library_lock_recover')
+}

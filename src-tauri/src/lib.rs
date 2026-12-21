@@ -1,4 +1,5 @@
 mod event_clustering;
+mod library_commands;
 mod library_probe;
 mod library_record;
 mod library_transition;
@@ -875,6 +876,11 @@ pub fn run() {
             vault_key_get_strict,
             library_probe::vault_key_selftest,
             library_probe::library_lock_inventory,
+            library_commands::library_lock_material,
+            library_commands::library_lock_enroll,
+            library_commands::library_lock_attempt,
+            library_commands::library_lock_revoke,
+            library_commands::library_lock_recover,
             vault_key_set,
             vault_key_remove,
             vault_log,

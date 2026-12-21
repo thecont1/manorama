@@ -837,6 +837,44 @@ final class NativeBridge {
                 return LibraryRecord.valid(raw, key: key, device: device, slot: slot) ? "protected" : "repair"
             default: return "repair"
             }
+        case "library_lock_material":
+            do {
+                if let material = try libraryLockMaterial(store: KeychainLibraryLockStore()) { return material }
+                return NSNull()
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_enroll":
+            do {
+                let proof = try libraryLockEnrollmentProof(args)
+                let outcome = try LibraryLockCore.enroll(
+                    store: KeychainLibraryLockStore(), proof: proof, now: libraryLockNow())
+                return ["slot": outcome.slot]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_attempt":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String,
+                      let encoded = args["candidate"] as? String,
+                      let candidateData = Data(base64Encoded: encoded),
+                      candidateData.count == 32,
+                      candidateData.base64EncodedString() == encoded
+                else { throw LibraryLockError.invalid }
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .attempt(candidate: [UInt8](candidateData)), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_revoke":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .revoke, now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_recover":
+            do {
+                try LibraryLockCore.recoverPending(store: KeychainLibraryLockStore())
+                return nil
+            } catch { throw libraryLockBridgeError(error) }
         case "vault_key_selftest":
             return libraryKeychainProbe()
         case "vault_key_get_strict":
@@ -3107,7 +3145,7 @@ enum LibraryLockCore {
     /// `account-<64 lowercase hex>-<64 lowercase hex>` — the only shape a
     /// slot name may take, whether it arrives as a pointer or inside a
     /// pending intent.
-    private static func slotNameOK(_ slot: String) -> Bool {
+    static func slotNameOK(_ slot: String) -> Bool {
         let b = Array(slot.utf8)
         guard b.count == slotLength, slot.hasPrefix("account-") else { return false }
         func hex(_ range: ArraySlice<UInt8>) -> Bool {
@@ -3116,7 +3154,7 @@ enum LibraryLockCore {
         return hex(b[8..<72]) && b[72] == 45 && hex(b[73..<137])
     }
 
-    private static func pointerSlot(_ raw: Data) throws -> String {
+    static func pointerSlot(_ raw: Data) throws -> String {
         guard let text = String(data: raw, encoding: .utf8), slotNameOK(text) else {
             throw LibraryLockError.corrupt
         }
@@ -3263,6 +3301,138 @@ struct KeychainLibraryLockStore: LibraryLockStore {
             throw LibraryLockError.unavailable
         }
     }
+}
+
+// MARK: - Library lock IPC helpers
+
+/// Native command errors use one stable machine-readable prefix. Parse and
+/// argument errors that are already bridge errors pass through unchanged;
+/// unexpected failures collapse to the same operational refusal — never a
+/// record field, key byte or OS error string.
+private func libraryLockBridgeError(_ error: Error) -> Error {
+    if let bridge = error as? BridgeError { return bridge }
+    guard let lock = error as? LibraryLockError else {
+        return BridgeError.failed("library-lock-unavailable")
+    }
+    let kind: String
+    switch lock {
+    case .unavailable: kind = "unavailable"
+    case .absent: kind = "absent"
+    case .corrupt: kind = "corrupt"
+    case .stale: kind = "stale"
+    case .pending: kind = "pending"
+    case .invalid: kind = "invalid"
+    case .repair: kind = "repair"
+    case .overflow: kind = "overflow"
+    }
+    return BridgeError.failed("library-lock-\(kind)")
+}
+
+private func libraryLockNow() throws -> UInt64 {
+    let now = Date().timeIntervalSince1970
+    guard now.isFinite, now >= 0, now <= 9_007_199_254_740_991 else {
+        throw LibraryLockError.overflow
+    }
+    return UInt64(now.rounded(.down))
+}
+
+private func libraryLockRequireKeys(_ record: [String: Any], _ expected: Set<String>, _ label: String) throws {
+    guard record.count == expected.count, record.keys.allSatisfy({ expected.contains($0) }) else {
+        throw BridgeError.badArguments("\(label) has invalid fields")
+    }
+}
+
+private func libraryLockString(_ value: Any?, _ label: String) throws -> String {
+    guard let value = value as? String else {
+        throw BridgeError.badArguments("\(label) must be a string")
+    }
+    return value
+}
+
+/// JavaScript integers arrive as NSNumber. Reject booleans, fractions,
+/// infinities and anything outside the exact-integer range before converting.
+private func libraryLockUInt(_ value: Any?, _ label: String) throws -> UInt64 {
+    guard !(value is Bool), let number = value as? NSNumber else {
+        throw BridgeError.badArguments("\(label) must be an integer")
+    }
+    let double = number.doubleValue
+    guard double.isFinite, double >= 0, double.rounded(.towardZero) == double,
+          double <= 9_007_199_254_740_991 else {
+        throw BridgeError.badArguments("\(label) must be an integer")
+    }
+    return UInt64(double)
+}
+
+private func libraryLockEnrollmentProof(_ args: [String: Any]) throws -> LibraryLockEnrollmentProof {
+    guard let proof = args["proof"] as? [String: Any] else {
+        throw BridgeError.badArguments("library_lock_enroll needs proof")
+    }
+    try libraryLockRequireKeys(
+        proof, ["account", "origin", "fingerprint", "iat", "exp", "kdf", "verifier", "digest"], "proof")
+    guard let kdf = proof["kdf"] as? [String: Any] else {
+        throw BridgeError.badArguments("proof.kdf must be an object")
+    }
+    try libraryLockRequireKeys(
+        kdf, ["alg", "dkLen", "hash", "iterations", "normalization", "salt", "version"], "proof.kdf")
+    return LibraryLockEnrollmentProof(
+        account: try libraryLockString(proof["account"], "proof.account"),
+        origin: try libraryLockString(proof["origin"], "proof.origin"),
+        fingerprint: try libraryLockString(proof["fingerprint"], "proof.fingerprint"),
+        iat: try libraryLockUInt(proof["iat"], "proof.iat"),
+        exp: try libraryLockUInt(proof["exp"], "proof.exp"),
+        kdf: LibraryLockEnrollmentKdf(
+            alg: try libraryLockString(kdf["alg"], "proof.kdf.alg"),
+            dkLen: try libraryLockUInt(kdf["dkLen"], "proof.kdf.dkLen"),
+            hash: try libraryLockString(kdf["hash"], "proof.kdf.hash"),
+            iterations: try libraryLockUInt(kdf["iterations"], "proof.kdf.iterations"),
+            normalization: try libraryLockString(kdf["normalization"], "proof.kdf.normalization"),
+            salt: try libraryLockString(kdf["salt"], "proof.kdf.salt"),
+            version: try libraryLockUInt(kdf["version"], "proof.kdf.version")),
+        verifier: try libraryLockString(proof["verifier"], "proof.verifier"),
+        digest: try libraryLockString(proof["digest"], "proof.digest"))
+}
+
+/// Authenticated non-secret record material for the unlock flow. Confirmed
+/// absence is nil; pending/corrupt/refused states are errors. The stored
+/// verifier deliberately has no key in the answer.
+private func libraryLockMaterial<S: LibraryLockStore>(store: S) throws -> [String: Any]? {
+    if try store.readSlot("pending") != nil { throw LibraryLockError.pending }
+    guard let pointer = try store.readSlot("active") else { return nil }
+    let slot = try LibraryLockCore.pointerSlot(pointer)
+    guard let raw = try store.readSlot(slot) else { throw LibraryLockError.corrupt }
+    let key = try store.macKey()
+    let device = try store.deviceID()
+    guard let body = NativeBridge.LibraryRecord.authenticatedActive(
+        raw, key: key, backend: store.backend, device: device, slot: slot)
+    else { throw LibraryLockError.corrupt }
+    return [
+        "slot": slot,
+        "account": body.account,
+        "backend": body.backend,
+        "device": body.device,
+        "origin": body.origin,
+        "state": body.state,
+        "digest": body.digest,
+        "fingerprint": body.fingerprint,
+        "iat": body.iat,
+        "highestIat": body.highestIat,
+        "exp": body.exp,
+        "trustedAt": body.trustedAt,
+        "observedAt": body.observedAt,
+        "failedAttempts": body.failedAttempts,
+        "nextAttemptAt": body.nextAttemptAt,
+        "passwordGeneration": body.passwordGeneration,
+        "snapshotGeneration": body.snapshotGeneration,
+        "kdf": [
+            "alg": body.kdf.alg,
+            "dkLen": body.kdf.dkLen,
+            "hash": body.kdf.hash,
+            "iterations": body.kdf.iterations,
+            "normalization": body.kdf.normalization,
+            "salt": body.kdf.salt,
+            "version": body.kdf.version,
+        ],
+    ]
 }
 
 /// The website-data scope an account-auth flow may leave behind.
