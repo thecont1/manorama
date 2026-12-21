@@ -43,7 +43,7 @@ final class NativeBridge {
     private let vaultRoot: URL
 
     /// The Keychain service the per-gallery keys live under.
-    private static let keychainService = "in.thecontrarian.manorama.vault"
+    private nonisolated static let keychainService = "in.thecontrarian.manorama.vault"
 
     /// The shared access group profiled builds carry in their
     /// `keychain-access-groups` entitlement. Items in the data-protection
@@ -55,7 +55,7 @@ final class NativeBridge {
     /// not derived from the bundle id: the same entitlements file signs
     /// test bundles whose CFBundleIdentifier differs, and a bundle-id-
     /// derived group would lose them custody.
-    private static let keychainAccessGroup = "373K7W3LKU.manorama.shared"
+    private nonisolated static let keychainAccessGroup = "373K7W3LKU.manorama.shared"
 
     /// The private documents the renderer may read and write.
     ///
@@ -813,7 +813,7 @@ final class NativeBridge {
 
         case "library_lock_inventory":
             func readSlot(_ slot: String) throws -> Data? {
-                var query = sharedQuery(slot)
+                var query = Self.sharedQuery(slot)
                 query[kSecAttrService as String] = "manorama.library-lock.v1"
                 query[kSecReturnData as String] = true
                 var result: CFTypeRef?
@@ -2231,7 +2231,7 @@ final class NativeBridge {
     /// orphan synced rows as mirrors that can never render. It is not a
     /// serial, MAC address or hardware UUID: the privacy rule `device_label`
     /// documents stays true.
-    private static let deviceIdAccount = "device-id"
+    fileprivate nonisolated static let deviceIdAccount = "device-id"
 
     private func stableDeviceId() throws -> String {
         if let existing = try keychainGet(Self.deviceIdAccount) {
@@ -2251,27 +2251,29 @@ final class NativeBridge {
             let dkLen, iterations, version: UInt64
         }
         struct Body: Codable {
-            let account, backend, device, digest, fingerprint, origin, state, verifier: String
-            let exp, failedAttempts, highestIat, iat, nextAttemptAt, observedAt: UInt64
-            let passwordGeneration, snapshotGeneration, trustedAt, version: UInt64
+            var account, backend, device, digest, fingerprint, origin, state, verifier: String
+            var exp, failedAttempts, highestIat, iat, nextAttemptAt, observedAt: UInt64
+            var passwordGeneration, snapshotGeneration, trustedAt, version: UInt64
             let kdf: KDF
         }
         let body: Body
         let tag: String
 
-        static func valid(_ raw: Data, key: Data, device: String, slot: String) -> Bool {
+        /// Decode, canonically re-encode, verify the record-domain HMAC and
+        /// check every field invariant — everything `valid` checks except
+        /// the backend/device/slot binding, which the caller supplies.
+        static func authenticatedBody(_ raw: Data, key: Data) -> Body? {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             guard key.count == 32, raw.count <= 2400,
                   let record = try? JSONDecoder().decode(Self.self, from: raw),
                   (try? encoder.encode(record)) == raw,
                   let tag = Data(base64Encoded: record.tag), tag.base64EncodedString() == record.tag,
-                  let bytes = try? encoder.encode(record.body) else { return false }
+                  let bytes = try? encoder.encode(record.body) else { return nil }
             var message = Data("manorama.library-lock.v1/record\0".utf8)
             message.append(bytes)
             guard HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: message, using: SymmetricKey(data: key))
-            else { return false }
-            func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+            else { return nil }
             func binary(_ value: String, _ length: Int) -> Bool {
                 guard let data = Data(base64Encoded: value) else { return false }
                 return data.count == length && data.base64EncodedString() == value
@@ -2283,19 +2285,40 @@ final class NativeBridge {
                   b.version == 1, k.version == 1, k.alg == "PBKDF2", k.hash == "SHA-256",
                   k.iterations == 600000, k.dkLen == 32, k.normalization == "NFKC",
                   binary(k.salt, 16), binary(b.verifier, 32), binary(b.digest, 32), binary(b.fingerprint, 32),
-                  b.backend == "macos-keychain", b.device == device, !device.isEmpty,
                   !b.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !b.device.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   b.origin == "https://manorama.xyz", b.state == "active" || b.state == "revoked",
                   b.highestIat == b.iat, b.iat < b.exp, b.exp - b.iat <= 604800,
                   b.iat <= b.trustedAt, b.trustedAt <= b.observedAt,
-                  b.passwordGeneration > 0, b.snapshotGeneration > 0 else { return false }
-            return slot == "account-" + hex(Data(b.account.utf8)) + "-" + hex(raw)
+                  b.passwordGeneration > 0, b.snapshotGeneration > 0 else { return nil }
+            return record.body
+        }
+
+        /// `authenticatedBody` plus the binding checks: this backend, this
+        /// device and the slot the bytes actually hash to.
+        static func authenticatedActive(_ raw: Data, key: Data, backend: String, device: String, slot: String) -> Body? {
+            guard let body = authenticatedBody(raw, key: key),
+                  body.backend == backend, body.device == device,
+                  slotName(account: body.account, raw: raw) == slot else { return nil }
+            return body
+        }
+
+        /// The content-addressed slot name: account hash + record hash.
+        static func slotName(account: String, raw: Data) -> String {
+            func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+            return "account-" + hex(Data(account.utf8)) + "-" + hex(raw)
+        }
+
+        static func valid(_ raw: Data, key: Data, device: String, slot: String) -> Bool {
+            guard let body = authenticatedBody(raw, key: key) else { return false }
+            return body.backend == "macos-keychain" && body.device == device && !device.isEmpty
+                && slot == slotName(account: body.account, raw: raw)
         }
     }
 
     // Do not use the legacy fallback or migration path for a lock probe.
     private func libraryKeychainProbe() -> [String: Any] {
-        var query = sharedQuery("probe-" + UUID().uuidString)
+        var query = Self.sharedQuery("probe-" + UUID().uuidString)
         query[kSecAttrService as String] = "manorama.library-lock.v1"
         var nonce = Data(count: 32)
         let random = nonce.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
@@ -2335,21 +2358,25 @@ final class NativeBridge {
         ]
     }
 
-    /// The shared-custody form of `legacyQuery`: the data-protection
-    /// keychain plus the team's shared access group, so every build
-    /// signed by team 373K7W3LKU carrying the entitlement resolves the
-    /// same item with no OS prompt.
-    private func sharedQuery(_ name: String) -> [String: Any] {
-        var query = legacyQuery(name)
-        query[kSecUseDataProtectionKeychain as String] = true
-        query[kSecAttrAccessGroup as String] = Self.keychainAccessGroup
-        return query
+    /// The shared-custody query: the data-protection keychain plus the
+    /// team's shared access group, so every build signed by team 373K7W3LKU
+    /// carrying the entitlement resolves the same item with no OS prompt.
+    /// Static and nonisolated so the library-lock store adapter — which
+    /// overrides only the service — builds the identical item identity.
+    fileprivate nonisolated static func sharedQuery(_ name: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.keychainService,
+            kSecAttrAccount as String: name,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrAccessGroup as String: Self.keychainAccessGroup,
+        ]
     }
 
     /// A read against the shared store that preserves its OSStatus, so a
     /// refusal is distinguishable from a confirmed absence.
     private func keychainReadShared(_ name: String) -> (value: String?, status: OSStatus) {
-        var query = sharedQuery(name)
+        var query = Self.sharedQuery(name)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -2425,7 +2452,7 @@ final class NativeBridge {
     }
 
     private func keychainSet(_ name: String, _ value: String) throws {
-        let shared = keychainWrite(sharedQuery(name), value)
+        let shared = keychainWrite(Self.sharedQuery(name), value)
         if shared == errSecSuccess {
             // Keep the file-based copy in sync rather than sweeping it:
             // the Tauri shell's keyring store reads the legacy keychain
@@ -2466,7 +2493,7 @@ final class NativeBridge {
         // answers the same miss an absent item would, and the throwing
         // probe below is what separates a refused read from a confirmed
         // absence.
-        SecItemDelete(sharedQuery(name) as CFDictionary)
+        SecItemDelete(Self.sharedQuery(name) as CFDictionary)
         // The legacy delete's status matters: its per-item ACL can refuse,
         // and a refusal leaves the item behind. Anything but success or a
         // clean miss fails here rather than guessing at the verify.
@@ -2507,6 +2534,411 @@ final class NativeBridge {
     private func decodeBytes(_ args: [String: Any]) -> Data? {
         guard let encoded = args["__bytes"] as? String else { return nil }
         return Data(base64Encoded: encoded)
+    }
+}
+
+// MARK: - Library lock transaction
+
+/// Strict failures for the lock store — the Swift mirror of the Rust
+/// `LockError`. No case carries record contents or key material.
+enum LibraryLockError: Error, Equatable {
+    case unavailable, absent, corrupt, stale, pending, invalid, repair, overflow
+}
+
+/// The mutation a caller asks the record to undergo.
+enum LibraryLockChange {
+    /// A password-verification attempt; `candidate` is the derived 32-byte
+    /// verifier candidate, compared in constant time and never persisted.
+    case attempt(candidate: [UInt8])
+    /// Revoke the offline grant; commits even after expiry or clock
+    /// rollback and preserves the verifier and failure counters.
+    case revoke
+}
+
+/// What a committed transition leaves behind — the content-addressed
+/// revision the active pointer now names (the slot embeds the record
+/// hash), plus the verifier result for an attempt, always true for a
+/// committed revocation.
+struct LibraryLockOutcome {
+    let slot: String
+    let accepted: Bool
+}
+
+/// The serialized native storage boundary — the Swift mirror of the Rust
+/// `LockStore`. Reads distinguish confirmed absence from refusal; writes
+/// are durable on return; nothing mints, migrates or deletes credentials
+/// outside the slots it names.
+protocol LibraryLockStore {
+    func macKey() throws -> Data
+    func deviceID() throws -> String
+    var backend: String { get }
+    func readSlot(_ slot: String) throws -> Data?
+    func writeSlot(_ slot: String, bytes: Data) throws
+    func deleteSlot(_ slot: String) throws
+}
+
+/// The transaction core — `transition` and `recoverPending` are the exact
+/// logical API the Rust `library_transition` module implements, serialized
+/// behind one lock so a pending intent is never observed half-written.
+/// Nothing here is reachable from the renderer: mutation IPC waits for the
+/// authorized lifecycle.
+enum LibraryLockCore {
+    private static let serial = NSLock()
+    private static let pendingDomain = Data("manorama.library-lock.v1/pending\0".utf8)
+    private static let recordDomain = Data("manorama.library-lock.v1/record\0".utf8)
+    private static let maxSafe: UInt64 = 9_007_199_254_740_991
+    private static let pendingMax = 1200
+    private static let slotLength = 137
+
+    private static func canonicalEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+
+    /// Commit one authenticated transition against the current record.
+    /// `expectedSlot` is the compare-and-swap revision; `now` is seconds
+    /// since the Unix epoch supplied by the caller — the core never reads
+    /// a clock. Device, backend and the MAC key come from the store.
+    static func transition<S: LibraryLockStore>(
+        store: S, expectedSlot: String, change: LibraryLockChange, now: UInt64
+    ) throws -> LibraryLockOutcome {
+        serial.lock()
+        defer { serial.unlock() }
+        let key = try store.macKey()
+        guard key.count == 32 else { throw LibraryLockError.corrupt }
+        let device = try store.deviceID()
+        let backend = store.backend
+
+        // An unfinished intent must be resolved before any new mutation.
+        if try store.readSlot("pending") != nil { throw LibraryLockError.pending }
+        guard let activeBytes = try store.readSlot("active") else { throw LibraryLockError.absent }
+        let pointer = try pointerSlot(activeBytes)
+        guard pointer == expectedSlot else { throw LibraryLockError.stale }
+        guard let raw = try store.readSlot(pointer),
+              let old = NativeBridge.LibraryRecord.authenticatedActive(
+                  raw, key: key, backend: backend, device: device, slot: pointer)
+        else { throw LibraryLockError.corrupt }
+
+        guard now <= maxSafe else { throw LibraryLockError.overflow }
+        var newBody = old
+        var accepted = true
+        switch change {
+        case .attempt(let candidate):
+            // Active only, no clock rollback, rate-limit deadline honoured,
+            // and never past expiry.
+            guard old.state == "active", now >= old.observedAt,
+                  now >= old.nextAttemptAt, now < old.exp
+            else { throw LibraryLockError.invalid }
+            guard candidate.count == 32,
+                  let verifier = Data(base64Encoded: old.verifier), verifier.count == 32
+            else { throw LibraryLockError.corrupt }
+            accepted = constantTimeEqual(candidate, verifier)
+            newBody.observedAt = now
+            if accepted {
+                newBody.failedAttempts = 0
+                newBody.nextAttemptAt = 0
+            } else {
+                let (count, overflow) = old.failedAttempts.addingReportingOverflow(1)
+                guard !overflow, count <= maxSafe else { throw LibraryLockError.overflow }
+                // min(2^count, 60) seconds, all in checked arithmetic.
+                let delay: UInt64 = count >= 6 ? 60 : (UInt64(1) << count)
+                let (next, overflowed) = now.addingReportingOverflow(delay)
+                guard !overflowed, next <= maxSafe else { throw LibraryLockError.overflow }
+                newBody.failedAttempts = count
+                newBody.nextAttemptAt = next
+            }
+        case .revoke:
+            // No state, expiry or clock gate: revocation must always land.
+            // Verifier and counters are preserved byte for byte.
+            newBody.state = "revoked"
+            newBody.observedAt = max(now, old.observedAt)
+        }
+
+        let encoder = canonicalEncoder()
+        guard let bodyBytes = try? encoder.encode(newBody) else { throw LibraryLockError.unavailable }
+        var message = recordDomain
+        message.append(bodyBytes)
+        let tag = Data(HMAC<SHA256>.authenticationCode(
+            for: message, using: SymmetricKey(data: key))).base64EncodedString()
+        guard let newRaw = try? encoder.encode(NativeBridge.LibraryRecord(body: newBody, tag: tag)),
+              // The generated bytes must pass the same authenticatedBody
+              // gate every stored record passes — a self-check, not a
+              // trust assumption.
+              NativeBridge.LibraryRecord.authenticatedBody(newRaw, key: key) != nil
+        else { throw LibraryLockError.corrupt }
+        // A byte-identical result needs no transaction at all.
+        if newRaw == raw {
+            return LibraryLockOutcome(slot: pointer, accepted: accepted)
+        }
+        let newSlot = NativeBridge.LibraryRecord.slotName(account: newBody.account, raw: newRaw)
+
+        try stage(store, newSlot, newRaw)
+        let intent = try encodePending(pointer, newSlot, key: key)
+        try store.writeSlot("pending", bytes: intent)
+        try verifySlot(store, "pending", intent)
+        let pointerBytes = Data(newSlot.utf8)
+        try store.writeSlot("active", bytes: pointerBytes)
+        try verifySlot(store, "active", pointerBytes)
+        try finishPublish(store, old: pointer, new: newSlot)
+        return LibraryLockOutcome(slot: newSlot, accepted: accepted)
+    }
+
+    /// Finish or refuse an interrupted transaction. Rolls forward only a
+    /// fully authenticated pending intent whose old or new slot is exactly
+    /// the current pointer; anything else is left for the repair path.
+    static func recoverPending<S: LibraryLockStore>(store: S) throws {
+        serial.lock()
+        defer { serial.unlock() }
+        guard let raw = try store.readSlot("pending") else { return }
+        let key = try store.macKey()
+        guard key.count == 32 else { throw LibraryLockError.corrupt }
+        let device = try store.deviceID()
+        let backend = store.backend
+        let pending = try decodePending(raw, key: key)
+
+        guard let activeBytes = try store.readSlot("active") else { throw LibraryLockError.repair }
+        let pointer: String
+        do {
+            pointer = try pointerSlot(activeBytes)
+        } catch {
+            throw LibraryLockError.repair
+        }
+        guard pointer == pending.oldSlot || pointer == pending.newSlot else {
+            throw LibraryLockError.repair
+        }
+
+        // The staged target must still authenticate under this device,
+        // this backend and its own content address before it can publish.
+        guard let target = try store.readSlot(pending.newSlot) else { throw LibraryLockError.repair }
+        guard let newBody = NativeBridge.LibraryRecord.authenticatedActive(
+            target, key: key, backend: backend, device: device, slot: pending.newSlot)
+        else { throw LibraryLockError.corrupt }
+
+        if pointer == pending.oldSlot {
+            guard let oldRaw = try store.readSlot(pending.oldSlot) else { throw LibraryLockError.repair }
+            guard let oldBody = NativeBridge.LibraryRecord.authenticatedActive(
+                oldRaw, key: key, backend: backend, device: device, slot: pending.oldSlot)
+            else { throw LibraryLockError.corrupt }
+            // Roll-forward must never resurrect an active record over a
+            // revoked one: no legitimate intent binds revoked -> active.
+            if oldBody.state == "revoked" && newBody.state != "revoked" {
+                throw LibraryLockError.repair
+            }
+            let published = Data(pending.newSlot.utf8)
+            try store.writeSlot("active", bytes: published)
+            try verifySlot(store, "active", published)
+        }
+        // pointer == pending.newSlot: the publish already landed; only the
+        // retirement and intent cleanup were interrupted. Either way the
+        // same finish runs: the old slot is retired exactly once and an
+        // absent one is the retried case, never an error.
+
+        try finishPublish(store, old: pending.oldSlot, new: pending.newSlot)
+    }
+
+    // MARK: Pending intent codec
+
+    private struct PendingBody: Codable {
+        let newSlot: String
+        let oldSlot: String
+        let version: UInt64
+    }
+
+    private struct Pending: Codable {
+        let body: PendingBody
+        let tag: String
+    }
+
+    /// Decode and authenticate a pending intent. Any failure is `corrupt`
+    /// and the intent stays in place — a half-trusted intent is a repair
+    /// state, never something to guess at.
+    private static func decodePending(_ raw: Data, key: Data) throws -> PendingBody {
+        let encoder = canonicalEncoder()
+        guard raw.count <= pendingMax,
+              let pending = try? JSONDecoder().decode(Pending.self, from: raw),
+              (try? encoder.encode(pending)) == raw,
+              let tag = Data(base64Encoded: pending.tag), tag.count == 32,
+              tag.base64EncodedString() == pending.tag,
+              let bodyBytes = try? encoder.encode(pending.body)
+        else { throw LibraryLockError.corrupt }
+        var message = pendingDomain
+        message.append(bodyBytes)
+        guard HMAC<SHA256>.isValidAuthenticationCode(
+            tag, authenticating: message, using: SymmetricKey(data: key))
+        else { throw LibraryLockError.corrupt }
+        let body = pending.body
+        // Distinct valid slots bound to the same account — the first 73
+        // bytes are `account-<64 lowercase hex>-`. A cross-account intent
+        // is corrupt before anything publishes or retires on its word.
+        // (Validated slots are ASCII, so the character prefix is the byte
+        // prefix.)
+        guard body.version == 1, slotNameOK(body.oldSlot), slotNameOK(body.newSlot),
+              body.oldSlot != body.newSlot,
+              body.oldSlot.prefix(73) == body.newSlot.prefix(73)
+        else { throw LibraryLockError.corrupt }
+        return body
+    }
+
+    private static func encodePending(_ oldSlot: String, _ newSlot: String, key: Data) throws -> Data {
+        let body = PendingBody(newSlot: newSlot, oldSlot: oldSlot, version: 1)
+        let encoder = canonicalEncoder()
+        guard let bodyBytes = try? encoder.encode(body) else { throw LibraryLockError.unavailable }
+        var message = pendingDomain
+        message.append(bodyBytes)
+        let tag = Data(HMAC<SHA256>.authenticationCode(
+            for: message, using: SymmetricKey(data: key))).base64EncodedString()
+        guard let raw = try? encoder.encode(Pending(body: body, tag: tag)) else {
+            throw LibraryLockError.unavailable
+        }
+        return raw
+    }
+
+    // MARK: Slot helpers
+
+    /// `account-<64 lowercase hex>-<64 lowercase hex>` — the only shape a
+    /// slot name may take, whether it arrives as a pointer or inside a
+    /// pending intent.
+    private static func slotNameOK(_ slot: String) -> Bool {
+        let b = Array(slot.utf8)
+        guard b.count == slotLength, slot.hasPrefix("account-") else { return false }
+        func hex(_ range: ArraySlice<UInt8>) -> Bool {
+            range.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+        }
+        return hex(b[8..<72]) && b[72] == 45 && hex(b[73..<137])
+    }
+
+    private static func pointerSlot(_ raw: Data) throws -> String {
+        guard let text = String(data: raw, encoding: .utf8), slotNameOK(text) else {
+            throw LibraryLockError.corrupt
+        }
+        return text
+    }
+
+    /// Fixed-length constant-time equality for the 32-byte verifier
+    /// candidate — both sides are exactly 32 bytes by the time this runs.
+    private static func constantTimeEqual(_ candidate: [UInt8], _ verifier: Data) -> Bool {
+        var diff: UInt8 = 0
+        for i in 0..<32 { diff |= candidate[i] ^ verifier[i] }
+        return diff == 0
+    }
+
+    /// Write-once staging: an existing slot must already hold these exact
+    /// bytes — content addressing makes any other payload a collision,
+    /// never an overwrite.
+    private static func stage<S: LibraryLockStore>(_ store: S, _ slot: String, _ raw: Data) throws {
+        if let existing = try store.readSlot(slot) {
+            guard existing == raw else { throw LibraryLockError.corrupt }
+            return
+        }
+        try store.writeSlot(slot, bytes: raw)
+        try verifySlot(store, slot, raw)
+    }
+
+    private static func verifySlot<S: LibraryLockStore>(_ store: S, _ slot: String, _ expected: Data) throws {
+        guard let bytes = try store.readSlot(slot), bytes == expected else {
+            throw LibraryLockError.unavailable
+        }
+    }
+
+    /// Finish a published transaction: retire the exact old slot the
+    /// authenticated intent names — never anything else — then clear the
+    /// intent. `active` must name `new` when this runs: a pointer that
+    /// differs means the publish never landed or something else moved it,
+    /// and nothing is retired. Both slots must be valid, distinct and
+    /// bound to the same account — the intent codec enforces the same
+    /// shape, so a violation here is a repair state, never a deletion. An
+    /// absent old slot is a retry of an interrupted retirement, not an
+    /// error.
+    private static func finishPublish<S: LibraryLockStore>(_ store: S, old: String, new: String) throws {
+        try verifySlot(store, "active", Data(new.utf8))
+        guard old != new, slotNameOK(old), slotNameOK(new),
+              old.prefix(73) == new.prefix(73)
+        else { throw LibraryLockError.repair }
+        if try store.readSlot(old) != nil {
+            try store.deleteSlot(old)
+        }
+        guard try store.readSlot(old) == nil else { throw LibraryLockError.unavailable }
+        try store.deleteSlot("pending")
+        guard try store.readSlot("pending") == nil else { throw LibraryLockError.unavailable }
+    }
+}
+
+/// The production adapter: the data-protection keychain under the
+/// `manorama.library-lock.v1` service — the same store and query shape
+/// `library_lock_inventory` reads, with writes and deletes added. It exists
+/// so the transaction core is real, not a sketch; no command reaches it.
+struct KeychainLibraryLockStore: LibraryLockStore {
+    var backend: String { "macos-keychain" }
+
+    func macKey() throws -> Data {
+        guard let data = try readSlot("device-mac") else { throw LibraryLockError.absent }
+        guard data.count == 32 else { throw LibraryLockError.corrupt }
+        return data
+    }
+
+    func deviceID() throws -> String {
+        // The device identity lives under the vault service, read through
+        // the same shared query `library_lock_inventory` uses — shared
+        // store only, no legacy fallback and no mint-on-read.
+        var query = NativeBridge.sharedQuery(NativeBridge.deviceIdAccount)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        switch SecItemCopyMatching(query as CFDictionary, &item) {
+        case errSecSuccess:
+            guard let data = item as? Data,
+                  let value = String(data: data, encoding: .utf8),
+                  !value.isEmpty
+            else { throw LibraryLockError.corrupt }
+            return value
+        case errSecItemNotFound:
+            throw LibraryLockError.absent
+        default:
+            throw LibraryLockError.unavailable
+        }
+    }
+
+    func readSlot(_ slot: String) throws -> Data? {
+        var query = NativeBridge.sharedQuery(slot)
+        query[kSecAttrService as String] = "manorama.library-lock.v1"
+        query[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        switch SecItemCopyMatching(query as CFDictionary, &item) {
+        case errSecSuccess:
+            guard let data = item as? Data else { throw LibraryLockError.unavailable }
+            return data
+        case errSecItemNotFound:
+            return nil
+        default:
+            throw LibraryLockError.unavailable
+        }
+    }
+
+    func writeSlot(_ slot: String, bytes: Data) throws {
+        var query = NativeBridge.sharedQuery(slot)
+        query[kSecAttrService as String] = "manorama.library-lock.v1"
+        let attributes: [String: Any] = [
+            kSecValueData as String: bytes,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else { throw LibraryLockError.unavailable }
+        var insert = query
+        insert.merge(attributes) { current, _ in current }
+        guard SecItemAdd(insert as CFDictionary, nil) == errSecSuccess else {
+            throw LibraryLockError.unavailable
+        }
+    }
+
+    func deleteSlot(_ slot: String) throws {
+        var query = NativeBridge.sharedQuery(slot)
+        query[kSecAttrService as String] = "manorama.library-lock.v1"
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw LibraryLockError.unavailable
+        }
     }
 }
 

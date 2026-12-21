@@ -61,6 +61,11 @@ final class BoundaryTests {
         check("Library rejects a different device", !NativeBridge.LibraryRecord.valid(raw, key: testKey, device: "other", slot: slot))
         check("Library refuses noncanonical data", !NativeBridge.LibraryRecord.valid(raw + Data([32]), key: testKey, device: "device", slot: slot))
 
+        // The transition core shares the Rust suite's vectors, parity
+        // constants and fault-injection store — in-memory only, never a
+        // credential store.
+        LibraryLockTestSuite.run(raw: raw, slot: slot, key: testKey, check: check)
+
         // A fixture folder with real images.
         let fixture = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("manorama-boundary-\(UUID().uuidString)")

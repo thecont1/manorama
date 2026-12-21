@@ -1,8 +1,8 @@
 //! A fresh-handle smoke test. This cannot certify persistence after reboot.
 #[cfg(windows)]
-const BACKEND: &str = "windows-native";
+pub(super) const BACKEND: &str = "windows-native";
 #[cfg(target_os = "linux")]
-const BACKEND: &str = "sync-secret-service";
+pub(super) const BACKEND: &str = "sync-secret-service";
 
 #[cfg(windows)]
 pub(super) fn backend_ready() -> Result<(), String> {

@@ -1,6 +1,7 @@
 mod event_clustering;
 mod library_probe;
 mod library_record;
+mod library_transition;
 mod private_store;
 
 use std::io::{Read, Seek, Write};

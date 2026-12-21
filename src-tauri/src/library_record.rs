@@ -7,49 +7,49 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 const DOMAIN: &[u8] = b"manorama.library-lock.v1/record\0";
-const MAX_SAFE: u64 = 9_007_199_254_740_991;
+pub(super) const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Kdf {
-    alg: String,
-    dk_len: u64,
-    hash: String,
-    iterations: u64,
-    normalization: String,
-    salt: String,
-    version: u64,
+pub(super) struct Kdf {
+    pub(super) alg: String,
+    pub(super) dk_len: u64,
+    pub(super) hash: String,
+    pub(super) iterations: u64,
+    pub(super) normalization: String,
+    pub(super) salt: String,
+    pub(super) version: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Body {
-    account: String,
-    backend: String,
-    device: String,
-    digest: String,
-    exp: u64,
-    failed_attempts: u64,
-    fingerprint: String,
-    highest_iat: u64,
-    iat: u64,
-    kdf: Kdf,
-    next_attempt_at: u64,
-    observed_at: u64,
-    origin: String,
-    password_generation: u64,
-    snapshot_generation: u64,
-    state: String,
-    trusted_at: u64,
-    verifier: String,
-    version: u64,
+pub(super) struct Body {
+    pub(super) account: String,
+    pub(super) backend: String,
+    pub(super) device: String,
+    pub(super) digest: String,
+    pub(super) exp: u64,
+    pub(super) failed_attempts: u64,
+    pub(super) fingerprint: String,
+    pub(super) highest_iat: u64,
+    pub(super) iat: u64,
+    pub(super) kdf: Kdf,
+    pub(super) next_attempt_at: u64,
+    pub(super) observed_at: u64,
+    pub(super) origin: String,
+    pub(super) password_generation: u64,
+    pub(super) snapshot_generation: u64,
+    pub(super) state: String,
+    pub(super) trusted_at: u64,
+    pub(super) verifier: String,
+    pub(super) version: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
-    body: Body,
-    tag: String,
+pub(super) struct Record {
+    pub(super) body: Body,
+    pub(super) tag: String,
 }
 
 fn mac(body: &Body, key: &[u8]) -> Option<Hmac<Sha256>> {
@@ -68,7 +68,7 @@ fn binary(value: &str, size: usize) -> bool {
         .is_ok_and(|v| v.len() == size && STANDARD.encode(v) == value)
 }
 
-fn authenticated(raw: &[u8], key: &[u8]) -> Option<Body> {
+pub(super) fn authenticated(raw: &[u8], key: &[u8]) -> Option<Body> {
     if raw.len() > 2400 {
         return None;
     }
@@ -78,7 +78,7 @@ fn authenticated(raw: &[u8], key: &[u8]) -> Option<Body> {
     }
     let b = record.body;
     mac(&b, key)?
-        .verify_slice(&STANDARD.decode(record.tag).ok()?)
+        .verify_slice(&STANDARD.decode(&record.tag).ok()?)
         .ok()?;
     let k = &b.kdf;
     if b.version != 1
@@ -92,6 +92,7 @@ fn authenticated(raw: &[u8], key: &[u8]) -> Option<Body> {
         || !binary(&b.verifier, 32)
         || !binary(&b.digest, 32)
         || !binary(&b.fingerprint, 32)
+        || !binary(&record.tag, 32)
         || b.account.trim().is_empty()
         || b.device.trim().is_empty()
         || !matches!(b.state.as_str(), "active" | "revoked")
@@ -119,6 +120,45 @@ fn authenticated(raw: &[u8], key: &[u8]) -> Option<Body> {
     Some(b)
 }
 
+/// The content-addressed slot name a record publishes under: the account
+/// hash plus the hash of the exact canonical bytes. Same inputs, same slot.
+pub(super) fn slot_name(account: &str, raw: &[u8]) -> String {
+    use sha2::Digest;
+    format!(
+        "account-{:x}-{:x}",
+        Sha256::digest(account.as_bytes()),
+        Sha256::digest(raw)
+    )
+}
+
+/// The base64 HMAC tag authenticating `body` under the record domain.
+pub(super) fn tag_for(body: &Body, key: &[u8]) -> Option<String> {
+    Some(STANDARD.encode(mac(body, key)?.finalize().into_bytes()))
+}
+
+/// Canonical `{"body":…,"tag":…}` bytes in the exact v1 layout.
+pub(super) fn encode(body: &Body, tag: &str) -> Option<Vec<u8>> {
+    serde_json::to_vec(&Record {
+        body: body.clone(),
+        tag: tag.into(),
+    })
+    .ok()
+}
+
+/// `authenticated` plus the binding checks: this backend, this device and
+/// the slot the bytes actually hash to. Returns the body on success.
+pub(super) fn authenticated_active(
+    raw: &[u8],
+    key: &[u8],
+    backend: &str,
+    device: &str,
+    slot: &str,
+) -> Option<Body> {
+    let body = authenticated(raw, key)?;
+    (body.backend == backend && body.device == device && slot_name(&body.account, raw) == slot)
+        .then_some(body)
+}
+
 // The protected pointer pins the entire signed record, including its
 // generation. No identifier from an unauthenticated file is a key name.
 pub(super) fn matches_active(
@@ -128,16 +168,7 @@ pub(super) fn matches_active(
     device: &str,
     slot: &str,
 ) -> bool {
-    use sha2::Digest;
-    let Some(body) = authenticated(raw, key) else {
-        return false;
-    };
-    let expected = format!(
-        "account-{:x}-{:x}",
-        Sha256::digest(body.account.as_bytes()),
-        Sha256::digest(raw)
-    );
-    body.backend == backend && body.device == device && expected == slot
+    authenticated_active(raw, key, backend, device, slot).is_some()
 }
 
 #[cfg(all(test, target_os = "linux"))]
