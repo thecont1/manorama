@@ -2555,6 +2555,36 @@ enum LibraryLockChange {
     case revoke
 }
 
+/// The fixed v1 password-KDF parameters carried by enrollment proof
+/// material. They are inputs only so the proof can be checked as presented;
+/// enrollment accepts exactly the authenticated v1 parameters and never
+/// treats them as configurable.
+struct LibraryLockEnrollmentKdf {
+    var alg: String
+    var dkLen: UInt64
+    var hash: String
+    var iterations: UInt64
+    var normalization: String
+    var salt: String
+    var version: UInt64
+}
+
+/// The validated proof material needed for the initial v1 record. This is
+/// deliberately only account/proof data: backend, device, lifecycle state,
+/// counters, generations and the trusted/observed timestamps are supplied by
+/// native code, never by the caller. `iat` and `exp` are part of the proof;
+/// the transaction's separate `now` becomes both native timestamps.
+struct LibraryLockEnrollmentProof {
+    var account: String
+    var origin: String
+    var fingerprint: String
+    var iat: UInt64
+    var exp: UInt64
+    var kdf: LibraryLockEnrollmentKdf
+    var verifier: String
+    var digest: String
+}
+
 /// What a committed transition leaves behind — the content-addressed
 /// revision the active pointer now names (the slot embeds the record
 /// hash), plus the verifier result for an attempt, always true for a
@@ -2564,12 +2594,23 @@ struct LibraryLockOutcome {
     let accepted: Bool
 }
 
+/// What a committed enrollment leaves behind. There is no verifier result:
+/// enrollment writes the initial record but does not authenticate a password
+/// attempt.
+struct LibraryLockEnrollmentOutcome {
+    let slot: String
+}
+
 /// The serialized native storage boundary — the Swift mirror of the Rust
 /// `LockStore`. Reads distinguish confirmed absence from refusal; writes
 /// are durable on return; nothing mints, migrates or deletes credentials
-/// outside the slots it names.
+/// outside the names it is given.
 protocol LibraryLockStore {
     func macKey() throws -> Data
+    /// Persist a minted 32-byte device MAC key in the native store. This is
+    /// never a memory or file fallback; the transaction core reads the value
+    /// back and refuses the enrollment unless the bytes round-trip exactly.
+    func writeMacKey(_ key: Data) throws
     func deviceID() throws -> String
     var backend: String { get }
     func readSlot(_ slot: String) throws -> Data?
@@ -2577,11 +2618,14 @@ protocol LibraryLockStore {
     func deleteSlot(_ slot: String) throws
 }
 
-/// The transaction core — `transition` and `recoverPending` are the exact
-/// logical API the Rust `library_transition` module implements, serialized
-/// behind one lock so a pending intent is never observed half-written.
-/// Nothing here is reachable from the renderer: mutation IPC waits for the
-/// authorized lifecycle.
+/// The transaction core — `enroll`, `transition` and `recoverPending` are
+/// the exact logical API the Rust `library_transition` module implements,
+/// serialized behind one lock so a pending intent is never observed
+/// half-written. The pre-release pending schema deliberately moved to
+/// version 2 to authenticate an enroll/update kind; nothing has shipped,
+/// so there is no compatibility path for the older update-only bytes.
+/// Nothing here is reachable from the renderer: mutation IPC waits for
+/// the authorized lifecycle.
 enum LibraryLockCore {
     private static let serial = NSLock()
     private static let pendingDomain = Data("manorama.library-lock.v1/pending\0".utf8)
@@ -2594,6 +2638,185 @@ enum LibraryLockCore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return encoder
+    }
+
+    /// Strictly validate proof material before any write — including the
+    /// possible device-key write — may occur. This mirrors the authenticated
+    /// v1 record gate rather than broadening it: fixed KDF parameters,
+    /// canonical fixed-length base64, the production origin and the one-week
+    /// grant window.
+    private static func validateEnrollment(_ proof: LibraryLockEnrollmentProof, now: UInt64) throws {
+        guard proof.iat <= maxSafe, proof.exp <= maxSafe, now <= maxSafe else {
+            throw LibraryLockError.overflow
+        }
+        func binary(_ value: String, _ length: Int) -> Bool {
+            guard let data = Data(base64Encoded: value) else { return false }
+            return data.count == length && data.base64EncodedString() == value
+        }
+        let kdf = proof.kdf
+        guard !proof.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              proof.origin == "https://manorama.xyz",
+              kdf.version == 1, kdf.alg == "PBKDF2", kdf.hash == "SHA-256",
+              kdf.normalization == "NFKC", kdf.iterations == 600000, kdf.dkLen == 32,
+              binary(kdf.salt, 16), binary(proof.verifier, 32),
+              binary(proof.digest, 32), binary(proof.fingerprint, 32),
+              proof.iat < proof.exp
+        else { throw LibraryLockError.invalid }
+        let (latestExp, overflowed) = proof.iat.addingReportingOverflow(604800)
+        guard !overflowed else { throw LibraryLockError.overflow }
+        guard proof.exp <= latestExp, now < proof.exp, proof.iat <= now else {
+            throw LibraryLockError.invalid
+        }
+    }
+
+    private static func osRandomKey() throws -> Data {
+        var bytes = Data(count: 32)
+        let status = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            guard let base = buffer.baseAddress else { return errSecParam }
+            return SecRandomCopyBytes(kSecRandomDefault, 32, base)
+        }
+        guard status == errSecSuccess else { throw LibraryLockError.unavailable }
+        return bytes
+    }
+
+    /// Use the existing device MAC key, or mint exactly one while the store
+    /// is known to have neither an active pointer nor a pending transaction.
+    /// The write is durable only after a fresh read returns the identical 32
+    /// bytes; there is no memory or file fallback.
+    private static func enrollmentMacKey<S: LibraryLockStore>(
+        store: S, randomBytes: () throws -> Data
+    ) throws -> Data {
+        do {
+            let existing = try store.macKey()
+            guard existing.count == 32 else { throw LibraryLockError.corrupt }
+            return existing
+        } catch LibraryLockError.absent {
+            let minted = try randomBytes()
+            guard minted.count == 32 else { throw LibraryLockError.corrupt }
+            try store.writeMacKey(minted)
+            let readback = try store.macKey()
+            guard readback.count == 32, readback == minted else { throw LibraryLockError.unavailable }
+            return minted
+        }
+    }
+
+    /// Commit the initial authenticated record. `now` is the native
+    /// transaction clock in seconds since the Unix epoch, not proof input:
+    /// it becomes both `trustedAt` and `observedAt`. Backend and device come
+    /// from the store; state, counters and generations are fixed by the core.
+    static func enroll<S: LibraryLockStore>(
+        store: S, proof: LibraryLockEnrollmentProof, now: UInt64
+    ) throws -> LibraryLockEnrollmentOutcome {
+        try enroll(store: store, proof: proof, now: now, randomBytes: osRandomKey)
+    }
+
+    /// The randomness-injectable internal seam used by the in-memory parity
+    /// tests. Production enrollment uses `SecRandomCopyBytes` above; no part
+    /// of this seam is reachable from the renderer.
+    static func enroll<S: LibraryLockStore>(
+        store: S, proof: LibraryLockEnrollmentProof, now: UInt64,
+        randomBytes: () throws -> Data
+    ) throws -> LibraryLockEnrollmentOutcome {
+        serial.lock()
+        defer { serial.unlock() }
+        try validateEnrollment(proof, now: now)
+
+        // A pending transaction belongs to recovery. Any active pointer —
+        // even malformed bytes — means enrollment is no longer the first
+        // write and must refuse rather than replace or reinterpret it.
+        if try store.readSlot("pending") != nil { throw LibraryLockError.pending }
+        if try store.readSlot("active") != nil { throw LibraryLockError.invalid }
+
+        let device = try store.deviceID()
+        guard !device.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw LibraryLockError.corrupt
+        }
+        let backend = store.backend
+
+        let recordKdf = NativeBridge.LibraryRecord.KDF(
+            alg: proof.kdf.alg,
+            hash: proof.kdf.hash,
+            normalization: proof.kdf.normalization,
+            salt: proof.kdf.salt,
+            dkLen: proof.kdf.dkLen,
+            iterations: proof.kdf.iterations,
+            version: proof.kdf.version
+        )
+        let body = NativeBridge.LibraryRecord.Body(
+            account: proof.account,
+            backend: backend,
+            device: device,
+            digest: proof.digest,
+            fingerprint: proof.fingerprint,
+            origin: proof.origin,
+            state: "active",
+            verifier: proof.verifier,
+            exp: proof.exp,
+            failedAttempts: 0,
+            highestIat: proof.iat,
+            iat: proof.iat,
+            nextAttemptAt: 0,
+            observedAt: now,
+            passwordGeneration: 1,
+            snapshotGeneration: 1,
+            trustedAt: now,
+            version: 1,
+            kdf: recordKdf
+        )
+
+        let encoder = canonicalEncoder()
+        // Prove the key-independent canonical record shape before the first
+        // write of any kind. The all-zero key never leaves memory and is not
+        // a fallback: a real HMAC key is required below before staging. This
+        // catches oversized or otherwise unencodable v1 records without
+        // minting a device key for input that could never enroll.
+        let validationKey = Data(repeating: 0, count: 32)
+        guard let validationBodyBytes = try? encoder.encode(body) else {
+            throw LibraryLockError.unavailable
+        }
+        var validationMessage = recordDomain
+        validationMessage.append(validationBodyBytes)
+        let validationTag = Data(HMAC<SHA256>.authenticationCode(
+            for: validationMessage, using: SymmetricKey(data: validationKey))).base64EncodedString()
+        guard let validationRaw = try? encoder.encode(
+            NativeBridge.LibraryRecord(body: body, tag: validationTag)),
+              NativeBridge.LibraryRecord.authenticatedBody(validationRaw, key: validationKey) != nil
+        else { throw LibraryLockError.invalid }
+
+        let key = try enrollmentMacKey(store: store, randomBytes: randomBytes)
+        guard let bodyBytes = try? encoder.encode(body) else { throw LibraryLockError.unavailable }
+        var message = recordDomain
+        message.append(bodyBytes)
+        let tag = Data(HMAC<SHA256>.authenticationCode(
+            for: message, using: SymmetricKey(data: key))).base64EncodedString()
+        guard let raw = try? encoder.encode(NativeBridge.LibraryRecord(body: body, tag: tag)),
+              // The generated bytes must pass the same authenticatedBody
+              // gate every stored record passes before anything is staged —
+              // a self-check, not a trust assumption.
+              NativeBridge.LibraryRecord.authenticatedBody(raw, key: key) != nil
+        else { throw LibraryLockError.corrupt }
+        let newSlot = NativeBridge.LibraryRecord.slotName(account: body.account, raw: raw)
+
+        // A valid enrollment can never leave its record behind without either
+        // the active pointer or the pending intent: the intent is written
+        // first and cleanup happens only after publish. Finding the
+        // content-addressed record in an otherwise empty store is therefore
+        // not a retry case; it is evidence of tampering or an externally
+        // removed pointer, so refuse.
+        if try store.readSlot(newSlot) != nil { throw LibraryLockError.invalid }
+
+        // Enrollment writes the authenticated intent before the record. If
+        // the stage never happens, recovery can prove no access was granted
+        // (no active pointer, no staged record) and clear exactly this intent.
+        let intent = try encodePending(.enroll, "", newSlot, key: key)
+        try store.writeSlot("pending", bytes: intent)
+        try verifySlot(store, "pending", intent)
+        try stage(store, newSlot, raw)
+        let pointerBytes = Data(newSlot.utf8)
+        try store.writeSlot("active", bytes: pointerBytes)
+        try verifySlot(store, "active", pointerBytes)
+        try finishEnrollmentPublish(store, new: newSlot)
+        return LibraryLockEnrollmentOutcome(slot: newSlot)
     }
 
     /// Commit one authenticated transition against the current record.
@@ -2674,7 +2897,7 @@ enum LibraryLockCore {
         let newSlot = NativeBridge.LibraryRecord.slotName(account: newBody.account, raw: newRaw)
 
         try stage(store, newSlot, newRaw)
-        let intent = try encodePending(pointer, newSlot, key: key)
+        let intent = try encodePending(.update, pointer, newSlot, key: key)
         try store.writeSlot("pending", bytes: intent)
         try verifySlot(store, "pending", intent)
         let pointerBytes = Data(newSlot.utf8)
@@ -2685,8 +2908,8 @@ enum LibraryLockCore {
     }
 
     /// Finish or refuse an interrupted transaction. Rolls forward only a
-    /// fully authenticated pending intent whose old or new slot is exactly
-    /// the current pointer; anything else is left for the repair path.
+    /// fully authenticated pending intent whose kind and slots are coherent
+    /// with the current pointer; anything else is left for the repair path.
     static func recoverPending<S: LibraryLockStore>(store: S) throws {
         serial.lock()
         defer { serial.unlock() }
@@ -2696,7 +2919,19 @@ enum LibraryLockCore {
         let device = try store.deviceID()
         let backend = store.backend
         let pending = try decodePending(raw, key: key)
+        switch pending.kind {
+        case .update:
+            try recoverUpdate(store: store, key: key, backend: backend, device: device, pending: pending)
+        case .enroll:
+            try recoverEnrollment(store: store, key: key, backend: backend, device: device, pending: pending)
+        }
+    }
 
+    /// The update recovery path, unchanged by enrollment: the intent's old
+    /// or new slot must be the current pointer before anything moves.
+    private static func recoverUpdate<S: LibraryLockStore>(
+        store: S, key: Data, backend: String, device: String, pending: PendingBody
+    ) throws {
         guard let activeBytes = try store.readSlot("active") else { throw LibraryLockError.repair }
         let pointer: String
         do {
@@ -2737,9 +2972,71 @@ enum LibraryLockCore {
         try finishPublish(store, old: pending.oldSlot, new: pending.newSlot)
     }
 
+    /// Verify that the enrollment intent's content-addressed target is
+    /// present and is exactly the kind of record enrollment may publish:
+    /// authenticated, bound to this device/backend, and still active.
+    private static func authenticEnrollmentTarget<S: LibraryLockStore>(
+        store: S, key: Data, backend: String, device: String, slot: String
+    ) throws -> Bool {
+        guard let raw = try store.readSlot(slot) else { return false }
+        guard let body = NativeBridge.LibraryRecord.authenticatedActive(
+            raw, key: key, backend: backend, device: device, slot: slot)
+        else { throw LibraryLockError.corrupt }
+        guard body.state == "active" else { throw LibraryLockError.repair }
+        return true
+    }
+
+    /// Recover an interrupted enrollment. The active pointer is the evidence
+    /// that access could have been granted, so the only intent this path may
+    /// clear without publishing is one with neither a pointer nor a staged
+    /// record. Anything ambiguous stays exactly where it is for repair.
+    private static func recoverEnrollment<S: LibraryLockStore>(
+        store: S, key: Data, backend: String, device: String, pending: PendingBody
+    ) throws {
+        let targetPresent = try authenticEnrollmentTarget(
+            store: store, key: key, backend: backend, device: device, slot: pending.newSlot)
+        if let activeBytes = try store.readSlot("active") {
+            let pointer: String
+            do {
+                pointer = try pointerSlot(activeBytes)
+            } catch {
+                throw LibraryLockError.repair
+            }
+            guard pointer == pending.newSlot, targetPresent else {
+                // A different active record may belong to another account,
+                // and a dangling published pointer is not proof of a healthy
+                // enrollment. Neither state is safe to rewrite or clean away.
+                throw LibraryLockError.repair
+            }
+            // pointer == new: publish already happened, so only the intent
+            // cleanup was interrupted.
+        } else if targetPresent {
+            // The record staged and authenticated but the publish never
+            // landed. Roll forward, then finish the same cleanup.
+            let published = Data(pending.newSlot.utf8)
+            try store.writeSlot("active", bytes: published)
+            try verifySlot(store, "active", published)
+        } else {
+            // The intent was written before staging, so no active pointer
+            // plus no staged record proves access could never have been
+            // granted. Remove only the enrollment intent — no slots.
+            try store.deleteSlot("pending")
+            guard try store.readSlot("pending") == nil else { throw LibraryLockError.unavailable }
+            return
+        }
+        try finishEnrollmentPublish(store, new: pending.newSlot)
+    }
+
     // MARK: Pending intent codec
 
+    private enum PendingKind: String, Codable {
+        case enroll, update
+    }
+
     private struct PendingBody: Codable {
+        // The sorted-key canonical order is kind,newSlot,oldSlot,version —
+        // exactly the Rust declaration order.
+        let kind: PendingKind
         let newSlot: String
         let oldSlot: String
         let version: UInt64
@@ -2768,20 +3065,31 @@ enum LibraryLockCore {
             tag, authenticating: message, using: SymmetricKey(data: key))
         else { throw LibraryLockError.corrupt }
         let body = pending.body
-        // Distinct valid slots bound to the same account — the first 73
-        // bytes are `account-<64 lowercase hex>-`. A cross-account intent
-        // is corrupt before anything publishes or retires on its word.
-        // (Validated slots are ASCII, so the character prefix is the byte
-        // prefix.)
-        guard body.version == 1, slotNameOK(body.oldSlot), slotNameOK(body.newSlot),
-              body.oldSlot != body.newSlot,
-              body.oldSlot.prefix(73) == body.newSlot.prefix(73)
-        else { throw LibraryLockError.corrupt }
+        guard body.version == 2, slotNameOK(body.newSlot) else {
+            throw LibraryLockError.corrupt
+        }
+        switch body.kind {
+        case .enroll:
+            // Enrollment has no old revision to retire. The empty old slot
+            // is explicit canonical padding in the pre-release schema,
+            // authenticated like every other byte rather than an optional
+            // encoding branch.
+            guard body.oldSlot.isEmpty else { throw LibraryLockError.corrupt }
+        case .update:
+            // Distinct valid slots bound to the same account — the first 73
+            // bytes are `account-<64 lowercase hex>-`. A cross-account intent
+            // is corrupt before anything publishes or retires on its word.
+            // (Validated slots are ASCII, so the character prefix is the byte
+            // prefix.)
+            guard slotNameOK(body.oldSlot), body.oldSlot != body.newSlot,
+                  body.oldSlot.prefix(73) == body.newSlot.prefix(73)
+            else { throw LibraryLockError.corrupt }
+        }
         return body
     }
 
-    private static func encodePending(_ oldSlot: String, _ newSlot: String, key: Data) throws -> Data {
-        let body = PendingBody(newSlot: newSlot, oldSlot: oldSlot, version: 1)
+    private static func encodePending(_ kind: PendingKind, _ oldSlot: String, _ newSlot: String, key: Data) throws -> Data {
+        let body = PendingBody(kind: kind, newSlot: newSlot, oldSlot: oldSlot, version: 2)
         let encoder = canonicalEncoder()
         guard let bodyBytes = try? encoder.encode(body) else { throw LibraryLockError.unavailable }
         var message = pendingDomain
@@ -2841,6 +3149,16 @@ enum LibraryLockCore {
         }
     }
 
+    /// Finish a published enrollment. There is deliberately no old-slot
+    /// step: enrollment has no predecessor, and the only removal it may
+    /// perform is the authenticated pending intent itself.
+    private static func finishEnrollmentPublish<S: LibraryLockStore>(_ store: S, new: String) throws {
+        try verifySlot(store, "active", Data(new.utf8))
+        guard slotNameOK(new) else { throw LibraryLockError.repair }
+        try store.deleteSlot("pending")
+        guard try store.readSlot("pending") == nil else { throw LibraryLockError.unavailable }
+    }
+
     /// Finish a published transaction: retire the exact old slot the
     /// authenticated intent names — never anything else — then clear the
     /// intent. `active` must name `new` when this runs: a pointer that
@@ -2875,6 +3193,11 @@ struct KeychainLibraryLockStore: LibraryLockStore {
         guard let data = try readSlot("device-mac") else { throw LibraryLockError.absent }
         guard data.count == 32 else { throw LibraryLockError.corrupt }
         return data
+    }
+
+    func writeMacKey(_ key: Data) throws {
+        guard key.count == 32 else { throw LibraryLockError.corrupt }
+        try writeSlot("device-mac", bytes: key)
     }
 
     func deviceID() throws -> String {

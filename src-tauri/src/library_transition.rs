@@ -8,6 +8,13 @@
 //! after the publish verifies. `recover_pending` finishes or refuses an
 //! interrupted intent; it never rolls a revoked record back to active.
 //!
+//! Enrollment uses the same boundary but writes its authenticated intent
+//! before staging, so a crash before the record exists can be cleaned up
+//! without ever having granted access. The pre-release pending schema
+//! deliberately moved to version 2 to authenticate an enroll/update kind;
+//! nothing has shipped, so there is no compatibility path for the older
+//! update-only bytes.
+//!
 //! Nothing here is reachable from the renderer — mutation IPC waits for the
 //! authorized lifecycle, so these functions have no command wrapper yet.
 
@@ -37,6 +44,38 @@ pub enum Change {
     Revoke,
 }
 
+/// The fixed v1 password-KDF parameters carried by enrollment proof
+/// material. They are inputs only so the proof can be checked as presented;
+/// enrollment accepts exactly the authenticated v1 parameters and never
+/// treats them as configurable.
+#[derive(Clone)]
+pub struct EnrollmentKdf {
+    pub alg: String,
+    pub dk_len: u64,
+    pub hash: String,
+    pub iterations: u64,
+    pub normalization: String,
+    pub salt: String,
+    pub version: u64,
+}
+
+/// The validated proof material needed for the initial v1 record. This is
+/// deliberately only account/proof data: backend, device, lifecycle state,
+/// counters, generations and the trusted/observed timestamps are supplied by
+/// native code, never by the caller. `iat` and `exp` are part of the proof;
+/// the transaction's separate `now` becomes both native timestamps.
+#[derive(Clone)]
+pub struct EnrollmentProof {
+    pub account: String,
+    pub origin: String,
+    pub fingerprint: String,
+    pub iat: u64,
+    pub exp: u64,
+    pub kdf: EnrollmentKdf,
+    pub verifier: String,
+    pub digest: String,
+}
+
 /// What a committed transition leaves behind. `slot` is the
 /// content-addressed revision the active pointer now names — the slot name
 /// embeds the record hash, so it is the revision. `accepted` reports the
@@ -46,6 +85,14 @@ pub enum Change {
 pub struct Outcome {
     pub slot: String,
     pub accepted: bool,
+}
+
+/// What a committed enrollment leaves behind. There is no verifier result:
+/// enrollment writes the initial record but does not authenticate a password
+/// attempt.
+#[derive(Debug, PartialEq)]
+pub struct EnrollmentOutcome {
+    pub slot: String,
 }
 
 /// Strict failures. No variant carries record contents or key material.
@@ -72,10 +119,14 @@ pub enum LockError {
 
 /// The serialized native storage boundary. Reads distinguish confirmed
 /// absence from refusal; writes are durable on return. Implementations must
-/// not mint, migrate or delete credentials outside the slots they name.
+/// not mint, migrate or delete credentials outside the names they are given.
 pub trait LockStore {
     /// The 32-byte device MAC key, read fresh from the native store.
     fn mac_key(&self) -> Result<[u8; 32], LockError>;
+    /// Persist a minted 32-byte device MAC key in the native store. This is
+    /// never a memory or file fallback; the transaction core reads the value
+    /// back and refuses the enrollment unless the bytes round-trip exactly.
+    fn write_mac_key(&self, key: &[u8; 32]) -> Result<(), LockError>;
     /// The stable device identifier records must be bound to.
     fn device_id(&self) -> Result<String, LockError>;
     /// The backend name this build reports.
@@ -99,9 +150,19 @@ fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PendingKind {
+    Enroll,
+    Update,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct PendingBody {
+    // Declaration order is part of the canonical byte format. It is also
+    // alphabetical, matching the Swift encoder's sorted-key output exactly.
+    kind: PendingKind,
     new_slot: String,
     old_slot: String,
     version: u64,
@@ -171,25 +232,44 @@ fn decode_pending(raw: &[u8], key: &[u8]) -> Result<PendingBody, LockError> {
         .verify_slice(&tag)
         .map_err(|_| LockError::Corrupt)?;
     let body = &pending.body;
-    // Distinct valid slots bound to the same account — the first 73 bytes
-    // are `account-<64 lowercase hex>-`. A cross-account intent is corrupt
-    // before anything publishes or retires on its word.
-    if body.version != 1
-        || !slot_name_ok(&body.old_slot)
-        || !slot_name_ok(&body.new_slot)
-        || body.old_slot == body.new_slot
-        || body.old_slot.get(..73) != body.new_slot.get(..73)
-    {
+    if body.version != 2 || !slot_name_ok(&body.new_slot) {
         return Err(LockError::Corrupt);
+    }
+    match body.kind {
+        // Enrollment has no old revision to retire. The empty old slot is
+        // explicit canonical padding in the pre-release schema, authenticated
+        // like every other byte rather than an optional encoding branch.
+        PendingKind::Enroll => {
+            if !body.old_slot.is_empty() {
+                return Err(LockError::Corrupt);
+            }
+        }
+        // Distinct valid slots bound to the same account — the first 73
+        // bytes are `account-<64 lowercase hex>-`. A cross-account intent is
+        // corrupt before anything publishes or retires on its word.
+        PendingKind::Update => {
+            if !slot_name_ok(&body.old_slot)
+                || body.old_slot == body.new_slot
+                || body.old_slot.get(..73) != body.new_slot.get(..73)
+            {
+                return Err(LockError::Corrupt);
+            }
+        }
     }
     Ok(body.clone())
 }
 
-fn encode_pending(old_slot: &str, new_slot: &str, key: &[u8]) -> Result<Vec<u8>, LockError> {
+fn encode_pending(
+    kind: PendingKind,
+    old_slot: &str,
+    new_slot: &str,
+    key: &[u8],
+) -> Result<Vec<u8>, LockError> {
     let body = PendingBody {
+        kind,
         new_slot: new_slot.into(),
         old_slot: old_slot.into(),
-        version: 1,
+        version: 2,
     };
     let tag = STANDARD.encode(
         pending_mac(&body, key)
@@ -254,6 +334,201 @@ fn finish_publish(store: &impl LockStore, old: &str, new: &str) -> Result<(), Lo
         None => Ok(()),
         Some(_) => Err(LockError::Unavailable),
     }
+}
+
+/// Finish a published enrollment. There is deliberately no old-slot step:
+/// enrollment has no predecessor, and the only removal it may perform is the
+/// authenticated pending intent itself.
+fn finish_enrollment_publish(store: &impl LockStore, new: &str) -> Result<(), LockError> {
+    verify_slot(store, ACTIVE, new.as_bytes())?;
+    if !slot_name_ok(new) {
+        return Err(LockError::Repair);
+    }
+    store.delete_slot(PENDING)?;
+    match store.read_slot(PENDING)? {
+        None => Ok(()),
+        Some(_) => Err(LockError::Unavailable),
+    }
+}
+
+/// Strictly validate proof material before any write — including the
+/// possible device-key write — may occur. This mirrors the authenticated v1
+/// record gate rather than broadening it: fixed KDF parameters, canonical
+/// fixed-length base64, the production origin and the one-week grant window.
+fn validate_enrollment(proof: &EnrollmentProof, now: u64) -> Result<(), LockError> {
+    if proof.iat > library_record::MAX_SAFE
+        || proof.exp > library_record::MAX_SAFE
+        || now > library_record::MAX_SAFE
+    {
+        return Err(LockError::Overflow);
+    }
+    let kdf = &proof.kdf;
+    if proof.account.trim().is_empty()
+        || proof.origin != "https://manorama.xyz"
+        || kdf.version != 1
+        || kdf.alg != "PBKDF2"
+        || kdf.hash != "SHA-256"
+        || kdf.normalization != "NFKC"
+        || kdf.iterations != 600000
+        || kdf.dk_len != 32
+        || !library_record::binary(&kdf.salt, 16)
+        || !library_record::binary(&proof.verifier, 32)
+        || !library_record::binary(&proof.digest, 32)
+        || !library_record::binary(&proof.fingerprint, 32)
+    {
+        return Err(LockError::Invalid);
+    }
+    if proof.iat >= proof.exp {
+        return Err(LockError::Invalid);
+    }
+    let latest_exp = proof.iat.checked_add(604800).ok_or(LockError::Overflow)?;
+    if proof.exp > latest_exp || now >= proof.exp || proof.iat > now {
+        return Err(LockError::Invalid);
+    }
+    Ok(())
+}
+
+fn os_random_key() -> Result<[u8; 32], LockError> {
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).map_err(|_| LockError::Unavailable)?;
+    Ok(key)
+}
+
+/// Use the existing device MAC key, or mint exactly one while the store is
+/// known to have neither an active pointer nor a pending transaction. The
+/// write is durable only after a fresh read returns the identical 32 bytes;
+/// there is no memory or file fallback.
+fn enrollment_mac_key(
+    store: &impl LockStore,
+    random: impl FnOnce() -> Result<[u8; 32], LockError>,
+) -> Result<[u8; 32], LockError> {
+    match store.mac_key() {
+        Ok(key) => Ok(key),
+        Err(LockError::Absent) => {
+            let minted = random()?;
+            store.write_mac_key(&minted)?;
+            if store.mac_key()? == minted {
+                Ok(minted)
+            } else {
+                Err(LockError::Unavailable)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Commit the initial authenticated record. `now` is the native transaction
+/// clock in seconds since the Unix epoch, not proof input: it becomes both
+/// `trustedAt` and `observedAt`. Backend and device come from the store;
+/// state, counters and generations are fixed by the core.
+pub fn enroll(
+    store: &impl LockStore,
+    proof: EnrollmentProof,
+    now: u64,
+) -> Result<EnrollmentOutcome, LockError> {
+    enroll_with_random(store, proof, now, os_random_key)
+}
+
+fn enroll_with_random(
+    store: &impl LockStore,
+    proof: EnrollmentProof,
+    now: u64,
+    random: impl FnOnce() -> Result<[u8; 32], LockError>,
+) -> Result<EnrollmentOutcome, LockError> {
+    let _guard = serial();
+    validate_enrollment(&proof, now)?;
+
+    // A pending transaction belongs to recovery. Any active pointer — even
+    // malformed bytes — means enrollment is no longer the first write and
+    // must refuse rather than replace or reinterpret it.
+    if store.read_slot(PENDING)?.is_some() {
+        return Err(LockError::Pending);
+    }
+    if store.read_slot(ACTIVE)?.is_some() {
+        return Err(LockError::Invalid);
+    }
+
+    let device = store.device_id()?;
+    if device.trim().is_empty() {
+        return Err(LockError::Corrupt);
+    }
+    let backend = store.backend();
+
+    let body = library_record::Body {
+        account: proof.account,
+        backend: backend.into(),
+        device,
+        digest: proof.digest,
+        exp: proof.exp,
+        failed_attempts: 0,
+        fingerprint: proof.fingerprint,
+        highest_iat: proof.iat,
+        iat: proof.iat,
+        kdf: library_record::Kdf {
+            alg: proof.kdf.alg,
+            dk_len: proof.kdf.dk_len,
+            hash: proof.kdf.hash,
+            iterations: proof.kdf.iterations,
+            normalization: proof.kdf.normalization,
+            salt: proof.kdf.salt,
+            version: proof.kdf.version,
+        },
+        next_attempt_at: 0,
+        observed_at: now,
+        origin: proof.origin,
+        password_generation: 1,
+        snapshot_generation: 1,
+        state: "active".into(),
+        trusted_at: now,
+        verifier: proof.verifier,
+        version: 1,
+    };
+    // Prove the key-independent canonical record shape before the first
+    // write of any kind. The all-zero key never leaves memory and is not a
+    // fallback: a real HMAC key is required below before staging. This catches
+    // oversized or otherwise unencodable v1 records without minting a device
+    // key for input that could never enroll.
+    let validation_key = [0u8; 32];
+    let validation_tag =
+        library_record::tag_for(&body, &validation_key).ok_or(LockError::Unavailable)?;
+    let validation_raw =
+        library_record::encode(&body, &validation_tag).ok_or(LockError::Unavailable)?;
+    if library_record::authenticated(&validation_raw, &validation_key).is_none() {
+        return Err(LockError::Invalid);
+    }
+
+    let key = enrollment_mac_key(store, random)?;
+    let account = body.account.clone();
+    let tag = library_record::tag_for(&body, &key).ok_or(LockError::Unavailable)?;
+    let raw = library_record::encode(&body, &tag).ok_or(LockError::Unavailable)?;
+    // The generated bytes must pass the same authenticated() gate every
+    // stored record passes before anything is staged — a self-check, not a
+    // trust assumption.
+    if library_record::authenticated(&raw, &key).is_none() {
+        return Err(LockError::Corrupt);
+    }
+    let new_slot = library_record::slot_name(&account, &raw);
+
+    // A valid enrollment can never leave its record behind without either
+    // the active pointer or the pending intent: the intent is written first
+    // and cleanup happens only after publish. Finding the content-addressed
+    // record in an otherwise empty store is therefore not a retry case; it
+    // is evidence of tampering or an externally removed pointer, so refuse.
+    if store.read_slot(&new_slot)?.is_some() {
+        return Err(LockError::Invalid);
+    }
+
+    // Enrollment writes the authenticated intent before the record. If the
+    // stage never happens, recovery can prove no access was granted (no
+    // active pointer, no staged record) and clear exactly this intent.
+    let intent = encode_pending(PendingKind::Enroll, "", &new_slot, &key)?;
+    store.write_slot(PENDING, &intent)?;
+    verify_slot(store, PENDING, &intent)?;
+    stage(store, &new_slot, &raw)?;
+    store.write_slot(ACTIVE, new_slot.as_bytes())?;
+    verify_slot(store, ACTIVE, new_slot.as_bytes())?;
+    finish_enrollment_publish(store, &new_slot)?;
+    Ok(EnrollmentOutcome { slot: new_slot })
 }
 
 /// Commit one authenticated transition against the current record.
@@ -353,7 +628,7 @@ pub fn transition(
     let new_slot = library_record::slot_name(&account, &new_raw);
 
     stage(store, &new_slot, &new_raw)?;
-    let intent = encode_pending(&pointer, &new_slot, &key)?;
+    let intent = encode_pending(PendingKind::Update, &pointer, &new_slot, &key)?;
     store.write_slot(PENDING, &intent)?;
     verify_slot(store, PENDING, &intent)?;
     store.write_slot(ACTIVE, new_slot.as_bytes())?;
@@ -366,7 +641,7 @@ pub fn transition(
 }
 
 /// Finish or refuse an interrupted transaction. Rolls forward only a fully
-/// authenticated pending intent whose old or new slot is exactly the
+/// authenticated pending intent whose kind and slots are coherent with the
 /// current pointer; anything else is left for the repair path.
 pub fn recover_pending(store: &impl LockStore) -> Result<(), LockError> {
     let _guard = serial();
@@ -378,7 +653,21 @@ pub fn recover_pending(store: &impl LockStore) -> Result<(), LockError> {
     let device = store.device_id()?;
     let backend = store.backend();
     let pending = decode_pending(&raw, &key)?;
+    match pending.kind {
+        PendingKind::Update => recover_update(store, &key, backend, &device, &pending),
+        PendingKind::Enroll => recover_enrollment(store, &key, backend, &device, &pending),
+    }
+}
 
+/// The update recovery path, unchanged by enrollment: the intent's old or
+/// new slot must be the current pointer before anything moves.
+fn recover_update(
+    store: &impl LockStore,
+    key: &[u8],
+    backend: &str,
+    device: &str,
+    pending: &PendingBody,
+) -> Result<(), LockError> {
     let active = store.read_slot(ACTIVE)?;
     let pointer = match active {
         Some(bytes) => pointer_slot(&bytes).map_err(|_| LockError::Repair)?,
@@ -394,21 +683,16 @@ pub fn recover_pending(store: &impl LockStore) -> Result<(), LockError> {
         .read_slot(&pending.new_slot)?
         .ok_or(LockError::Repair)?;
     let new_body =
-        library_record::authenticated_active(&target, &key, backend, &device, &pending.new_slot)
+        library_record::authenticated_active(&target, key, backend, device, &pending.new_slot)
             .ok_or(LockError::Corrupt)?;
 
     if pointer == pending.old_slot {
         let old_raw = store
             .read_slot(&pending.old_slot)?
             .ok_or(LockError::Repair)?;
-        let old_body = library_record::authenticated_active(
-            &old_raw,
-            &key,
-            backend,
-            &device,
-            &pending.old_slot,
-        )
-        .ok_or(LockError::Corrupt)?;
+        let old_body =
+            library_record::authenticated_active(&old_raw, key, backend, device, &pending.old_slot)
+                .ok_or(LockError::Corrupt)?;
         // Roll-forward must never resurrect an active record over a revoked
         // one: no legitimate intent binds revoked -> active, so refuse and
         // leave the intent for repair.
@@ -424,6 +708,73 @@ pub fn recover_pending(store: &impl LockStore) -> Result<(), LockError> {
     // is the retried case, never an error.
 
     finish_publish(store, &pending.old_slot, &pending.new_slot)
+}
+
+/// Verify that the enrollment intent's content-addressed target is present
+/// and is exactly the kind of record enrollment may publish: authenticated,
+/// bound to this device/backend, and still in its initial active state.
+fn authentic_enrollment_target(
+    store: &impl LockStore,
+    key: &[u8],
+    backend: &str,
+    device: &str,
+    slot: &str,
+) -> Result<bool, LockError> {
+    let Some(raw) = store.read_slot(slot)? else {
+        return Ok(false);
+    };
+    let body = library_record::authenticated_active(&raw, key, backend, device, slot)
+        .ok_or(LockError::Corrupt)?;
+    if body.state != "active" {
+        return Err(LockError::Repair);
+    }
+    Ok(true)
+}
+
+/// Recover an interrupted enrollment. The active pointer is the evidence
+/// that access could have been granted, so the only intent this path may
+/// clear without publishing is one with neither a pointer nor a staged
+/// record. Anything ambiguous stays exactly where it is for repair.
+fn recover_enrollment(
+    store: &impl LockStore,
+    key: &[u8],
+    backend: &str,
+    device: &str,
+    pending: &PendingBody,
+) -> Result<(), LockError> {
+    let target_present =
+        authentic_enrollment_target(store, key, backend, device, &pending.new_slot)?;
+    match store.read_slot(ACTIVE)? {
+        None => {
+            if target_present {
+                // The record staged and authenticated but the publish never
+                // landed. Roll forward, then finish the same cleanup.
+                store.write_slot(ACTIVE, pending.new_slot.as_bytes())?;
+                verify_slot(store, ACTIVE, pending.new_slot.as_bytes())?;
+            } else {
+                // The intent was written before staging, so no active pointer
+                // plus no staged record proves access could never have been
+                // granted. Remove only the enrollment intent — no slots.
+                store.delete_slot(PENDING)?;
+                return match store.read_slot(PENDING)? {
+                    None => Ok(()),
+                    Some(_) => Err(LockError::Unavailable),
+                };
+            }
+        }
+        Some(bytes) => {
+            let pointer = pointer_slot(&bytes).map_err(|_| LockError::Repair)?;
+            if pointer != pending.new_slot || !target_present {
+                // A different active record may belong to another account,
+                // and a dangling published pointer is not proof of a healthy
+                // enrollment. Neither state is safe to rewrite or clean away.
+                return Err(LockError::Repair);
+            }
+            // pointer == new: publish already happened, so only the intent
+            // cleanup was interrupted.
+        }
+    }
+    finish_enrollment_publish(store, &pending.new_slot)
 }
 
 /// The production adapter: the OS credential store under the
@@ -444,6 +795,14 @@ impl LockStore for OsStore {
             Err(keyring::Error::NoEntry) => Err(LockError::Absent),
             Err(_) => Err(LockError::Unavailable),
         }
+    }
+
+    fn write_mac_key(&self, key: &[u8; 32]) -> Result<(), LockError> {
+        crate::library_probe::backend_ready().map_err(|_| LockError::Unavailable)?;
+        keyring::Entry::new(SERVICE, "device-mac")
+            .map_err(|_| LockError::Unavailable)?
+            .set_secret(key)
+            .map_err(|_| LockError::Unavailable)
     }
 
     fn device_id(&self) -> Result<String, LockError> {
@@ -502,9 +861,11 @@ mod tests {
         slots: RefCell<BTreeMap<String, Vec<u8>>>,
         backend: String,
         device: String,
-        key: [u8; 32],
+        key: RefCell<Option<[u8; 32]>>,
         writes: Cell<usize>,
         deletes: Cell<usize>,
+        key_writes: Cell<usize>,
+        corrupt_key_write: Cell<bool>,
         fail_write_at: Cell<usize>,
         fail_delete_at: Cell<usize>,
     }
@@ -516,9 +877,11 @@ mod tests {
                 // The shared vector is a macOS-keychain record.
                 backend: "macos-keychain".into(),
                 device: "device".into(),
-                key: KEY,
+                key: RefCell::new(Some(KEY)),
                 writes: Cell::new(0),
                 deletes: Cell::new(0),
+                key_writes: Cell::new(0),
+                corrupt_key_write: Cell::new(false),
                 fail_write_at: Cell::new(0),
                 fail_delete_at: Cell::new(0),
             }
@@ -538,12 +901,28 @@ mod tests {
             self.slot_bytes(ACTIVE)
                 .and_then(|b| String::from_utf8(b).ok())
         }
+
+        fn remove_key(&self) {
+            self.key.replace(None);
+        }
     }
 
     impl LockStore for MemoryStore {
         fn mac_key(&self) -> Result<[u8; 32], LockError> {
-            Ok(self.key)
+            self.key.borrow().as_ref().copied().ok_or(LockError::Absent)
         }
+
+        fn write_mac_key(&self, key: &[u8; 32]) -> Result<(), LockError> {
+            self.key_writes.set(self.key_writes.get() + 1);
+            let stored = if self.corrupt_key_write.get() {
+                [0; 32]
+            } else {
+                *key
+            };
+            self.key.replace(Some(stored));
+            Ok(())
+        }
+
         fn device_id(&self) -> Result<String, LockError> {
             Ok(self.device.clone())
         }
@@ -598,6 +977,427 @@ mod tests {
         let raw = store.slot_bytes(&pointer).unwrap();
         library_record::authenticated_active(&raw, &KEY, "macos-keychain", "device", &pointer)
             .unwrap()
+    }
+
+    // Enrollment parity constants shared with the Swift boundary suite.
+    // They pin the exact canonical record, content-addressed slot and
+    // authenticated enrollment intent for the proof below at now=1500.
+    const ENROLLMENT_SLOT: &str = "account-56c546f3fd1e053970806fcbc8baa9ae6f2238e1472430c40aaa748b2b5c5af1-0e29e55bae54157f3338e68c279fab9c26dea3efc04720e464b0a823399502c9";
+    const ENROLLMENT_RECORD_B64: &str = "eyJib2R5Ijp7ImFjY291bnQiOiJlbnJvbGxtZW50LWFjY291bnQiLCJiYWNrZW5kIjoibWFjb3Mta2V5Y2hhaW4iLCJkZXZpY2UiOiJkZXZpY2UiLCJkaWdlc3QiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4PSIsImV4cCI6MjAwMCwiZmFpbGVkQXR0ZW1wdHMiOjAsImZpbmdlcnByaW50IjoiSUNFaUl5UWxKaWNvS1NvckxDMHVMekF4TWpNME5UWTNPRGs2T3p3OVBqOD0iLCJoaWdoZXN0SWF0IjoxMDAwLCJpYXQiOjEwMDAsImtkZiI6eyJhbGciOiJQQktERjIiLCJka0xlbiI6MzIsImhhc2giOiJTSEEtMjU2IiwiaXRlcmF0aW9ucyI6NjAwMDAwLCJub3JtYWxpemF0aW9uIjoiTkZLQyIsInNhbHQiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R3PT0iLCJ2ZXJzaW9uIjoxfSwibmV4dEF0dGVtcHRBdCI6MCwib2JzZXJ2ZWRBdCI6MTUwMCwib3JpZ2luIjoiaHR0cHM6Ly9tYW5vcmFtYS54eXoiLCJwYXNzd29yZEdlbmVyYXRpb24iOjEsInNuYXBzaG90R2VuZXJhdGlvbiI6MSwic3RhdGUiOiJhY3RpdmUiLCJ0cnVzdGVkQXQiOjE1MDAsInZlcmlmaWVyIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOD0iLCJ2ZXJzaW9uIjoxfSwidGFnIjoiL2Z3MzRTR3gxaXd0U3BpOXkyY1ZhUVdUcDd4V0NMRkJka3NldjE5YjNDZz0ifQ==";
+    const ENROLLMENT_PENDING_B64: &str = "eyJib2R5Ijp7ImtpbmQiOiJlbnJvbGwiLCJuZXdTbG90IjoiYWNjb3VudC01NmM1NDZmM2ZkMWUwNTM5NzA4MDZmY2JjOGJhYTlhZTZmMjIzOGUxNDcyNDMwYzQwYWFhNzQ4YjJiNWM1YWYxLTBlMjllNTViYWU1NDE1N2YzMzM4ZTY4YzI3OWZhYjljMjZkZWEzZWZjMDQ3MjBlNDY0YjBhODIzMzk5NTAyYzkiLCJvbGRTbG90IjoiIiwidmVyc2lvbiI6Mn0sInRhZyI6IkhNOERxN25yMDJjUEVzanJuc1NaODIreDVIMHVSenZYMFlsb2M2b3c2OHc9In0=";
+
+    fn enrollment_proof() -> EnrollmentProof {
+        EnrollmentProof {
+            account: "enrollment-account".into(),
+            origin: "https://manorama.xyz".into(),
+            fingerprint: "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=".into(),
+            iat: 1000,
+            exp: 2000,
+            kdf: EnrollmentKdf {
+                alg: "PBKDF2".into(),
+                dk_len: 32,
+                hash: "SHA-256".into(),
+                iterations: 600000,
+                normalization: "NFKC".into(),
+                salt: "AAECAwQFBgcICQoLDA0ODw==".into(),
+                version: 1,
+            },
+            verifier: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=".into(),
+            digest: "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8=".into(),
+        }
+    }
+
+    #[test]
+    fn enrollment_commits_exact_bytes_and_slot() {
+        let store = MemoryStore::new();
+        let out = enroll_with_random(&store, enrollment_proof(), 1500, || {
+            panic!("an existing device key must be reused")
+        })
+        .unwrap();
+        assert_eq!(out.slot, ENROLLMENT_SLOT);
+        assert_eq!(store.pointer().as_deref(), Some(ENROLLMENT_SLOT));
+        let raw = store.slot_bytes(ENROLLMENT_SLOT).unwrap();
+        assert_eq!(STANDARD.encode(&raw), ENROLLMENT_RECORD_B64);
+        assert!(store.slot_bytes(PENDING).is_none());
+        assert_eq!(store.key_writes.get(), 0);
+        let body = library_record::authenticated(&raw, &KEY).unwrap();
+        assert_eq!(body.account, "enrollment-account");
+        assert_eq!(body.backend, "macos-keychain");
+        assert_eq!(body.device, "device");
+        assert_eq!(body.state, "active");
+        assert_eq!(body.failed_attempts, 0);
+        assert_eq!(body.next_attempt_at, 0);
+        assert_eq!(body.password_generation, 1);
+        assert_eq!(body.snapshot_generation, 1);
+        assert_eq!(body.highest_iat, 1000);
+        assert_eq!(body.trusted_at, 1500);
+        assert_eq!(body.observed_at, 1500);
+    }
+
+    #[test]
+    fn enrollment_accepts_safe_integer_edge_window() {
+        let store = MemoryStore::new();
+        let mut proof = enrollment_proof();
+        proof.iat = library_record::MAX_SAFE - 1;
+        proof.exp = library_record::MAX_SAFE;
+        let now = proof.iat;
+        let out = enroll_with_random(&store, proof, now, || {
+            panic!("an existing device key must be reused")
+        })
+        .unwrap();
+        let raw = store.slot_bytes(&out.slot).unwrap();
+        let body = library_record::authenticated(&raw, &KEY).unwrap();
+        assert_eq!(body.iat, library_record::MAX_SAFE - 1);
+        assert_eq!(body.exp, library_record::MAX_SAFE);
+        assert_eq!(body.trusted_at, now);
+        assert_eq!(body.observed_at, now);
+    }
+
+    #[test]
+    fn enrollment_mints_full_random_key_only_when_absent() {
+        let store = MemoryStore::new();
+        store.remove_key();
+        let injected: [u8; 32] = std::array::from_fn(|i| i as u8);
+        // The injectable vector uses thirty-two distinct byte values, so the
+        // test proves the full width is carried rather than truncating a UUID
+        // or repeating one byte. Production randomness itself is not biased
+        // by requiring distinct values.
+        assert_eq!(
+            injected
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            32
+        );
+        let out = enroll_with_random(&store, enrollment_proof(), 1500, || Ok(injected)).unwrap();
+        assert_eq!(store.key_writes.get(), 1);
+        assert_eq!(store.mac_key().unwrap(), injected);
+        assert_eq!(store.pointer().as_deref(), Some(out.slot.as_str()));
+        assert_ne!(out.slot, ENROLLMENT_SLOT);
+
+        // A second call refuses at the active pointer before any key write:
+        // minting is only possible while active and pending are both absent.
+        let writes = store.key_writes.get();
+        assert_eq!(
+            enroll_with_random(&store, enrollment_proof(), 1500, || Ok([9; 32])),
+            Err(LockError::Invalid)
+        );
+        assert_eq!(store.key_writes.get(), writes);
+    }
+
+    #[test]
+    fn enrollment_refuses_mismatched_key_readback_before_record_writes() {
+        let store = MemoryStore::new();
+        store.remove_key();
+        store.corrupt_key_write.set(true);
+        let injected: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert_eq!(
+            enroll_with_random(&store, enrollment_proof(), 1500, || Ok(injected)),
+            Err(LockError::Unavailable)
+        );
+        assert_eq!(store.key_writes.get(), 1);
+        assert_ne!(store.mac_key().unwrap(), injected);
+        // The failed key verification happens before the transaction's first
+        // slot write; there is no memory fallback for the mismatched key.
+        assert_eq!(store.writes.get(), 0);
+        assert!(store.slots.borrow().is_empty());
+    }
+
+    #[test]
+    fn enrollment_refuses_existing_active_pending_or_record() {
+        let (active_store, _) = fresh_store();
+        let before = active_store.slots.borrow().clone();
+        assert_eq!(
+            enroll(&active_store, enrollment_proof(), 1500),
+            Err(LockError::Invalid)
+        );
+        assert_eq!(active_store.writes.get(), 0);
+        assert_eq!(active_store.key_writes.get(), 0);
+        assert_eq!(*active_store.slots.borrow(), before);
+
+        let pending_store = MemoryStore::new();
+        pending_store.seed(PENDING, b"interrupt");
+        assert_eq!(
+            enroll(&pending_store, enrollment_proof(), 1500),
+            Err(LockError::Pending)
+        );
+        assert_eq!(pending_store.writes.get(), 0);
+        assert_eq!(
+            pending_store.slot_bytes(PENDING).as_deref(),
+            Some(&b"interrupt"[..])
+        );
+
+        // The content-addressed initial record cannot legitimately exist in
+        // an empty store: enrollment writes its intent first and removes it
+        // only after publishing the active pointer. Treat the lone record as
+        // tampering or an externally removed pointer, never as a retry seed.
+        let staged = STANDARD.decode(ENROLLMENT_RECORD_B64).unwrap();
+        let lone_record = MemoryStore::new();
+        lone_record.seed(ENROLLMENT_SLOT, &staged);
+        assert_eq!(
+            enroll(&lone_record, enrollment_proof(), 1500),
+            Err(LockError::Invalid)
+        );
+        assert_eq!(lone_record.writes.get(), 0);
+        assert!(lone_record.slot_bytes(ACTIVE).is_none());
+    }
+
+    #[test]
+    fn enrollment_rejects_invalid_material_before_any_write() {
+        fn rejected(
+            mutate: impl FnOnce(&mut EnrollmentProof),
+            now: u64,
+            expected: LockError,
+            label: &str,
+        ) {
+            let store = MemoryStore::new();
+            // Keep the device key absent: rejection must happen before even
+            // the key mint, not merely before the record transaction writes.
+            store.remove_key();
+            let mut proof = enrollment_proof();
+            mutate(&mut proof);
+            assert_eq!(
+                enroll_with_random(&store, proof, now, || Ok([8; 32])),
+                Err(expected),
+                "{label}"
+            );
+            assert_eq!(store.writes.get(), 0, "{label}");
+            assert_eq!(store.key_writes.get(), 0, "{label}");
+            assert!(store.slots.borrow().is_empty(), "{label}");
+        }
+
+        rejected(
+            |p| p.account = " \t".into(),
+            1500,
+            LockError::Invalid,
+            "blank account",
+        );
+        rejected(
+            |p| p.account = "x".repeat(2000),
+            1500,
+            LockError::Invalid,
+            "account too large for a canonical v1 record",
+        );
+        rejected(
+            |p| p.origin = "http://manorama.xyz".into(),
+            1500,
+            LockError::Invalid,
+            "non-production origin",
+        );
+        rejected(
+            |p| p.kdf.alg = "argon2id".into(),
+            1500,
+            LockError::Invalid,
+            "wrong KDF algorithm",
+        );
+        rejected(
+            |p| p.kdf.hash = "SHA-512".into(),
+            1500,
+            LockError::Invalid,
+            "wrong KDF hash",
+        );
+        rejected(
+            |p| p.kdf.normalization = "NFC".into(),
+            1500,
+            LockError::Invalid,
+            "wrong KDF normalization",
+        );
+        rejected(
+            |p| p.kdf.iterations = 1,
+            1500,
+            LockError::Invalid,
+            "wrong KDF iterations",
+        );
+        rejected(
+            |p| p.kdf.dk_len = 16,
+            1500,
+            LockError::Invalid,
+            "wrong KDF length",
+        );
+        rejected(
+            |p| p.kdf.version = 2,
+            1500,
+            LockError::Invalid,
+            "wrong KDF version",
+        );
+        rejected(
+            |p| p.kdf.salt = "AAECAwQFBgcICQoLDA0ODw=".into(),
+            1500,
+            LockError::Invalid,
+            "short salt",
+        );
+        rejected(
+            |p| {
+                // Decodes to the same 32 bytes as the valid verifier but has
+                // non-zero padding bits, so canonical re-encoding differs.
+                p.verifier = p.verifier.replace("Hh8=", "Hh9=");
+            },
+            1500,
+            LockError::Invalid,
+            "non-canonical verifier",
+        );
+        rejected(
+            |p| p.fingerprint = "AQ==".into(),
+            1500,
+            LockError::Invalid,
+            "short fingerprint",
+        );
+        rejected(
+            |p| p.digest = "AQ==".into(),
+            1500,
+            LockError::Invalid,
+            "short digest",
+        );
+        rejected(
+            |p| p.exp = p.iat,
+            1500,
+            LockError::Invalid,
+            "empty validity window",
+        );
+        rejected(
+            |p| p.exp = p.iat + 604801,
+            1500,
+            LockError::Invalid,
+            "overlong validity window",
+        );
+        rejected(|_| {}, 2000, LockError::Invalid, "now at expiry");
+        rejected(|_| {}, 999, LockError::Invalid, "now before issuance");
+        rejected(
+            |p| p.iat = library_record::MAX_SAFE + 1,
+            1500,
+            LockError::Overflow,
+            "iat outside safe integer range",
+        );
+        rejected(
+            |p| p.exp = library_record::MAX_SAFE + 1,
+            1500,
+            LockError::Overflow,
+            "exp outside safe integer range",
+        );
+        rejected(
+            |_| {},
+            library_record::MAX_SAFE + 1,
+            LockError::Overflow,
+            "now outside safe integer range",
+        );
+    }
+
+    #[test]
+    fn enrollment_crash_before_intent_retries_cleanly() {
+        let store = MemoryStore::new();
+        store.fail_write_at.set(1);
+        assert!(enroll_with_random(&store, enrollment_proof(), 1500, || unreachable!()).is_err());
+        assert!(store.slot_bytes(PENDING).is_none());
+        assert!(store.slot_bytes(ACTIVE).is_none());
+        recover_pending(&store).unwrap();
+        store.fail_write_at.set(0);
+        let out = enroll_with_random(&store, enrollment_proof(), 1500, || unreachable!()).unwrap();
+        assert_eq!(out.slot, ENROLLMENT_SLOT);
+    }
+
+    #[test]
+    fn enrollment_crash_after_intent_before_stage_clears_and_retries() {
+        let store = MemoryStore::new();
+        // With an existing device key the writes are: intent, record, pointer.
+        // Failing the second leaves exactly the authenticated enrollment
+        // intent, before any staged record or publish can exist.
+        store.fail_write_at.set(2);
+        assert!(enroll_with_random(&store, enrollment_proof(), 1500, || unreachable!()).is_err());
+        let intent = store.slot_bytes(PENDING).unwrap();
+        assert_eq!(STANDARD.encode(&intent), ENROLLMENT_PENDING_B64);
+        assert!(store.slot_bytes(ENROLLMENT_SLOT).is_none());
+        assert!(store.slot_bytes(ACTIVE).is_none());
+
+        recover_pending(&store).unwrap();
+        assert!(store.slot_bytes(PENDING).is_none());
+        assert!(store.slot_bytes(ACTIVE).is_none());
+        recover_pending(&store).unwrap();
+
+        store.fail_write_at.set(0);
+        let out = enroll_with_random(&store, enrollment_proof(), 1500, || unreachable!()).unwrap();
+        assert_eq!(out.slot, ENROLLMENT_SLOT);
+    }
+
+    #[test]
+    fn enrollment_crash_after_stage_before_publish_rolls_forward() {
+        let store = MemoryStore::new();
+        store.fail_write_at.set(3);
+        assert!(enroll_with_random(&store, enrollment_proof(), 1500, || unreachable!()).is_err());
+        assert!(store.slot_bytes(PENDING).is_some());
+        assert!(store.slot_bytes(ENROLLMENT_SLOT).is_some());
+        assert!(store.slot_bytes(ACTIVE).is_none());
+
+        recover_pending(&store).unwrap();
+        assert_eq!(store.pointer().as_deref(), Some(ENROLLMENT_SLOT));
+        assert!(store.slot_bytes(PENDING).is_none());
+        assert!(store.slot_bytes(ENROLLMENT_SLOT).is_some());
+        recover_pending(&store).unwrap();
+    }
+
+    #[test]
+    fn enrollment_crash_after_publish_before_cleanup_finishes_cleanup() {
+        let store = MemoryStore::new();
+        store.fail_delete_at.set(1);
+        assert!(enroll_with_random(&store, enrollment_proof(), 1500, || unreachable!()).is_err());
+        assert_eq!(store.pointer().as_deref(), Some(ENROLLMENT_SLOT));
+        assert!(store.slot_bytes(PENDING).is_some());
+
+        recover_pending(&store).unwrap();
+        assert_eq!(store.pointer().as_deref(), Some(ENROLLMENT_SLOT));
+        assert!(store.slot_bytes(PENDING).is_none());
+        assert!(store.slot_bytes(ENROLLMENT_SLOT).is_some());
+        recover_pending(&store).unwrap();
+    }
+
+    #[test]
+    fn malformed_and_cross_account_enrollment_intents_are_left_in_place() {
+        // An enrollment intent must authenticate kind=enroll *and* carry the
+        // canonical empty old slot. Even a correctly tagged nonzero old slot
+        // is malformed and is never interpreted as an update or cleared.
+        let malformed_store = MemoryStore::new();
+        let malformed =
+            encode_pending(PendingKind::Enroll, ENROLLMENT_SLOT, ENROLLMENT_SLOT, &KEY).unwrap();
+        malformed_store.seed(PENDING, &malformed);
+        assert_eq!(recover_pending(&malformed_store), Err(LockError::Corrupt));
+        assert_eq!(
+            malformed_store.slot_bytes(PENDING).as_deref(),
+            Some(&malformed[..])
+        );
+
+        // A valid enrollment intent for one account must never publish over
+        // another account's active pointer, even when its own staged record
+        // is present and authentic.
+        let (cross_store, fixture_slot) = fresh_store();
+        let staged = STANDARD.decode(ENROLLMENT_RECORD_B64).unwrap();
+        cross_store.seed(ENROLLMENT_SLOT, &staged);
+        let cross = encode_pending(PendingKind::Enroll, "", ENROLLMENT_SLOT, &KEY).unwrap();
+        cross_store.seed(PENDING, &cross);
+        assert_ne!(&fixture_slot[..73], &ENROLLMENT_SLOT[..73]);
+        assert_eq!(recover_pending(&cross_store), Err(LockError::Repair));
+        assert_eq!(
+            cross_store.pointer().as_deref(),
+            Some(fixture_slot.as_str())
+        );
+        assert_eq!(cross_store.slot_bytes(PENDING).as_deref(), Some(&cross[..]));
+    }
+
+    #[test]
+    fn enrollment_unauthenticated_staged_bytes_are_never_cleared() {
+        let store = MemoryStore::new();
+        store.fail_write_at.set(2);
+        assert!(enroll_with_random(&store, enrollment_proof(), 1500, || unreachable!()).is_err());
+        store.fail_write_at.set(0);
+        // Once bytes exist at the authenticated intent's content address but
+        // fail authentication, clearing the intent would destroy evidence of
+        // the collision/tamper. Recovery leaves both exactly in place.
+        store.seed(ENROLLMENT_SLOT, b"not-the-record");
+        assert_eq!(recover_pending(&store), Err(LockError::Corrupt));
+        assert!(store.slot_bytes(PENDING).is_some());
+        assert_eq!(
+            store.slot_bytes(ENROLLMENT_SLOT).as_deref(),
+            Some(&b"not-the-record"[..])
+        );
+        assert!(store.slot_bytes(ACTIVE).is_none());
     }
 
     #[test]
@@ -765,7 +1565,7 @@ mod tests {
         // binding the fixture slot to the committed attempt slot.
         assert_eq!(
             STANDARD.encode(&intent),
-            "eyJib2R5Ijp7Im5ld1Nsb3QiOiJhY2NvdW50LWYxNmQwNWVjNmIyOTI0OGQyYzYxYWRiMWU5MjYzZjc4ZTRmN2JhY2UxYjk1NTAxNGEyZDE3ODcyY2ZlNDA2NGQtY2YyNDQ5N2QwMzVhZmExNTVjMTFjOTc1N2IyMTM2YmQ2YmM3ZTBkNjk3ZjJkZmU3ZjdhZTA4N2QyNDA0Y2NlMyIsIm9sZFNsb3QiOiJhY2NvdW50LWYxNmQwNWVjNmIyOTI0OGQyYzYxYWRiMWU5MjYzZjc4ZTRmN2JhY2UxYjk1NTAxNGEyZDE3ODcyY2ZlNDA2NGQtYjgzYWFmNzU5NDI1YWZiMTJlZGE1ZjI0M2VhZWZiMDViZjNiNzhkNTI0ZjI5NTk1ZDcyY2Y4YTdjNzIxNTg1OSIsInZlcnNpb24iOjF9LCJ0YWciOiJoODh5NkRUcTQzaFA0cE80QkVwN2VpOXNyMVZRYTE1bVpBeXhZMG41S0tZPSJ9"
+            "eyJib2R5Ijp7ImtpbmQiOiJ1cGRhdGUiLCJuZXdTbG90IjoiYWNjb3VudC1mMTZkMDVlYzZiMjkyNDhkMmM2MWFkYjFlOTI2M2Y3OGU0ZjdiYWNlMWI5NTUwMTRhMmQxNzg3MmNmZTQwNjRkLWNmMjQ0OTdkMDM1YWZhMTU1YzExYzk3NTdiMjEzNmJkNmJjN2UwZDY5N2YyZGZlN2Y3YWUwODdkMjQwNGNjZTMiLCJvbGRTbG90IjoiYWNjb3VudC1mMTZkMDVlYzZiMjkyNDhkMmM2MWFkYjFlOTI2M2Y3OGU0ZjdiYWNlMWI5NTUwMTRhMmQxNzg3MmNmZTQwNjRkLWI4M2FhZjc1OTQyNWFmYjEyZWRhNWYyNDNlYWVmYjA1YmYzYjc4ZDUyNGYyOTU5NWQ3MmNmOGE3YzcyMTU4NTkiLCJ2ZXJzaW9uIjoyfSwidGFnIjoiR3lvMkhSTjZEWmhiazV4ZmtJbFhGcXAwcW9lNithd2tPNE5BT1AwanhnVT0ifQ=="
         );
 
         recover_pending(&store).unwrap();
@@ -885,7 +1685,7 @@ mod tests {
         let new_raw = library_record::encode(&changed, &tag).unwrap();
         let new_slot = library_record::slot_name(&changed.account, &new_raw);
         store.seed(&new_slot, &new_raw);
-        let mut forged = encode_pending(&old_slot, &new_slot, &KEY).unwrap();
+        let mut forged = encode_pending(PendingKind::Update, &old_slot, &new_slot, &KEY).unwrap();
         let n = forged.len();
         forged[n - 3] ^= 1;
         store.seed(PENDING, &forged);
@@ -897,10 +1697,51 @@ mod tests {
         // the slots' account prefixes differ, so decode fails before any
         // publication or retirement acts on it.
         let alien = library_record::slot_name("other-account", b"alien");
-        let cross = encode_pending(&old_slot, &alien, &KEY).unwrap();
+        let cross = encode_pending(PendingKind::Update, &old_slot, &alien, &KEY).unwrap();
         store.seed(PENDING, &cross);
         assert_eq!(recover_pending(&store), Err(LockError::Corrupt));
         assert_eq!(store.slot_bytes(PENDING).as_deref(), Some(&cross[..]));
+        assert_eq!(store.pointer().as_deref(), Some(old_slot.as_str()));
+
+        // The pre-release update-only v1 shape has no compatibility path,
+        // even when it carries a valid HMAC under the same pending domain:
+        // only the deliberately versioned kind-bearing schema is read.
+        let legacy_body = serde_json::json!({
+            "newSlot": new_slot,
+            "oldSlot": old_slot,
+            "version": 1,
+        });
+        let legacy_body_bytes = serde_json::to_vec(&legacy_body).unwrap();
+        let mut mac = Hmac::<Sha256>::new_from_slice(&KEY).unwrap();
+        mac.update(PENDING_DOMAIN);
+        mac.update(&legacy_body_bytes);
+        let legacy = serde_json::to_vec(&serde_json::json!({
+            "body": legacy_body,
+            "tag": STANDARD.encode(mac.finalize().into_bytes()),
+        }))
+        .unwrap();
+        store.seed(PENDING, &legacy);
+        assert_eq!(recover_pending(&store), Err(LockError::Corrupt));
+        assert_eq!(store.slot_bytes(PENDING).as_deref(), Some(&legacy[..]));
+        assert_eq!(store.pointer().as_deref(), Some(old_slot.as_str()));
+
+        // Even the kind-bearing shape is exact about its schema version:
+        // a correctly tagged version-1 body is not a second accepted dialect.
+        let mut versioned: Pending = serde_json::from_slice(
+            &encode_pending(PendingKind::Update, &old_slot, &new_slot, &KEY).unwrap(),
+        )
+        .unwrap();
+        versioned.body.version = 1;
+        versioned.tag = STANDARD.encode(
+            pending_mac(&versioned.body, &KEY)
+                .unwrap()
+                .finalize()
+                .into_bytes(),
+        );
+        let versioned = serde_json::to_vec(&versioned).unwrap();
+        store.seed(PENDING, &versioned);
+        assert_eq!(recover_pending(&store), Err(LockError::Corrupt));
+        assert_eq!(store.slot_bytes(PENDING).as_deref(), Some(&versioned[..]));
         assert_eq!(store.pointer().as_deref(), Some(old_slot.as_str()));
     }
 
@@ -916,7 +1757,7 @@ mod tests {
         // Forge — with the device key, as only our own code could — an
         // intent binding the revoked slot back to the original active
         // record. Recovery must refuse rather than un-revoke.
-        let intent = encode_pending(&revoked.slot, &old_slot, &KEY).unwrap();
+        let intent = encode_pending(PendingKind::Update, &revoked.slot, &old_slot, &KEY).unwrap();
         store.seed(PENDING, &intent);
         assert_eq!(recover_pending(&store), Err(LockError::Repair));
         assert_eq!(store.pointer().unwrap(), revoked.slot);
@@ -926,7 +1767,7 @@ mod tests {
         // left for repair — roll-forward requires pointer == old or new.
         let stranger_a = library_record::slot_name("fixture", b"stranger-a");
         let stranger_b = library_record::slot_name("fixture", b"stranger-b");
-        let intent = encode_pending(&stranger_a, &stranger_b, &KEY).unwrap();
+        let intent = encode_pending(PendingKind::Update, &stranger_a, &stranger_b, &KEY).unwrap();
         store.seed(PENDING, &intent);
         assert_eq!(recover_pending(&store), Err(LockError::Repair));
         assert_eq!(store.pointer().unwrap(), revoked.slot);

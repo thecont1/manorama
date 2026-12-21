@@ -6,12 +6,14 @@ import Foundation
 /// injection, and the same parity constants — so a divergence between the
 /// two cores fails here, not in production. No credential store is touched.
 final class LibraryLockMemoryStore: LibraryLockStore {
-    let key: Data
+    var key: Data?
     let device: String
     let backend: String
     var slots: [String: Data] = [:]
     private(set) var writes = 0
     private(set) var deletes = 0
+    private(set) var keyWrites = 0
+    var corruptKeyWrite = false
     var failWriteAt = 0
     var failDeleteAt = 0
 
@@ -24,8 +26,15 @@ final class LibraryLockMemoryStore: LibraryLockStore {
     func seed(_ slot: String, _ bytes: Data) { slots[slot] = bytes }
 
     func macKey() throws -> Data {
+        guard let key else { throw LibraryLockError.absent }
         guard key.count == 32 else { throw LibraryLockError.corrupt }
         return key
+    }
+
+    func writeMacKey(_ key: Data) throws {
+        guard key.count == 32 else { throw LibraryLockError.corrupt }
+        keyWrites += 1
+        self.key = corruptKeyWrite ? Data(repeating: 0, count: 32) : key
     }
 
     func deviceID() throws -> String { device }
@@ -53,14 +62,70 @@ enum LibraryLockTestSuite {
     /// Parity constant shared with the Rust suite: the authenticated
     /// pending intent binding the fixture slot to the committed slot.
     private static let pendingParityBase64 =
-        "eyJib2R5Ijp7Im5ld1Nsb3QiOiJhY2NvdW50LWYxNmQwNWVjNmIyOTI0OGQyYzYxYWRiMWU5MjYzZjc4ZTRmN2JhY2UxYjk1NTAxNGEyZDE3ODcyY2ZlNDA2NGQtY2YyNDQ5N2QwMzVhZmExNTVjMTFjOTc1N2IyMTM2YmQ2YmM3ZTBkNjk3ZjJkZmU3ZjdhZTA4N2QyNDA0Y2NlMyIsIm9sZFNsb3QiOiJhY2NvdW50LWYxNmQwNWVjNmIyOTI0OGQyYzYxYWRiMWU5MjYzZjc4ZTRmN2JhY2UxYjk1NTAxNGEyZDE3ODcyY2ZlNDA2NGQtYjgzYWFmNzU5NDI1YWZiMTJlZGE1ZjI0M2VhZWZiMDViZjNiNzhkNTI0ZjI5NTk1ZDcyY2Y4YTdjNzIxNTg1OSIsInZlcnNpb24iOjF9LCJ0YWciOiJoODh5NkRUcTQzaFA0cE80QkVwN2VpOXNyMVZRYTE1bVpBeXhZMG41S0tZPSJ9"
+        "eyJib2R5Ijp7ImtpbmQiOiJ1cGRhdGUiLCJuZXdTbG90IjoiYWNjb3VudC1mMTZkMDVlYzZiMjkyNDhkMmM2MWFkYjFlOTI2M2Y3OGU0ZjdiYWNlMWI5NTUwMTRhMmQxNzg3MmNmZTQwNjRkLWNmMjQ0OTdkMDM1YWZhMTU1YzExYzk3NTdiMjEzNmJkNmJjN2UwZDY5N2YyZGZlN2Y3YWUwODdkMjQwNGNjZTMiLCJvbGRTbG90IjoiYWNjb3VudC1mMTZkMDVlYzZiMjkyNDhkMmM2MWFkYjFlOTI2M2Y3OGU0ZjdiYWNlMWI5NTUwMTRhMmQxNzg3MmNmZTQwNjRkLWI4M2FhZjc1OTQyNWFmYjEyZWRhNWYyNDNlYWVmYjA1YmYzYjc4ZDUyNGYyOTU5NWQ3MmNmOGE3YzcyMTU4NTkiLCJ2ZXJzaW9uIjoyfSwidGFnIjoiR3lvMkhSTjZEWmhiazV4ZmtJbFhGcXAwcW9lNithd2tPNE5BT1AwanhnVT0ifQ=="
+
+    // Enrollment parity constants shared with the Rust suite: exact
+    // canonical record bytes, content-addressed slot and authenticated
+    // enrollment intent for `enrollmentProof()` at now=1500.
+    private static let enrollmentSlot =
+        "account-56c546f3fd1e053970806fcbc8baa9ae6f2238e1472430c40aaa748b2b5c5af1-0e29e55bae54157f3338e68c279fab9c26dea3efc04720e464b0a823399502c9"
+    private static let enrollmentRecordBase64 =
+        "eyJib2R5Ijp7ImFjY291bnQiOiJlbnJvbGxtZW50LWFjY291bnQiLCJiYWNrZW5kIjoibWFjb3Mta2V5Y2hhaW4iLCJkZXZpY2UiOiJkZXZpY2UiLCJkaWdlc3QiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4PSIsImV4cCI6MjAwMCwiZmFpbGVkQXR0ZW1wdHMiOjAsImZpbmdlcnByaW50IjoiSUNFaUl5UWxKaWNvS1NvckxDMHVMekF4TWpNME5UWTNPRGs2T3p3OVBqOD0iLCJoaWdoZXN0SWF0IjoxMDAwLCJpYXQiOjEwMDAsImtkZiI6eyJhbGciOiJQQktERjIiLCJka0xlbiI6MzIsImhhc2giOiJTSEEtMjU2IiwiaXRlcmF0aW9ucyI6NjAwMDAwLCJub3JtYWxpemF0aW9uIjoiTkZLQyIsInNhbHQiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R3PT0iLCJ2ZXJzaW9uIjoxfSwibmV4dEF0dGVtcHRBdCI6MCwib2JzZXJ2ZWRBdCI6MTUwMCwib3JpZ2luIjoiaHR0cHM6Ly9tYW5vcmFtYS54eXoiLCJwYXNzd29yZEdlbmVyYXRpb24iOjEsInNuYXBzaG90R2VuZXJhdGlvbiI6MSwic3RhdGUiOiJhY3RpdmUiLCJ0cnVzdGVkQXQiOjE1MDAsInZlcmlmaWVyIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOD0iLCJ2ZXJzaW9uIjoxfSwidGFnIjoiL2Z3MzRTR3gxaXd0U3BpOXkyY1ZhUVdUcDd4V0NMRkJka3NldjE5YjNDZz0ifQ=="
+    private static let enrollmentPendingBase64 =
+        "eyJib2R5Ijp7ImtpbmQiOiJlbnJvbGwiLCJuZXdTbG90IjoiYWNjb3VudC01NmM1NDZmM2ZkMWUwNTM5NzA4MDZmY2JjOGJhYTlhZTZmMjIzOGUxNDcyNDMwYzQwYWFhNzQ4YjJiNWM1YWYxLTBlMjllNTViYWU1NDE1N2YzMzM4ZTY4YzI3OWZhYjljMjZkZWEzZWZjMDQ3MjBlNDY0YjBhODIzMzk5NTAyYzkiLCJvbGRTbG90IjoiIiwidmVyc2lvbiI6Mn0sInRhZyI6IkhNOERxN25yMDJjUEVzanJuc1NaODIreDVIMHVSenZYMFlsb2M2b3c2OHc9In0="
+
+    static func enrollmentProof() -> LibraryLockEnrollmentProof {
+        LibraryLockEnrollmentProof(
+            account: "enrollment-account",
+            origin: "https://manorama.xyz",
+            fingerprint: "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+            iat: 1000,
+            exp: 2000,
+            kdf: LibraryLockEnrollmentKdf(
+                alg: "PBKDF2",
+                dkLen: 32,
+                hash: "SHA-256",
+                iterations: 600000,
+                normalization: "NFKC",
+                salt: "AAECAwQFBgcICQoLDA0ODw==",
+                version: 1
+            ),
+            verifier: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+            digest: "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8="
+        )
+    }
 
     /// Forge a structurally valid pending intent under the device key —
     /// the Rust suite does the same through its private `encode_pending`;
     /// here the codec is mirrored so the production surface stays closed.
     /// If the core's codec ever changes, these intents stop authenticating
     /// and the forgery tests fail loudly.
-    static func forgePendingIntent(oldSlot: String, newSlot: String, key: Data) -> Data? {
+    static func forgePendingIntent(kind: String = "update", oldSlot: String, newSlot: String, key: Data, version: UInt64 = 2) -> Data? {
+        struct Body: Codable {
+            let kind: String
+            let newSlot: String
+            let oldSlot: String
+            let version: UInt64
+        }
+        struct Pending: Codable {
+            let body: Body
+            let tag: String
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let body = Body(kind: kind, newSlot: newSlot, oldSlot: oldSlot, version: version)
+        guard let bodyBytes = try? encoder.encode(body) else { return nil }
+        var message = Data("manorama.library-lock.v1/pending\0".utf8)
+        message.append(bodyBytes)
+        let tag = Data(HMAC<SHA256>.authenticationCode(
+            for: message, using: SymmetricKey(data: key))).base64EncodedString()
+        return try? encoder.encode(Pending(body: body, tag: tag))
+    }
+
+    /// Forge the pre-release update-only v1 shape, correctly tagged under
+    /// the same domain. The versioned kind-bearing codec must still refuse
+    /// it: nothing shipped, so there is deliberately no compatibility path.
+    static func forgeLegacyUpdateIntent(oldSlot: String, newSlot: String, key: Data) -> Data? {
         struct Body: Codable {
             let newSlot: String
             let oldSlot: String
@@ -146,6 +211,49 @@ enum LibraryLockTestSuite {
             case .success(let out): check(label, false, "unexpected success slot=\(out.slot)")
             case .failure(let error): check(label, error == expected, "got \(error)")
             }
+        }
+        func enrollNoMint(_ store: LibraryLockMemoryStore, _ proof: LibraryLockEnrollmentProof, _ now: UInt64)
+            -> Result<LibraryLockEnrollmentOutcome, LibraryLockError> {
+            do {
+                return .success(try LibraryLockCore.enroll(store: store, proof: proof, now: now, randomBytes: {
+                    fatalError("an existing device key must be reused")
+                }))
+            } catch let error as LibraryLockError {
+                return .failure(error)
+            } catch {
+                return .failure(.unavailable)
+            }
+        }
+        func enrollInjected(_ store: LibraryLockMemoryStore, _ proof: LibraryLockEnrollmentProof,
+                            _ now: UInt64, _ bytes: Data)
+            -> Result<LibraryLockEnrollmentOutcome, LibraryLockError> {
+            do {
+                return .success(try LibraryLockCore.enroll(store: store, proof: proof, now: now, randomBytes: { bytes }))
+            } catch let error as LibraryLockError {
+                return .failure(error)
+            } catch {
+                return .failure(.unavailable)
+            }
+        }
+        func expectEnrollmentError(_ label: String,
+                                   _ result: Result<LibraryLockEnrollmentOutcome, LibraryLockError>,
+                                   _ expected: LibraryLockError) {
+            switch result {
+            case .success(let out): check(label, false, "unexpected success slot=\(out.slot)")
+            case .failure(let error): check(label, error == expected, "got \(error)")
+            }
+        }
+        func expectEnrollmentRejected(_ label: String, now: UInt64 = 1500,
+                                      expected: LibraryLockError = .invalid,
+                                      mutate: (inout LibraryLockEnrollmentProof) -> Void) {
+            let store = LibraryLockMemoryStore(key: key)
+            // Keep the device key absent: rejection must happen before even
+            // the key mint, not merely before the record transaction writes.
+            store.key = nil
+            var proof = LibraryLockTestSuite.enrollmentProof()
+            mutate(&proof)
+            expectEnrollmentError(label, enrollInjected(store, proof, now, Data(repeating: 8, count: 32)), expected)
+            check("\(label) writes nothing", store.writes == 0 && store.keyWrites == 0 && store.slots.isEmpty, "")
         }
 
         // 1. A correct attempt commits the deterministic revision — the
@@ -336,6 +444,27 @@ enum LibraryLockTestSuite {
         } else {
             check("lock cross-account forge built", false, "")
         }
+        // The pre-release update-only v1 shape has no compatibility path,
+        // even with a valid HMAC: only the deliberately versioned
+        // kind-bearing schema is read.
+        if let legacy = forgeLegacyUpdateIntent(oldSlot: old7, newSlot: attemptParitySlot, key: key) {
+            s7.seed("pending", legacy)
+            check("lock legacy v1 intent is corrupt", recover(s7) == .corrupt, "")
+            check("lock legacy v1 intent preserved", s7.slots["pending"] == legacy, "")
+            check("lock legacy v1 keeps pointer", pointer(s7) == old7, "")
+        } else {
+            check("lock legacy v1 forge built", false, "")
+        }
+        // Even the kind-bearing shape is exact about its schema version:
+        // a correctly tagged version-1 body is not a second accepted dialect.
+        if let versioned = forgePendingIntent(oldSlot: old7, newSlot: attemptParitySlot, key: key, version: 1) {
+            s7.seed("pending", versioned)
+            check("lock kind-bearing v1 intent is corrupt", recover(s7) == .corrupt, "")
+            check("lock kind-bearing v1 intent preserved", s7.slots["pending"] == versioned, "")
+            check("lock kind-bearing v1 keeps pointer", pointer(s7) == old7, "")
+        } else {
+            check("lock kind-bearing v1 forge built", false, "")
+        }
 
         // 8. Roll-forward must never resurrect an active record over a
         //    revoked one, and an intent matching neither slot is repair.
@@ -371,5 +500,220 @@ enum LibraryLockTestSuite {
         s9.seed("pending", Data("interrupt".utf8))
         expectError("lock pending blocks transition", revoke(s9, old9, 50), .pending)
         check("lock pending not cleared by transition", s9.slots["pending"] == Data("interrupt".utf8), "")
+
+        // 10. Enrollment commits the exact canonical bytes and slot shared
+        //     with Rust. The injected-randomness seam must never run when a
+        //     device key already exists.
+        let e1 = LibraryLockMemoryStore(key: key)
+        switch enrollNoMint(e1, LibraryLockTestSuite.enrollmentProof(), 1500) {
+        case .success(let out):
+            check("enrollment commits the parity slot", out.slot == enrollmentSlot, "got \(out.slot)")
+            check("enrollment pointer published", pointer(e1) == enrollmentSlot, "")
+            check("enrollment pending cleared", e1.slots["pending"] == nil, "")
+            check("enrollment key not minted", e1.keyWrites == 0, "")
+            check("enrollment record bytes parity",
+                  e1.slots[enrollmentSlot] == Data(base64Encoded: enrollmentRecordBase64), "")
+            if let recordRaw = e1.slots[enrollmentSlot],
+               let body = NativeBridge.LibraryRecord.authenticatedBody(recordRaw, key: key) {
+                check("enrollment initial record fields",
+                      body.account == "enrollment-account" && body.backend == "macos-keychain"
+                        && body.device == "device" && body.state == "active"
+                        && body.failedAttempts == 0 && body.nextAttemptAt == 0
+                        && body.passwordGeneration == 1 && body.snapshotGeneration == 1
+                        && body.highestIat == 1000 && body.trustedAt == 1500 && body.observedAt == 1500, "")
+            } else {
+                check("enrollment record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("enrollment commits", false, "threw \(error)")
+        }
+
+        // A one-second window at the top of the safe-integer range remains
+        // valid: the derived comparison horizon is never itself persisted.
+        var edgeProof = LibraryLockTestSuite.enrollmentProof()
+        edgeProof.iat = 9_007_199_254_740_990
+        edgeProof.exp = 9_007_199_254_740_991
+        switch enrollNoMint(LibraryLockMemoryStore(key: key), edgeProof, edgeProof.iat) {
+        case .success(let edge):
+            check("enrollment safe-integer edge commits", !edge.slot.isEmpty, "")
+        case .failure(let error):
+            check("enrollment safe-integer edge commits", false, "threw \(error)")
+        }
+
+        // 11. The injectable vector uses thirty-two distinct byte values,
+        //     proving the full width is carried. Production randomness is not
+        //     biased by requiring distinct values.
+        let e2 = LibraryLockMemoryStore(key: key)
+        e2.key = nil
+        let injected = Data((0..<32).map { UInt8($0) })
+        check("enrollment random vector is 32 distinct bytes", Set(injected).count == 32, "")
+        switch enrollInjected(e2, LibraryLockTestSuite.enrollmentProof(), 1500, injected) {
+        case .success(let out):
+            check("enrollment writes full injected key", e2.keyWrites == 1 && e2.key == injected, "")
+            check("enrollment uses minted key", pointer(e2) == out.slot && out.slot != enrollmentSlot, "")
+        case .failure(let error):
+            check("enrollment mints absent key", false, "threw \(error)")
+        }
+        let mintWrites = e2.keyWrites
+        expectEnrollmentError("enrollment refuses once active exists",
+                              enrollInjected(e2, LibraryLockTestSuite.enrollmentProof(), 1500, Data(repeating: 9, count: 32)),
+                              .invalid)
+        check("enrollment refusal never mints", e2.keyWrites == mintWrites, "")
+
+        // A key write whose readback differs is refused before the first
+        // record-transaction slot write; there is no memory fallback.
+        let e2readback = LibraryLockMemoryStore(key: key)
+        e2readback.key = nil
+        e2readback.corruptKeyWrite = true
+        expectEnrollmentError("enrollment mismatched key readback refused",
+                              enrollInjected(e2readback, LibraryLockTestSuite.enrollmentProof(), 1500, injected),
+                              .unavailable)
+        check("enrollment key readback mismatch writes no slots",
+              e2readback.keyWrites == 1 && e2readback.writes == 0 && e2readback.slots.isEmpty
+                && e2readback.key != injected, "")
+
+        // 12. Existing active/pending state — or a lone content-addressed
+        //     enrollment record — refuses before any write.
+        let (e3active, _) = freshStore()
+        let beforeActive = e3active.slots
+        expectEnrollmentError("enrollment refuses active pointer",
+                              enrollNoMint(e3active, LibraryLockTestSuite.enrollmentProof(), 1500), .invalid)
+        check("enrollment active refusal writes nothing",
+              e3active.writes == 0 && e3active.keyWrites == 0 && e3active.slots == beforeActive, "")
+        let e3pending = LibraryLockMemoryStore(key: key)
+        e3pending.seed("pending", Data("interrupt".utf8))
+        expectEnrollmentError("enrollment refuses pending intent",
+                              enrollNoMint(e3pending, LibraryLockTestSuite.enrollmentProof(), 1500), .pending)
+        check("enrollment pending refusal writes nothing",
+              e3pending.writes == 0 && e3pending.slots["pending"] == Data("interrupt".utf8), "")
+        let lone = LibraryLockMemoryStore(key: key)
+        if let record = Data(base64Encoded: enrollmentRecordBase64) {
+            lone.seed(enrollmentSlot, record)
+        }
+        expectEnrollmentError("enrollment refuses lone active record",
+                              enrollNoMint(lone, LibraryLockTestSuite.enrollmentProof(), 1500), .invalid)
+        check("enrollment lone-record refusal writes nothing",
+              lone.writes == 0 && lone.slots["active"] == nil, "")
+
+        // 13. Every invalid field, time relationship, origin or unsafe
+        //     integer is rejected before even a device-key write.
+        expectEnrollmentRejected("enrollment blank account rejected") { $0.account = " \t" }
+        expectEnrollmentRejected("enrollment oversized account rejected") { $0.account = String(repeating: "x", count: 2000) }
+        expectEnrollmentRejected("enrollment non-production origin rejected") { $0.origin = "http://manorama.xyz" }
+        expectEnrollmentRejected("enrollment wrong KDF algorithm rejected") { $0.kdf.alg = "argon2id" }
+        expectEnrollmentRejected("enrollment wrong KDF hash rejected") { $0.kdf.hash = "SHA-512" }
+        expectEnrollmentRejected("enrollment wrong KDF normalization rejected") { $0.kdf.normalization = "NFC" }
+        expectEnrollmentRejected("enrollment wrong KDF iterations rejected") { $0.kdf.iterations = 1 }
+        expectEnrollmentRejected("enrollment wrong KDF length rejected") { $0.kdf.dkLen = 16 }
+        expectEnrollmentRejected("enrollment wrong KDF version rejected") { $0.kdf.version = 2 }
+        expectEnrollmentRejected("enrollment short salt rejected") { $0.kdf.salt = "AAECAwQFBgcICQoLDA0ODw=" }
+        expectEnrollmentRejected("enrollment noncanonical verifier rejected") {
+            $0.verifier = $0.verifier.replacingOccurrences(of: "Hh8=", with: "Hh9=")
+        }
+        expectEnrollmentRejected("enrollment short fingerprint rejected") { $0.fingerprint = "AQ==" }
+        expectEnrollmentRejected("enrollment short digest rejected") { $0.digest = "AQ==" }
+        expectEnrollmentRejected("enrollment empty window rejected") { $0.exp = $0.iat }
+        expectEnrollmentRejected("enrollment overlong window rejected") { $0.exp = $0.iat + 604801 }
+        expectEnrollmentRejected("enrollment expiry reached rejected", now: 2000) { _ in }
+        expectEnrollmentRejected("enrollment future issuance rejected", now: 999) { _ in }
+        expectEnrollmentRejected("enrollment unsafe iat rejected", expected: .overflow) {
+            $0.iat = 9_007_199_254_740_992
+        }
+        expectEnrollmentRejected("enrollment unsafe exp rejected", expected: .overflow) {
+            $0.exp = 9_007_199_254_740_992
+        }
+        expectEnrollmentRejected("enrollment unsafe now rejected", now: 9_007_199_254_740_992, expected: .overflow) { _ in }
+
+        // 14. Crash before staging: before the intent there is nothing to
+        //     recover; after the intent but before the record, recovery can
+        //     prove no access was possible and clear exactly that intent.
+        let e4a = LibraryLockMemoryStore(key: key)
+        e4a.failWriteAt = 1
+        _ = enrollNoMint(e4a, LibraryLockTestSuite.enrollmentProof(), 1500)
+        check("enrollment pre-intent crash leaves no active", e4a.slots["active"] == nil, "")
+        check("enrollment pre-intent recovery is empty", recover(e4a) == nil, "")
+        e4a.failWriteAt = 0
+        if case .success(let retried) = enrollNoMint(e4a, LibraryLockTestSuite.enrollmentProof(), 1500) {
+            check("enrollment pre-intent retry reaches parity slot", retried.slot == enrollmentSlot, "")
+        } else {
+            check("enrollment pre-intent retry commits", false, "")
+        }
+
+        let e4 = LibraryLockMemoryStore(key: key)
+        e4.failWriteAt = 2
+        _ = enrollNoMint(e4, LibraryLockTestSuite.enrollmentProof(), 1500)
+        check("enrollment pre-stage crash keeps intent",
+              e4.slots["pending"] == Data(base64Encoded: enrollmentPendingBase64), "")
+        check("enrollment pre-stage crash has no record", e4.slots[enrollmentSlot] == nil, "")
+        check("enrollment pre-stage crash has no active", e4.slots["active"] == nil, "")
+        check("enrollment uncommittable intent clears", recover(e4) == nil, "")
+        check("enrollment uncommittable cleanup leaves no active", e4.slots["active"] == nil, "")
+        check("enrollment cleanup recovery idempotent", recover(e4) == nil, "")
+        e4.failWriteAt = 0
+        if case .success(let retried) = enrollNoMint(e4, LibraryLockTestSuite.enrollmentProof(), 1500) {
+            check("enrollment post-cleanup retry reaches parity slot", retried.slot == enrollmentSlot, "")
+        } else {
+            check("enrollment post-cleanup retry commits", false, "")
+        }
+
+        // 15. Crash after staging before publish rolls forward; crash after
+        //     publish before cleanup finishes cleanup. Both recoveries are
+        //     idempotent once the intent is gone.
+        let e5a = LibraryLockMemoryStore(key: key)
+        e5a.failWriteAt = 3
+        _ = enrollNoMint(e5a, LibraryLockTestSuite.enrollmentProof(), 1500)
+        check("enrollment staged crash keeps record", e5a.slots[enrollmentSlot] != nil, "")
+        check("enrollment staged crash has no active", e5a.slots["active"] == nil, "")
+        check("enrollment staged recovery rolls forward", recover(e5a) == nil, "")
+        check("enrollment staged recovery publishes", pointer(e5a) == enrollmentSlot, "")
+        check("enrollment staged recovery clears intent", e5a.slots["pending"] == nil, "")
+        check("enrollment staged recovery idempotent", recover(e5a) == nil, "")
+
+        let e5 = LibraryLockMemoryStore(key: key)
+        e5.failDeleteAt = 1
+        _ = enrollNoMint(e5, LibraryLockTestSuite.enrollmentProof(), 1500)
+        check("enrollment publish landed before cleanup failure", pointer(e5) == enrollmentSlot, "")
+        check("enrollment intent survives cleanup failure", e5.slots["pending"] != nil, "")
+        check("enrollment publish recovery finishes", recover(e5) == nil, "")
+        check("enrollment publish recovery clears intent", e5.slots["pending"] == nil, "")
+        check("enrollment publish recovery keeps record", e5.slots[enrollmentSlot] != nil, "")
+        check("enrollment publish recovery idempotent", recover(e5) == nil, "")
+
+        // 16. Malformed, cross-account or ambiguous enrollment intents are
+        //     never reinterpreted, published over or silently cleared.
+        let malformedStore = LibraryLockMemoryStore(key: key)
+        if let malformed = forgePendingIntent(kind: "enroll", oldSlot: enrollmentSlot,
+                                              newSlot: enrollmentSlot, key: key) {
+            malformedStore.seed("pending", malformed)
+            check("enrollment malformed intent is corrupt", recover(malformedStore) == .corrupt, "")
+            check("enrollment malformed intent preserved", malformedStore.slots["pending"] == malformed, "")
+        } else {
+            check("enrollment malformed forge built", false, "")
+        }
+
+        let (crossStore, fixtureSlot) = freshStore()
+        if let record = Data(base64Encoded: enrollmentRecordBase64),
+           let cross = forgePendingIntent(kind: "enroll", oldSlot: "", newSlot: enrollmentSlot, key: key) {
+            crossStore.seed(enrollmentSlot, record)
+            crossStore.seed("pending", cross)
+            check("enrollment cross-account fixture differs",
+                  fixtureSlot.prefix(73) != enrollmentSlot.prefix(73), "")
+            check("enrollment cross-account intent is repair", recover(crossStore) == .repair, "")
+            check("enrollment cross-account pointer kept", pointer(crossStore) == fixtureSlot, "")
+            check("enrollment cross-account intent preserved", crossStore.slots["pending"] == cross, "")
+        } else {
+            check("enrollment cross-account fixtures built", false, "")
+        }
+
+        let ambiguous = LibraryLockMemoryStore(key: key)
+        ambiguous.failWriteAt = 2
+        _ = enrollNoMint(ambiguous, LibraryLockTestSuite.enrollmentProof(), 1500)
+        ambiguous.failWriteAt = 0
+        ambiguous.seed(enrollmentSlot, Data("not-the-record".utf8))
+        check("enrollment unauthenticated staged bytes are corrupt", recover(ambiguous) == .corrupt, "")
+        check("enrollment unauthenticated intent preserved", ambiguous.slots["pending"] != nil, "")
+        check("enrollment unauthenticated bytes preserved",
+              ambiguous.slots[enrollmentSlot] == Data("not-the-record".utf8), "")
+        check("enrollment unauthenticated crash has no active", ambiguous.slots["active"] == nil, "")
     }
 }

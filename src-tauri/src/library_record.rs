@@ -62,7 +62,7 @@ fn mac(body: &Body, key: &[u8]) -> Option<Hmac<Sha256>> {
     Some(mac)
 }
 
-fn binary(value: &str, size: usize) -> bool {
+pub(super) fn binary(value: &str, size: usize) -> bool {
     STANDARD
         .decode(value)
         .is_ok_and(|v| v.len() == size && STANDARD.encode(v) == value)
