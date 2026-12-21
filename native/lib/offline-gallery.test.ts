@@ -289,6 +289,9 @@ describe('EncryptedOfflineGalleryStore', () => {
     // a digest-pinned read-only open now succeeds.
     const opened = await store.open(selection, { readOnly: true, expectedSourceDigest: inspected.sourceDigest })
     expect(opened).toBeDefined()
+    // Server manifests omit the immutable id, but a scoped offline lease
+    // must still identify the authenticated association it was pinned to.
+    expect(opened?.manifest.id).toBe(association.id)
     opened?.dispose()
     expect(await store.open(selection, { readOnly: true, expectedSourceDigest: '0'.repeat(64) })).toBeUndefined()
   })

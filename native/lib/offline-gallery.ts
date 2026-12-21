@@ -968,6 +968,11 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
     try {
       const manifest: GalleryManifest = {
         ...metadata.value.manifest,
+        // Server manifests deliberately omit the database id. The verified
+        // commit association is the authenticated identity, so project it
+        // into the lease after digest validation; never trust an id the
+        // fetched display manifest claimed for itself.
+        ...(metadata.value.association ? { id: metadata.value.association.id } : {}),
         ...(readOnly ? { sourceUrl: undefined } : {}),
         images: metadata.value.manifest.images.map((image, index) => {
           const cached = metadata.value.images[index]
