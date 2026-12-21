@@ -17,11 +17,13 @@ const globals = globalThis as Record<string, unknown>
 let dom: Window
 let previousDocument: unknown
 let previousMutationObserver: unknown
+let previousSVGElement: unknown
 let container: HTMLDivElement
 beforeAll(() => {
   dom = new Window({ url: 'http://localhost/' })
   previousDocument = globals.document
   previousMutationObserver = globals.MutationObserver
+  previousSVGElement = globals.SVGElement
   globals.document = dom.document
   globals.window = dom
   globals.requestAnimationFrame = (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0)
@@ -30,6 +32,7 @@ beforeAll(() => {
   globals.MouseEvent = dom.MouseEvent
   globals.HTMLElement = dom.HTMLElement
   globals.Element = dom.Element
+  globals.SVGElement = dom.SVGElement
   globals.MutationObserver = dom.MutationObserver
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -38,6 +41,7 @@ afterAll(() => {
   globals.document = previousDocument
   globals.window = undefined
   globals.MutationObserver = previousMutationObserver
+  globals.SVGElement = previousSVGElement
 })
 
 afterEach(async () => {
@@ -152,6 +156,30 @@ describe('Sheet', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true')
     const heading = document.getElementById(dialog.getAttribute('aria-labelledby')!)
     expect(heading?.textContent).toBe('Display')
+  })
+
+  test('Escape follows the current dismissible value, not the value first activated', async () => {
+    let closed = 0
+    let setBusy: (value: boolean) => void = () => {}
+    const Demo = () => {
+      const [busy, update] = useState(false)
+      setBusy = update
+      return <Sheet open dismissible={!busy} onClose={() => closed++} title="Wait" />
+    }
+    render(<Demo />, container)
+    await tick()
+
+    setBusy(true)
+    await tick()
+    keydown(document, 'Escape')
+    await tick()
+    expect(closed).toBe(0)
+
+    setBusy(false)
+    await tick()
+    keydown(document, 'Escape')
+    await tick()
+    expect(closed).toBe(1)
   })
 
   test('non-dismissible ignores Escape and scrim', async () => {
