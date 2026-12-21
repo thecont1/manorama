@@ -1035,6 +1035,7 @@ describe('desktop catalogue workbench', () => {
       })
       expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library is locked')
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+      expect(dom.document.activeElement).toBe(container.querySelector('#library-password'))
 
       setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
       await settle()
@@ -1159,6 +1160,8 @@ describe('desktop catalogue workbench', () => {
       await settle()
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect((await waitFor(() => container.querySelector('.library-lock-error')))?.textContent).toContain('does not match')
+      expect(dom.document.activeElement).toBe(container.querySelector('#library-password'))
+      expect(container.querySelector('#library-password')?.getAttribute('aria-describedby')).toBe('library-lock-error')
       expect(container.querySelector('.offline-library-shell')).toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
     } finally {
@@ -1185,11 +1188,13 @@ describe('desktop catalogue workbench', () => {
     try {
       const container = await mount(true)
       expect(container.querySelector('.library-lock-panel')?.textContent).toContain('needs recovery')
+      expect(dom.document.activeElement).toBe(container.querySelector('#library-recovery-title'))
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
       byText(container, 'Repair offline access')!.click()
       await settle()
       expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Offline viewing is not set up')
+      expect(dom.document.activeElement).toBe(container.querySelector('#library-unenrolled-title'))
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
       byText(container, 'Continue online')!.click()
@@ -1266,7 +1271,10 @@ describe('desktop catalogue workbench', () => {
   test('corrupt protection data never loads galleries or replaces the catalogue', async () => {
     const damaged = '{"version":1,"hiddenPassword":'
     const card = await mount(true, undefined, 'pro', { 'library-prefs.json': damaged, 'catalogue.json': 'unchanged' })
-    expect(card.querySelector('[role=alert]')?.textContent).toContain('repair')
+    const heading = card.querySelector('#library-repair-title')
+    expect(heading?.textContent).toContain('Library protection needs repair')
+    expect(heading?.getAttribute('role')).toBeNull()
+    expect(dom.document.activeElement).toBe(heading)
     expect(card.querySelector('[data-gallery-card]')).toBeNull()
     expect(files['catalogue.json']).toBe('unchanged')
     expect(files['library-prefs.json']).toBe(damaged)

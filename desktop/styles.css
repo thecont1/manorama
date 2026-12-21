@@ -301,6 +301,7 @@ body.manorama-desktop .stage-arrows .stage-nav-arrow--next { grid-column: 2; gri
    `html.light` (set by the account pane's theme action) flips `--ink` for
    the whole stylesheet. Any surface this shell paints with its own dark
    ground has to follow, or light ink lands on a dark box. */
+html.light { background: #e9e5dc; }
 html.light body.manorama-desktop { background: #e9e5dc; }
 html.light body.manorama-desktop .desktop-welcome,
 html.light body.manorama-desktop .desktop-shell { background: #e9e5dc; color: rgb(var(--ink)); }
@@ -1037,8 +1038,14 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 /* Offline Library startup gate. The surface is deliberately plain: this is
    a lock, not a welcome or a sales page. Type and spacing carry it. */
 .library-lock-shell {
+  display: grid;
   align-content: center;
-  min-height: 100svh;
+  align-content: safe center;
+  height: calc(100svh - var(--desktop-safe-top));
+  min-height: 0;
+  margin-top: var(--desktop-safe-top);
+  padding-top: clamp(28px, 5vw, 64px);
+  overflow-y: auto;
 }
 .library-lock-panel {
   width: min(100%, 34rem);
@@ -1053,6 +1060,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   letter-spacing: .1em;
   text-transform: uppercase;
 }
+.library-lock-panel h1:focus { outline: none; }
 .library-lock-panel h1 {
   margin: 0;
   font-family: var(--m-font);
@@ -1084,7 +1092,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   width: 100%;
   min-height: 52px;
   padding: 12px 16px;
-  border: 0;
+  border: 1px solid var(--m-meta);
   border-radius: var(--m-radius-card);
   background: var(--m-raised);
   color: var(--m-ink);
@@ -1108,6 +1116,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   margin-top: 14px;
 }
 .library-lock-actions .m-btn { min-height: 48px; }
+.library-lock-actions .m-btn--secondary { border: 1px solid var(--m-meta); }
 
 .offline-library-shell {
   min-height: 100svh;

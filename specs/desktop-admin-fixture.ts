@@ -130,6 +130,9 @@ export type EventBridgeControls = {
 
 type BridgePayload = {
   inventory?: 'protected' | 'repair' | 'unavailable'
+  lockMaterial?: unknown
+  lockMaterialError?: string
+  files?: Record<string, string | null>
   catalogue: string
   session: string
   pixel: string
@@ -249,8 +252,16 @@ export const installBridge = (payload: BridgePayload) => {
       if (cmd === 'vault_key_remove') { vaultKeys.delete(String((args as Record<string, unknown>)?.name)); return null }
       if (cmd === 'vault_log') return null
       if (cmd === 'library_lock_inventory') return payload.inventory ?? 'absent'
+      if (cmd === 'library_lock_material') {
+        if (payload.lockMaterialError) throw Error(payload.lockMaterialError)
+        return payload.lockMaterial ? structuredClone(payload.lockMaterial) : null
+      }
+      if (cmd === 'library_lock_attempt') {
+        return { slot: String((args as Record<string, unknown> | undefined)?.expectedSlot ?? ''), accepted: false }
+      }
       if (cmd === 'read_private_file') {
         const name = String(args?.name ?? '')
+        if (payload.files && Object.prototype.hasOwnProperty.call(payload.files, name)) return payload.files[name]
         if (name === 'catalogue.json') return payload.catalogue
         if (name === 'session.json') return payload.session
         return null

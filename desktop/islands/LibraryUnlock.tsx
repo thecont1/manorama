@@ -1,4 +1,4 @@
-import { useState } from 'hono/jsx'
+import { useEffect, useRef, useState } from 'hono/jsx'
 import type { OfflineLaunchInspection } from '../lib/offline-startup'
 import { recoverDesktopOfflineLaunch } from '../lib/offline-startup'
 import type { OfflineUnlockResult } from '../lib/offline-access'
@@ -10,14 +10,14 @@ const endDate = (seconds: number) =>
 
 const unlockMessage = (error: unknown): string => {
   if (error instanceof OfflineUnlockError) {
-    if (error.kind === 'incorrect-password') return 'That password does not match this Mac’s Library password.'
+    if (error.kind === 'incorrect-password') return 'That password does not match the Library password on this device.'
     if (error.kind === 'throttled') {
       return error.retryAt ? `Too many tries. Try again after ${endDate(error.retryAt)}.` : 'Too many tries. Try again later.'
     }
     if (error.kind === 'expired') return 'Offline viewing has ended. Continue online to renew it.'
-    if (error.kind === 'revoked') return 'Offline viewing is off for this Mac. Continue online to open your Library.'
-    if (error.kind === 'clock-rollback') return 'This Mac’s clock moved backwards. Continue online to check your Library.'
-    if (error.kind === 'native-unavailable') return 'Secure storage is unavailable on this Mac.'
+    if (error.kind === 'revoked') return 'Offline viewing is off for this device. Continue online to open your Library.'
+    if (error.kind === 'clock-rollback') return 'The clock on this device moved backwards. Continue online to check your Library.'
+    if (error.kind === 'native-unavailable') return 'Secure storage is unavailable on this device.'
   }
   return 'Offline access needs repair. Your files have not been replaced.'
 }
@@ -40,7 +40,23 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
   const [busy, setBusy] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const passwordRef = useRef<HTMLInputElement>(null)
+  const repairRef = useRef<HTMLButtonElement>(null)
   const onlineLabel = hasSession === false ? 'Sign in online' : 'Continue online'
+  const focusState = !inspection ? 'checking'
+    : inspection.kind !== 'enrolled' ? inspection.kind
+    : offlineState(inspection.material, Math.floor(Date.now() / 1000))
+  useEffect(() => {
+    if (focusState === 'checking') return
+    if (focusState === 'active') passwordRef.current?.focus()
+    else headingRef.current?.focus()
+  }, [focusState])
+  useEffect(() => {
+    if (!message) return
+    if (focusState === 'active' && !busy) passwordRef.current?.focus()
+    if (focusState === 'interrupted' && !recovering) repairRef.current?.focus()
+  }, [message, busy, recovering, focusState])
 
   const submit = async (event: Event) => {
     event.preventDefault()
@@ -82,11 +98,11 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-recovery-title">
         <p class="library-lock-kicker">Offline Library</p>
-        <h1 id="library-recovery-title" role="alert">Offline access needs recovery.</h1>
-        <p>An earlier update was interrupted before this Mac could finish protecting it. Your files have not been replaced.</p>
+        <h1 id="library-recovery-title" ref={headingRef} tabIndex={-1}>Offline access needs recovery.</h1>
+        <p>An earlier update was interrupted before this device could finish protecting it. Your files have not been replaced.</p>
         {message ? <p class="library-lock-error" role="alert">{message}</p> : null}
         <div class="library-lock-actions">
-          <button type="button" class="m-btn m-btn--primary library-lock-primary" disabled={recovering} onClick={() => void recover()}>
+          <button type="button" ref={repairRef} class="m-btn m-btn--primary library-lock-primary" disabled={recovering} onClick={() => void recover()}>
             {recovering ? 'Repairing…' : 'Repair offline access'}
           </button>
           <button type="button" class="m-btn m-btn--secondary library-lock-secondary" onClick={onOnline}>{onlineLabel}</button>
@@ -100,8 +116,8 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-repair-title">
         <p class="library-lock-kicker">Offline Library</p>
-        <h1 id="library-repair-title" role="alert">Library protection needs repair.</h1>
-        <p>Offline access and Hidden galleries stay locked because this Mac cannot prove their protection is intact. Your files have not been replaced.</p>
+        <h1 id="library-repair-title" ref={headingRef} tabIndex={-1}>Library protection needs repair.</h1>
+        <p>Offline access and Hidden galleries stay locked because this device cannot prove their protection is intact. Your files have not been replaced.</p>
         <div class="library-lock-actions">
           <button type="button" class="m-btn m-btn--primary library-lock-primary" onClick={onOnline}>{onlineLabel}</button>
         </div>
@@ -114,8 +130,8 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-unavailable-title">
         <p class="library-lock-kicker">Offline Library</p>
-        <h1 id="library-unavailable-title" role="alert">Secure storage is unavailable.</h1>
-        <p>Offline access and Hidden galleries stay locked on this Mac.</p>
+        <h1 id="library-unavailable-title" ref={headingRef} tabIndex={-1}>Secure storage is unavailable.</h1>
+        <p>Offline access and Hidden galleries stay locked on this device.</p>
         <div class="library-lock-actions">
           <button type="button" class="m-btn m-btn--primary library-lock-primary" onClick={onOnline}>{onlineLabel}</button>
         </div>
@@ -128,7 +144,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-unenrolled-title">
         <p class="library-lock-kicker">Offline Library</p>
-        <h1 id="library-unenrolled-title">Offline viewing is not set up.</h1>
+        <h1 id="library-unenrolled-title" ref={headingRef} tabIndex={-1}>Offline viewing is not set up.</h1>
         <p>Continue online to open your Library.</p>
         <div class="library-lock-actions">
           <button type="button" class="m-btn m-btn--primary library-lock-primary" onClick={onOnline}>{onlineLabel}</button>
@@ -144,20 +160,20 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     <div class="desktop-titlebar" data-tauri-drag-region />
     <section class="library-lock-panel" aria-labelledby="library-lock-title">
       <p class="library-lock-kicker">Offline Library</p>
-      <h1 id="library-lock-title">Your Library is locked.</h1>
+      <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}>Your Library is locked.</h1>
       {state === 'active' ? (
         <>
-          <p>Enter this Mac’s Library password to open saved galleries without a network connection. Offline viewing ends on {endDate(material.exp)}.</p>
+          <p>Enter the Library password on this device to open saved galleries without a network connection. Offline viewing ends on {endDate(material.exp)}.</p>
           <form class="library-lock-form" onSubmit={(event) => void submit(event)}>
             <label htmlFor="library-password">Library password</label>
             <input
               id="library-password"
+              ref={passwordRef}
               type="password"
               autoComplete="current-password"
               value={password}
               disabled={busy}
               required
-              autoFocus
               aria-describedby={message ? 'library-lock-error' : undefined}
               onInput={(event) => setPassword((event.target as HTMLInputElement).value)}
             />
@@ -173,9 +189,9 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       ) : (
         <>
           <p>
-            {state === 'revoked' ? 'Offline viewing is off for this Mac. Continue online to open your Library.'
+            {state === 'revoked' ? 'Offline viewing is off for this device. Continue online to open your Library.'
               : state === 'expired' ? `Offline viewing ended on ${endDate(material.exp)}. Continue online to renew it.`
-              : 'This Mac’s clock moved backwards. Continue online to check your Library.'}
+              : 'The clock on this device moved backwards. Continue online to check your Library.'}
           </p>
           {message ? <p class="library-lock-error" role="alert">{message}</p> : null}
           <div class="library-lock-actions">
