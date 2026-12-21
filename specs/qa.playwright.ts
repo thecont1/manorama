@@ -2939,7 +2939,9 @@ test("admin gallery strip pans with wheel and touch-style pointer input", async 
   page,
 }) => {
   await page.goto(`${BASE}/${OWNER}`, { waitUntil: "domcontentloaded" });
+  await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20000 });
   const frame = page.locator(".admin-gallery-strip-frame").first();
+  await expect(frame).toBeVisible();
   await frame.locator(".admin-gallery-strip-item").evaluateAll((elements) =>
     elements.slice(0, 4).forEach((element) => {
       (element as HTMLElement).style.width = "500px";
@@ -3111,6 +3113,7 @@ test.describe("admin responsive layout", () => {
   }) => {
     await page.goto(`${BASE}/${OWNER}`, { waitUntil: "domcontentloaded" });
     await expect(page.locator("h1.admin-galleries-heading")).toBeVisible();
+    await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20000 });
     const geometry = await page.evaluate(() => ({
       scrollable: document.documentElement.scrollHeight > window.innerHeight,
       overflowX: document.documentElement.scrollWidth - window.innerWidth,
@@ -3120,14 +3123,12 @@ test.describe("admin responsive layout", () => {
     await expect(page.getByRole("combobox")).toHaveCount(0);
     await expect(page.locator(".admin-section-index")).toHaveCount(0);
     await expect(page.locator(".lib-card").first()).toBeVisible();
-    const stripFrameBox = (await page
-      .locator(".admin-gallery-strip-frame")
-      .first()
-      .boundingBox())!;
-    const stripItemBox = (await page
-      .locator(".admin-gallery-strip-item")
-      .first()
-      .boundingBox())!;
+    const stripFrame = page.locator(".admin-gallery-strip-frame").first();
+    const stripItem = page.locator(".admin-gallery-strip-item").first();
+    await expect(stripFrame).toBeVisible();
+    await expect(stripItem).toBeVisible();
+    const stripFrameBox = (await stripFrame.boundingBox())!;
+    const stripItemBox = (await stripItem.boundingBox())!;
     expect(
       Math.abs(stripFrameBox.height - stripItemBox.height),
     ).toBeLessThanOrEqual(3);
