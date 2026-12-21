@@ -1,0 +1,272 @@
+# Native mobile Library megaplan: a wall of photographs
+
+**Status: proposed execution plan.** The owner decisions below are settled.
+No implementation, amendment commit, new usability results or device sign-off
+is implied. Scope: the signed-in photographer's Library on iPhone and Android.
+
+## 1. What success looks like
+
+A photographer with dozens of galleries can recognise a cover and its title,
+open it in one tap, then return to the same place. They can manage that gallery
+without covering the photograph, and can tell a missing preview from lost work.
+The first thing they notice is their photography. The last thing in the list
+is their own collection, not a promise of future advertising.
+
+### Settled decisions
+
+| Decision | Consequence |
+| --- | --- |
+| Keep mobile masonry for density. | Keep the multi-column wall, not a rail per home gallery. Use all available safe width. |
+| Every tile is the same size, including title. | Equal outer widths and heights at a given pane width and text scale. No shorter tiles for small images, taller tiles for titles or full-row panoramas. |
+| Fit every photograph inside its frame. | Show the whole image, centred, at its original proportions. Space around it is intentional. Never crop, stretch, upscale, round, re-encode or recompress it. |
+| Remove Library ad placeholders until sponsorship exists. | No placeholder, house promotion in its place, reserved gap, CTA or repeat insertion. Reintroduction is a separate decision. |
+| Keep account status where it is. | Retain the existing position, information and actions. Reduce visual weight, not access. |
+| Full pass. | Address layout, interaction, states, language, accessibility and verification together. Not a mandate to add unrelated management features. |
+
+**Geometry resolves the apparent contradiction.** Traditional masonry varies
+tile heights. With equal tiles the mobile wall reads in aligned rows. Retain
+the density and photographic variety, not the shortest-column algorithm.
+Edge-to-edge describes the wall, not a requirement to fill every frame with
+pixels. A portrait and a panorama occupy identical slots, not identical ink.
+
+### Boundaries and prior decisions
+
+- Read [AGENTS](../AGENTS.md), [design context](../.impeccable.md),
+  [copy labels](copy-labels.md) and [verification](../VERIFICATION.md) first.
+- The [executed phone plan](library-mobile-and-playwright-megaplan.md) is the
+  baseline, not a backlog. Keep D1's density and D4's warm-cover intent.
+  Replace D5's variable heights and D2/D3's phone ad placement. The old
+  first-fold ad timing question is closed: remove the slot, do not retune it.
+- Before dependent code, record the phone exception and placeholder retirement
+  in [redesign decisions](manorama-redesign-decisions.md), especially items
+  2, 8 and 11-11c, as a standalone documentation change. Cross-reference the
+  [broader plan](manorama-redesign-megaplan.md); preserve historical outcomes.
+  This plan does not amend an AGENTS invariant.
+- Remove placeholders from the native mobile Library, including alternate
+  placements reachable by rotation or folding. Inventory shared consumers
+  before removing any adapter or style. Do not redesign tablet, desktop or
+  web, change visitor UI, or touch **viewer** house plates, cadence, visibility
+  and click safety. Picker and Global View have their own matrix contracts.
+- Preserve pinned strips **and** home entries, hidden-gallery protection,
+  offline access, read-only states, tier enforcement, provider data and vault
+  boundaries. Never obtain missing covers by storing image bytes server-side.
+
+## 2. Findings to carry forward
+
+Baseline: two supplied captures and source review. **18/40** on Nielsen's
+heuristics; **5/8** cognitive-load failures (focus, chunking, hierarchy,
+choice load, progressive disclosure). These are design judgments, not task
+timings. No device, assistive-technology or network diagnosis was made.
+
+| Heuristic (0-4) | Before | What the next review must examine |
+| --- | ---: | --- |
+| System status | 2 | Can an owner explain a blank-looking cover? |
+| Real-world match | 3 | Do titles and account language describe the work? |
+| Control and freedom | 2 | Can the owner dismiss, return and resume scanning? |
+| Consistency | 2 | Do Cloud and Local share recognisable actions? |
+| Error prevention | 2 | Can someone open actions without opening the gallery? |
+| Recognition | 2 | Can similar titles be distinguished without recall? |
+| Efficiency | 1 | Can a returning owner locate older work among 99 entries? |
+| Minimalism | 2 | Do photographs win over chrome and account information? |
+| Recovery | 1 | Is there an appropriate next step for a failed cover? |
+| Help | 1 | Can a new owner understand device availability and modes? |
+
+Keep the visible Add Gallery action, honest image proportions and collapsible
+Cloud/Local groups. The generic feed impression came from the combination of
+wallpaper, floating buttons, panel borders, uneven captions and unfinished
+advertising. Removing the wall itself would solve the wrong problem.
+
+Do not turn observations into diagnoses. Verify the apparent logo clipping
+against real safe areas. Reconcile the displayed 14 Cloud + 15 Local versus
+30 account galleries from the underlying membership before changing counts.
+A dark photograph is not evidence of a failed request. Historical device
+results in the executed plan are useful comparisons, not proof for this pass.
+
+## 3. Delivery sequence
+
+Each phase has an exit check. Use one issue, branch and PR per agreed lane;
+pair changed behaviour with tests in the same lane. Land the decision record
+first. The dimensions below are **prototype defaults**, not owner mandates.
+
+### 0. Freeze the comparison
+
+- [ ] Trace `native/islands/GalleryList.tsx` from account loading through
+  Pinned, Cloud, device records, mirrors, Hidden and saved/offline states.
+  Record which routes use `NativeLibraryGrid` and which bypass it.
+- [ ] Capture comparable before/after views with the same permitted images,
+  ordering, theme, text size and scroll position: first fold, mid-list,
+  Cloud/Local boundary, final row, missing media and an open actions menu.
+- [ ] Record cold and warm entry, first visible covers, requests, scroll
+  stability and return position on the same devices. Keep missing evidence
+  marked unverified. Do not use synthetic blanks to diagnose production.
+
+**Exit:** a route inventory, decision amendment and reproducible baseline.
+
+### 1. P1 /distill - remove competition
+
+- [ ] Trace `renderAccountAdAside`, `accountAdAside`, `cloudAdBreaks`,
+  `native/lib/library-ad-breaks.ts` and `native/styles/account-ad.css`.
+  Omit Library-only requests, effects, separators, list items, accessibility
+  nodes and empty layout tracks where the placement is retired. Check the
+  short-list tail, repeated breaks and column foot, not just the first slot.
+- [ ] Keep account status in its current location before and after loading.
+  Use secondary text and a quiet action rather than a competing raised panel.
+  Retain actionable limit, billing and read-only warnings.
+- [ ] Isolate Library styles from viewer wallpaper. Use the flat owner ground
+  (`#0a0a0a` dark, `#f3f0e8` light), square photographs and restrained rules.
+  No decorative texture, repeated card shadows, faux glass or entrance motion.
+  Keep pink for existing data and selection semantics.
+
+**Exit:** no sponsored text, focus stop, request solely for a removed slot,
+or unexplained gap in empty, short, long, collapsed or rotated phone layouts.
+Account status and its actions remain available. Viewer tests remain intact.
+
+### 2. P1 /arrange and /adapt - build the uniform wall
+
+- [ ] In `native/islands/LibraryGrid.tsx`, `native/lib/library-masonry.ts`
+  and `native/styles.css`, separate slot geometry from media measurement.
+  Prefer ordinary row-major CSS grid in the phone path. Retire explicit row
+  spans, panorama breaks and shortest-column packing there. Keep newest-first
+  data order, DOM order, visual order and focus order aligned within sections.
+- [ ] Start with three equal columns, 2 CSS px internal gaps and zero outer
+  gallery gutters. Keep headings and touch controls inside safe insets.
+  Measure the usable pane, not `100vw`. Check the existing 560px boundary,
+  compact folded landscape exception and divided layouts separately.
+- [ ] Start with a square cover viewport plus a shared two-line title band
+  at least 44 CSS px high. For usable width `W`, gap `g` and column count `n`,
+  `side = (W - (n - 1) * g) / n`; tile height is `side + band`. At 390px
+  with no side insets this gives about 128.7px per side before rounding.
+  Short titles reserve the same band. A partial last row never stretches.
+- [ ] Reserve the frame before decoding. For actual decoded pixel dimensions
+  `w,h`, effective pixel ratio `d` and available frame `Wf,Hf`, fit using
+  `scale = min(Wf/w, Hf/h, 1/d)`. Centre `w*scale` by `h*scale` in CSS pixels.
+  Reuse existing image-staging semantics; verify the actual rendition, not
+  just manifest dimensions. Never calculate from zero or unknown dimensions.
+  `object-fit: contain` alone does not prevent upscaling.
+- [ ] At large text or narrow widths, grow the common band and reduce the
+  column count for the whole wall before clipping controls or shrinking type.
+  Test with similar names, unbroken strings and translated text. Do not
+  reflow individual cells on decode, retry, pinning or title changes.
+
+**Exit:** all complete slots align to within one CSS pixel of rounding.
+Portrait, landscape, square, panoramic and tiny covers show every edge.
+No tile moves as covers arrive. No horizontal scroll or hinge obstruction.
+
+### 3. P1 /normalize - make opening and managing distinct
+
+- [ ] Make cover and title one open action where opening is available. Place
+  a separate, visually quiet 44 x 44 minimum actions button in the title band,
+  never over media. Use sibling controls, not nested buttons. Label actions
+  with the full gallery name. Keep the full name available in the menu or
+  details even when the two-line preview truncates.
+- [ ] Apply the same title, action and availability conventions to native Local
+  records and mirrors. Use a real accessible cover when available; identify
+  another device when required. Do not fabricate a cover, imply a remote
+  catalogue is on this device or offer an action the record cannot perform.
+- [ ] Keep Pinned as an additional strip, not a moved or duplicated account
+  record. Preserve section expansion, return position and visible focus.
+  Dismissing a menu restores its trigger; after removal choose the next
+  logical item or section heading. Do not expose hidden names while locked.
+
+**Exit:** tap, keyboard, VoiceOver and TalkBack distinguish opening from
+management. Opening a menu never navigates. No long press is required.
+
+### 4. P1 /harden - make missing media understandable
+
+Drive these treatments from known source, device and decode state, not colour
+or elapsed time. Examples below are draft copy, subject to the label guide.
+
+| State | In the reserved frame | Recovery or behaviour |
+| --- | --- | --- |
+| Loading | Quiet stable surface; delayed "Loading cover" if needed | Replace in place; avoid announcing every tile |
+| Ready, including true black | Only the photograph | No placeholder or control remains |
+| No cover | "No cover" | Keep the gallery usable if available |
+| Offline, no cached preview | "Cover offline" | Use a valid local copy first; retry on reconnect |
+| Locked or missing key | Safe generic locked state | Use existing authorised unlock path only if supported |
+| Other device | "On [device]" when known | Explain availability, no futile download |
+| Retryable failure | "Cover unavailable" | Offer Retry outside the image; retry only this cover |
+| Unknown cause | Neutral unavailable message | Never claim deletion, corruption or encryption without evidence |
+
+- [ ] Keep preview failure separate from gallery-open capability. Distinguish
+  an empty account (one sentence and Add) from account-load failure (recovery
+  plus permitted saved copies). Preserve successful add/open feedback.
+- [ ] Check `native/lib/library-media.ts`, cover warmup and vault identity.
+  No empty image URL, stale completion after a source change, duplicate
+  requests per rerender, eager full-library decode or plaintext fallback.
+  Verify cold, warm, offline and reconnect paths with actual request evidence.
+
+**Exit:** failures do not resemble lost originals. Recovery never shifts the
+wall, leaks protected metadata or discards a working local copy.
+
+### 5. P2 /typeset and /clarify - make the collection readable
+
+- [ ] Use Bricolage Grotesque for UI, DM Mono sparingly for metadata.
+  Order emphasis: Library, section heading, readable gallery name, supporting
+  information. Keep long captions in Details. Use `galleryDisplayName` and
+  test fallbacks without renaming a gallery or changing its public address.
+- [ ] Keep Add Gallery easy to find. Give Quiet view and the Galleries /
+  Camera Roll switch unambiguous names and states. Use directional chevrons
+  and accurate expanded semantics, not checkmark-like badges.
+- [ ] Explain Local availability once where needed. Account usage comes from
+  the authoritative account total (Free 9, Visionary 99); each device mirror
+  counts once per device, pins add nothing. Section counts describe section
+  membership, not a new quota calculation. Check hidden and read-only records
+  without exposing protected information. Do not infer totals from visible DOM.
+- [ ] Test whether owners can find older work and reach Add from deep in the
+  list. If scanning still fails, document a separate proposal for name search
+  or a return shortcut. Sort, filters, batch tools and a persistent toolbar
+  are not assumed solutions.
+
+**Exit:** names remain distinguishable, counts are explainable and the owner
+can tell which galleries are accessible here without opening each one.
+
+## 4. Verification and handoff
+
+### /audit - regression matrix
+
+| Layer | Required evidence |
+| --- | --- |
+| Unit/component | Extend `LibraryGrid.test.tsx`, `library-masonry.test.ts`, `LibraryRail.test.ts`, media, metrics, warmup and ad-break coverage. Test equal slots, DPR limits, order, state transitions, pin duplication rules, account presence and absence of retired slots. Explain any superseded expectations; never skip tests to obtain green. |
+| Browser | Review `specs/home-library.playwright.ts`, `library-lean`, `library-quiet`, `library-hidden` and `add-to-library`. Assert measured rectangles before/after decode, separate hit targets, full accessible names, menu dismissal and scroll restoration. Exercise slot boundaries at 5/6/7 galleries and repeated-break lengths. |
+| Scale | Empty, one, incomplete row, 9, 30 and 99; mixed Cloud/Local, pinned, locked, read-only and saved copies. Compare cold/warm metrics to phase 0. Investigate regressions rather than inventing performance numbers. |
+| Responsive | 320, 375, 390, 430 and 559/560/561 CSS px; portrait, landscape, compact fold and divided pane. Check light/dark, increased type, 200% text, reduced motion, safe areas and real Android/iPhone touch. |
+| Accessibility | WCAG AA: normal text 4.5:1, large text and meaningful UI boundaries 3:1, visible focus, 44px targets, non-colour cues, no focus traps. Test VoiceOver, TalkBack and hardware keyboard. Announce user-triggered outcomes without a chorus of cover updates. |
+
+Run from the repository root for implementation, following `VERIFICATION.md`:
+
+```sh
+bunx tsc --noEmit
+bun run test:unit
+scripts/test-playwright.sh --fixture-only --workers=1
+```
+
+Use the seeded harness, not raw root `bun test`. Keep privacy canaries.
+Run the full required acceptance suite for viewer-impacting changes; fixture
+results alone do not prove live-provider or native behaviour.
+
+After each native presentation change, review freshly built, authorised,
+unedited six-state captures **before commit** in `demo-captures/{ios,ipad,android,macos}/`:
+opening, curtain, first image with controls, display settings, signed-in
+account/Library and Global View (documented selector equivalent where applicable).
+Use physical iPhone and Android (`scripts/capture-android.sh`, native resolution),
+iPad landscape 2752 x 2064 and documented iPhone/macOS dimensions. Use the
+SwiftUI macOS shell. Add the Library-specific comparisons from phase 0;
+the six-state set alone does not prove scrolling or recovery.
+
+### /polish - final walkthrough and decision
+
+1. **Casey, one-handed:** open a gallery, return, open its menu, dismiss it
+   and collapse a section. Record mis-taps, lost position or unclear state.
+2. **Alex, 99 galleries:** locate an older, similarly named gallery, pin it
+   and find it in both places. Record wrong opens, search time and count changes.
+3. **Asha, photographer:** distinguish a black image from a locked, offline
+   or failed cover. Recover a retryable preview and open a saved gallery
+   offline. Check that the first and last screenfuls feel like her work.
+
+Review the wordmark, safe areas, common baselines, press feedback, partial
+rows and final spacing on devices. Repeat the original critique with the
+same ten heuristics and eight cognitive checks; report observed changes,
+not a projected score. Attach before/after evidence, command results,
+unresolved findings and scope exceptions. Missing hardware or failing checks
+remain explicit gaps, not passes. Do not sign off while photo integrity,
+privacy, account placement, reachable actions or placeholder removal fails.
