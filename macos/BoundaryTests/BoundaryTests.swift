@@ -933,6 +933,143 @@ final class BoundaryTests {
                   recordedRoots.contains {
                       $0 == dumpRoot.path || $0 == dumpRoot.standardizedFileURL.path
                   }, "roots=\(recordedRoots)")
+            // The camera-roll dump is provenance for event scanning, not
+            // ownership evidence for a curated folder. Even though it is
+            // durable and live, the collision guard must keep it out of
+            // the local-gallery proof lane.
+            check("local ownership probe refuses the camera-roll dump",
+                  invokeError("probe_local_gallery_root", [
+                      "path": dumpRoot.path,
+                      "itemIds": [],
+                  ]) != nil)
+
+            // The ownership probe is metadata-only evidence for offline
+            // enrollment. It must answer the committed order exactly, and
+            // every ambiguity — an ungranted path, a duplicate, a nested
+            // name, a missing member or a symlink — must fail closed. The
+            // positive fixture is a separate curated root: using the raw
+            // dump here would test the collision guard, not the proof.
+            let probeRoot = dumpConfig.appendingPathComponent("ownership-probe", isDirectory: true)
+            let probeConfig = dumpConfig.appendingPathComponent("ownership-probe-config", isDirectory: true)
+            try? FileManager.default.createDirectory(
+                at: probeRoot.appendingPathComponent("nested", isDirectory: true),
+                withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: probeConfig, withIntermediateDirectories: true)
+            try? Data([0x01]).write(to: probeRoot.appendingPathComponent("probe-zeta.jpg"))
+            try? Data([0x02]).write(to: probeRoot.appendingPathComponent("probe-alpha.png"))
+            try? FileManager.default.createSymbolicLink(
+                at: probeRoot.appendingPathComponent("probe-link.jpg"),
+                withDestinationURL: probeRoot.appendingPathComponent("probe-zeta.jpg"))
+            let probeRootLink = probeConfig.appendingPathComponent("probe-root-link")
+            try? FileManager.default.createSymbolicLink(at: probeRootLink, withDestinationURL: probeRoot)
+            let probeStore = FolderStore(
+                fileURL: probeConfig.appendingPathComponent("folders.json"),
+                configDir: probeConfig)
+            let probeGrants = GrantedRoots()
+            let probeBridge = NativeBridge(
+                folderStore: probeStore,
+                grantedRoots: probeGrants,
+                configDir: probeConfig,
+                seededFolder: probeRoot.path)
+            let probePage = RecordingBridgeWebView()
+            probeBridge.webView = probePage
+            var probeCommandID = 0
+            @MainActor func invokeProbe(_ cmd: String, _ args: [String: Any] = [:]) -> Any? {
+                probeCommandID += 1
+                let id = probeCommandID
+                probeBridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while probePage.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return probePage.replies[id]?["value"]
+            }
+            @MainActor func invokeProbeError(_ cmd: String, _ args: [String: Any] = [:]) -> String? {
+                probeCommandID += 1
+                let id = probeCommandID
+                probeBridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while probePage.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                let reply = probePage.replies[id]
+                return reply?["ok"] as? Bool == false ? (reply?["error"] as? String) : nil
+            }
+            let probe = invokeProbe("probe_local_gallery_root", [
+                "path": probeRoot.path,
+                "itemIds": ["probe-zeta.jpg", "probe-alpha.png"],
+            ]) as? [String: Any]
+            let probeItems = probe?["items"] as? [[String: Any]]
+            check("local ownership probe answers committed scan order",
+                  probeItems?.compactMap { $0["id"] as? String } == ["probe-zeta.jpg", "probe-alpha.png"],
+                  "reply=\(String(describing: probe))")
+            check("local ownership probe has exactly root and items",
+                  probe?.count == 2 && probe?["root"] != nil && probe?["items"] != nil)
+            let probeReplyRoot = probe?["root"] as? [String: Any]
+            let digitString: (Any?) -> Bool = { value in
+                guard let text = value as? String, !text.isEmpty else { return false }
+                return text.allSatisfy { $0 >= "0" && $0 <= "9" }
+            }
+            check("local ownership probe returns decimal filesystem identity",
+                  digitString(probeReplyRoot?["device"]) && digitString(probeReplyRoot?["inode"])
+                      && probeItems?.count == 2
+                      && probeItems?.allSatisfy({ digitString($0["device"]) && digitString($0["inode"]) }) == true,
+                  "reply=\(String(describing: probe))")
+            var expectedRoot = stat()
+            var expectedItem = stat()
+            lstat(probeRoot.path, &expectedRoot)
+            lstat(probeRoot.appendingPathComponent("probe-zeta.jpg").path, &expectedItem)
+            let statDevice: (stat) -> String = { String(UInt64(bitPattern: Int64($0.st_dev))) }
+            let statInode: (stat) -> String = { String($0.st_ino) }
+            let firstProbeItem = probeItems?.first
+            check("local ownership probe identity matches lstat exactly",
+                  probeReplyRoot?["device"] as? String == statDevice(expectedRoot)
+                      && probeReplyRoot?["inode"] as? String == statInode(expectedRoot)
+                      && firstProbeItem?["device"] as? String == statDevice(expectedItem)
+                      && firstProbeItem?["inode"] as? String == statInode(expectedItem),
+                  "reply=\(String(describing: probe))")
+            check("local ownership probe items carry no path, bytes or bookmark",
+                  probeItems?.allSatisfy { Set($0.keys) == Set(["id", "device", "inode"]) } == true)
+            check("local ownership probe refuses an ungranted exact path",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": traversalRoot.path,
+                      "itemIds": [],
+                  ])?.contains("outside the granted roots") == true)
+            check("local ownership probe refuses a descendant lookup",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.appendingPathComponent("nested").path,
+                      "itemIds": [],
+                  ])?.contains("outside the granted roots") == true)
+            check("local ownership probe refuses duplicate committed items",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["probe-zeta.jpg", "probe-zeta.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a nested item name",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["nested/probe-zeta.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a non-scanned extension",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["notes.txt"],
+                  ]) != nil)
+            check("local ownership probe refuses a missing member",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["missing.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a symlinked member",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["probe-link.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a symlinked root",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRootLink.path,
+                      "itemIds": ["probe-zeta.jpg"],
+                  ]) != nil)
             let status = invoke("get_raw_dump_status") as? [String: Any]
             check("status reports the dump configured and reachable",
                   status?["configured"] as? Bool == true && status?["isAvailable"] as? Bool == true,

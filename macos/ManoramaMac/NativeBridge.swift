@@ -7,6 +7,11 @@ import ImageIO
 import Security
 import WebKit
 
+/// The flat filename extensions the local scanner and the ownership probe
+/// agree on — one constant so neither surface can quietly admit a file the
+/// other would never have scanned.
+fileprivate let localGalleryImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "avif", "heic", "heif"]
+
 /// The native shell's implementation of the desktop bundle's runtime API.
 ///
 /// The Library is the desktop bundle, unchanged, and that bundle is written
@@ -623,6 +628,8 @@ final class NativeBridge {
         case "discard_dropped_roots":
             try discardDroppedRoots(args)
             return nil
+        case "probe_local_gallery_root":
+            return try await probeLocalGalleryRoot(args)
 
         case "pick_raw_dump_root":
             return try await pickRawDumpRoot()
@@ -2139,6 +2146,36 @@ final class NativeBridge {
         throw BridgeError.failed("that path is outside every folder you have granted")
     }
 
+    /// Metadata-only proof for one committed local gallery root.
+    ///
+    /// The page's path is only a lookup key. It must be both durable picker
+    /// provenance (`roots.json`) and a live granted root before the shell
+    /// even opens it. The proof itself is descriptor-pinned device/inode
+    /// metadata in committed scan order — never bytes, bookmarks, handles or
+    /// descendants outside the approved directory.
+    private func probeLocalGalleryRoot(_ args: [String: Any]) async throws -> [String: Any] {
+        guard let raw = args["path"] as? String else {
+            throw BridgeError.badArguments("probe_local_gallery_root needs a path")
+        }
+        guard let itemIds = args["itemIds"] as? [String] else {
+            throw BridgeError.badArguments("probe_local_gallery_root needs itemIds")
+        }
+        let canonical = URL(fileURLWithPath: raw).resolvingExistingSymlinksInPath().standardizedFileURL.path
+        try requireGalleryRoot(URL(fileURLWithPath: raw))
+        let durable = savedGalleryRoots().contains {
+            URL(fileURLWithPath: $0).resolvingExistingSymlinksInPath().standardizedFileURL.path == canonical
+        }
+        let live = grantedRoots.all().contains {
+            $0.resolvingExistingSymlinksInPath().standardizedFileURL.path == canonical
+        }
+        guard durable && live else {
+            throw BridgeError.failed("local gallery probe path is outside the granted roots")
+        }
+        return try await offMain {
+            try LocalGalleryOwnershipProbe.probe(rootPath: raw, itemIds: itemIds)
+        }
+    }
+
     private func readDir(_ args: [String: Any]) async throws -> [[String: Any]] {
         let url = try grantedPath(args)
         // Directory enumeration plus a header probe per image is real I/O
@@ -2168,7 +2205,7 @@ final class NativeBridge {
 
     /// The extensions the renderer's scanner picks up — probing anything
     /// else is wasted ImageIO work on a directory listing.
-    private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "avif", "heic", "heif"]
+    private static let imageExtensions = localGalleryImageExtensions
 
     /// Displayed pixel dims read from the file's header — ImageIO answers
     /// without decoding the image, so a directory listing stays cheap.
@@ -4003,6 +4040,103 @@ private final class AuthSheetController: NSObject, WKNavigationDelegate, WKUIDel
         if let callback {
             MainActor.assumeIsolated { callback(url) }
         }
+    }
+}
+
+/// Descriptor-pinned device/inode proof for one local gallery. POSIX only —
+/// the Windows and Linux shells implement the same wire shape in Rust.
+/// O_EVTONLY is deliberate: the proof can fstat a member without holding a
+/// readable data descriptor or asking a dataless file to materialize.
+private enum LocalGalleryOwnershipProbe {
+    private struct Identity: Equatable {
+        let device: UInt64
+        let inode: UInt64
+
+        init(_ value: stat) {
+            device = UInt64(bitPattern: Int64(value.st_dev))
+            inode = UInt64(value.st_ino)
+        }
+
+        var wire: [String: Any] {
+            ["device": String(device), "inode": String(inode)]
+        }
+    }
+
+    private static func unavailable(_ what: String = "Local gallery") -> BridgeError {
+        .failed("\(what) is unavailable")
+    }
+
+    private static func dataless(_ value: stat) -> Bool {
+        // sys/stat.h: SF_DATALESS — a cloud-backed placeholder whose bytes
+        // are not local. Identity alone must never attest one as offline media.
+        (value.st_flags & 0x40000000) != 0
+    }
+
+    private static func pathIdentity(_ path: String) throws -> Identity {
+        var value = stat()
+        guard lstat(path, &value) == 0 else { throw unavailable() }
+        guard (value.st_mode & S_IFMT) == S_IFDIR, !dataless(value) else { throw unavailable() }
+        return Identity(value)
+    }
+
+    private static func descriptorIdentity(_ descriptor: Int32) throws -> (stat, Identity) {
+        var value = stat()
+        guard fstat(descriptor, &value) == 0 else { throw unavailable() }
+        return (value, Identity(value))
+    }
+
+    private static func validMemberName(_ id: String) -> Bool {
+        guard !id.isEmpty, id.utf8.count <= 1024,
+              !id.hasPrefix("."), !id.contains("/"), !id.contains("\\"),
+              !id.unicodeScalars.contains(where: { scalar in
+                  CharacterSet.controlCharacters.contains(scalar) || scalar.value == 0x7f
+              })
+        else { return false }
+        let ext = (id as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && localGalleryImageExtensions.contains(ext)
+    }
+
+    static func probe(rootPath: String, itemIds: [String]) throws -> [String: Any] {
+        guard itemIds.count <= 1000 else {
+            throw BridgeError.failed("Invalid local gallery proof request")
+        }
+        var seen = Set<String>()
+        for id in itemIds where !(validMemberName(id) && seen.insert(id).inserted) {
+            throw BridgeError.failed("Invalid local gallery proof request")
+        }
+
+        let first = try pathIdentity(rootPath)
+        let descriptor = rootPath.withCString { open($0, O_EVTONLY | O_NOFOLLOW | O_DIRECTORY) }
+        guard descriptor >= 0 else { throw unavailable() }
+        defer { close(descriptor) }
+        let (rootMode, opened) = try descriptorIdentity(descriptor)
+        guard (rootMode.st_mode & S_IFMT) == S_IFDIR, !dataless(rootMode), opened == first,
+              try pathIdentity(rootPath) == opened else {
+            throw BridgeError.failed("Local gallery changed while it was being proved")
+        }
+
+        var items: [[String: Any]] = []
+        items.reserveCapacity(itemIds.count)
+        for id in itemIds {
+            let itemDescriptor = id.withCString { openat(descriptor, $0, O_EVTONLY | O_NOFOLLOW) }
+            guard itemDescriptor >= 0 else { throw unavailable("Local gallery item") }
+            defer { close(itemDescriptor) }
+            let (itemMode, identity) = try descriptorIdentity(itemDescriptor)
+            guard (itemMode.st_mode & S_IFMT) == S_IFREG, !dataless(itemMode) else {
+                throw unavailable("Local gallery item")
+            }
+            items.append([
+                "id": id,
+                "device": String(identity.device),
+                "inode": String(identity.inode),
+            ])
+        }
+
+        let (_, finalIdentity) = try descriptorIdentity(descriptor)
+        guard finalIdentity == opened, try pathIdentity(rootPath) == opened else {
+            throw BridgeError.failed("Local gallery changed while it was being proved")
+        }
+        return ["root": opened.wire, "items": items]
     }
 }
 

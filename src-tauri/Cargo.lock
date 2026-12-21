@@ -2452,6 +2452,7 @@ dependencies = [
  "iana-time-zone",
  "kamadak-exif",
  "keyring",
+ "libc",
  "notify",
  "serde",
  "serde_json",

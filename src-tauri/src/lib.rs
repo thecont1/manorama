@@ -3,6 +3,7 @@ mod library_commands;
 mod library_probe;
 mod library_record;
 mod library_transition;
+mod local_gallery_probe;
 mod private_store;
 
 use std::io::{Read, Seek, Write};
@@ -325,6 +326,34 @@ async fn read_file_range(
             .read_to_end(&mut buffer)
             .map_err(|e| e.to_string())?;
         Ok(tauri::ipc::Response::new(buffer))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Metadata-only proof for one picker-approved local gallery root. The
+/// renderer's path is only a lookup key against picker provenance; the probe
+/// itself returns device/inode strings and never reads or serves media bytes.
+#[tauri::command]
+async fn probe_local_gallery_root(
+    app: AppHandle,
+    path: String,
+    item_ids: Vec<String>,
+) -> Result<local_gallery_probe::ProbeReply, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&path);
+        let approved = private_store::saved_gallery_roots(&app)
+            .iter()
+            .any(|root| same_path(Path::new(root), &target));
+        if !approved {
+            return Err("local gallery probe path is outside the granted roots".to_string());
+        }
+        {
+            let events = app.state::<event_clustering::EventState>();
+            let inner = events.0.lock().map_err(|e| e.to_string())?;
+            inner.guard_gallery_roots(std::slice::from_ref(&target))?;
+        }
+        local_gallery_probe::probe_path(&target, &item_ids)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -854,6 +883,7 @@ pub fn run() {
             commit_dropped_roots,
             discard_dropped_roots,
             read_file_range,
+            probe_local_gallery_root,
             oauth_loopback_begin,
             oauth_loopback_cancel,
             oauth_loopback_finish,
