@@ -447,6 +447,7 @@ for (const engine of ['chromium', 'webkit'] as const) {
 
       await page.evaluate(() => window.__manoramaChrome!.activate('position'))
       await expect(page.locator('.viewer-filmstrip')).toBeVisible()
+      await expect.poll(() => page.locator('.viewer-filmstrip').evaluate((element) => element.contains(document.activeElement))).toBe(true)
       await page.keyboard.press('End')
       await page.keyboard.press('Enter')
       await expect(page.locator('.viewer-filmstrip')).toBeHidden()
