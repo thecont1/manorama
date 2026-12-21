@@ -12,6 +12,7 @@ const PRIVATE_FILES: &[&str] = &[
     "catalogue.json",
     "providers.json",
     "library-prefs.json",
+    "offline-library.json",
     "device.json",
 ];
 const ROOTS_FILE: &str = "roots.json";
@@ -245,8 +246,33 @@ fn windows_private_file(file: &Path) -> Result<(), String> {
     }
 }
 
+// Restrict this file to a single canonical AES-GCM envelope. Authenticity
+// is a separate check against the digest in the protected native record.
+fn valid_snapshot(text: &str) -> bool {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope {
+        version: u8,
+        nonce: String,
+        ciphertext: String,
+    }
+    let Ok(value) = serde_json::from_str::<Envelope>(text) else {
+        return false;
+    };
+    value.version == 1
+        && STANDARD.decode(&value.nonce).is_ok_and(|b| b.len() == 12)
+        && STANDARD
+            .decode(&value.ciphertext)
+            .is_ok_and(|b| b.len() >= 16)
+        && serde_json::to_string(&value).is_ok_and(|canonical| canonical == text)
+}
+
 #[tauri::command]
 pub fn write_private_file(app: AppHandle, name: String, contents: String) -> Result<(), String> {
+    if name == "offline-library.json" && !valid_snapshot(&contents) {
+        return Err("Invalid Library snapshot envelope".into());
+    }
     let path = private_path(&app, &name)?;
     let state = app.state::<crate::event_clustering::EventState>();
     let state = state.0.lock().map_err(|e| e.to_string())?;
@@ -323,6 +349,21 @@ pub fn delete_private_file(app: AppHandle, name: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_canonical_envelopes_in_the_snapshot_slot() {
+        let good =
+            r#"{"version":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":"AQEBAQEBAQEBAQEBAQEBAQ=="}"#;
+        assert!(valid_snapshot(good));
+        assert!(!valid_snapshot("plaintext"));
+        assert!(!valid_snapshot(&good.replace("AAAAAAAAAAAAAAAA", "AAAA")));
+        assert!(!valid_snapshot(
+            &good.replace("AQEBAQEBAQEBAQEBAQEBAQ==", "AAAA")
+        ));
+        assert!(!valid_snapshot(
+            &good.replace("{", "{\"title\":\"example\",")
+        ));
+        assert!(!valid_snapshot(&good.replace("{", "{\"version\":1,")));
+    }
     #[test]
     fn isolated_directories_do_not_mix_config_and_provenance() {
         let tmp = tempfile::tempdir().unwrap();

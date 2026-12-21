@@ -28,6 +28,7 @@ const tauriVaultStorage: VaultStorageProvider = {
  *  through the native shell, so ciphertext without them is dead bytes,
  *  which is what keeps the vault viewable solely inside this app. */
 const keychainVaultKeys: VaultKeyProvider = {
+  getStrict: (name) => invoke<string | null>('vault_key_get_strict', { name }),
   // `?? null` keeps the `string | null` contract when a shell answers a
   // missing key by omitting the reply value: `undefined` must read as
   // "absent", never as a surviving key.

@@ -58,40 +58,45 @@ export const normalizeApiBase = (value: string): string => value.replace(/\/+$/,
 
 export type DesktopSessionVerification = 'verified' | 'rejected' | 'unreachable'
 
-export const verifyDesktopSession = async (
+type AccountProof = { status: 'verified'; ownerSlug: string } | { status: 'unreachable' | 'rejected' }
+
+export const checkDesktopAccount = async (
   apiBase: string,
   token: string,
   options: { fetcher?: typeof fetch; timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<DesktopSessionVerification> => {
+): Promise<AccountProof> => {
   const fetcher = options.fetcher ?? fetch
   const controller = new AbortController()
   const abort = () => controller.abort()
-  if (options.signal?.aborted) return 'unreachable'
+  if (options.signal?.aborted || !token.trim()) return { status: 'unreachable' }
   options.signal?.addEventListener('abort', abort, { once: true })
   let timer: ReturnType<typeof setTimeout> | undefined
-  const request = (async (): Promise<DesktopSessionVerification> => {
+  const request = (async (): Promise<AccountProof> => {
     try {
       const response = await fetcher(`${normalizeApiBase(apiBase)}/api/account`, {
         headers: { Authorization: `Bearer ${token}` },
         cache: 'no-store',
         credentials: 'omit',
+        redirect: 'error',
         signal: controller.signal,
       })
-      if (response.status === 401) return 'rejected'
-      if (!response.ok) return 'unreachable'
+      if (controller.signal.aborted || response.redirected) return { status: 'unreachable' }
+      if (response.status === 401) return { status: 'rejected' }
+      if (response.status !== 200) return { status: 'unreachable' }
       const payload = await response.json().catch(() => ({})) as { ownerSlug?: unknown }
-      return typeof payload.ownerSlug === 'string' && payload.ownerSlug ? 'verified' : 'unreachable'
+      return !controller.signal.aborted && typeof payload.ownerSlug === 'string' && payload.ownerSlug.trim()
+        ? { status: 'verified', ownerSlug: payload.ownerSlug.trim() } : { status: 'unreachable' }
     } catch {
-      return 'unreachable'
+      return { status: 'unreachable' }
     }
   })()
   try {
     return await Promise.race([
       request,
-      new Promise<DesktopSessionVerification>((resolve) => {
+      new Promise<AccountProof>((resolve) => {
         timer = setTimeout(() => {
           controller.abort()
-          resolve('unreachable')
+          resolve({ status: 'unreachable' })
         }, options.timeoutMs ?? 8000)
       }),
     ])
@@ -100,6 +105,36 @@ export const verifyDesktopSession = async (
     options.signal?.removeEventListener('abort', abort)
     controller.abort()
   }
+}
+
+export const verifyDesktopSession = async (...args: Parameters<typeof checkDesktopAccount>): Promise<DesktopSessionVerification> =>
+  (await checkDesktopAccount(...args)).status
+
+// The server establishes authenticity. Decode only the very same credential
+// after a 200; never turn decoding into a substitute for verification.
+export const proveOfflineSession = async (
+  ...args: Parameters<typeof checkDesktopAccount>
+) => {
+  const [base, token] = args
+  const proof = await checkDesktopAccount(...args)
+  if (proof.status !== 'verified') return null
+  const parts = token.split('.')
+  if (parts.length !== 3 || parts[2].length !== 43 || parts.some(p => !/^[A-Za-z0-9_-]+$/.test(p))) return null
+  const decode = (segment: string) => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(atob(segment.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)),
+  ))
+  try {
+    const header = decode(parts[0])
+    const claims = decode(parts[1])
+    const { sub, iat, exp } = claims
+    const now = Math.floor(Date.now() / 1000)
+    if (header.alg !== 'HS256' || 'typ' in claims || typeof sub !== 'string' || !sub.trim() ||
+        !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || iat < 0 || iat > now ||
+        iat >= exp || exp - iat > 604800 || now >= exp) return null
+    const fingerprint = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+    return { account: sub as string, iat: iat as number, exp: exp as number, ownerSlug: proof.ownerSlug,
+      origin: new URL(base).origin, fingerprint: btoa(String.fromCharCode(...new Uint8Array(fingerprint))) }
+  } catch { return null }
 }
 
 const randomBase64Url = (bytes: number): string => {
@@ -222,18 +257,25 @@ export const getSession = async (): Promise<DesktopSession | null> => {
 
 /** Exported so the account read can persist a tier change it observes —
  * a downgrade must reach the next launch, not just this one. */
-export const storeSession = async (session: DesktopSession): Promise<void> =>
-  invoke('write_private_file', { name: SESSION_FILE, contents: JSON.stringify(session) })
+let sessionIO = Promise.resolve()
+const serializeSession = (work: () => Promise<void>) => {
+  const result = sessionIO.then(work)
+  sessionIO = result.catch(() => {})
+  return result
+}
+export const storeSession = (session: DesktopSession): Promise<void> =>
+  serializeSession(() => invoke<void>('write_private_file', { name: SESSION_FILE, contents: JSON.stringify(session) }))
 
 export const clearSession = async (): Promise<void> => {
   // Only the macOS shell has the embedded auth sheet; where the command is
   // absent its rejection resolves the same cleanup promise.
   forgetProviderSession()
-  try {
+  pendingSignIn = null
+  completeDesktopSignIn.invalidate()
+  await serializeSession(async () => {
     await invoke('delete_private_file', { name: SESSION_FILE })
-  } catch {
-    // Already absent is the desired signed-out state.
-  }
+    if (await invoke('read_private_file', { name: SESSION_FILE }) !== null) throw Error('Sign-out could not be confirmed')
+  })
 }
 
 /**
@@ -242,6 +284,8 @@ export const clearSession = async (): Promise<void> => {
  * app never sees provider credentials.
  */
 export const beginDesktopSignIn = async (provider: AuthProvider, apiBase: string): Promise<void> => {
+  completeDesktopSignIn.invalidate()
+  pendingSignIn = null
   if (providerSessionWipe) await providerSessionWipe
   const verifier = generateCodeVerifier()
   const challenge = await pkceChallenge(verifier)
@@ -265,24 +309,28 @@ export const createDesktopSignInCompleter = (dependencies: {
   consume: (pending: PendingSignIn) => void
 }) => {
   const completions = new Map<string, Promise<DesktopSession>>()
-  return (url: string, apiBase: string): Promise<DesktopSession> => {
+  let epoch = 0
+  const complete = (url: string, apiBase: string): Promise<DesktopSession> => {
     const handoff = handoffFromDeepLink(url)
     if (!handoff) return Promise.reject(new Error('That is not a manorama sign-in link. Start sign-in from this app.'))
     const key = `${normalizeApiBase(apiBase)}:${handoff}`
     const existing = completions.get(key)
     if (existing) return existing
     const pending = dependencies.pending()
+    const run = epoch
     if (!pending) return Promise.reject(new Error('Start sign-in in this app window first, then return to the same window. If the app restarted, start again.'))
     const completion = (async () => {
       try {
         const session = await dependencies.exchange(handoff, pending.verifier, apiBase)
+        if (run !== epoch) throw Error('Sign-in was cancelled')
         // The verifier is retained until persistence succeeds, so a disk
         // failure does not make a retry indistinguishable from a foreign link.
         await dependencies.store(session)
+        if (run !== epoch) throw Error('Sign-in was cancelled')
         dependencies.consume(pending)
         return session
       } catch (reason) {
-        completions.delete(key)
+        if (run === epoch) completions.delete(key)
         throw reason
       }
     })()
@@ -294,6 +342,7 @@ export const createDesktopSignInCompleter = (dependencies: {
     }, () => {})
     return completion
   }
+  return Object.assign(complete, { invalidate() { epoch++; completions.clear() } })
 }
 
 export const completeDesktopSignIn = createDesktopSignInCompleter({
@@ -317,9 +366,11 @@ export const installDesktopAuth = async (
   onSignedIn: (session: DesktopSession) => void,
   onError: (message: string) => void,
   onOtherUrl?: (url: string) => void,
+  stage?: (deliver: () => void) => void,
 ): Promise<() => Promise<void>> => {
   const deliveries = new Set<string>()
-  const handle = (url: string) => {
+  const handle = (url: string) => stage ? stage(() => deliver(url)) : deliver(url)
+  const deliver = (url: string) => {
     // Non-handoff URLs on our scheme — provider OAuth redirects under
     // //oauth/* — route to the caller's handler rather than erroring a
     // sign-in that was never theirs to complete.

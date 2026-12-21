@@ -162,6 +162,43 @@ const storageContains = (storage: MemoryStorage, needle: Uint8Array): boolean =>
   })
 
 describe('EncryptedOfflineGalleryStore', () => {
+  test('read-only metadata, presence, lazy bytes and thumbnails never write or fetch', async () => {
+    const { store, storage, keys, requested, vault } = makeHarness()
+    await store.cache(selection, gallery)
+    const id = await offlineGalleryId(selection)
+    const frame = thumbnailEntryId('stable-one')
+    const options = { readOnly: true }
+    requested.length = 0
+    const urls = stubObjectUrls()
+    const fail = async (): Promise<never> => { throw Error('unexpected write') }
+    const remove = vault.remove.bind(vault)
+    await remove(id, thumbnailEntryId('stable-two'))
+    const before = storage.files.get(VAULT_INDEX_PATH)
+    expect(await store.open(selection, options)).toBeUndefined()
+    expect(storage.files.get(VAULT_INDEX_PATH)).toBe(before)
+    await vault.write(id, thumbnailEntryId('stable-two'), firstBytes)
+    storage.write = storage.remove = storage.move = keys.set = keys.remove = fail
+    try {
+      const opened = await store.open(selection, options)
+      const item = opened!.manifest.images[0] as GalleryImage
+      await opened!.encryptedResolver!.acquire(item.media!, false)
+      expect(await store.readThumbnail(id, frame, options)).toEqual(firstBytes)
+      opened!.dispose()
+      expect(urls.revoked).toHaveLength(1)
+      expect(requested).toEqual([])
+    } finally { restoreObjectUrls() }
+  })
+  test('strict copy refuses slug-only history and strips external placeholders', async () => {
+    const { store } = makeHarness()
+    await store.cache(selection, gallery)
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: '0'.repeat(64) })).toBeUndefined()
+    const opened = await store.open(selection, { readOnly: true })
+    expect(opened?.manifest.images[0].placeholder).toMatch(/^data:image\/gif;/)
+    expect(opened?.committedManifest).toBe(opened?.manifest)
+    expect(opened?.manifest.sourceUrl).toBeUndefined()
+    opened?.dispose()
+  })
+
   test('round-trips metadata and settings only through encrypted vault entries', async () => {
     const { store } = makeHarness()
     await store.cache(selection, gallery)

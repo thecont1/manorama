@@ -128,7 +128,8 @@ final class AppModel {
         bridge.onRootsChanged = { [weak self] in
             Task { @MainActor in self?.refreshGrantedRoots() }
         }
-        refreshGrantedRoots()
+        // The verified Library calls register_saved_gallery_roots. Do not
+        // resolve folders or backfill bookmarks on the locked surface.
 
         // A photograph that could not be served is an error the user must
         // see. The page only knows it got a 404 and retries; the shell is

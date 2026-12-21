@@ -129,6 +129,45 @@ pub(crate) struct Inner {
 }
 
 impl EventState {
+    // Loading the real declaration can repair files, open the source and
+    // restore a watcher. A cold, unverified webview needs none of those.
+    pub fn locked(paths: StorePaths) -> Self {
+        Self(Arc::new(Mutex::new(Inner {
+            paths,
+            device_id: String::new(),
+            source: None,
+            index: None,
+            generation: 0,
+            scan_sequence: 0,
+            watcher: None,
+            assets: AssetLeases::default(),
+        })))
+    }
+
+    pub fn set_online(&self, online: bool, app: AppHandle) -> Result<(), String> {
+        let mut current = self.0.lock().map_err(|e| e.to_string())?;
+        if online != current.device_id.is_empty() {
+            return Ok(());
+        }
+        let next = if online {
+            Self::load(current.paths.clone())?
+        } else {
+            Self::locked(current.paths.clone())
+        };
+        let mut next = Arc::try_unwrap(next.0)
+            .map_err(|_| "Unexpected shared event state")?
+            .into_inner()
+            .map_err(|e| e.to_string())?;
+        next.generation = current.generation + 1;
+        next.scan_sequence = current.scan_sequence + 1;
+        *current = next;
+        drop(current);
+        if online {
+            self.restore_watcher(app)?;
+        }
+        Ok(())
+    }
+
     pub fn load(paths: StorePaths) -> Result<Self, String> {
         let fresh = || SavedDeclaration {
             device_id: uuid::Uuid::new_v4().to_string(),

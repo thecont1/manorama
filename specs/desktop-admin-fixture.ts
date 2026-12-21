@@ -129,6 +129,7 @@ export type EventBridgeControls = {
 }
 
 type BridgePayload = {
+  inventory?: 'protected' | 'repair' | 'unavailable'
   catalogue: string
   session: string
   pixel: string
@@ -247,6 +248,7 @@ export const installBridge = (payload: BridgePayload) => {
       if (cmd === 'vault_key_set') { vaultKeys.set(String((args as Record<string, unknown>)?.name), String((args as Record<string, unknown>)?.value)); return null }
       if (cmd === 'vault_key_remove') { vaultKeys.delete(String((args as Record<string, unknown>)?.name)); return null }
       if (cmd === 'vault_log') return null
+      if (cmd === 'library_lock_inventory') return payload.inventory ?? 'absent'
       if (cmd === 'read_private_file') {
         const name = String(args?.name ?? '')
         if (name === 'catalogue.json') return payload.catalogue

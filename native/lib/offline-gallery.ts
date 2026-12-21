@@ -86,7 +86,7 @@ export type OfflineGridGallery = {
 export interface OfflineGalleryStore {
   cache(selection: GallerySelection, gallery: NativeGalleryResponse, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, encryptedSession?: EncryptedClientSession): Promise<OfflineCacheResult>
   inspect(selection: GallerySelection): Promise<OfflineCacheInspection>
-  open(selection: GallerySelection): Promise<OfflineGalleryLease | undefined>
+  open(selection: GallerySelection, options?: { readOnly?: boolean; expectedSourceDigest?: string }): Promise<OfflineGalleryLease | undefined>
   invalidate(selection: GallerySelection): Promise<void>
   /** Every gallery the vault knows about, including ones whose metadata is
    *  missing or unreadable — those are listed as corrupt so they stay purgeable. */
@@ -100,7 +100,7 @@ export interface OfflineGalleryStore {
   /** Decrypted thumbnail bytes for one frame. Reads do not touch the LRU:
    *  scanning the grid visits every gallery, and counting that as use would
    *  flush the eviction signal a purge-cap decision relies on. */
-  readThumbnail(galleryId: string, entryId: string): Promise<Uint8Array | undefined>
+  readThumbnail(galleryId: string, entryId: string, options?: { readOnly?: boolean }): Promise<Uint8Array | undefined>
   /** Vault a Library cover/preview under a `cover:` entry when one remote
    *  fetch can buy every later visit an offline render. Opportunistic:
    *  skipped silently when the entry exists, the vault has no headroom, or
@@ -382,16 +382,16 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     }
   }
 
-  private async readMetadata(selection: GallerySelection, galleryId: string, touch = true): Promise<MetadataRead> {
-    const bytes = await this.vault.read(galleryId, METADATA_ENTRY_ID, { touch })
+  private async readMetadata(selection: GallerySelection, galleryId: string, touch = true, readOnly = false): Promise<MetadataRead> {
+    const bytes = await this.vault.read(galleryId, METADATA_ENTRY_ID, readOnly ? { readOnly } : { touch })
     if (!bytes) return { status: 'missing' }
     try {
       const value: unknown = JSON.parse(decoder.decode(bytes))
       if (isMetadata(value, selection)) return { status: 'ready', value }
-      await this.vault.remove(galleryId, METADATA_ENTRY_ID)
+      if (!readOnly) await this.vault.remove(galleryId, METADATA_ENTRY_ID)
       return { status: 'corrupt' }
     } catch {
-      await this.vault.remove(galleryId, METADATA_ENTRY_ID)
+      if (!readOnly) await this.vault.remove(galleryId, METADATA_ENTRY_ID)
       return { status: 'corrupt' }
     } finally {
       bytes.fill(0)
@@ -779,19 +779,28 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     this.releaseResolvers(galleryId)
   }
 
-  async open(rawSelection: GallerySelection): Promise<OfflineGalleryLease | undefined> {
+  async open(rawSelection: GallerySelection, { readOnly = false, expectedSourceDigest }: { readOnly?: boolean; expectedSourceDigest?: string } = {}): Promise<OfflineGalleryLease | undefined> {
     const selection = requireSelection(rawSelection)
     const galleryId = await offlineGalleryId(selection)
-    const metadata = await this.readMetadata(selection, galleryId)
+    const metadata = await this.readMetadata(selection, galleryId, !readOnly, readOnly)
     if (metadata.status !== 'ready') return undefined
+    if (expectedSourceDigest !== undefined) {
+      const { id, sourceUrl } = metadata.value.manifest
+      if (!readOnly || !id || !sourceUrl || typeof sourceUrl !== 'string') return undefined
+      const input = encoder.encode(JSON.stringify([id, sourceUrl, metadata.value.manifest]))
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input))
+      if (Array.from(hash, n => n.toString(16).padStart(2, '0')).join('') !== expectedSourceDigest) return undefined
+    }
+    if (readOnly && metadata.value.manifest.images.some(item => item.hidden !== undefined && item.hidden !== false)) return undefined
 
     // Completeness without a decrypt: `touch` probes index membership and,
     // when the storage provider can list, the files themselves — one walk
     // answers every entry. The plaintext itself only materializes later,
     // inside the viewer's preload window.
     const entryIds = metadata.value.images.flatMap((image) => image.videoEntryId ? [image.entryId, image.videoEntryId] : [image.entryId])
-    if ((await this.vault.touch(galleryId, entryIds)).length > 0) {
-      await this.vault.remove(galleryId, METADATA_ENTRY_ID)
+    const missing = readOnly ? await this.vault.touch(galleryId, entryIds, { readOnly }) : await this.vault.touch(galleryId, entryIds)
+    if (missing.length > 0) {
+      if (!readOnly) await this.vault.remove(galleryId, METADATA_ENTRY_ID)
       return undefined
     }
 
@@ -806,7 +815,8 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
       materialize: async (reference, _preview, signal) => {
         if (reference.kind !== 'encrypted' || reference.provider !== 'vault') throw new Error('Unsupported media reference')
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-        const bytes = await this.vault.read(galleryId, reference.entryId)
+        if (readOnly && mimeByEntry.get(reference.entryId) !== reference.mimeType) throw new Error('Unlisted Vault entry')
+        const bytes = readOnly ? await this.vault.read(galleryId, reference.entryId, { readOnly }) : await this.vault.read(galleryId, reference.entryId)
         if (!bytes) throw new Error('Vault entry is missing')
         if (signal?.aborted) {
           bytes.fill(0)
@@ -832,6 +842,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     try {
       const manifest: GalleryManifest = {
         ...metadata.value.manifest,
+        ...(readOnly ? { sourceUrl: undefined } : {}),
         images: metadata.value.manifest.images.map((image, index) => {
           const cached = metadata.value.images[index]
           if (!cached || cached.id !== image.id) throw new Error('Offline gallery cache is incomplete')
@@ -842,35 +853,41 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
           // not to need. Image-bound srcs take the item's own placeholder
           // so an unresolved frame shows its stand-in, never a dead URL.
           const { media: _media, ...rest } = image as GalleryMediaItem & { media?: unknown }
+          // A provider-controlled placeholder or auxiliary track is still
+          // a network source even when the main media is backed by Vault.
+          const placeholder = readOnly
+            ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+            : image.placeholder
           const variants = image.variants?.map((variant) => {
             const { media: _variantMedia, ...vrest } = variant
             // A still's variants all resolve to the original — the vault
             // stores no rendition — while a video's variants keep no media:
             // its poster is the only still, resolved through poster.media.
-            return { ...vrest, src: image.placeholder, ...(isVideoItem(image) ? {} : { media: stillRef }) }
+            return { ...vrest, src: placeholder, ...(isVideoItem(image) ? {} : { media: stillRef }) }
           })
           if (isVideoItem(image)) {
             if (!cached.videoEntryId) throw new Error('Offline gallery cache is incomplete')
             const { media: _posterMedia, ...posterRest } = image.poster
             return {
               ...rest,
+              ...(readOnly ? { sources: undefined, captions: undefined, placeholder } : {}),
               // The <video> element only mounts inside the stage's mount
               // radius; an empty src errors instantly and recovers the
               // moment the resolver hands the MP4 over.
               src: '',
               media: vaultRef(cached.videoEntryId),
-              poster: { ...posterRest, src: image.placeholder, media: stillRef },
+              poster: { ...posterRest, src: placeholder, media: stillRef },
               variants,
             }
           }
-          return { ...rest, src: image.placeholder, media: stillRef, variants }
+          return { ...rest, placeholder, src: placeholder, media: stillRef, variants }
         }),
       }
       let disposed = false
       return {
         source: 'offline',
         manifest,
-        committedManifest: metadata.value.manifest,
+        committedManifest: readOnly ? manifest : metadata.value.manifest,
         settings: metadata.value.settings,
         encryptedResolver: resolver,
         dispose: () => {
@@ -939,8 +956,8 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     return grids
   }
 
-  async readThumbnail(galleryId: string, entryId: string): Promise<Uint8Array | undefined> {
-    return this.vault.read(galleryId, entryId, { touch: false })
+  async readThumbnail(galleryId: string, entryId: string, { readOnly = false } = {}): Promise<Uint8Array | undefined> {
+    return this.vault.read(galleryId, entryId, readOnly ? { readOnly } : { touch: false })
   }
 
   async ensureCover(options: { galleryId: string; entryId: string; remote?: string; mimeType: string; itemId?: string; identity?: string; signal?: AbortSignal }): Promise<void> {

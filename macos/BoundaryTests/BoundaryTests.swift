@@ -51,6 +51,16 @@ final class BoundaryTests {
             }
         }
 
+        let vector = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("src-tauri/tests/library-record-v1.json")
+        let raw = Data(((try? String(contentsOf: vector, encoding: .utf8)) ?? "").trimmingCharacters(in: .newlines).utf8)
+        let slot = "account-f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d-b83aaf759425afb12eda5f243eaefb05bf3b78d524f29595d72cf8a7c7215859"
+        let testKey = Data(repeating: 7, count: 32)
+        check("Library canonical record agrees with Rust", NativeBridge.LibraryRecord.valid(raw, key: testKey, device: "device", slot: slot))
+        check("Library rejects a different device", !NativeBridge.LibraryRecord.valid(raw, key: testKey, device: "other", slot: slot))
+        check("Library refuses noncanonical data", !NativeBridge.LibraryRecord.valid(raw + Data([32]), key: testKey, device: "device", slot: slot))
+
         // A fixture folder with real images.
         let fixture = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("manorama-boundary-\(UUID().uuidString)")
@@ -891,6 +901,7 @@ final class BoundaryTests {
                 let reply = page.replies[id]
                 return reply?["ok"] as? Bool == false ? (reply?["error"] as? String) : nil
             }
+            _ = invoke("library_online", ["online": true])
             _ = invoke("plugin:event|listen", ["event": NativeBridge.rawDumpChangedEvent, "handler": 7])
             let pick = invoke("pick_raw_dump_root") as? [String: Any]
             check("the seeded seam answers the dump picker without a panel",
@@ -1019,6 +1030,8 @@ final class BoundaryTests {
             check("a scan with no dump configured is an error, not an empty timeline",
                   refused?.contains("no raw dump folder is configured") == true,
                   "error=\(String(describing: refused))")
+            check("offline snapshot file rejects plaintext",
+                  invokeError("write_private_file", ["name": "offline-library.json", "contents": "{\"title\":\"synthetic\"}"]) != nil)
             check("events-index.json is not a private file the page may read",
                   invokeError("read_private_file", ["name": "events-index.json"]) != nil)
             let realIndexNow = FileManager.default.fileExists(atPath: realIndex.path)

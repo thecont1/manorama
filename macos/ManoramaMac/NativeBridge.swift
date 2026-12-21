@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
@@ -60,7 +61,7 @@ final class NativeBridge {
     ///
     /// A fixed allowlist, never a caller-supplied path — the same list the
     /// Tauri build keeps.
-    private static let privateFiles: Set<String> = ["session.json", "catalogue.json", "providers.json", "library-prefs.json", "device.json"]
+    private static let privateFiles: Set<String> = ["session.json", "catalogue.json", "providers.json", "library-prefs.json", "device.json", "offline-library.json"]
 
     /// The logical prefix the vault's own paths carry.
     nonisolated private static let vaultDirName = "manorama-vault-v1"
@@ -86,6 +87,7 @@ final class NativeBridge {
     let eventAssetRegistry = EventAssetRegistry()
     /// The filesystem watch on the dump root. A nudge, never a scan.
     private let rawDumpWatcher = RawDumpWatcher()
+    private(set) var libraryOnline = false
     private struct EventAssetSource {
         let entry: FolderStore.Entry
         let root: EventAssetSupport.VerifiedRoot
@@ -578,6 +580,15 @@ final class NativeBridge {
     /// Run one command. The names are Tauri's, so the bundle needs no fork.
     private func run(_ cmd: String, args: [String: Any], headers: [String: String]) async throws -> Any? {
         switch cmd {
+        case "library_online":
+            libraryOnline = args["online"] as? Bool == true
+            if !libraryOnline {
+                releaseAllPendingDrops()
+                rawDumpWatcher.stop()
+                if let source = folderStore.rawDumpEntry { eventAssetRegistry.revokeSource(source.id) }
+                grantedRoots.replace([])
+            }
+            return nil
         case "device_label":
             return deviceLabel
         /// Matches `src-tauri/src/lib.rs` `device_kind()`: the generic
@@ -800,6 +811,39 @@ final class NativeBridge {
             try await offMain { try self.appendVaultLog(line) }
             return nil
 
+        case "library_lock_inventory":
+            func readSlot(_ slot: String) throws -> Data? {
+                var query = sharedQuery(slot)
+                query[kSecAttrService as String] = "manorama.library-lock.v1"
+                query[kSecReturnData as String] = true
+                var result: CFTypeRef?
+                switch SecItemCopyMatching(query as CFDictionary, &result) {
+                case errSecSuccess:
+                    guard let bytes = result as? Data else { throw BridgeError.failed("Secure storage unavailable") }
+                    return bytes
+                case errSecItemNotFound: return nil
+                default: throw BridgeError.failed("Secure storage unavailable")
+                }
+            }
+            switch try (readSlot("device-mac"), readSlot("active"), readSlot("pending")) {
+            case (nil, nil, nil): return "absent"
+            case let (key?, pointer?, nil):
+                guard pointer.count == 137, let slot = String(data: pointer, encoding: .utf8),
+                      slot.range(of: "^account-[0-9a-f]{64}-[0-9a-f]{64}$", options: .regularExpression) != nil,
+                      let raw = try readSlot(slot) else { return "repair" }
+                let (device, status) = keychainReadShared(Self.deviceIdAccount)
+                if status == errSecItemNotFound { return "repair" }
+                guard status == errSecSuccess, let device else { throw BridgeError.failed("Secure storage unavailable") }
+                return LibraryRecord.valid(raw, key: key, device: device, slot: slot) ? "protected" : "repair"
+            default: return "repair"
+            }
+        case "vault_key_selftest":
+            return libraryKeychainProbe()
+        case "vault_key_get_strict":
+            let (value, status) = keychainReadShared(args["name"] as? String ?? "")
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess, let value else { throw BridgeError.failed("Secure storage unavailable") }
+            return value
         case "vault_key_get":
             return try keychainGet(args["name"] as? String ?? "")
         case "vault_key_set":
@@ -948,11 +992,20 @@ final class NativeBridge {
 
     private func readPrivateFile(_ name: String) throws -> String? {
         let url = configDir.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try String(contentsOf: url, encoding: .utf8)
+        do { return try String(contentsOf: url, encoding: .utf8) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
     private func writePrivateFile(_ name: String, contents: String) throws {
+        if name == "offline-library.json" {
+            struct Envelope: Decodable { let version: Int; let nonce, ciphertext: String }
+            guard let value = try? JSONDecoder().decode(Envelope.self, from: Data(contents.utf8)),
+                  value.version == 1, let iv = Data(base64Encoded: value.nonce), iv.count == 12,
+                  let bytes = Data(base64Encoded: value.ciphertext), bytes.count >= 16,
+                  contents == "{\"version\":1,\"nonce\":\"\(iv.base64EncodedString())\",\"ciphertext\":\"\(bytes.base64EncodedString())\"}" else {
+                throw BridgeError.failed("Invalid Library snapshot envelope")
+            }
+        }
         if name == "catalogue.json" {
             for root in try catalogueRoots(contents) {
                 try requireGalleryRoot(root)
@@ -1074,6 +1127,7 @@ final class NativeBridge {
 
     /// A file drag is hovering the window — counts only, nothing scoped.
     func folderDragEnter(folders: Int, files: Int) {
+        guard libraryOnline else { return }
         emitFolderEvent("manorama://folder-drag-enter", ["folders": folders, "files": files])
     }
 
@@ -1085,6 +1139,7 @@ final class NativeBridge {
     /// directory is scoped pending — never bookmarked, so nothing here can
     /// become a durable grant by accident.
     func receiveDrop(urls: [URL], files: Int) {
+        guard libraryOnline else { return }
         releaseAllPendingDrops()
         var kept: [PendingDrop] = []
         var seen = Set<String>()
@@ -2179,12 +2234,91 @@ final class NativeBridge {
     private static let deviceIdAccount = "device-id"
 
     private func stableDeviceId() throws -> String {
-        if let existing = try keychainGet(Self.deviceIdAccount), !existing.isEmpty {
+        if let existing = try keychainGet(Self.deviceIdAccount) {
+            guard !existing.isEmpty else { throw BridgeError.failed("Invalid device identity") }
             return existing
         }
         let minted = UUID().uuidString.lowercased()
         try keychainSet(Self.deviceIdAccount, minted)
         return minted
+    }
+
+    // No WebView command accepts a key, signs a payload, or returns the MAC key.
+    // The typed canonical round trip also rejects duplicate and unknown fields.
+    struct LibraryRecord: Codable {
+        struct KDF: Codable {
+            let alg, hash, normalization, salt: String
+            let dkLen, iterations, version: UInt64
+        }
+        struct Body: Codable {
+            let account, backend, device, digest, fingerprint, origin, state, verifier: String
+            let exp, failedAttempts, highestIat, iat, nextAttemptAt, observedAt: UInt64
+            let passwordGeneration, snapshotGeneration, trustedAt, version: UInt64
+            let kdf: KDF
+        }
+        let body: Body
+        let tag: String
+
+        static func valid(_ raw: Data, key: Data, device: String, slot: String) -> Bool {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            guard key.count == 32, raw.count <= 2400,
+                  let record = try? JSONDecoder().decode(Self.self, from: raw),
+                  (try? encoder.encode(record)) == raw,
+                  let tag = Data(base64Encoded: record.tag), tag.base64EncodedString() == record.tag,
+                  let bytes = try? encoder.encode(record.body) else { return false }
+            var message = Data("manorama.library-lock.v1/record\0".utf8)
+            message.append(bytes)
+            guard HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: message, using: SymmetricKey(data: key))
+            else { return false }
+            func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+            func binary(_ value: String, _ length: Int) -> Bool {
+                guard let data = Data(base64Encoded: value) else { return false }
+                return data.count == length && data.base64EncodedString() == value
+            }
+            let b = record.body
+            let k = b.kdf
+            let times = [b.exp, b.failedAttempts, b.nextAttemptAt, b.observedAt, b.passwordGeneration, b.snapshotGeneration]
+            guard times.allSatisfy({ $0 <= 9_007_199_254_740_991 }),
+                  b.version == 1, k.version == 1, k.alg == "PBKDF2", k.hash == "SHA-256",
+                  k.iterations == 600000, k.dkLen == 32, k.normalization == "NFKC",
+                  binary(k.salt, 16), binary(b.verifier, 32), binary(b.digest, 32), binary(b.fingerprint, 32),
+                  b.backend == "macos-keychain", b.device == device, !device.isEmpty,
+                  !b.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  b.origin == "https://manorama.xyz", b.state == "active" || b.state == "revoked",
+                  b.highestIat == b.iat, b.iat < b.exp, b.exp - b.iat <= 604800,
+                  b.iat <= b.trustedAt, b.trustedAt <= b.observedAt,
+                  b.passwordGeneration > 0, b.snapshotGeneration > 0 else { return false }
+            return slot == "account-" + hex(Data(b.account.utf8)) + "-" + hex(raw)
+        }
+    }
+
+    // Do not use the legacy fallback or migration path for a lock probe.
+    private func libraryKeychainProbe() -> [String: Any] {
+        var query = sharedQuery("probe-" + UUID().uuidString)
+        query[kSecAttrService as String] = "manorama.library-lock.v1"
+        var nonce = Data(count: 32)
+        let random = nonce.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            SecRandomCopyBytes(kSecRandomDefault, 32, bytes.baseAddress!)
+        }
+        var success = false
+        if random == errSecSuccess {
+            var insert = query
+            insert[kSecValueData as String] = nonce
+            insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let added = SecItemAdd(insert as CFDictionary, nil)
+            var read = query
+            read[kSecReturnData as String] = true
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(read as CFDictionary, &item)
+            let deleted = SecItemDelete(query as CFDictionary)
+            let absent = SecItemCopyMatching(read as CFDictionary, nil)
+            success = added == errSecSuccess && status == errSecSuccess && (item as? Data) == nonce
+                && deleted == errSecSuccess && absent == errSecItemNotFound
+        }
+        var result: [String: Any] = ["backend": "macos-keychain", "durable": success, "reason": NSNull()]
+        if !success { result["reason"] = "Secure storage unavailable" }
+        return result
     }
 
     /// The item identity every keychain operation against `name` shares.
@@ -2229,18 +2363,20 @@ final class NativeBridge {
 
     /// A read against the legacy file-based store only — verbatim the
     /// query the old builds ran, so items an older signature wrote are
-    /// still found. Every failure answers nil, the dismissed ACL prompt
-    /// included: a legacy miss is an ordinary miss and a denied read is
-    /// never a reason to crash.
-    private func keychainGetLegacy(_ name: String) -> String? {
+    /// still found. A dismissed ACL prompt is not a missing key.
+    private func keychainGetLegacy(_ name: String) throws -> String? {
         var query = legacyQuery(name)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data,
+              let value = String(data: data, encoding: .utf8) else {
+            throw BridgeError.failed("Secure storage unavailable")
+        }
+        return value
     }
 
     /// Read a vault key or the device id. The shared store is asked
@@ -2255,11 +2391,11 @@ final class NativeBridge {
     /// ever shows, after which every team-signed build shares custody.
     private func keychainGet(_ name: String) throws -> String? {
         let (value, status) = keychainReadShared(name)
-        if status == errSecSuccess { return value }
+        if status == errSecSuccess, let value { return value }
         guard status == errSecItemNotFound || status == errSecMissingEntitlement else {
             throw BridgeError.failed("the keychain refused the read")
         }
-        guard let value = keychainGetLegacy(name) else { return nil }
+        guard let value = try keychainGetLegacy(name) else { return nil }
         // Migrate custody: the shared copy is written before the legacy
         // item is touched, so a failed write can never strand the key —
         // a write that fails simply retries on the next read.
@@ -2315,8 +2451,7 @@ final class NativeBridge {
 
     /// The legacy store's verbatim answer to a read probe — removal
     /// verification's status check, where a denied read must never
-    /// collapse into "absent" the way `keychainGetLegacy` deliberately
-    /// lets it for ordinary reads.
+    /// collapse into "absent".
     private func keychainProbeLegacy(_ name: String) -> OSStatus {
         var query = legacyQuery(name)
         query[kSecReturnData as String] = true

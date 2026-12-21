@@ -221,6 +221,7 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
       if (command === 'vault_key_set') { vaultKeys.set(String((args as Record<string, unknown>)?.name), String((args as Record<string, unknown>)?.value)); return null }
       if (command === 'vault_key_remove') { vaultKeys.delete(String((args as Record<string, unknown>)?.name)); return null }
       const params = args as Record<string, unknown> | undefined
+      if (command === 'library_lock_inventory') return 'absent'
       if (command === 'read_private_file') {
         // A gate can hold the catalogue read open so a drop can land while
         // the Library is still loading — the queue path's whole point.
@@ -908,6 +909,15 @@ describe('desktop catalogue workbench', () => {
     } finally {
       globals.fetch = defaultFetch
     }
+  })
+
+  test('corrupt protection data never loads galleries or replaces the catalogue', async () => {
+    const damaged = '{"version":1,"hiddenPassword":'
+    const card = await mount(true, undefined, 'pro', { 'library-prefs.json': damaged, 'catalogue.json': 'unchanged' })
+    expect(card.querySelector('[role=alert]')?.textContent).toContain('repair')
+    expect(card.querySelector('[data-gallery-card]')).toBeNull()
+    expect(files['catalogue.json']).toBe('unchanged')
+    expect(files['library-prefs.json']).toBe(damaged)
   })
 
   test('an unreachable verification keeps the session locked behind the welcome surface until retry succeeds', async () => {

@@ -87,6 +87,12 @@ The desktop app (macOS and Windows) is a local-first viewer for folders and memo
 
 The Mac build is a sandboxed native app: folders are reached through a security-scoped grant that only the folder picker can create, and gallery keys live in the system Keychain — a shared access group on profiled builds, the login keychain on direct builds — rather than in browser storage.
 
+### Desktop Library protection (development, online-only)
+
+The desktop bundle checks native protection state separately from Library preferences before mounting the account workbench. A confirmed unenrolled installation still checks its saved sign-in online. If the credential service is unavailable, no automatic check starts: choose **Continue online** to sign in with Hidden galleries locked. Damaged preferences or incomplete protection state require repair; a failed read must not replace the catalogue.
+
+**Offline password enrollment is not enabled on any target.** The new password and snapshot primitives do not change Vault media keys or existing photographs. They are not a replacement for disk encryption. The intended limit is the verified session's absolute expiry, never seven days from setup or unlock. A disconnected client cannot learn about new revocations. A coordinated restore of all protected state and the clock cannot be detected reliably without independent time. See the desktop gate in [VERIFICATION.md](VERIFICATION.md) before enabling anything.
+
 ## Plans
 
 Free accounts can have **9 galleries**, and **Visionary** accounts **99**, shared across Cloud and Local. Each local device mirror counts once; hidden galleries count too. Galleries never expire. Pins are display views, not extra galleries.

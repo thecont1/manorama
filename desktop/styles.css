@@ -46,6 +46,22 @@ body.manorama-desktop {
   background: var(--gallery-canvas);
 }
 
+.library-storage-error {
+  max-width: 32rem;
+  margin: 20svh auto 0;
+  color: rgb(var(--ink));
+}
+.library-storage-error h1 { font-size: 1.5rem; }
+.library-storage-error button {
+  margin-top: 1rem;
+  padding: .75rem 1rem;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: .5rem;
+}
+.library-storage-error button:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+
 /* Opening surface: same floating mark, quiet copy and icon triangle as iOS. */
 .desktop-welcome {
   display: grid;

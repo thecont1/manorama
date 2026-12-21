@@ -1,5 +1,22 @@
 # manorama v1 verification report
 
+## Desktop Library offline unlock: implementation gate, not a release
+
+This work starts at GitHub main `c8e38f627048d0658d01471422d9d2fdea9492fb`. The launch verification and outage/retry tests are present on this base. Reconcile any additional uncommitted Mac work separately. No platform is qualified for offline enrollment. Do not replace the empty qualification set on the strength of a same-process probe.
+
+| Gate | Evidence in this patch | Still required |
+| --- | --- | --- |
+| F1 | Strict launch parser, marker-independent inventory, corrupt preferences workbench case, synthetic interruption tests, no replacement catalogue on parse failure | Real native pending/activate transaction, verified recovery after interrupted writes and older-writer tests on both shells |
+| F2 | Rust typed canonical record and byte mutation tests; Swift verifier and shared test vector; NFKC, PBKDF2, separate HKDF labels, AES-GCM binding tests | Run Swift vector. Implement and verify native serialized writes and transitions, non-exportable key creation, persistent throttling, snapshot rotation and revocation. The migration and queue tests use injected test stores, not platform durability evidence. |
+| F3 | Linux Secret Service with separate writer/reader and daemon restart, missing bus and locked collection; rejected wrong device/backend; fresh-handle probe cleanup failure tests | Real reboot for Linux. Cold process and reboot for macOS and Windows. Repeat with release binaries, app device ID and actual enrolled records. |
+| F4–F14 | Account proof and claim checks, rollback/expiry predicates, stable association filtering, non-repairing Vault read mode, neutral preflight fixture, deferred native watcher startup | Protected ownership index, verified onboarding, offline child and scoped local resolver, foreground/expiry enforcement, password management and recovery, native preview and accessibility review, offline-to-online sync and failure matrix |
+
+Use only isolated fixtures. On Linux run `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib`, then `bash scripts/test-library-secret-service.sh` with GNOME Keyring, D-Bus, gdbus, Node and Cargo installed. The latter invokes the isolated test explicitly, under a temporary home and a private bus. It uses a separate fixture credential namespace, random key and device UUID, signed synthetic record and pointer. It tests a service restart, not a reboot. It never targets an existing login collection.
+
+Run `bunx tsc --noEmit`, `bun run test:unit`, `bun run build:desktop` and `scripts/test-playwright.sh --fixture-only --workers=1`. The three cases in `specs/desktop-offline-unlock.playwright.ts` count external requests only up to the protected, repair or unavailable surface. They are **not** evidence for an unlocked viewer. On a Mac, run `scripts/test-macos-boundary.sh`. Record platform, build, credential backend, pre/post restart identity matches and cleanup result, never passwords, keys, bearer strings, gallery names or photographs.
+
+Before any commit, review the fresh six-state native matrix required by AGENTS.md on macOS, iPhone, landscape iPad and physical Android, plus lock, retry and offline states on all three desktop systems. No native screenshots or reboot evidence are included here.
+
 ## Deployment
 
 | Item | Result |

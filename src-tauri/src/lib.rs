@@ -1,4 +1,6 @@
 mod event_clustering;
+mod library_probe;
+mod library_record;
 mod private_store;
 
 use std::io::{Read, Seek, Write};
@@ -53,6 +55,24 @@ async fn pick_gallery_root(app: AppHandle) -> Result<Option<String>, String> {
     allow_root(&app, &dir)?;
     private_store::record_roots(&inner.paths, std::slice::from_ref(&dir))?;
     Ok(Some(dir.to_string_lossy().to_string()))
+}
+
+struct LibraryOnline(AtomicBool);
+
+#[tauri::command]
+fn library_online(app: AppHandle, online: bool) -> Result<(), String> {
+    let flag = app.state::<LibraryOnline>();
+    flag.0.store(false, Ordering::Release);
+    if !online {
+        let pending = app.state::<PendingDrops>();
+        let mut drops = pending.0.lock().map_err(|e| e.to_string())?;
+        drops.0 += 1;
+        drops.1.clear();
+    }
+    app.state::<event_clustering::EventState>()
+        .set_online(online, app.clone())?;
+    flag.0.store(online, Ordering::Release);
+    Ok(())
 }
 
 /// Re-grants every picker-approved root — runtime scopes reset each launch,
@@ -114,6 +134,9 @@ fn classify_drag_paths(paths: &[PathBuf]) -> (usize, usize) {
 /// own — the page listens only to these, and `allow_root` below covers the
 /// fs scope the built-in handler does not.
 fn handle_folder_drag(app: &AppHandle, event: &tauri::DragDropEvent) {
+    if !app.state::<LibraryOnline>().0.load(Ordering::Acquire) {
+        return;
+    }
     match event {
         tauri::DragDropEvent::Enter { paths, .. } => {
             let (folders, files) = classify_drag_paths(paths);
@@ -591,9 +614,12 @@ async fn vault_log(app: AppHandle, line: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Build a Keychain entry handle for a vault key name — creation is cheap
-/// and does not touch the keychain until an operation runs on it.
+/// Reject a missing or locked Secret Service before invoking keyring.
 fn vault_key_entry(name: &str) -> Result<keyring::Entry, String> {
+    if name.starts_with("manorama.library-lock.v1") {
+        return Err("Reserved credential".into());
+    }
+    library_probe::backend_ready()?;
     keyring::Entry::new(VAULT_KEYCHAIN_SERVICE, name).map_err(|e| e.to_string())
 }
 
@@ -608,15 +634,22 @@ async fn device_id() -> Result<String, String> {
         let entry = vault_key_entry("device-id")?;
         match entry.get_password() {
             Ok(existing) if !existing.is_empty() => Ok(existing),
-            _ => {
+            Ok(_) => Err("Invalid device identity".into()),
+            Err(keyring::Error::NoEntry) => {
                 let minted = uuid::Uuid::new_v4().to_string();
                 entry.set_password(&minted).map_err(|e| e.to_string())?;
                 Ok(minted)
             }
+            Err(e) => Err(e.to_string()),
         }
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn vault_key_get_strict(name: String) -> Result<Option<String>, String> {
+    vault_key_get(name).await
 }
 
 /// Fetch one gallery key. Absent and "could not read" are deliberately
@@ -804,6 +837,7 @@ pub fn run() {
         )
         .manage(LoopbackState(Mutex::new(None)))
         .manage(PendingDrops(Mutex::new((0, Vec::new()))))
+        .manage(LibraryOnline(AtomicBool::new(false)))
         .register_asynchronous_uri_scheme_protocol(
             event_clustering::EVENT_SCHEME,
             event_clustering::serve_event_asset,
@@ -814,6 +848,7 @@ pub fn run() {
             device_id,
             pick_gallery_root,
             register_saved_gallery_roots,
+            library_online,
             commit_dropped_roots,
             discard_dropped_roots,
             read_file_range,
@@ -836,6 +871,9 @@ pub fn run() {
             vault_remove,
             vault_list,
             vault_key_get,
+            vault_key_get_strict,
+            library_probe::vault_key_selftest,
+            library_probe::library_lock_inventory,
             vault_key_set,
             vault_key_remove,
             vault_log,
@@ -846,13 +884,9 @@ pub fn run() {
                 std::env::args_os().skip(1),
             )
             .map_err(std::io::Error::other)?;
-            let events =
-                event_clustering::EventState::load(paths.clone()).map_err(std::io::Error::other)?;
+            let events = event_clustering::EventState::locked(paths.clone());
             app.manage(paths);
             app.manage(events);
-            app.state::<event_clustering::EventState>()
-                .restore_watcher(app.handle().clone())
-                .map_err(std::io::Error::other)?;
             // A cold start via the custom scheme delivers the launch URLs
             // here instead of through on_open_url — forward them so the
             // front end sees one delivery path either way.

@@ -7,7 +7,9 @@ import { defaultGallerySettings, type GallerySettings } from '../../app/lib/gall
 import { houseAdFrameFor, type AdFrame } from '../../app/lib/adframe'
 import type { GalleryManifest } from '../../app/lib/imagesource'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/lib/imagesource'
-import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, parseLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
+import { LibraryUnlock } from './LibraryUnlock'
+import { launchPolicy, type LaunchPolicy } from '../lib/offline-key-store'
+import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
 import {
@@ -118,7 +120,7 @@ import {
   linkResultFromDeepLink,
   normalizeApiBase,
   storeSession,
-  verifyDesktopSession,
+  checkDesktopAccount,
   type AuthProvider,
   type DesktopSession,
 } from '../lib/session'
@@ -526,7 +528,40 @@ const scrollToGalleryCard = (id: string) => {
  * full width, the account waits in a slide-out pane behind one quiet
  * left-edge tab, and the theme switch lives inside that pane.
  */
+type AuthInbox = {
+  queued: Array<() => void>
+  callbacks?: { signedIn: (s: DesktopSession) => void; error: (s: string) => void; other: (url: string) => void }
+}
+
 export default function Catalogue({ apiBase }: { apiBase: string }) {
+  const [policy, setPolicy] = useState<LaunchPolicy | null>(null)
+  const [explicit, setExplicit] = useState(false)
+  const inbox = useRef<AuthInbox>({ queued: [] }).current
+  useEffect(() => {
+    let alive = true
+    const stop = installDesktopAuth(normalizeApiBase(apiBase),
+      signed => { if (alive) inbox.callbacks?.signedIn(signed) },
+      error => { if (alive) inbox.callbacks?.error(error) },
+      url => { if (alive) inbox.callbacks?.other(url) },
+      deliver => {
+        if (!alive) return
+        if (inbox.callbacks) deliver()
+        else if (inbox.queued.length < 16) inbox.queued.push(deliver)
+      }).catch(() => undefined)
+    void launchPolicy().then(result => { if (alive) setPolicy(result) })
+    return () => {
+      alive = false
+      inbox.queued.length = 0
+      void stop.then(unlisten => unlisten?.())
+    }
+  }, [apiBase])
+  if (policy !== 'online' && !(policy === 'unavailable' && explicit)) {
+    return <LibraryUnlock policy={policy} online={() => setExplicit(true)} />
+  }
+  return <OnlineCatalogue apiBase={apiBase} inbox={inbox} restricted={policy !== 'online'} />
+}
+
+function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbox: AuthInbox; restricted: boolean }) {
   const base = normalizeApiBase(apiBase)
   const [catalogue, setCatalogue] = useState<LocalCatalogue | null>(null)
   const [availability, setAvailability] = useState<Record<string, GalleryAvailability>>({})
@@ -879,6 +914,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // client-side so a midnight straddle cannot hydrate the wrong frame; a
   // failed fetch still means show (suppression is a courtesy, not a gate).
   useEffect(() => {
+    if (!session) return
     let live = true
     setAccountAd(houseAdFrameFor('library'))
     void fetch(`${base}/api/ads/visibility`)
@@ -888,7 +924,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       })
       .catch(() => { if (live) setAdsShow(true) })
     return () => { live = false }
-  }, [base])
+  }, [base, session?.token])
   // Opening a gallery seeds its own creative up front — otherwise the
   // freshly mounted Viewer keeps wearing the previous gallery's plate for
   // the round-trip until the visibility fetch above answers.
@@ -978,20 +1014,25 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // re-applies on every tier change because Free and Visionary resolve
   // different ceilings for the same stored preference.
   useEffect(() => {
+    if (!session || !catalogue) return
+    let live = true
     void loadVaultLoadPolicy(desktopVaultPersistence).then(setVaultLoadPolicy).catch(() => {})
     void loadGalleryStreamOnly(desktopVaultPersistence).then(setStreamOnlyPolicies).catch(() => {})
-    void desktopOfflineStore.listGalleries().then(setSavedGalleries).catch(() => {})
-  }, [])
+    void desktopOfflineStore.listGalleries().then(rows => { if (live) setSavedGalleries(rows) }).catch(() => {})
+    return () => { live = false }
+  }, [session?.token, !!catalogue])
   useEffect(() => {
+    if (!session || !catalogue) return
     void loadVaultCapPreference(desktopVaultPersistence)
       .then((preference) => applyVaultCap(desktopVault, accountTier, preference))
       .catch(() => {})
-  }, [accountTier])
+  }, [accountTier, session?.token, !!catalogue])
   // The rail tracker re-reads the vault on a short beat: a background fill
   // grows usage between renders and Settings can change the cap at any time,
   // so no state transition is a reliable refresh point. Each beat re-applies
   // the resolved cap first, so the figure shown is the cap actually enforced.
   useEffect(() => {
+    if (!session || !catalogue) return
     let cancelled = false
     const tick = () => {
       void loadVaultCapPreference(desktopVaultPersistence)
@@ -1005,14 +1046,14 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     tick()
     const timer = window.setInterval(tick, 2500)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [accountTier, savedGalleries])
+  }, [accountTier, savedGalleries, session?.token, !!catalogue])
   // The settings sheet's own vault card writes the same persistence this
   // state reads — closing it is the moment to re-pull policy and saved list.
   useEffect(() => {
-    if (settingsOpen) return
+    if (settingsOpen || !session || !catalogue) return
     void loadVaultLoadPolicy(desktopVaultPersistence).then(setVaultLoadPolicy).catch(() => {})
     void refreshSavedGalleries()
-  }, [settingsOpen])
+  }, [settingsOpen, session?.token, !!catalogue])
   const openViewer = (galleryId: string, index: number, edit = false) => {
     if (edit && localReadOnly(galleryId)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     setPlate(houseAdFrameFor(galleryId))
@@ -1174,6 +1215,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const hiddenPasswordSet = Boolean(prefs.hiddenPassword)
 
   const persistPrefs = async (next: LibraryPrefs) => {
+    if (restricted) throw new Error('Secure storage unavailable')
     // The write lands before the state does — a failed save must reach
     // the caller so a password set or removal is not treated as done.
     try {
@@ -1255,6 +1297,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // The Hidden section opens only after the password clears when one is
   // set; collapsing re-locks it so a screen left open stays screened.
   const toggleHiddenSection = () => {
+    if (restricted) { setNotice('Secure storage unavailable'); return }
     if (hiddenOpen) {
       setHiddenOpen(false)
       setHiddenUnlocked(false)
@@ -1270,6 +1313,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const submitPasswordPrompt = async () => {
+    if (restricted) { setNotice('Secure storage unavailable'); return }
     const draft = passwordDraft
     if (passwordPrompt === 'set') {
       if (draft.length < 4) { setPasswordNote('At least 4 characters'); return }
@@ -1358,10 +1402,20 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     setSession(null)
     setSessionVerification('checking')
     setAuthError(null)
-    const outcome = await verifyDesktopSession(base, candidate.token)
+    const proof = await checkDesktopAccount(base, candidate.token)
+    const outcome = proof.status
     const current = () => alive() && sessionVerificationRun.current === run
     if (!current()) return false
-    if (outcome === 'verified') {
+    setSessionResolved(true)
+    if (proof.status === 'verified') {
+      try {
+        await invoke('library_online', { online: true })
+      } catch {
+        if (current()) setRepair(true)
+        return false
+      }
+      if (!current()) return false
+      candidate = { ...candidate, ownerSlug: proof.ownerSlug }
       setUnverifiedSession(null)
       setSessionVerification('verified')
       sessionRef.current = candidate
@@ -1371,10 +1425,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       return true
     }
     if (outcome === 'rejected') {
+      void invoke('library_online', { online: false }).catch(() => setRepair(true))
       setUnverifiedSession(null)
       setSessionVerification('rejected')
       setAuthError('Your sign-in is no longer valid. Sign in again to open your Library.')
-      await clearSession()
+      await clearSession().catch(() => { if (current()) setRepair(true) })
       return false
     }
     setUnverifiedSession(candidate)
@@ -1390,9 +1445,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // not re-probed on every launch; a manual rescan always can. Results
   // merge into whatever the catalogue holds at merge time — owner edits
   // made while a folder scans are never overwritten.
-  const backfillDims = async (cat: LocalCatalogue, avail: Record<string, GalleryAvailability>) => {
+  const backfillDims = async (cat: LocalCatalogue, avail: Record<string, GalleryAvailability>, alive: () => boolean) => {
     let current = cat
-    for (;;) {
+    while (alive()) {
       const record = current.galleries.find((gallery) =>
         !gallery.readOnly && !gallery.dimsScannedAt
         && avail[gallery.id] === 'available'
@@ -1409,6 +1464,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       // move only after the disk write lands. A failed write still advances
       // the loop cursor — the stamp simply isn't persisted.
       const next = await enqueueCatalogueWrite(async () => {
+        if (!alive()) return current
         const latest = catalogueRef.current ?? current
         const merged: LocalCatalogue = {
           ...latest,
@@ -1431,24 +1487,53 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
   }
 
-  // Launch: restore and verify the session before the catalogue can surface,
-  // re-grant the runtime scopes for every saved root (both scopes reset each
-  // launch), then probe which sources are still mounted.
+  const [repair, setRepair] = useState(false)
   useEffect(() => {
     let active = true
-    let cleanup: (() => Promise<void>) | undefined
+    const initialRun = sessionVerificationRun.current
+    inbox.callbacks = {
+        signedIn: (signedIn) => { if (active) void verifyStoredSession(signedIn, () => active) },
+        error: setAuthError,
+        // Everything else on our scheme is either an upload-provider OAuth
+        // redirect or a Connect flow's ?linked= result — the first settles
+        // the pending connect, the second refreshes Settings' method list.
+        other: (url) => {
+          if (!sessionRef.current || handleProviderDeepLink(url)) return
+          const result = linkResultFromDeepLink(url)
+          if (!result) return
+          if (result.kind === 'conflict') {
+            setNotice('That sign-in method is already connected to another account.')
+            return
+          }
+          const name = SIGN_IN_PROVIDERS.find((p) => p.id === result.provider)?.name ?? result.provider
+          setNotice(`${name} connected.`)
+          const active = sessionRef.current
+          if (active) void fetchAccountIdentities(base, active.token).then(setIdentities).catch(() => {})
+        },
+    }
+    for (const deliver of inbox.queued.splice(0)) deliver()
     void (async () => {
-      const storedSession = await getSession()
-      if (!active) return
-      let verifiedSession: DesktopSession | null = null
-      if (storedSession) {
-        verifiedSession = await verifyStoredSession(storedSession, () => active) ? storedSession : null
-      } else {
-        setSessionVerification('signed-out')
-      }
-      if (!active) return
-      setSessionResolved(true)
+      const stored = await getSession()
+      if (!active || sessionVerificationRun.current !== initialRun) return
+      if (stored) await verifyStoredSession(stored, () => active)
+      else setSessionVerification('signed-out')
+      if (active) setSessionResolved(true)
+    })()
+    return () => {
+      active = false
+      inbox.callbacks = undefined
+    }
+  }, [base, verifyStoredSession])
+
+  // A failed launch check must not probe folders, mint a device ID or
+  // rewrite the catalogue. A successful retry enters this effect once.
+  useEffect(() => {
+    if (!session || catalogueRef.current) return
+    let active = true
+    const verifiedSession = session
+    void (async () => {
       const deviceLabel = await resolveDeviceLabel()
+      if (!active) return
       // Resolve identity before the catalogue: the hardware-anchored id a
       // shell can offer survives reinstalls, the persisted device.json
       // covers everything else, and a catalogue that already exists
@@ -1460,8 +1545,14 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       const inheritedDeviceId = hardwareDeviceId ?? storedDeviceId ?? crypto.randomUUID()
       let next: LocalCatalogue
       try {
-        next = deserializeLocalCatalogue(await readCatalogueFile()) ?? newCatalogue(inheritedDeviceId, deviceLabel)
-        const parsedPrefs = parseLibraryPrefs(await readPrefsFile().catch(() => null))
+        const contents = await readCatalogueFile()
+        if (!active) return
+        const parsed = contents === null ? newCatalogue(inheritedDeviceId, deviceLabel) : deserializeLocalCatalogue(contents)
+        if (!parsed) throw new Error('Invalid catalogue')
+        next = parsed
+        const parsedPrefs = requireLibraryPrefs(await readPrefsFile())
+        if (!active) return
+        if (parsedPrefs.lockRequired || (restricted && parsedPrefs.hidden?.length)) throw new Error('Protected Library requires recovery')
         // The first Hidden galleries build parked hides in this file, device
         // — local. The account-wide flags live elsewhere now: migrate each
         // parked key once, then write the file back holding only the
@@ -1473,6 +1564,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           // silently, so they are retried on a later launch.
           const remaining: string[] = []
           for (const key of parsedPrefs.hidden) {
+            if (!active) return
             const sep = key.indexOf(':')
             const kind = key.slice(0, sep); const id = key.slice(sep + 1)
             if (kind === 'local') {
@@ -1491,14 +1583,17 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               }
             }
           }
-          if (migrated) await writeCatalogueFile(serializeLocalCatalogue(next)).catch(() => {})
+          if (remaining.length || !active) throw new Error('Hidden migration incomplete')
+          if (migrated) await writeCatalogueFile(serializeLocalCatalogue(next))
+          if (!active) return
           const cleaned = { ...parsedPrefs, hidden: remaining }
-          await writePrefsFile(serializeLibraryPrefs(cleaned)).catch(() => {})
+          await writePrefsFile(serializeLibraryPrefs(cleaned))
           parsedPrefs.hidden = remaining
         }
         setPrefs(parsedPrefs)
       } catch {
-        next = newCatalogue(inheritedDeviceId, deviceLabel)
+        if (active) setRepair(true)
+        return
       }
       // A stable identity outranks the catalogue's own: a catalogue written
       // by an earlier generation (or rebuilt after a reset) rejoins this
@@ -1513,7 +1608,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         next = { ...next, deviceLabel }
       }
       await registerSavedGalleryRoots().catch(() => {})
+      if (!active) return
       const avail = await probeAllAvailability(next.galleries, pathExists)
+      if (!active) return
       // Referenced records carry no folder of their own — their
       // availability is the scan's: a gallery of links is present exactly
       // when the Camera Roll it points into can still be reached.
@@ -1530,44 +1627,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       await writeCatalogueFile(serializeLocalCatalogue(next)).catch(() => {})
       // The dims backfill is deliberately detached — the Library is already
       // on screen; folder re-scans must never gate first paint.
-      void backfillDims(next, avail)
+      void backfillDims(next, avail, () => active)
       // Pin the ref before the sync starts — its result lands only while
       // the same account holds the session.
-      if (verifiedSession) { sessionRef.current = verifiedSession; void runSync(next, verifiedSession) }
-      cleanup = await installDesktopAuth(
-        base,
-        (signedIn) => {
-          sessionVerificationRun.current += 1
-          setUnverifiedSession(null)
-          setSessionVerification('verified')
-          setSession(signedIn)
-          setAuthError(null)
-          void runSync(catalogueRef.current ?? next, signedIn)
-        },
-        setAuthError,
-        // Everything else on our scheme is either an upload-provider OAuth
-        // redirect or a Connect flow's ?linked= result — the first settles
-        // the pending connect, the second refreshes Settings' method list.
-        (url) => {
-          if (handleProviderDeepLink(url)) return
-          const result = linkResultFromDeepLink(url)
-          if (!result) return
-          if (result.kind === 'conflict') {
-            setNotice('That sign-in method is already connected to another account.')
-            return
-          }
-          const name = SIGN_IN_PROVIDERS.find((p) => p.id === result.provider)?.name ?? result.provider
-          setNotice(`${name} connected.`)
-          const active = sessionRef.current
-          if (active) void fetchAccountIdentities(base, active.token).then(setIdentities).catch(() => {})
-        },
-      ).catch(() => undefined) ?? undefined
-    })()
-    return () => {
-      active = false
-      void cleanup?.()
-    }
-  }, [base, runSync, verifyStoredSession])
+      if (active) void runSync(next, verifiedSession)
+    })().catch(() => { if (active) setRepair(true) })
+    return () => { active = false }
+  }, [base, session?.token, runSync])
 
   // The account's galleries join the list once a session exists — the iOS
   // Library's feeds, applied as each one lands rather than batched: the cloud
@@ -2252,12 +2318,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Settings row; dismissal is per-version, so the next release re-arms.
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null)
   useEffect(() => {
+    if (!session || !catalogue) return
     let live = true
     void checkDesktopAppUpdate()
       .then((update) => { if (live) setAppUpdate(update) })
       .catch(() => {})
     return () => { live = false }
-  }, [])
+  }, [session?.token, !!catalogue])
   const pendingUpdate = updateStillPending(appUpdate, prefs.dismissedUpdateVersion)
   const dismissUpdate = () => {
     if (!appUpdate) return
@@ -2800,12 +2867,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!url) return
     void completeDesktopSignIn(url, base)
       .then((signedIn) => {
-        sessionVerificationRun.current += 1
-        setUnverifiedSession(null)
-        setSessionVerification('verified')
-        setSession(signedIn)
         setPasteUrl('')
-        if (catalogue) void runSync(catalogue, signedIn)
+        void verifyStoredSession(signedIn)
       })
       .catch((reason: unknown) =>
         setAuthError(reason instanceof Error ? reason.message : 'Sign-in could not be completed. Please try again.'),
@@ -2818,7 +2881,25 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const signOut = () => {
-    void clearSession()
+    void invoke('library_online', { online: false }).catch(() => setRepair(true))
+    sessionRef.current = null
+    inbox.queued.length = 0
+    setHiddenOpen(false)
+    setHiddenUnlocked(false)
+    setPasswordPrompt(null)
+    setPasswordDraft('')
+    setPasswordDraft2('')
+    setViewerState(null)
+    setAccountViewer(null)
+    setCameraRollOpen(false)
+    setSavedGalleries([])
+    setSavedGridGalleries([])
+    for (const url of savedThumbsRef.current.values()) URL.revokeObjectURL(url)
+    savedThumbsRef.current = new Map()
+    setSavedThumbs(savedThumbsRef.current)
+    setCatalogue(null)
+    catalogueRef.current = null
+    void clearSession().catch(() => setRepair(true))
     // Sign-out releases leases and stops fills, but the vault itself stays:
     // custody is the device's Keychain, not the account — same as iOS,
     // where only "Forget everything" destroys saved copies.
@@ -3140,10 +3221,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const refreshSavedGalleries = async () => {
+    const run = sessionVerificationRun.current
+    if (!sessionRef.current) return
     const [summaries, grid] = await Promise.all([
       desktopOfflineStore.listGalleries().catch(() => [] as OfflineGallerySummary[]),
       desktopOfflineStore.listGridGalleries().catch(() => [] as OfflineGridGallery[]),
     ])
+    if (run !== sessionVerificationRun.current) return
     setSavedGalleries(summaries)
     setSavedGridGalleries(grid)
     const thumbs = new Map<string, string>()
@@ -3151,6 +3235,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       const frame = saved.frames.find((item) => !item.video) ?? saved.frames[0]
       if (!frame) continue
       const bytes = await desktopOfflineStore.readThumbnail(saved.galleryId, frame.entryId).catch(() => undefined)
+      if (run !== sessionVerificationRun.current) {
+        for (const url of thumbs.values()) URL.revokeObjectURL(url)
+        return
+      }
       if (bytes) thumbs.set(saved.galleryId, URL.createObjectURL(new Blob([bytes.slice().buffer], { type: frame.mimeType })))
     }
     for (const url of savedThumbsRef.current.values()) URL.revokeObjectURL(url)
@@ -3378,6 +3466,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     return { record, manifest, settings: defaultGallerySettings(manifest), localEditStore }
   }, [catalogue, viewerState?.galleryId, accountTier])
 
+  if (repair) return <main class="desktop-shell"><p role="alert">Library needs repair. Your files have not been replaced.</p></main>
   if (accountViewer) {
     const summary = accountGalleries?.find((gallery) => gallery.slug === accountViewer.gallery?.slug) ?? accountViewer.gallery
     const viewerProps = {
@@ -3577,7 +3666,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Until the catalogue file is read the screen is undecided — greeting a
   // returning owner with the welcome surface would be a flash of the wrong
   // thing. A bare shell keeps the window draggable while the probe runs.
-  if (!catalogue) {
+  if (!catalogue && (!sessionResolved || session)) {
     return (
       <main class="desktop-shell" aria-busy="true">
         <div class="desktop-titlebar" data-tauri-drag-region />
@@ -3586,7 +3675,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     )
   }
 
-  if (desktopScreen({ signedIn: !!session }) === 'welcome') {
+  if (!catalogue || desktopScreen({ signedIn: !!session }) === 'welcome') {
     return (
       <>
         <div class="desktop-titlebar" data-tauri-drag-region />
@@ -4507,6 +4596,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                             <Button
                               variant="quiet"
                               onClick={() => {
+                                if (restricted) { setNotice('Secure storage unavailable'); return }
                                 setPasswordPrompt(hiddenPasswordSet ? 'disable' : 'set')
                                 setPasswordDraft(''); setPasswordDraft2(''); setPasswordNote(null)
                               }}

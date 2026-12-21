@@ -15,6 +15,7 @@ import { join } from 'node:path'
 const root = mkdtempSync(join(tmpdir(), 'manorama-vault-test-'))
 const VAULT_ROOT = 'manorama-vault-v1'
 const keychain = new Map<string, string>()
+const commands: string[] = []
 let missingKeyReply: 'null' | 'undefined' = 'null'
 
 const entryPath = (path: string): string => {
@@ -33,6 +34,7 @@ const installTauri = () => {
   }
   win.__TAURI_INTERNALS__ = {
     invoke: async (command: string, args?: Record<string, unknown> | Uint8Array, options?: { headers?: Record<string, string> }) => {
+      commands.push(command)
       if (command === 'vault_write') {
         const target = entryPath(String(options?.headers?.['x-vault-path'] ?? ''))
         mkdirSync(join(target, '..'), { recursive: true })
@@ -65,7 +67,7 @@ const installTauri = () => {
           return []
         }
       }
-      if (command === 'vault_key_get') {
+      if (command === 'vault_key_get' || command === 'vault_key_get_strict') {
         const value = keychain.get(String(record?.name))
         // The SwiftUI shell answers a nil result by omitting `value` from the
         // reply entirely, which the page receives as `undefined`; Tauri
@@ -84,6 +86,16 @@ const installTauri = () => {
 
 describe('desktop vault round-trip through the Tauri seam', () => {
   beforeAll(installTauri)
+
+  test('strict read never uses the migration-capable key path or writes', async () => {
+    const { desktopVault } = await import('./vault')
+    const value = new Uint8Array([1, 2, 3])
+    await desktopVault.write('synthetic', 'still', value)
+    commands.length = 0
+    expect(await desktopVault.read('synthetic', 'still', { readOnly: true })).toEqual(value)
+    expect(commands).toEqual(['vault_read', 'vault_read', 'vault_key_get_strict'])
+    await desktopVault.clearGallery('synthetic')
+  })
 
   test('entries written then read back are never lost', async () => {
     const { desktopVault } = await import('./vault')

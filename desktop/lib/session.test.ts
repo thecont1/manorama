@@ -9,9 +9,25 @@ import {
   DESKTOP_AUTH_PROVIDERS,
   createDesktopSignInCompleter,
   verifyDesktopSession,
+  proveOfflineSession,
 } from './session'
 
 describe('verifyDesktopSession', () => {
+  test('only an exact 200 can bind an untyped seven-day session', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const encode = (value: unknown) => btoa(JSON.stringify(value)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+    const attempt = (extra = {}, status = 200, alg = 'HS256', ownerSlug = 'renamed') => {
+      const token = [encode({ alg }), encode({ sub: 'account', iat: now, exp: now + 604800, ...extra }), 'a'.repeat(43)].join('.')
+      const fetcher = (async () => Response.json({ ownerSlug }, { status })) as typeof fetch
+      return proveOfflineSession('https://manorama.xyz', token, { fetcher })
+    }
+    expect(await attempt()).toMatchObject({ account: 'account', ownerSlug: 'renamed', exp: now + 604800 })
+    for (const change of [{ sub: '' }, { typ: 'handoff' }, { exp: now + 604801 }, { iat: now - 1, exp: now },
+      { iat: now, exp: now }, { iat: 0.5 }, { exp: '123' }]) expect(await attempt(change)).toBeNull()
+    for (const status of [201, 401, 503]) expect(await attempt({}, status)).toBeNull()
+    expect(await attempt({}, 200, 'none')).toBeNull()
+    expect(await attempt({}, 200, 'HS256', ' ')).toBeNull()
+  })
   test('checks the bearer token against the account endpoint', async () => {
     const calls: { url: string; init?: RequestInit }[] = []
     const fetcher = (async (url: string, init?: RequestInit) => {
@@ -209,6 +225,21 @@ describe('desktop sign-in callback completion', () => {
     })
     await expect(complete(url, 'https://manorama.xyz')).rejects.toThrow('Start sign-in in this app window first')
     expect(exchanges).toBe(0)
+  })
+
+  test('invalidation discards a late callback before persistence and clears replay', async () => {
+    const flow = { verifier: 'v', provider: 'dropbox' as const, startedAt: 1 }
+    let stores = 0
+    const complete = createDesktopSignInCompleter({
+      pending: () => flow, exchange: async () => session,
+      store: async () => { stores++ }, consume: () => {},
+    })
+    const first = complete(url, 'https://manorama.xyz')
+    complete.invalidate()
+    await expect(first).rejects.toThrow('cancelled')
+    expect(stores).toBe(0)
+    await complete(url, 'https://manorama.xyz')
+    expect(stores).toBe(1)
   })
 
   test('completion of an old flow cannot consume the newer verifier', async () => {

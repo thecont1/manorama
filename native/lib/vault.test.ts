@@ -93,6 +93,24 @@ const makeVault = (maxBytes = 256 * 1024 * 1024) => {
 }
 
 describe('EncryptedVault', () => {
+  test('read-only never repairs corrupt records, invalid keys or absent files', async () => {
+    const { vault, storage, keys } = makeVault()
+    await vault.write('g', 'i', bytes('fixture'))
+    const path = [...storage.files.keys()].find(k => k !== VAULT_INDEX_PATH)!
+    const index = storage.files.get(VAULT_INDEX_PATH)
+    const keyName = [...keys.values.keys()][0]!
+    const options = { readOnly: true }
+    storage.files.get(path)![0] ^= 1
+    expect(await vault.read('g', 'i', options)).toBeUndefined()
+    expect(storage.files.has(path)).toBe(true)
+    keys.values.set(keyName, 'bad')
+    expect(await vault.read('g', 'i', options)).toBeUndefined()
+    expect(keys.values.get(keyName)).toBe('bad')
+    storage.files.delete(path)
+    expect(await vault.touch('g', ['i'], options)).toEqual(['i'])
+    expect(await vault.read('g', 'i', options)).toBeUndefined()
+    expect(storage.files.get(VAULT_INDEX_PATH)).toBe(index)
+  })
   test('round-trips encrypted gallery entries without storing plaintext', async () => {
     const { vault, storage, keys } = makeVault()
     await vault.write('gallery-a', 'frame-1', bytes('private photograph'))
