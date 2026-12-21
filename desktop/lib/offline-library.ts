@@ -96,7 +96,7 @@ export function createSavedScope(
     account: string
     rows: readonly SavedRow[]
     grant: GrantClock
-    evidence: () => Promise<readonly Attestation[]>
+    evidence: (rows: readonly SavedRow[]) => Promise<readonly Attestation[]>
     authorized: () => boolean
     onLock: () => void
   },
@@ -180,7 +180,7 @@ export function createSavedScope(
   }
   const currentEvidence = async (): Promise<readonly Attestation[] | undefined> => {
     try {
-      const evidence = await input.evidence()
+      const evidence = await input.evidence(rows)
       return Array.isArray(evidence) && evidence.every(wellformedAttestation) ? evidence : undefined
     } catch {
       return undefined

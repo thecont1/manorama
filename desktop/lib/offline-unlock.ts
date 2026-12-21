@@ -34,12 +34,12 @@ const associatedData = (binding: SnapshotBinding) => {
 // Only call after native record authentication. Pin all v1 parameters even
 // then: a future cost change requires an explicit new format. Exported so a
 // future native candidate can be compared byte-for-byte against this derive.
-export const deriveLibraryKeys = async (password: string, spec: PasswordSpec) => {
+export const deriveLibraryKeys = async (password: string, spec: PasswordSpec, options: { enforceMinimum?: boolean } = {}) => {
   if (Object.keys(spec).length !== 7 ||
       Object.entries(parameters).some(([k, v]) => spec[k as keyof PasswordSpec] !== v)) throw Error('Unsupported password policy')
   const salt = decode(spec.salt, 16)
   const normalized = password.normalize('NFKC')
-  if (Array.from(normalized).length < 12) throw Error('Use at least 12 characters')
+  if (options.enforceMinimum !== false && Array.from(normalized).length < 12) throw Error('Use at least 12 characters')
   const input = utf8.encode(normalized)
   try {
     const base = await crypto.subtle.importKey('raw', input, 'PBKDF2', false, ['deriveBits'])

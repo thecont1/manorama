@@ -1,0 +1,289 @@
+import { expect, test } from 'bun:test'
+import {
+  createOfflineUnlocker,
+  unlockOfflineLibrary,
+  OfflineUnlockError,
+  type OfflineUnlockIO,
+} from './offline-access'
+import type { LibraryLockMaterial } from './library-lock-ipc'
+import type { Attestation, SavedRow } from './offline-library'
+import { snapshotPayload } from './offline-ownership'
+import { deriveLibraryKeys, sealSnapshot } from './offline-unlock'
+import type { OfflineGalleryLease, OfflineGalleryStore } from '../../native/lib/offline-gallery'
+
+const password = 'correct horse battery staple'
+const account = 'account-1'
+const device = 'device-1'
+const slotA = `account-${'a'.repeat(64)}-${'b'.repeat(64)}`
+const slotB = `account-${'a'.repeat(64)}-${'c'.repeat(64)}`
+const salt = btoa(String.fromCharCode(...Array(16).fill(3)))
+const spec = { alg: 'PBKDF2', dkLen: 32, hash: 'SHA-256', iterations: 600000, normalization: 'NFKC', salt, version: 1 } as const
+
+const row: SavedRow = {
+  account,
+  hidden: false,
+  id: 'gallery-1',
+  kind: 'cloud',
+  owner: 'owner',
+  slug: 'mist',
+  sourceDigest: 'a'.repeat(64),
+  title: 'Mist',
+}
+const attestation = (value: SavedRow): Attestation => ({
+  kind: value.kind,
+  account: value.account,
+  id: value.id,
+  sourceDigest: value.sourceDigest,
+  hidden: value.hidden,
+  complete: true,
+  confirmed: true,
+})
+const binding = { account, device, origin: 'https://manorama.xyz', passwordGeneration: 1, snapshotGeneration: 1 }
+
+const fixture = (async () => {
+  const sealed = await sealSnapshot(password, binding, snapshotPayload([row]), spec)
+  const correct = await deriveLibraryKeys(password, spec)
+  return { sealed, correct }
+})()
+
+const material = (over: Partial<LibraryLockMaterial> = {}): LibraryLockMaterial => ({
+  slot: slotA,
+  account,
+  backend: 'macos-keychain',
+  device,
+  origin: 'https://manorama.xyz',
+  state: 'active',
+  digest: '',
+  fingerprint: btoa(String.fromCharCode(...Array(32).fill(2))),
+  iat: 100,
+  highestIat: 100,
+  exp: 700,
+  trustedAt: 150,
+  observedAt: 150,
+  failedAttempts: 0,
+  nextAttemptAt: 0,
+  passwordGeneration: 1,
+  snapshotGeneration: 1,
+  kdf: spec,
+  ...over,
+})
+
+const listeners = () => {
+  const map = new Map<string, Set<() => void>>()
+  return {
+    addEventListener: (type: string, fn: () => void) => {
+      const existing = map.get(type) ?? new Set<() => void>()
+      existing.add(fn)
+      map.set(type, existing)
+    },
+    removeEventListener: (type: string, fn: () => void) => { map.get(type)?.delete(fn) },
+  }
+}
+const environment = () => ({
+  wall: () => 150_000,
+  elapsed: () => 0,
+  setTimeout: (fn: () => void) => ({ fn }),
+  clearTimeout: () => undefined,
+  window: listeners(),
+  document: { visibilityState: 'visible', ...listeners() },
+})
+
+const lease = (id: string) => {
+  const value = { manifest: { id }, committedManifest: { id }, disposed: 0, dispose() { value.disposed++ } }
+  return value as unknown as OfflineGalleryLease
+}
+
+const makeIO = async (over: {
+  initialMaterial?: LibraryLockMaterial | null
+  envelope?: string | null
+  evidenceRows?: readonly Attestation[]
+  attemptError?: string
+} = {}) => {
+  const { sealed, correct } = await fixture
+  const events: string[] = []
+  const attempts: { expectedSlot: string; candidate: string }[] = []
+  const evidenceCalls: (readonly SavedRow[])[] = []
+  let current = over.initialMaterial === undefined
+    ? material({ digest: sealed.digest })
+    : over.initialMaterial
+  let revision = current?.slot ?? slotA
+  const documents = {
+    async read(name: string) {
+      events.push(`read:${name}`)
+      if (name !== 'offline-library.json') return null
+      return over.envelope === undefined ? sealed.envelope : over.envelope
+    },
+  }
+  const store: Pick<OfflineGalleryStore, 'open'> = {
+    async open() {
+      events.push('store:open')
+      return lease(row.id)
+    },
+  }
+  const io: OfflineUnlockIO = {
+    documents: documents as OfflineUnlockIO['documents'],
+    async readNativeMaterial() {
+      events.push('read:native')
+      return current ? { ...current, slot: revision } : null
+    },
+    async attemptNative(expectedSlot, candidate) {
+      events.push('attempt:native')
+      attempts.push({ expectedSlot, candidate })
+      if (over.attemptError) throw Error(over.attemptError)
+      if (!current || expectedSlot !== revision) throw Error('library-lock-stale')
+      const accepted = candidate === correct.verifier
+      revision = revision === slotA ? slotB : slotA
+      current = {
+        ...current,
+        slot: revision,
+        failedAttempts: accepted ? 0 : current.failedAttempts + 1,
+        nextAttemptAt: 0,
+      }
+      return { slot: revision, accepted }
+    },
+    async evidence(rows) {
+      events.push('evidence')
+      evidenceCalls.push(rows)
+      return over.evidenceRows ?? rows.map(attestation)
+    },
+    store,
+  }
+  return { io, events, attempts, evidenceCalls, correct, sealed, current: () => current, revision: () => revision }
+}
+
+test('a correct password authenticates natively and opens the scoped snapshot', async () => {
+  const f = await makeIO()
+  const result = await unlockOfflineLibrary({
+    password,
+    environment: environment(),
+    nowSeconds: 150,
+  }, f.io)
+  expect(result.revision).toBe(slotB)
+  expect(f.attempts).toEqual([{ expectedSlot: slotA, candidate: f.correct.verifier }])
+  expect(await result.scope.list()).toEqual([{ id: row.id, title: row.title }])
+  expect(f.evidenceCalls[0]).toEqual([row])
+  const opened = await result.scope.open(row.id)
+  expect(opened).toBeDefined()
+  expect(f.events.filter(event => event === 'store:open')).toHaveLength(1)
+}, 30000)
+
+test('a wrong password reaches the persistent native attempt and is not a local verifier bypass', async () => {
+  const f = await makeIO()
+  const failure = await unlockOfflineLibrary({
+    password: 'wrong horse battery staple',
+    environment: environment(),
+    nowSeconds: 150,
+  }, f.io).catch(error => error)
+  expect(failure).toBeInstanceOf(OfflineUnlockError)
+  expect(failure.kind).toBe('incorrect-password')
+  expect(f.attempts).toHaveLength(1)
+  expect(f.current()?.failedAttempts).toBe(1)
+  expect(f.events.some(event => event === 'read:offline-library.json')).toBe(false)
+})
+
+test('even a too-short wrong password derives a candidate and consumes a native attempt', async () => {
+  const f = await makeIO()
+  const failure = await unlockOfflineLibrary({
+    password: '1234',
+    environment: environment(),
+    nowSeconds: 150,
+  }, f.io).catch(error => error)
+  expect(failure.kind).toBe('incorrect-password')
+  expect(f.attempts).toHaveLength(1)
+})
+
+test('expiry, rollback, throttling, revocation and absence refuse before derivation or mutation', async () => {
+  const cases = [
+    [{ initialMaterial: material({ digest: (await fixture).sealed.digest }), now: 700 }, 'expired'],
+    [{ initialMaterial: material({ digest: (await fixture).sealed.digest }), now: 149 }, 'clock-rollback'],
+    [{ initialMaterial: material({ digest: (await fixture).sealed.digest, nextAttemptAt: 200 }), now: 150 }, 'throttled'],
+    [{ initialMaterial: material({ digest: (await fixture).sealed.digest, state: 'revoked' as const }), now: 150 }, 'revoked'],
+    [{ initialMaterial: null, now: 150 }, 'not-enrolled'],
+  ] as const
+  for (const [options, kind] of cases) {
+    const f = await makeIO({ initialMaterial: options.initialMaterial })
+    const failure = await unlockOfflineLibrary({
+      password,
+      environment: environment(),
+      nowSeconds: options.now,
+    }, f.io).catch(error => error)
+    expect(failure.kind).toBe(kind)
+    expect(f.attempts).toHaveLength(0)
+  }
+})
+
+test('known authorization loss happens before the native attempt; loss during open is terminal for access', async () => {
+  const before = await makeIO()
+  const denied = await unlockOfflineLibrary({
+    password,
+    authorized: () => false,
+    environment: environment(),
+    nowSeconds: 150,
+  }, before.io).catch(error => error)
+  expect(denied.kind).toBe('authorization-lost')
+  expect(before.attempts).toHaveLength(0)
+
+  const during = await makeIO()
+  let allowed = true
+  const originalEvidence = during.io.evidence
+  during.io.evidence = async rows => {
+    allowed = false
+    return originalEvidence(rows)
+  }
+  let locks = 0
+  const result = await unlockOfflineLibrary({
+    password,
+    authorized: () => allowed,
+    onLock: () => { locks += 1 },
+    environment: environment(),
+    nowSeconds: 150,
+  }, during.io)
+  expect(during.attempts).toHaveLength(1)
+  expect(await result.scope.list()).toEqual([])
+  expect(locks).toBe(1)
+  expect(await result.scope.list()).toEqual([])
+  expect(locks).toBe(1)
+})
+
+test('a missing or tampered envelope is repair state after the accepted native attempt', async () => {
+  for (const envelope of [null, 'tampered']) {
+    const f = await makeIO({ envelope })
+    const failure = await unlockOfflineLibrary({
+      password,
+      environment: environment(),
+      nowSeconds: 150,
+    }, f.io).catch(error => error)
+    expect(failure.kind).toBe('needs-repair')
+    expect(f.attempts).toHaveLength(1)
+  }
+})
+
+test('native stale, pending and unavailable failures keep distinct repair semantics', async () => {
+  for (const [nativeError, kind] of [
+    ['library-lock-stale', 'stale-revision'],
+    ['library-lock-pending', 'needs-repair'],
+    ['library-lock-unavailable', 'native-unavailable'],
+  ] as const) {
+    const f = await makeIO({ attemptError: nativeError })
+    const failure = await unlockOfflineLibrary({
+      password,
+      environment: environment(),
+      nowSeconds: 150,
+    }, f.io).catch(error => error)
+    expect(failure.kind).toBe(kind)
+  }
+})
+
+test('the serialized unlocker lets a queued correct attempt use the revision committed by a prior failure', async () => {
+  const f = await makeIO()
+  const unlock = createOfflineUnlocker(f.io)
+  const wrong = unlock({ password: 'wrong horse battery staple', environment: environment(), nowSeconds: 150 })
+  const right = unlock({ password, environment: environment(), nowSeconds: 150 })
+  const wrongResult = await wrong.catch(error => error)
+  expect(wrongResult.kind).toBe('incorrect-password')
+  const result = await right
+  expect(result.scope).toBeDefined()
+  expect(f.attempts).toHaveLength(2)
+  expect(f.attempts[0].expectedSlot).toBe(slotA)
+  expect(f.attempts[1].expectedSlot).toBe(slotB)
+}, 30000)
