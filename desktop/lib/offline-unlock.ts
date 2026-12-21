@@ -32,8 +32,9 @@ const associatedData = (binding: SnapshotBinding) => {
 }
 
 // Only call after native record authentication. Pin all v1 parameters even
-// then: a future cost change requires an explicit new format.
-const derive = async (password: string, spec: PasswordSpec) => {
+// then: a future cost change requires an explicit new format. Exported so a
+// future native candidate can be compared byte-for-byte against this derive.
+export const deriveLibraryKeys = async (password: string, spec: PasswordSpec) => {
   if (Object.keys(spec).length !== 7 ||
       Object.entries(parameters).some(([k, v]) => spec[k as keyof PasswordSpec] !== v)) throw Error('Unsupported password policy')
   const salt = decode(spec.salt, 16)
@@ -58,7 +59,7 @@ const derive = async (password: string, spec: PasswordSpec) => {
 export async function sealSnapshot(password: string, binding: SnapshotBinding, snapshot: string,
   spec: PasswordSpec = { ...parameters, salt: encode(bytes(16)) }) {
   const additionalData = associatedData(binding)
-  const { verifier, key } = await derive(password, spec)
+  const { verifier, key } = await deriveLibraryKeys(password, spec)
   const iv = bytes(12)
   const plaintext = utf8.encode(snapshot)
   try {
@@ -68,22 +69,30 @@ export async function sealSnapshot(password: string, binding: SnapshotBinding, s
   } finally { plaintext.fill(0) }
 }
 
-export async function openSnapshot(password: string, binding: SnapshotBinding, sealed: Awaited<ReturnType<typeof sealSnapshot>>) {
+// Authenticated envelope opening independent of password verification: the
+// digest pins the exact sealed bytes, the envelope must be canonical v1, and
+// decryption binds the same domain AAD. Callers holding a snapshot key —
+// rather than a password attempt — use this directly.
+export async function decryptSnapshot(key: CryptoKey, binding: SnapshotBinding, envelope: string, expectedDigest: string) {
   const additionalData = associatedData(binding)
-  if (await digest(sealed.envelope) !== sealed.digest) throw Error('Snapshot needs repair')
-  const { version, nonce, ciphertext } = JSON.parse(sealed.envelope)
-  if (version !== 1 || JSON.stringify({ version, nonce, ciphertext }) !== sealed.envelope) throw Error('Invalid snapshot')
+  if (await digest(envelope) !== expectedDigest) throw Error('Snapshot needs repair')
+  const { version, nonce, ciphertext } = JSON.parse(envelope)
+  if (version !== 1 || JSON.stringify({ version, nonce, ciphertext }) !== envelope) throw Error('Invalid snapshot')
   const iv = decode(nonce, 12)
   const body = decode(ciphertext)
-  const { verifier, key } = await derive(password, sealed.spec)
+  const plaintext = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData }, key, body))
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(plaintext) }
+  finally { plaintext.fill(0) }
+}
+
+export async function openSnapshot(password: string, binding: SnapshotBinding, sealed: Awaited<ReturnType<typeof sealSnapshot>>) {
+  const { verifier, key } = await deriveLibraryKeys(password, sealed.spec)
   const expected = decode(sealed.verifier, 32)
   const actual = decode(verifier, 32)
   let diff = 0
   for (let i = 0; i < 32; i++) diff |= actual[i] ^ expected[i]
   if (diff !== 0) throw Error('Incorrect Library password')
-  const plaintext = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData }, key, body))
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(plaintext) }
-  finally { plaintext.fill(0) }
+  return decryptSnapshot(key, binding, sealed.envelope, sealed.digest)
 }
 
 export type GrantClock = {

@@ -5,7 +5,6 @@ import { createVaultSettingsController, type VaultCapPersistence } from '../../n
 import { keylessSourceUrl } from '../../packages/core/encrypted-source'
 import { desktopKeyStore } from './key-store'
 import { desktopVault } from './vault'
-import { eligible, type Association, type Attestation } from './offline-library'
 
 /** Non-secret vault preferences (cap choice, load policy, stream-only flags)
  *  live in ordinary localStorage — never in the vault, never on the server. */
@@ -56,28 +55,6 @@ export const desktopOfflineStore = new EncryptedOfflineGalleryStore({
   vault: desktopVault,
   openEncryptedSession: openDesktopEncryptedSession,
 })
-
-// The slug only locates a candidate. No custody lookup, adoption or
-// network-first resolver is allowed on this path. Older manifests without
-// immutable identity and source evidence cannot satisfy the predicate.
-export async function openScopedCopy(
-  account: string, row: Association, locator: Pick<GallerySelection, 'owner' | 'slug'>,
-  evidence: () => Promise<readonly Attestation[]>, authorized: () => boolean,
-  revealHidden = false,
-) {
-  const valid = async () => authorized() && eligible(account, [row], await evidence(), revealHidden).length === 1 && authorized()
-  if (row.kind !== 'cloud' || !await valid()) return undefined
-  const lease = await desktopOfflineStore.open(locator, { readOnly: true, expectedSourceDigest: row.sourceDigest })
-  if (!lease) return undefined
-  let keep = false
-  try {
-    if (lease.manifest.id !== row.id || !await valid()) return undefined
-    keep = true
-    return lease
-  } finally {
-    if (!keep) lease.dispose()
-  }
-}
 
 /** Vault settings bound to the live account tier at call time — a tier
  *  change on the web takes effect without relaunching. The mounted Library
