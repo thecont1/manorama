@@ -1,4 +1,3 @@
-import { launchPolicy } from './offline-key-store'
 import { requireLibraryPrefs } from './library-prefs'
 import { describe, expect, test } from 'bun:test'
 import {
@@ -10,19 +9,7 @@ import {
 } from './library-prefs'
 
 describe('library-prefs', () => {
-  test('strict launch distinguishes absent, partial, denied and old-writer states', async () => {
-    const inspect = (native: unknown, text: string | null) => launchPolicy(async () => native, async () => text)
-    expect(await inspect('absent', null)).toBe('online')
-    for (const text of ['', '{', 'null', '{}', '{"version":3}', '{"version":1,"hidden":[42]}',
-      '{"version":1,"hiddenPassword":{"salt":"","hash":""}}', '{"version":2,"lockRequired":true}']) {
-      expect(await inspect('absent', text)).toBe('repair')
-    }
-    for (const state of ['protected', 'repair']) {
-      expect(await inspect(state, '{"version":1,"hidden":[]}')).toBe('repair')
-    }
-    expect(await inspect(null, null)).toBe('unavailable')
-    expect(await launchPolicy(async () => { throw Error() }, async () => null)).toBe('unavailable')
-    expect(await launchPolicy(async () => 'absent', async () => { throw Error() })).toBe('repair')
+  test('v2 round-trips unknown fields and empty passwords never verify', async () => {
     const v2 = { version: 2, lockRequired: true, extension: { a: [1, 2] } }
     expect(requireLibraryPrefs(serializeLibraryPrefs(v2))).toMatchObject(v2)
     expect(await verifyPassword('', { salt: 'ab', hash: await hashPassword('', 'ab') })).toBe(false)

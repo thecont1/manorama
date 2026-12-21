@@ -184,6 +184,8 @@ export const unlockOfflineLibrary = async (
   return { scope, material, revision: attempt.slot }
 }
 
+export type OfflineUnlockResult = Awaited<ReturnType<typeof unlockOfflineLibrary>>
+
 export type OfflineRevocationIO = {
   readNativeMaterial(): Promise<LibraryLockMaterial | null>
   revokeNative(expectedSlot: string): Promise<{ slot: string; accepted: boolean }>

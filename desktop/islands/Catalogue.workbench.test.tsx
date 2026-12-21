@@ -9,6 +9,8 @@ import { offlineGalleryId } from '../../native/lib/offline-gallery'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { coverSourceIdentity } from '../../native/lib/library-media'
 import { desktopOfflineStore } from '../lib/offline-gallery'
+import { sealSnapshot } from '../lib/offline-unlock'
+import { snapshotPayload } from '../lib/offline-ownership'
 import type { LibraryLockMaterial } from '../lib/library-lock-ipc'
 import { storeSession } from '../lib/session'
 import Catalogue from './Catalogue'
@@ -76,6 +78,21 @@ const settle = async () => {
   }
 }
 
+/** PBKDF2 is deliberately expensive. Unlike ordinary effect flushing, this
+ *  wait gives real time for the password derivation while still pumping the
+ *  fake animation-frame queue happy-dom needs. */
+const waitFor = async <T,>(check: () => T, timeoutMs = 3000): Promise<T> => {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    runFrames()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const value = check()
+    if (value) return value
+  }
+  await settle()
+  return check()
+}
+
 const DEVICE_ID = '11111111-2222-3333-4444-555555555555'
 /** This Mac's row in the account's device list — anonymous, slot 0. */
 const selfDevice = {
@@ -141,6 +158,9 @@ let sessionToken: string
 let lockMaterial: LibraryLockMaterial | null
 let lockInventory: 'absent' | 'protected' | 'repair' | null
 let lockRevokeGate: Gate | null
+let lockVerifier: string | null
+let lockMaterialError: string | null
+let lockRecoverEffect: (() => void) | null
 
 const encodeJwtPart = (value: unknown) => btoa(JSON.stringify(value)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
 
@@ -289,7 +309,25 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
       if (command === 'vault_key_remove') { vaultKeys.delete(String((args as Record<string, unknown>)?.name)); return null }
       const params = args as Record<string, unknown> | undefined
       if (command === 'library_lock_inventory') return lockInventory ?? (lockMaterial ? 'protected' : 'absent')
-      if (command === 'library_lock_material') return lockMaterial ? JSON.parse(JSON.stringify(lockMaterial)) : null
+      if (command === 'library_lock_material') {
+        if (lockMaterialError) throw Error(lockMaterialError)
+        return lockMaterial ? JSON.parse(JSON.stringify(lockMaterial)) : null
+      }
+      if (command === 'library_lock_attempt') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const accepted = params?.candidate === lockVerifier
+        lockMaterial = {
+          ...lockMaterial,
+          failedAttempts: accepted ? 0 : lockMaterial.failedAttempts + 1,
+          observedAt: Math.floor(Date.now() / 1000),
+          slot: await nextLockSlot('attempt'),
+        }
+        return { slot: lockMaterial.slot, accepted }
+      }
+      if (command === 'library_lock_recover') {
+        lockRecoverEffect?.()
+        return null
+      }
       if (command === 'library_lock_rebind') {
         if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
         const session = params.session as { account: string; fingerprint: string; iat: number; exp: number }
@@ -547,6 +585,9 @@ beforeEach(() => {
   sessionToken = 'token'
   lockMaterial = null
   lockInventory = null
+  lockVerifier = null
+  lockMaterialError = null
+  lockRecoverEffect = null
   lockRevokeGate?.reject(new Error('test teardown'))
   lockRevokeGate = null
   lockRevision = 0
@@ -966,6 +1007,199 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
+  test('an enrolled launch offers offline unlock before any account verification', async () => {
+    sessionToken = validSessionToken()
+    const password = 'correct library password'
+    const now = Math.floor(Date.now() / 1000)
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec, exp: now + 3600 })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      if (path.endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', {
+        'offline-library.json': sealed.envelope,
+        'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+      })
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library is locked')
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      const lockForm = container.querySelector('form.library-lock-form')!
+      lockForm.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+      expect(container.querySelector('.admin-page')).toBeNull()
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+
+      byText(container, 'Go online')!.click()
+      expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
+      expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('an enrolled launch keeps online verification behind an explicit choice', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library is locked')
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+
+      byText(container, 'Continue online')!.click()
+      expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
+      expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+      expect(invokeCalls.some((call) => call.command === 'library_lock_attempt')).toBe(false)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('locking the offline Library returns to the password gate without network use', async () => {
+    sessionToken = validSessionToken()
+    const password = 'correct library password'
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+
+      byText(container, 'Lock')!.click()
+      expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
+      expect(container.querySelector('.offline-library-shell')).toBeNull()
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('an expired offline grant offers renewal online but no password form', async () => {
+    sessionToken = validSessionToken()
+    const now = Math.floor(Date.now() / 1000)
+    lockMaterial = await activeLockMaterial({ exp: now - 1 })
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Offline viewing ended')
+      expect(container.querySelector('#library-password')).toBeNull()
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+
+      byText(container, 'Continue online')!.click()
+      expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('an incorrect offline password stays local and explains the failure', async () => {
+    sessionToken = validSessionToken()
+    const sealed = await sealSnapshot('correct library password', {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, 'wrong library password')
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect((await waitFor(() => container.querySelector('.library-lock-error')))?.textContent).toContain('does not match')
+      expect(container.querySelector('.offline-library-shell')).toBeNull()
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('interrupted protection repairs explicitly without turning repair into silent network use', async () => {
+    sessionToken = validSessionToken()
+    lockInventory = 'repair'
+    lockMaterialError = 'library-lock-pending'
+    lockRecoverEffect = () => {
+      lockInventory = 'absent'
+      lockMaterialError = null
+    }
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      if (path.endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('needs recovery')
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+
+      byText(container, 'Repair offline access')!.click()
+      await settle()
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Offline viewing is not set up')
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+
+      byText(container, 'Continue online')!.click()
+      await settle()
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(true)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
   test('the Library stays closed until a stored session is verified', async () => {
     const defaultFetch = globals.fetch
     const accountGate = deferred()
@@ -996,8 +1230,8 @@ describe('desktop catalogue workbench', () => {
   test('an expired or invalid stored session asks for sign-in and never opens the catalogue', async () => {
     sessionToken = validSessionToken()
     lockMaterial = await activeLockMaterial()
-    // The startup unlock chooser is a later release lane; these tests isolate
-    // session wiring by holding that unfinished gate at its unenrolled path.
+    // These tests isolate session wiring by holding the startup gate at its
+    // confirmed-unenrolled path, which retains automatic verification.
     lockInventory = 'absent'
     const defaultFetch = globals.fetch
     const calls: string[] = []
@@ -1041,8 +1275,8 @@ describe('desktop catalogue workbench', () => {
   test('an unreachable verification keeps the session locked behind the welcome surface until retry succeeds', async () => {
     sessionToken = validSessionToken()
     lockMaterial = await activeLockMaterial()
-    // The startup unlock chooser is a later release lane; this test isolates
-    // verification wiring from that unfinished gate.
+    // This test isolates verification wiring by using the confirmed-unenrolled
+    // startup path, which retains automatic verification.
     lockInventory = 'absent'
     const defaultFetch = globals.fetch
     const calls: { url: string; method?: string }[] = []

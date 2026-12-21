@@ -89,8 +89,8 @@ const wellformedAttestation = (entry: unknown): entry is Attestation =>
  *  The scope expires with the grant and relocks immediately on pagehide or
  *  a hidden document. No token, no blanket vault listing, no network — the
  *  store is only ever asked to `open` one scoped, read-only, digest-pinned
- *  copy. The caller is the authenticated-snapshot path below; nothing in
- *  production wires this yet. */
+ *  copy. The only production caller is the authenticated-snapshot unlock
+ *  path below. */
 export function createSavedScope(
   input: {
     account: string

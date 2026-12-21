@@ -8,8 +8,9 @@ import { houseAdFrameFor, type AdFrame } from '../../app/lib/adframe'
 import type { GalleryManifest } from '../../app/lib/imagesource'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/lib/imagesource'
 import { LibraryUnlock } from './LibraryUnlock'
-import { launchPolicy, type LaunchPolicy } from '../lib/offline-key-store'
-import { revokeDesktopOfflineLibrary } from '../lib/offline-access'
+import { revokeDesktopOfflineLibrary, unlockDesktopOfflineLibrary, type OfflineUnlockResult } from '../lib/offline-access'
+import { inspectDesktopOfflineLaunch, type OfflineLaunchInspection } from '../lib/offline-startup'
+import OfflineLibrary from './OfflineLibrary'
 import { syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
 import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
@@ -537,8 +538,11 @@ type AuthInbox = {
 }
 
 export default function Catalogue({ apiBase }: { apiBase: string }) {
-  const [policy, setPolicy] = useState<LaunchPolicy | null>(null)
-  const [explicit, setExplicit] = useState(false)
+  const [inspection, setInspection] = useState<OfflineLaunchInspection | null>(null)
+  const [hasSession, setHasSession] = useState<boolean | null>(null)
+  const [onlineChosen, setOnlineChosen] = useState(false)
+  const [offlineResult, setOfflineResult] = useState<OfflineUnlockResult | null>(null)
+  const offlineAuthorized = useRef(false)
   const inbox = useRef<AuthInbox>({ queued: [] }).current
   useEffect(() => {
     let alive = true
@@ -551,17 +555,64 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         if (inbox.callbacks) deliver()
         else if (inbox.queued.length < 16) inbox.queued.push(deliver)
       }).catch(() => undefined)
-    void launchPolicy().then(result => { if (alive) setPolicy(result) })
+    void Promise.all([
+      inspectDesktopOfflineLaunch(),
+      getSession().then((stored) => stored !== null),
+    ]).then(([next, stored]) => {
+      if (!alive) return
+      setInspection(next)
+      setHasSession(stored)
+      // Only the first confirmed-unenrolled launch inherits the historical
+      // automatic verification path. Recovery later in this run never turns
+      // a repair click into silent network use.
+      if (next.kind === 'unenrolled') setOnlineChosen(true)
+    })
     return () => {
       alive = false
       inbox.queued.length = 0
       void stop.then(unlisten => unlisten?.())
     }
   }, [apiBase])
-  if (policy !== 'online' && !(policy === 'unavailable' && explicit)) {
-    return <LibraryUnlock policy={policy} online={() => setExplicit(true)} />
+
+  const chooseOnline = useCallback(() => {
+    offlineAuthorized.current = false
+    offlineResult?.scope.lock()
+    setOfflineResult(null)
+    setOnlineChosen(true)
+  }, [offlineResult])
+
+  const unlockOffline = useCallback(async (password: string) => {
+    offlineAuthorized.current = true
+    try {
+      return await unlockDesktopOfflineLibrary({
+        password,
+        authorized: () => offlineAuthorized.current,
+        onLock: () => {
+          offlineAuthorized.current = false
+          setOfflineResult(null)
+        },
+      })
+    } catch (error) {
+      offlineAuthorized.current = false
+      throw error
+    }
+  }, [])
+
+  if (offlineResult) {
+    return <OfflineLibrary result={offlineResult} onGoOnline={chooseOnline} />
   }
-  return <OnlineCatalogue apiBase={apiBase} inbox={inbox} restricted={policy !== 'online'} />
+  if (!onlineChosen) {
+    return <LibraryUnlock
+      inspection={inspection}
+      hasSession={hasSession}
+      onOnline={chooseOnline}
+      onOffline={setOfflineResult}
+      onInspection={setInspection}
+      unlock={unlockOffline}
+    />
+  }
+  const restricted = inspection?.kind !== 'unenrolled' && inspection?.kind !== 'enrolled'
+  return <OnlineCatalogue apiBase={apiBase} inbox={inbox} restricted={restricted} />
 }
 
 function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbox: AuthInbox; restricted: boolean }) {
@@ -1216,6 +1267,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
   )
 
   const hiddenPasswordSet = Boolean(prefs.hiddenPassword)
+  const nativeLibraryLock = prefs.lockRequired === true
 
   const persistPrefs = async (next: LibraryPrefs) => {
     if (restricted) throw new Error('Secure storage unavailable')
@@ -1301,6 +1353,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
   // set; collapsing re-locks it so a screen left open stays screened.
   const toggleHiddenSection = () => {
     if (restricted) { setNotice('Secure storage unavailable'); return }
+    if (nativeLibraryLock) { setNotice('Hidden galleries stay locked on this Mac.'); return }
     if (hiddenOpen) {
       setHiddenOpen(false)
       setHiddenUnlocked(false)
@@ -1585,7 +1638,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
         next = parsed
         const parsedPrefs = requireLibraryPrefs(await readPrefsFile())
         if (!active) return
-        if (parsedPrefs.lockRequired || (restricted && parsedPrefs.hidden?.length)) throw new Error('Protected Library requires recovery')
+        if (restricted && parsedPrefs.hidden?.length) throw new Error('Protected Library requires recovery')
         // The first Hidden galleries build parked hides in this file, device
         // — local. The account-wide flags live elsewhere now: migrate each
         // parked key once, then write the file back holding only the
@@ -4623,8 +4676,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
                         </p>
                         <ActionRow
                           label="Hidden galleries"
-                          value={hiddenPasswordSet ? 'Password protected' : 'Open to anyone'}
-                          control={(
+                          value={nativeLibraryLock ? 'Locked' : hiddenPasswordSet ? 'Password protected' : 'Open to anyone'}
+                          control={nativeLibraryLock ? undefined : (
                             <Button
                               variant="quiet"
                               onClick={() => {
@@ -4638,8 +4691,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted }: { apiBase: string; inbo
                           )}
                         />
                         <p class="m-note m-panel-note">
-                          Any gallery's ··· menu can hide it out of the Library. The password gates
-                          opening that section — a screen-privacy barrier, not encryption.
+                          {nativeLibraryLock
+                            ? 'Hidden galleries stay locked on this Mac.'
+                            : 'Any gallery\'s ··· menu can hide it out of the Library. The password gates opening that section — a screen-privacy barrier, not encryption.'}
                         </p>
                       </>
                     ) : null}
