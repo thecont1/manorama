@@ -1,8 +1,9 @@
 /* Every island's listeners exist only after hydration, so a click landing in
  * the gap between first paint and hydration used to die silently — the same
  * stuck-state class of bug curtain-boot.js covers for the gallery veil. honox
- * marks each island `data-hono-live` the moment its render finishes and fires
- * `hono:island-live`; until then this buffers events aimed inside that island.
+ * marks each island `data-hono-live` after hydration's passive effects have
+ * run and fires `hono:island-live`; until then this buffers events aimed
+ * inside that island.
  * Because hydration replaces the SSR nodes, the buffer records a child-index
  * path from the island root rather than the element itself, then re-resolves
  * and re-dispatches each event once its island is live.

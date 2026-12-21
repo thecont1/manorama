@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext } from '@playwright/test'
+import { readCurtainDissolveObservation, watchCurtainDissolve } from './playwright-helpers'
 
 const base = process.env.GALLERY_URL ?? 'http://localhost:5173'
 const owner = process.env.GALLERY_OWNER ?? 'thecontrarian'
@@ -39,16 +40,54 @@ test('a quick-add landing lifts the curtain on the first tap while the viewer is
 
     await page.goto(`${base}/https://www.dropbox.com/scl/fo/quickadd-curtain`, { waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL(gallery, { timeout: 15_000 })
-    const curtain = page.locator('[data-curtain]')
+    const curtain = await watchCurtainDissolve(page)
     await expect(curtain).toBeVisible()
 
     const box = await curtain.boundingBox()
     expect(box).not.toBeNull()
     await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2)
 
-    await expect(curtain).toHaveClass(/fading/, { timeout: 1_000 })
     await expect(curtain).toBeHidden({ timeout: 3_000 })
+    const observation = await readCurtainDissolveObservation(page)
+    expect(observation?.sawFading).toBe(true)
     await expect(page.locator('[component-name="/app/islands/Viewer.tsx"]')).not.toHaveAttribute('data-hono-live', '')
+  } finally {
+    await context.close()
+  }
+})
+
+test('a tap completing before hydration still enters once the island arrives', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 375, height: 812 },
+    hasTouch: true,
+    isMobile: true,
+  })
+  try {
+    await signIn(context)
+    const page = await context.newPage()
+
+    // Hold the client until after the whole tap lands. curtain-boot owns the
+    // pre-hydration dismissal, but hydration replaces the SSR nodes before the
+    // fade can finish; the island still has to inherit the entry instead of
+    // reviving a dead veil with no input handlers.
+    let releaseClient!: () => void
+    const clientGate = new Promise<void>((resolve) => { releaseClient = resolve })
+    await page.route(/\/app\/client\.ts/, async (route) => {
+      await clientGate
+      return route.continue()
+    })
+
+    await page.goto(gallery, { waitUntil: 'domcontentloaded' })
+    const curtain = page.locator('[data-curtain]')
+    await expect(curtain).toBeVisible()
+    await page.mouse.click(190, 420)
+    await expect(curtain).toHaveClass(/fading/)
+
+    releaseClient()
+    await expect(page.locator('[component-name="/app/islands/Viewer.tsx"]')).toHaveAttribute('data-hono-live', '', { timeout: 45_000 })
+    await expect(curtain).toBeHidden({ timeout: 5_000 })
+    await expect(page.locator('[data-veil-chrome]')).toHaveCount(0)
+    await expect(page.locator('[data-chrome-bottom]')).toHaveClass(/is-visible/)
   } finally {
     await context.close()
   }
