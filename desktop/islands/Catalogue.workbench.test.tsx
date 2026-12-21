@@ -3291,6 +3291,64 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
+  test('an enrolled device opens Hidden galleries online with the Library password', async () => {
+    sessionToken = validSessionToken()
+    const password = 'correct library password'
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    globals.fetch = (async (url: string) => {
+      if (String(url).endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
+      return new Response(JSON.stringify({ galleries: [] }), { status: 200 })
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', {
+        'library-prefs.json': JSON.stringify({
+          version: 2,
+          lockRequired: true,
+          hidden: [`local:${GALLERY_ID}`],
+        }),
+      })
+      byText(container, 'Continue online')!.click()
+      expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+      const toggle = () => container.querySelector<HTMLButtonElement>('.lib-hidden-toggle')!
+      await waitFor(() => toggle())
+      toggle().click()
+      await settle()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+      expect(container.textContent).toContain('Enter the Library password to open this section.')
+      const passwordField = () => container.querySelector<HTMLInputElement>('.m-sheet input[type="password"]')!
+      setInput(passwordField(), 'a wrong guess here')
+      await settle()
+      sheetButton(container, 'Open')!.click()
+      expect(await waitFor(() => container.textContent?.includes('That password does not match'))).toBe(true)
+      expect(lockMaterial?.failedAttempts).toBe(1)
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+
+      setInput(passwordField(), password)
+      await settle()
+      sheetButton(container, 'Open')!.click()
+      expect(await waitFor(() => container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`))).not.toBeNull()
+      expect(lockMaterial?.failedAttempts).toBe(0)
+
+      // Collapsing relocks — the next open asks again.
+      toggle().click()
+      await settle()
+      toggle().click()
+      await settle()
+      expect(container.querySelector('.m-sheet input[type="password"]')).not.toBeNull()
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
   test('a Free account sees and syncs Local galleries with the folder choice enabled', async () => {
     const writes: string[] = []
     const defaultFetch = globals.fetch

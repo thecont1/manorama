@@ -202,12 +202,14 @@ export type OfflinePasswordVerificationIO = {
   verifyNative(expectedSlot: string, candidate: string): Promise<{ slot: string; accepted: boolean }>
 }
 
-/** Verify the Library password for the Hidden re-prompt without opening
- *  anything. The candidate travels the same persistent native transition as
- *  a library attempt — the store records the purpose, and failure counters
- *  and backoff are shared across both prompts exactly because one password
- *  protects both doors. Every refusal the unlock flow can make applies here
- *  too: an expired or revoked grant has no Hidden to reveal either. */
+/** Verify the Library password for a Hidden re-prompt without opening
+ *  anything. The candidate travels the purpose-tagged native attempt —
+ *  failure counters, backoff and clock-rollback refusal are shared with the
+ *  unlock prompt exactly because one password protects both doors. Grant
+ *  expiry and revocation deliberately do NOT refuse here: Hidden protection
+ *  outlives the offline grant by design, which is why revocation keeps the
+ *  verifier. A dead grant still exposes nothing — offline, the scope is
+ *  already locked; online, this proof only opens a display section. */
 export const verifyOfflineLibraryPassword = async (
   input: { password: string; nowSeconds?: number },
   io: OfflinePasswordVerificationIO,
@@ -219,8 +221,6 @@ export const verifyOfflineLibraryPassword = async (
 
   const material = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
   if (!material) throw new OfflineUnlockError('not-enrolled', 'Offline Library access is not enrolled')
-  if (material.state === 'revoked') throw new OfflineUnlockError('revoked', 'Offline Library access was revoked')
-  if (nowSeconds >= material.exp) throw new OfflineUnlockError('expired', 'Offline Library access has expired')
   if (nowSeconds < material.observedAt) {
     throw new OfflineUnlockError('clock-rollback', 'The device clock moved backwards')
   }

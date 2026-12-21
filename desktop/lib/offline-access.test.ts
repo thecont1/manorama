@@ -380,12 +380,18 @@ test('hidden verification counts a wrong password without exposing which check f
   expect(f.current()?.failedAttempts).toBe(1)
 }, 30000)
 
-test('hidden verification refuses expired, revoked, throttled and absent records before any attempt', async () => {
+test('hidden verification outlives expiry and revocation but refuses rollback, throttling and absence first', async () => {
+  // Hidden protection survives the grant: the verifier is kept at
+  // revocation exactly so the online section can still re-authenticate.
+  for (const overMaterial of [{ exp: 700, state: 'active' as const }, { state: 'revoked' as const }]) {
+    const f = await makeVerifyIO({ initialMaterial: material(overMaterial) })
+    const result = await verifyOfflineLibraryPassword({ password, nowSeconds: 700 }, f.io)
+    expect(result.revision).toBe(slotB)
+  }
+
   const cases: [Partial<LibraryLockMaterial> | null, number, string][] = [
-    [{ exp: 700 }, 700, 'expired'],
     [{ observedAt: 150 }, 149, 'clock-rollback'],
     [{ nextAttemptAt: 200 }, 150, 'throttled'],
-    [{ state: 'revoked' }, 150, 'revoked'],
     [null, 150, 'not-enrolled'],
   ]
   for (const [overMaterial, now, kind] of cases) {

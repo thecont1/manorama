@@ -11,7 +11,7 @@ import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/
 import { LibraryUnlock } from './LibraryUnlock'
 import { revokeDesktopOfflineLibrary, unlockDesktopOfflineLibrary, type OfflineUnlockResult } from '../lib/offline-access'
 import { inspectDesktopOfflineLaunch, type OfflineLaunchInspection } from '../lib/offline-startup'
-import { verifyDesktopOfflineLibraryPassword } from '../lib/offline-access'
+import { OfflineUnlockError, verifyDesktopOfflineLibraryPassword } from '../lib/offline-access'
 import OfflineLibrary from './OfflineLibrary'
 import { OfflineEnrollmentSheet } from './OfflineEnrollment'
 import { syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
@@ -1512,13 +1512,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // set; collapsing re-locks it so a screen left open stays screened.
   const toggleHiddenSection = () => {
     if (restricted) { setNotice('Secure storage unavailable'); return }
-    if (nativeLibraryLock) { setNotice('Hidden galleries stay locked on this Mac.'); return }
     if (hiddenOpen) {
       setHiddenOpen(false)
       setHiddenUnlocked(false)
       return
     }
-    if (hiddenPasswordSet && !hiddenUnlocked) {
+    // Enrolled devices gate the section with the Library password through
+    // the native verifier; legacy passwords verify against the preferences
+    // hash. Both are screen privacy over an already open Library.
+    if ((nativeLibraryLock || hiddenPasswordSet) && !hiddenUnlocked) {
       setPasswordPrompt('unlock')
       setPasswordDraft('')
       setPasswordNote(null)
@@ -1545,6 +1547,21 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       // the Settings sheet.
       setHiddenOpen(false)
       setHiddenUnlocked(false)
+      setPasswordPrompt(null)
+      setPasswordDraft(''); setPasswordDraft2('')
+      return
+    }
+    if (passwordPrompt === 'unlock' && nativeLibraryLock) {
+      try {
+        await verifyDesktopOfflineLibraryPassword({ password: draft })
+      } catch (error) {
+        setPasswordNote(error instanceof OfflineUnlockError && error.kind === 'incorrect-password'
+          ? 'That password does not match'
+          : error instanceof Error ? error.message : 'The password could not be checked')
+        return
+      }
+      setHiddenUnlocked(true)
+      setHiddenOpen(true)
       setPasswordPrompt(null)
       setPasswordDraft(''); setPasswordDraft2('')
       return
@@ -4872,7 +4889,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                         </div>
                         <ActionRow
                           label="Hidden galleries"
-                          value={nativeLibraryLock ? 'Locked' : hiddenPasswordSet ? 'Password protected' : 'Open to anyone'}
+                          value={nativeLibraryLock || hiddenPasswordSet ? 'Password protected' : 'Open to anyone'}
                           control={nativeLibraryLock ? undefined : (
                             <Button
                               variant="quiet"
@@ -4888,7 +4905,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                         />
                         <p class="m-note m-panel-note">
                           {nativeLibraryLock
-                            ? 'Hidden galleries stay locked on this Mac.'
+                            ? 'Any gallery\'s ··· menu can hide it out of the Library. The Library password gates opening that section — a screen-privacy barrier, not encryption.'
                             : 'Any gallery\'s ··· menu can hide it out of the Library. The password gates opening that section — a screen-privacy barrier, not encryption.'}
                         </p>
                       </>
@@ -5112,6 +5129,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 ? 'Choose a password. Opening the Hidden galleries section will ask for it.'
                 : passwordPrompt === 'disable'
                   ? 'Enter the current password to remove protection.'
+                  : nativeLibraryLock
+                  ? 'Enter the Library password to open this section.'
                   : 'Enter the hidden-galleries password to open this section.'}
             </p>
             <input
