@@ -539,11 +539,34 @@ type AuthInbox = {
   callbacks?: { signedIn: (s: DesktopSession) => void; error: (s: string) => void; other: (url: string) => void }
 }
 
+/** A go-online attempt in flight or failed-transiently: the scope stays
+ *  valid until verification itself decides — success or rejection ends it,
+ *  an unreachable server offers the way back offline. */
+type OfflineTransition = {
+  result: OfflineUnlockResult
+  status: 'checking' | 'unreachable'
+}
+
+/** The verification outcomes the online surface reports upward. */
+type SessionVerificationOutcome = 'checking' | 'verified' | 'rejected' | 'unreachable'
+
 export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [inspection, setInspection] = useState<OfflineLaunchInspection | null>(null)
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [onlineChosen, setOnlineChosen] = useState(false)
   const [offlineResult, setOfflineResult] = useState<OfflineUnlockResult | null>(null)
+  const [offlineSigningOut, setOfflineSigningOut] = useState(false)
+  // Going online suspends rather than destroys the unlocked scope: only a
+  // completed verification ends it, so a transient network failure can hand
+  // the user back to their offline Library without the password again. The
+  // ref mirror lets verification callbacks read the transition without
+  // depending on render timing.
+  const [offlineTransition, setOfflineTransition] = useState<OfflineTransition | null>(null)
+  const offlineTransitionRef = useRef<OfflineTransition | null>(null)
+  const updateOfflineTransition = useCallback((next: OfflineTransition | null) => {
+    offlineTransitionRef.current = next
+    setOfflineTransition(next)
+  }, [])
   const offlineAuthorized = useRef(false)
   const inbox = useRef<AuthInbox>({ queued: [] }).current
   useEffect(() => {
@@ -577,11 +600,47 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }, [apiBase])
 
   const chooseOnline = useCallback(() => {
-    offlineAuthorized.current = false
-    offlineResult?.scope.lock()
-    setOfflineResult(null)
+    const active = offlineResult
+    if (active) {
+      // Suspend, never lock: the scope survives a verification that cannot
+      // reach the server. close() releases the open lease and its media —
+      // nothing stays decrypted in memory while the online surface is up —
+      // while the scope itself remains valid for a possible return.
+      active.scope.close()
+      updateOfflineTransition({ result: active, status: 'checking' })
+      setOfflineResult(null)
+    }
     setOnlineChosen(true)
-  }, [offlineResult])
+  }, [offlineResult, updateOfflineTransition])
+
+  const handleSessionVerification = useCallback((outcome: SessionVerificationOutcome) => {
+    const transition = offlineTransitionRef.current
+    if (!transition) return
+    if (outcome === 'checking') {
+      if (transition.status !== 'checking') updateOfflineTransition({ ...transition, status: 'checking' })
+      return
+    }
+    if (outcome === 'unreachable') {
+      updateOfflineTransition({ ...transition, status: 'unreachable' })
+      return
+    }
+    // Verified or rejected: the offline session's reason to exist is decided
+    // either way — online access is restored, or the sign-in (and with it
+    // the grant, revoked inside the verification path) is gone. lock() fires
+    // the scope's onLock, which clears what is left of the transition.
+    transition.result.scope.lock()
+  }, [updateOfflineTransition])
+
+  const resumeOffline = useCallback(() => {
+    const transition = offlineTransitionRef.current
+    // Reachable only from the unreachable state, where no verification run
+    // is in flight — a retry flips the status back to checking first, which
+    // is what keeps a stale outcome from locking a resumed scope.
+    if (!transition || transition.status !== 'unreachable') return
+    updateOfflineTransition(null)
+    setOnlineChosen(false)
+    setOfflineResult(transition.result)
+  }, [updateOfflineTransition])
 
   const unlockOffline = useCallback(async (password: string) => {
     offlineAuthorized.current = true
@@ -592,16 +651,52 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         onLock: () => {
           offlineAuthorized.current = false
           setOfflineResult(null)
+          updateOfflineTransition(null)
         },
       })
     } catch (error) {
       offlineAuthorized.current = false
       throw error
     }
-  }, [])
+  }, [updateOfflineTransition])
 
+  const signOutOffline = useCallback(() => {
+    const active = offlineResult
+    if (!active || offlineSigningOut) return
+    // Close the viewer before any storage work starts. The native revocation
+    // and session-file deletion then serialize inside clearSession; until
+    // they finish the only surface is this progress state, so a retry or a
+    // new enrollment cannot race a half-cleared sign-out.
+    offlineAuthorized.current = false
+    active.scope.lock()
+    setOfflineSigningOut(true)
+    void (async () => {
+      try {
+        await clearSession({
+          beforeDelete: async () => {
+            await revokeDesktopOfflineLibrary()
+            await invoke('library_online', { online: false })
+          },
+        })
+        setHasSession(false)
+        setOnlineChosen(true)
+      } catch {
+        setInspection({ kind: 'repair' })
+        setOnlineChosen(false)
+      } finally {
+        setOfflineSigningOut(false)
+      }
+    })()
+  }, [offlineResult, offlineSigningOut])
+
+  if (offlineSigningOut) {
+    return <main class="desktop-shell library-lock-shell">
+      <div class="desktop-titlebar" data-tauri-drag-region />
+      <p role="status" class="desktop-notice">Signing out…</p>
+    </main>
+  }
   if (offlineResult) {
-    return <OfflineLibrary result={offlineResult} onGoOnline={chooseOnline} />
+    return <OfflineLibrary result={offlineResult} onGoOnline={chooseOnline} onSignOut={signOutOffline} />
   }
   if (!onlineChosen) {
     return <LibraryUnlock
@@ -614,15 +709,25 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     />
   }
   const restricted = inspection?.kind !== 'unenrolled' && inspection?.kind !== 'enrolled'
-  return <OnlineCatalogue apiBase={apiBase} inbox={inbox} restricted={restricted} offlineInspection={inspection} onOfflineInspection={setInspection} />
+  return <OnlineCatalogue
+    apiBase={apiBase}
+    inbox={inbox}
+    restricted={restricted}
+    offlineInspection={inspection}
+    onOfflineInspection={setInspection}
+    offlineResume={offlineTransition?.status === 'unreachable' ? { onReturn: resumeOffline } : null}
+    onSessionVerification={handleSessionVerification}
+  />
 }
 
-function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection }: {
+function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection, offlineResume, onSessionVerification }: {
   apiBase: string
   inbox: AuthInbox
   restricted: boolean
   offlineInspection: OfflineLaunchInspection | null
   onOfflineInspection: (inspection: OfflineLaunchInspection) => void
+  offlineResume: { onReturn(): void } | null
+  onSessionVerification: (outcome: SessionVerificationOutcome) => void
 }) {
   const base = normalizeApiBase(apiBase)
   const [catalogue, setCatalogue] = useState<LocalCatalogue | null>(null)
@@ -1525,12 +1630,18 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setSession(null)
     setSessionVerification('checking')
     setAuthError(null)
+    onSessionVerification('checking')
     const proof = await checkDesktopAccount(base, candidate.token)
     const outcome = proof.status
     const current = () => alive() && sessionVerificationRun.current === run
     if (!current()) return false
     setSessionResolved(true)
     if (proof.status === 'verified') {
+      // Report before the offline-lifecycle sync work: the account is
+      // verified regardless of whether the rebind or the native online
+      // marker lands, and a suspended offline scope must not outlive that
+      // fact. The sync below then rebinds or revokes the grant itself.
+      onSessionVerification('verified')
       const offlineProof = await offlineSessionProofFromToken(base, candidate.token, proof.ownerSlug)
         .catch(() => null)
       if (offlineProof) {
@@ -1558,6 +1669,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       return true
     }
     if (outcome === 'rejected') {
+      onSessionVerification('rejected')
       const clearing = clearSession({ beforeDelete: revokeOfflineAccess })
       if (!current()) return false
       setUnverifiedSession(null)
@@ -1569,8 +1681,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setUnverifiedSession(candidate)
     setSessionVerification('unreachable')
     setAuthError('manorama could not verify your sign-in. Check your connection, or try again in a moment.')
+    onSessionVerification('unreachable')
     return false
-  }, [base, revokeOfflineAccess, runSync])
+  }, [base, revokeOfflineAccess, runSync, onSessionVerification])
 
   // The dims backfill runs after the Library is up — catalogues scanned
   // before the shell reported image dims carry nothing but the 1200×800
@@ -3858,9 +3971,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             )}
             {authError ? <p class="landing-note" role="alert">{authError}</p> : null}
             {unverifiedSession ? (
-              <button type="button" class="desktop-verify-retry" onClick={retrySessionVerification} disabled={sessionVerification === 'checking'}>
-                {sessionVerification === 'checking' ? 'Checking…' : 'Try again'}
-              </button>
+              <div class="desktop-verify-actions">
+                <button type="button" class="desktop-verify-retry" onClick={retrySessionVerification} disabled={sessionVerification === 'checking'}>
+                  {sessionVerification === 'checking' ? 'Checking…' : 'Try again'}
+                </button>
+                {offlineResume ? (
+                  <button type="button" class="desktop-verify-retry" onClick={offlineResume.onReturn}>
+                    Return to offline Library
+                  </button>
+                ) : null}
+              </div>
             ) : null}
             {notice ? <p class="landing-note">{notice}</p> : null}
             {pasteForm}

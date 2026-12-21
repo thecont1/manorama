@@ -5,7 +5,7 @@ import { unmountTracker } from '../../test/unmount'
 import { releaseAllOverlays } from '../../app/lib/overlay-stack'
 import { hashPassword } from '../lib/library-prefs'
 import { vaultFilePathIdentity } from '../../native/lib/vault'
-import { offlineGalleryId } from '../../native/lib/offline-gallery'
+import { offlineGalleryId, offlineSourceDigest } from '../../native/lib/offline-gallery'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { coverSourceIdentity } from '../../native/lib/library-media'
 import { desktopOfflineStore } from '../lib/offline-gallery'
@@ -304,7 +304,7 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
       if (command === 'vault_list') {
         return [...vaultFiles.entries()].map(([path, bytes]) => ({ path, bytes: bytes.length }))
       }
-      if (command === 'vault_key_get') return vaultKeys.get(String((args as Record<string, unknown>)?.name)) ?? null
+      if (command === 'vault_key_get' || command === 'vault_key_get_strict') return vaultKeys.get(String((args as Record<string, unknown>)?.name)) ?? null
       if (command === 'vault_key_set') { vaultKeys.set(String((args as Record<string, unknown>)?.name), String((args as Record<string, unknown>)?.value)); return null }
       if (command === 'vault_key_remove') { vaultKeys.delete(String((args as Record<string, unknown>)?.name)); return null }
       const params = args as Record<string, unknown> | undefined
@@ -1048,6 +1048,224 @@ describe('desktop catalogue workbench', () => {
       byText(container, 'Go online')!.click()
       expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
       expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('an unlocked cloud row opens through the scoped vault viewer without network use', async () => {
+    sessionToken = validSessionToken()
+    installTauri(true)
+    const owner = 'thecontrarian'
+    const slug = 'saved-album'
+    const stableId = 'cloud-gallery-stable-id'
+    const sourceUrl = 'https://www.dropbox.com/scl/fo/verified-source'
+    const association = { id: stableId, sourceUrl }
+    const still = (id: string) => ({
+      id, filename: `${id}.jpg`, src: `https://media.example/${id}.jpg`,
+      width: 4000, height: 3000, alt: id, c2pa: false,
+      placeholder: 'data:image/svg+xml,%3Csvg/%3E',
+    })
+    // The server manifest deliberately carries no immutable id. The lease's
+    // identity must come from the verified association after the digest proof.
+    const manifest = { slug, title: 'Saved Album', caption: '', date: '', images: [still('img-1')] }
+    const settings = {
+      title: 'Saved Album', caption: '', date: '', curtainKicker: '', curtainPrompt: '',
+      defaultMode: 'strip', defaultShowCaptions: false, defaultShowArrows: true,
+      imageCaptions: {}, imageAlts: {},
+    }
+    const { desktopVault } = await import('../lib/vault')
+    const vaultGalleryId = await offlineGalleryId({ owner, slug })
+    await desktopVault.write(vaultGalleryId, 'thumb:img-1', new Uint8Array(64).fill(7))
+    await desktopVault.write(vaultGalleryId, 'offline-gallery:metadata:v1', new TextEncoder().encode(JSON.stringify({
+      version: 1,
+      owner,
+      slug,
+      manifest,
+      settings,
+      images: [{ id: 'img-1', entryId: 'thumb:img-1', mimeType: 'image/jpeg' }],
+      association,
+    })))
+    const sourceDigest = await offlineSourceDigest(manifest, association)
+    if (!sourceDigest) throw Error('fixture digest missing')
+
+    const password = 'correct library password'
+    const row = {
+      account: 'account',
+      hidden: false,
+      id: stableId,
+      kind: 'cloud' as const,
+      owner,
+      slug,
+      sourceDigest,
+      title: 'Saved Album',
+    }
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([row]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    files['offline-library.json'] = sealed.envelope
+
+    let blobUrls = 0
+    const priorCreateObjectURL = URL.createObjectURL
+    URL.createObjectURL = ((...args: Parameters<typeof URL.createObjectURL>) => {
+      blobUrls += 1
+      return priorCreateObjectURL ? priorCreateObjectURL(...args) : `blob:vault-${blobUrls}`
+    }) as typeof URL.createObjectURL
+    if (typeof URL.revokeObjectURL !== 'function') URL.revokeObjectURL = () => {}
+
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push(String(url))
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = dom.document.createElement('div') as unknown as HTMLElement
+      dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
+      mounts.mount(<Catalogue apiBase="https://manorama.xyz" />, container)
+      await settle()
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector<HTMLButtonElement>('[data-offline-row="cloud-gallery-stable-id"]'))).not.toBeNull()
+      expect(calls).toEqual([])
+
+      container.querySelector<HTMLButtonElement>('[data-offline-row="cloud-gallery-stable-id"]')!.click()
+      expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
+      expect(container.querySelector('.gallery-shell')).not.toBeNull()
+      expect(container.querySelector('[data-settings-role]')).toBeNull()
+      expect(container.textContent).toContain('Offline')
+      expect(calls).toEqual([])
+    } finally {
+      globals.fetch = defaultFetch
+      URL.createObjectURL = priorCreateObjectURL
+    }
+  })
+
+  test('a transient go-online failure offers return to the still-valid offline Library', async () => {
+    sessionToken = validSessionToken()
+    const password = 'correct library password'
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    const accountCalls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/account')) {
+        accountCalls.push(path)
+        return new Response('down', { status: 500 })
+      }
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+      expect(accountCalls).toEqual([])
+
+      byText(container, 'Go online')!.click()
+      expect(await waitFor(() => container.textContent?.includes('could not verify your sign-in'))).toBe(true)
+      const back = (await waitFor(() => byText(container, 'Return to offline Library')))!
+      expect(accountCalls).toHaveLength(1)
+      expect(container.querySelector('.offline-library-shell')).toBeNull()
+
+      back.click()
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+      expect(accountCalls).toHaveLength(1)
+
+      byText(container, 'Lock')!.click()
+      expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
+      expect(container.querySelector('.admin-page')).toBeNull()
+      expect(accountCalls).toHaveLength(1)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('a rejected go-online verification revokes the offline grant instead of offering return', async () => {
+    sessionToken = validSessionToken()
+    const password = 'correct library password'
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/account')) return new Response('no', { status: 401 })
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+
+      byText(container, 'Go online')!.click()
+      expect(await waitFor(() => container.textContent?.includes('no longer valid'))).toBe(true)
+      expect(await waitFor(() => lockMaterial?.state === 'revoked')).toBe(true)
+      expect(files['session.json']).toBeUndefined()
+      expect(byText(container, 'Return to offline Library')).toBeUndefined()
+      expect(container.querySelector('.offline-library-shell')).toBeNull()
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('offline sign-out revokes the grant and clears the session without network verification', async () => {
+    sessionToken = validSessionToken()
+    const password = 'correct library password'
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    const accountCalls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/account')) accountCalls.push(path)
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+      expect(accountCalls).toEqual([])
+
+      byText(container, 'Sign out')!.click()
+      expect(await waitFor(() => container.querySelector('.desktop-welcome'))).not.toBeNull()
+      expect(files['session.json']).toBeUndefined()
+      expect(lockMaterial?.state).toBe('revoked')
+      expect(container.querySelector('.offline-library-shell')).toBeNull()
+      expect(accountCalls).toEqual([])
     } finally {
       globals.fetch = defaultFetch
     }
