@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test'
-import { createSavedScope, openSavedSnapshot, type Attestation, type SavedRow } from './offline-library'
+import { createSavedScope, openSavedSnapshot, type Attestation, type SavedCloudRow, type SavedRow } from './offline-library'
 import { deriveLibraryKeys, sealSnapshot } from './offline-unlock'
 import type { OfflineGalleryLease, OfflineGalleryStore } from '../../native/lib/offline-gallery'
 
 const digest = (c: string) => c.repeat(64)
 
-const row = (over: Partial<SavedRow> = {}): SavedRow => ({
+const row = (over: Partial<SavedCloudRow> = {}): SavedCloudRow => ({
   kind: 'cloud', account: 'owner', id: 'stable', sourceDigest: digest('a'),
   hidden: false, owner: 'owner', slug: 'trip', title: 'Trip', ...over,
 })

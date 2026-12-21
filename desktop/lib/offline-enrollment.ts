@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { fetchAccountGalleries, fetchAccountGallery } from './account'
+import { fetchAccountGalleries, fetchAccountGallery, fetchDeviceGalleries } from './account'
 import {
   canonicalLibraryLockBase64,
   enrollLibraryLock,
@@ -10,12 +10,22 @@ import {
   type LibraryLockMaterial,
 } from './library-lock-ipc'
 import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from './library-prefs'
-import { buildCloudOwnershipSnapshot, snapshotPayload, type CloudOnlineGalleryLoader } from './offline-ownership'
+import { buildCloudOwnershipSnapshot, snapshotPayload, type BuildCloudOwnershipSnapshotInput, type CloudOnlineGalleryLoader, type CloudOwnershipExclusion } from './offline-ownership'
 import { desktopOfflineStore } from './offline-gallery'
 import { sealSnapshot, type SnapshotBinding } from './offline-unlock'
 import { normalizeApiBase } from './session'
 import { enqueueOfflineLibraryWork } from './offline-queue'
 import type { SavedRow } from './offline-library'
+import { deserializeLocalCatalogue, type LocalCatalogue } from './catalogue'
+import {
+  buildLocalOwnershipSnapshot,
+  type BuildLocalOwnershipSnapshotInput,
+  type LocalOwnershipConfirmation,
+  type LocalOwnershipExclusion,
+  type LocalOwnershipProbe,
+  type LocalProbeReply,
+  type UnprovenLocalConfirmation,
+} from './offline-local-ownership'
 
 const OFFLINE_LIBRARY_FILE = 'offline-library.json'
 
@@ -199,7 +209,7 @@ export const enrollOfflineLibrary = async (
   let plaintext = ''
   let rowCount = 0
   try {
-    if (input.rows.some(row => row.account !== account || row.owner !== input.session.ownerSlug)) invalid()
+    if (input.rows.some(row => row.account !== account || (row.kind === 'cloud' && row.owner !== input.session.ownerSlug))) invalid()
     rowCount = input.rows.length
     plaintext = snapshotPayload(input.rows)
   } catch (error) {
@@ -308,6 +318,117 @@ export const buildDesktopCloudOwnership = async (input: {
     owner: input.owner,
     summaries,
     inspector: desktopOfflineStore,
+    loadOnline: desktopCloudOnlineLoader(input.apiBase, input.token, fetcher, input.signal),
+  })
+}
+
+/** The enrollment-time ownership snapshot across every supported source.
+ *  Cloud rows come first because their locators are already the Vault's;
+ *  mirror and confirmed-local rows follow in catalogue order. Exclusions
+ *  are diagnostic only — none carries a path or item name — while
+ *  `confirmations` is the privacy-safe list the owner must explicitly
+ *  settle before an unmirrored folder can become a `local` row. */
+export type DesktopOwnershipSnapshot = {
+  rows: SavedRow[]
+  exclusions: Array<CloudOwnershipExclusion | LocalOwnershipExclusion>
+  confirmations: UnprovenLocalConfirmation[]
+}
+
+export const combineOwnershipSnapshots = async (input: {
+  account: string
+  owner: string
+  summaries: BuildCloudOwnershipSnapshotInput['summaries']
+  mirrors: BuildLocalOwnershipSnapshotInput['mirrors']
+  catalogue: LocalCatalogue | null
+  nativeDeviceId: string
+  probe: LocalOwnershipProbe
+  confirmation?: LocalOwnershipConfirmation
+  inspector?: BuildCloudOwnershipSnapshotInput['inspector']
+  loadOnline: CloudOnlineGalleryLoader
+}): Promise<DesktopOwnershipSnapshot> => {
+  const cloudPromise = buildCloudOwnershipSnapshot({
+    account: input.account,
+    owner: input.owner,
+    summaries: input.summaries,
+    inspector: input.inspector ?? desktopOfflineStore,
+    loadOnline: input.loadOnline,
+  })
+  const folderPromise = input.catalogue
+    ? buildLocalOwnershipSnapshot({
+        account: input.account,
+        catalogue: input.catalogue,
+        nativeDeviceId: input.nativeDeviceId,
+        mirrors: input.mirrors,
+        probe: input.probe,
+        ...(input.confirmation ? { confirmation: input.confirmation } : {}),
+      })
+    : Promise.resolve({ rows: [], exclusions: [], confirmations: [] })
+  const [cloud, folder] = await Promise.all([cloudPromise, folderPromise])
+  return {
+    rows: [...cloud.rows, ...folder.rows],
+    exclusions: [...cloud.exclusions, ...folder.exclusions],
+    confirmations: folder.confirmations,
+  }
+}
+
+const desktopLocalOwnershipProbe: LocalOwnershipProbe = async (rootPath, itemIds) =>
+  nativeInvoke<LocalProbeReply>('probe_local_gallery_root', {
+    path: rootPath,
+    itemIds: [...itemIds],
+  })
+
+/** Read the local catalogue for enrollment evidence. Absence is an empty
+ *  local library; malformed JSON or a malformed record invalidates the
+ *  whole build rather than silently enrolling only the cloud half. */
+const readDesktopCatalogue = async (): Promise<LocalCatalogue | null> => {
+  const contents = await nativeInvoke<string | null>('read_private_file', { name: 'catalogue.json' })
+  if (contents === null) return null
+  const catalogue = deserializeLocalCatalogue(contents)
+  if (!catalogue) throw Error('Local catalogue could not be verified')
+  return catalogue
+}
+
+/** Gather current cloud, mirror and local ownership evidence while online.
+ *  Everything here is refreshed on every call, including the optional
+ *  confirmation pass: ownership must describe the state the owner has just
+ *  settled, not a stale first-pass snapshot. */
+export const buildDesktopOwnership = async (input: {
+  apiBase: string
+  token: string
+  account: string
+  owner: string
+  confirmation?: LocalOwnershipConfirmation
+  fetcher?: typeof fetch
+  signal?: AbortSignal
+}): Promise<DesktopOwnershipSnapshot> => {
+  const fetcher = input.fetcher ?? fetch
+  const [summaries, catalogue] = await Promise.all([
+    fetchAccountGalleries(input.apiBase, input.token, fetcher, input.signal),
+    readDesktopCatalogue(),
+  ])
+  if (!catalogue || catalogue.galleries.length === 0) {
+    const cloud = await buildCloudOwnershipSnapshot({
+      account: input.account,
+      owner: input.owner,
+      summaries,
+      inspector: desktopOfflineStore,
+      loadOnline: desktopCloudOnlineLoader(input.apiBase, input.token, fetcher, input.signal),
+    })
+    return { rows: cloud.rows, exclusions: cloud.exclusions, confirmations: [] }
+  }
+  const [mirrors, nativeDeviceId] = await Promise.all([
+    fetchDeviceGalleries(input.apiBase, input.token, fetcher, input.signal),
+    nativeInvoke<string>('device_id'),
+  ])
+  return combineOwnershipSnapshots({
+    account: input.account,
+    owner: input.owner,
+    summaries,
+    mirrors,
+    catalogue,
+    nativeDeviceId,
+    probe: desktopLocalOwnershipProbe,
+    ...(input.confirmation ? { confirmation: input.confirmation } : {}),
     loadOnline: desktopCloudOnlineLoader(input.apiBase, input.token, fetcher, input.signal),
   })
 }

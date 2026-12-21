@@ -362,7 +362,7 @@ export const resetOfflineLibraryPassword = async (
   requireNewPassword(input.newPassword)
   if (!Array.isArray(input.rows)) invalid()
   const before = requireMatchingMaterial(await readMaterial(io), input.session)
-  if (input.rows.some(row => row.account !== input.session.account || row.owner !== input.session.ownerSlug)) invalid()
+  if (input.rows.some(row => row.account !== input.session.account || (row.kind === 'cloud' && row.owner !== input.session.ownerSlug))) invalid()
   let plaintext = ''
   try {
     plaintext = snapshotPayload(input.rows)

@@ -465,6 +465,25 @@ test('snapshotPayload serializes canonical plaintext in exact key order', async 
   expect(snapshotPayload([shuffled])).toBe(payload)
 })
 
+test('snapshotPayload serializes the cloud, mirror and local discriminated rows without paths', async () => {
+  const alpha = await gallery('id-alpha', 'alpha')
+  const cloud: SavedRow = {
+    account, hidden: false, id: 'id-alpha', kind: 'cloud', owner, slug: 'alpha', sourceDigest: alpha.digest, title: 'Title alpha',
+  }
+  const mirror: SavedRow = {
+    account, hidden: false, id: '0b9f3188-e636-4ab4-b2fb-f73f933ce810', kind: 'mirror', sourceDigest: 'b'.repeat(64), title: 'Mirrored folder',
+  }
+  const local: SavedRow = {
+    account, hidden: true, id: '76b92c66-48a4-4f4c-9a9d-1dc1e2981f29', kind: 'local', sourceDigest: 'c'.repeat(64), title: 'Confirmed folder',
+  }
+  expect(snapshotPayload([cloud, mirror, local])).toBe(
+    `{"version":1,"rows":[` +
+    `{"account":"${account}","hidden":false,"id":"id-alpha","kind":"cloud","owner":"${owner}","slug":"alpha","sourceDigest":"${alpha.digest}","title":"Title alpha"},` +
+    `{"account":"${account}","hidden":false,"id":"0b9f3188-e636-4ab4-b2fb-f73f933ce810","kind":"mirror","sourceDigest":"${'b'.repeat(64)}","title":"Mirrored folder"},` +
+    `{"account":"${account}","hidden":true,"id":"76b92c66-48a4-4f4c-9a9d-1dc1e2981f29","kind":"local","sourceDigest":"${'c'.repeat(64)}","title":"Confirmed folder"}]}`,
+  )
+})
+
 test('snapshotPayload rejects malformed rows instead of writing unopenable plaintext', async () => {
   const alpha = await gallery('id-alpha', 'alpha')
   const valid: SavedRow = {
@@ -480,6 +499,18 @@ test('snapshotPayload rejects malformed rows instead of writing unopenable plain
   const missingKey = { ...valid } as Record<string, unknown>
   delete missingKey.title
   expect(() => snapshotPayload([missingKey as never])).toThrow('Invalid snapshot')
+  const mirror: SavedRow = {
+    account, hidden: false, id: '0b9f3188-e636-4ab4-b2fb-f73f933ce810', kind: 'mirror', sourceDigest: 'b'.repeat(64), title: 'Mirrored folder',
+  }
+  // Folder rows are deliberately narrower than cloud rows. A Vault locator,
+  // a root path or an item name is never an optional extra on them.
+  expect(() => snapshotPayload([{ ...mirror, owner } as never])).toThrow('Invalid snapshot')
+  expect(() => snapshotPayload([{ ...mirror, slug: 'folder' } as never])).toThrow('Invalid snapshot')
+  expect(() => snapshotPayload([{ ...mirror, rootPath: '/photos' } as never])).toThrow('Invalid snapshot')
+  expect(() => snapshotPayload([{ ...mirror, items: [] } as never])).toThrow('Invalid snapshot')
+  expect(() => snapshotPayload([{ ...mirror, id: 'mirror-id' }])).toThrow('Invalid snapshot')
+  expect(() => snapshotPayload([{ ...mirror, title: ' ' }])).toThrow('Invalid snapshot')
+  expect(() => snapshotPayload([valid, { ...mirror, id: valid.id }])).toThrow('Invalid snapshot')
 })
 
 const rowFrom = async (id: string, slug: string, over: Partial<SavedRow> = {}): Promise<SavedRow> => {
@@ -681,6 +712,32 @@ test('rows sealed by snapshotPayload open through the real authenticated envelop
     kind: 'cloud', account, id: row.id, sourceDigest: row.sourceDigest,
     hidden: row.hidden, complete: true, confirmed: true,
   })))
+  scope!.lock()
+}, 30000)
+
+test('the authenticated envelope accepts folder rows even before a folder opener exists', async () => {
+  const rows: SavedRow[] = [
+    { account, hidden: false, id: '0b9f3188-e636-4ab4-b2fb-f73f933ce810', kind: 'mirror', sourceDigest: 'b'.repeat(64), title: 'Mirrored folder' },
+    { account, hidden: false, id: '76b92c66-48a4-4f4c-9a9d-1dc1e2981f29', kind: 'local', sourceDigest: 'c'.repeat(64), title: 'Confirmed folder' },
+  ]
+  const payload = snapshotPayload(rows)
+  const sealed = await sealSnapshot(password, binding, payload)
+  const { key } = await deriveLibraryKeys(password, sealed.spec)
+  const input = {
+    grant,
+    // The cloud-copy evidence seam does not attest folder rows. They are
+    // therefore inert in this boundary until the scoped local resolver lane
+    // supplies live-folder evidence and an opener for them.
+    evidence: async () => [] as readonly Attestation[],
+    authorized: () => true,
+    onLock: () => undefined,
+  }
+  const { store, calls } = makeStore()
+  const scope = await openSavedSnapshot(input, binding, key, sealed.envelope, sealed.digest, store, environment())
+  expect(scope).toBeDefined()
+  expect(await scope!.list()).toEqual([])
+  expect(await scope!.open('0b9f3188-e636-4ab4-b2fb-f73f933ce810')).toBeUndefined()
+  expect(calls).toEqual([])
   scope!.lock()
 }, 30000)
 

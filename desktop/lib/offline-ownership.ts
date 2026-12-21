@@ -9,7 +9,7 @@ import {
   type OfflineCopyInspector,
   type OfflineSourceAssociation,
 } from '../../native/lib/offline-gallery'
-import type { Attestation, SavedRow } from './offline-library'
+import { canonicalSavedRows, type Attestation, type SavedCloudRow, type SavedRow } from './offline-library'
 
 /** The copy inspector is the concrete Vault probe, behind the smallest
  *  interface these pure builders need. Tests can substitute a fixture
@@ -56,7 +56,7 @@ export type CloudOwnershipExclusion = {
 }
 
 export type CloudOwnershipSnapshot = {
-  rows: SavedRow[]
+  rows: SavedCloudRow[]
   exclusions: CloudOwnershipExclusion[]
 }
 
@@ -83,52 +83,8 @@ const nonempty = (value: unknown): value is string =>
 const digestWellformed = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 
-const savedRowKeys = ['account', 'hidden', 'id', 'kind', 'owner', 'slug', 'sourceDigest', 'title'] as const
-
-/** Construct exactly the row shape the authenticated envelope accepts, in
- *  the canonical key order. The input type already describes these fields;
- *  this runtime pass is what keeps a bad cast or a mutated fixture out of a
- *  plaintext that will later be treated as evidence. */
-const canonicalSavedRow = (value: unknown): SavedRow => {
-  if (!isRecord(value)) invalidSnapshot()
-  const row = value as Record<string, unknown>
-  const keys = Object.keys(row)
-  if (keys.length !== savedRowKeys.length || !keys.every(key => (savedRowKeys as readonly string[]).includes(key))) {
-    invalidSnapshot()
-  }
-  const { account, hidden, id, kind, owner, slug, sourceDigest, title } = row
-  if (kind !== 'cloud' || !nonempty(account) || !nonempty(id) || !digestWellformed(sourceDigest) ||
-      typeof hidden !== 'boolean' || !nonempty(owner) || !nonempty(slug) || !nonempty(title)) {
-    invalidSnapshot()
-  }
-  // Validated above; the never-returning guards do not narrow destructured
-  // unknowns, so the casts restate what the runtime checks just proved.
-  return {
-    account: account as string,
-    hidden: hidden as boolean,
-    id: id as string,
-    kind: 'cloud',
-    owner: owner as string,
-    slug: slug as string,
-    sourceDigest: sourceDigest as string,
-    title: title as string,
-  }
-}
-
-const canonicalSavedRows = (rows: readonly SavedRow[]): SavedRow[] => {
-  if (!Array.isArray(rows)) invalidSnapshot()
-  const canonical = rows.map(canonicalSavedRow)
-  if (new Set(canonical.map(row => row.account)).size > 1) invalidSnapshot()
-  const ids = new Set<string>()
-  for (const row of canonical) {
-    if (ids.has(row.id)) invalidSnapshot()
-    ids.add(row.id)
-  }
-  return canonical
-}
-
 /** Canonical plaintext for `openSavedSnapshot`: the top-level keys are
- *  `version` then `rows`, and every row is rebuilt in `savedRowKeys` order.
+ *  `version` then `rows`, and every row is rebuilt in its discriminated canonical key order.
  *  Mixed accounts and duplicate stable ids are invalid here because no
  *  per-account scope can ever accept the resulting payload honestly. */
 export const snapshotPayload = (rows: readonly SavedRow[]): string =>
@@ -267,7 +223,7 @@ export const buildCloudOwnershipSnapshot = async (
     else if ((slugCounts.get(candidate.slug) ?? 0) !== 1) candidate.exclusion = 'duplicate-slug'
   }
 
-  const rows: SavedRow[] = []
+  const rows: SavedCloudRow[] = []
   const exclusions: CloudOwnershipExclusion[] = []
   const exclude = (candidate: Candidate, reason: CloudOwnershipExclusionReason): void => {
     exclusions.push({
@@ -384,6 +340,10 @@ export const evidenceForSavedRows = async (
   if (!inspector || typeof inspector.inspectCopy !== 'function') invalidInspection()
   const evidence: Attestation[] = []
   for (const row of canonical) {
+    // Folder rows have no Vault copy locator. Their live-folder evidence is
+    // a separate resolver boundary; until then they simply have no cloud
+    // attestation rather than being mistaken for cloud rows.
+    if (row.kind !== 'cloud') continue
     const copy = requireCopyInspection(await inspector.inspectCopy({ owner: row.owner, slug: row.slug }))
     if (copy.status !== 'complete') continue
     if (copy.owner !== row.owner || copy.slug !== row.slug) invalidInspection()

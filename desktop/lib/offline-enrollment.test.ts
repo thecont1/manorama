@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  combineOwnershipSnapshots,
   desktopCloudOnlineLoader,
   enrollOfflineLibrary,
   OfflineEnrollmentError,
@@ -12,6 +13,11 @@ import type { LibraryLockEnrollmentProof, LibraryLockMaterial } from './library-
 import { decryptSnapshot, deriveLibraryKeys } from './offline-unlock'
 import { snapshotPayload } from './offline-ownership'
 import type { SavedRow } from './offline-library'
+import type { GallerySummary } from '../../app/lib/gallery-repository'
+import type { GalleryImage, GalleryManifest } from '../../packages/core/imagesource'
+import { defaultGallerySettings } from '../../packages/core/gallery-settings'
+import { offlineSourceDigest, type OfflineCopyInspection, type OfflineSourceAssociation } from '../../native/lib/offline-gallery'
+import type { LocalCatalogue, LocalGalleryRecord } from './catalogue'
 
 const b64 = (byte: number) => btoa(String.fromCharCode(...Array(32).fill(byte)))
 const slot = `account-${'a'.repeat(64)}-${'b'.repeat(64)}`
@@ -188,6 +194,17 @@ test('fresh enrollment orders envelope, native commit and preferences activation
   expect(plaintext).toBe(snapshotPayload([row()]))
 })
 
+test('fresh enrollment accepts mirror and confirmed-local rows without cloud locators', async () => {
+  const folderRows: SavedRow[] = [
+    { account: 'account-1', hidden: false, id: '0b9f3188-e636-4ab4-b2fb-f73f933ce810', kind: 'mirror', sourceDigest: 'b'.repeat(64), title: 'Mirror' },
+    { account: 'account-1', hidden: true, id: '76b92c66-48a4-4f4c-9a9d-1dc1e2981f29', kind: 'local', sourceDigest: 'c'.repeat(64), title: 'Confirmed local' },
+  ]
+  const f = fixture()
+  const result = await enrollOfflineLibrary({ ...f.input, rows: [row(), ...folderRows] }, f.io)
+  expect(result).toEqual({ slot, rows: 3 })
+  expect(f.enrolledProof()?.digest).toBeTruthy()
+})
+
 test('a wrong legacy password is verified before any snapshot or native write', async () => {
   const f = fixture({ prefs: await legacyPrefs() })
   const failure = await enrollOfflineLibrary({ ...f.input, legacyPassword: 'wrong password' }, f.io).catch(error => error)
@@ -282,4 +299,124 @@ test('owner-verified online loader requests hidden items with the bearer session
   const result = await loader({ owner: 'owner', slug: 'mist', id: 'gallery-1', summary: {} as never })
   expect(result.manifest.slug).toBe('mist')
   expect(urls).toEqual(['https://manorama.xyz/api/gallery/owner/mist?includeHidden=1'])
+})
+
+
+test('combined ownership keeps verified cloud rows first and forwards explicit folder confirmation', async () => {
+  const image = (id: string): GalleryImage => ({
+    id,
+    filename: `${id}.jpg`,
+    src: `https://provider.invalid/${id}`,
+    width: 1200,
+    height: 800,
+    alt: `${id} alt`,
+    c2pa: false,
+    placeholder: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+  })
+  const cloudManifest: GalleryManifest = {
+    slug: 'alpha',
+    title: 'Alpha',
+    caption: '',
+    date: '2026-01-01',
+    images: [image('alpha-one')],
+  }
+  const cloudSettings = defaultGallerySettings(cloudManifest)
+  const association: OfflineSourceAssociation = { id: 'id-alpha', sourceUrl: 'https://dropbox.invalid/shared/alpha' }
+  const digest = await offlineSourceDigest(cloudManifest, association)
+  if (!digest) throw Error('fixture digest')
+  const copy: Extract<OfflineCopyInspection, { status: 'complete' }> = {
+    status: 'complete',
+    owner: 'owner',
+    slug: 'alpha',
+    galleryId: 'offline-gallery:v1:test',
+    manifest: cloudManifest,
+    settings: cloudSettings,
+    association,
+    sourceDigest: digest,
+  }
+  const cloudSummary: GallerySummary = {
+    id: 'id-alpha',
+    manifestVersion: 1,
+    slug: 'alpha',
+    title: 'Alpha',
+    caption: '',
+    date: '2026-01-01',
+    imageCount: 1,
+    mediaCount: { stills: 1, videos: 0, hidden: 0 },
+    sourceUrl: association.sourceUrl,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    readOnly: false,
+    pinnedAt: null,
+    hiddenAt: null,
+    keyRetiredAt: null,
+    lastSourceCheckAt: null,
+    position: null,
+    images: [],
+  }
+
+  const device = 'fd4152db-7d7f-462d-80d6-033e82e60049'
+  const recordId = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
+  const root = '/photos/trip'
+  const localRecord: LocalGalleryRecord = {
+    id: recordId,
+    rootPath: root,
+    title: 'Trip',
+    sourceKind: 'folder',
+    itemCount: 2,
+    items: [
+      { id: 'zeta.jpg', name: 'zeta.jpg', path: `${root}/zeta.jpg` },
+      { id: 'alpha.png', name: 'alpha.png', path: `${root}/alpha.png` },
+    ],
+    hidden: [],
+    addedAt: '2026-12-20T00:00:00.000Z',
+    lastSeenAt: '2026-12-20T00:00:00.000Z',
+  }
+  const catalogue: LocalCatalogue = {
+    version: 1,
+    deviceId: device,
+    deviceLabel: 'Studio Mac',
+    galleries: [localRecord],
+  }
+  const probe = async (path: string, ids: readonly string[]) => {
+    expect(path).toBe(root)
+    expect([...ids]).toEqual(['zeta.jpg', 'alpha.png'])
+    return {
+      root: { device: '17', inode: '1000' },
+      items: ids.map((id, index) => ({ id, device: '17', inode: String(2000 + index) })),
+    }
+  }
+  const input = {
+    account: 'account-1',
+    owner: 'owner',
+    summaries: [cloudSummary],
+    mirrors: [],
+    catalogue,
+    nativeDeviceId: device,
+    probe,
+    inspector: {
+      inspectCopy: async () => copy,
+    },
+    loadOnline: async () => ({ manifest: cloudManifest, settings: cloudSettings }),
+  } as const
+
+  const first = await combineOwnershipSnapshots(input)
+  expect(first.rows.map((row) => row.id)).toEqual(['id-alpha'])
+  expect(first.confirmations).toEqual([{
+    id: recordId,
+    title: 'Trip',
+    sourceKind: 'folder',
+    itemCount: 2,
+    hidden: false,
+    reason: 'mirror-absent',
+  }])
+
+  const second = await combineOwnershipSnapshots({
+    ...input,
+    confirmation: { confirmedIds: [recordId], complete: true },
+  })
+  expect(second.confirmations).toEqual([])
+  expect(second.exclusions).toEqual([])
+  expect(second.rows.map((row) => row.id)).toEqual(['id-alpha', recordId])
+  expect(second.rows[0].kind).toBe('cloud')
+  expect(second.rows[1].kind).toBe('local')
 })

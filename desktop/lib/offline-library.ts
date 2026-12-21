@@ -1,5 +1,6 @@
 import { clockGuard, decryptSnapshot, type GrantClock, type SnapshotBinding } from './offline-unlock'
 import type { OfflineGalleryLease, OfflineGalleryStore } from '../../native/lib/offline-gallery'
+import { UUID_PATTERN } from './catalogue'
 
 // Source attestations must come from protected ownership metadata, not
 // catalogue.json or display names. A source digest identifies the exact
@@ -31,7 +32,75 @@ export function eligible<T extends Association>(account: string, snapshot: reado
 /** A cloud row of the authenticated saved-gallery snapshot. `owner`/`slug`
  *  locate the vaulted copy; `title` is display-only. The scope never learns
  *  anything else about the row — no bearer, no key, no sourceUrl. */
-export type SavedRow = Association & { kind: 'cloud'; owner: string; slug: string; title: string }
+export type SavedCloudRow = Association & { kind: 'cloud'; owner: string; slug: string; title: string }
+
+/** Device-mirror and explicit local-folder rows deliberately carry no
+ *  `rootPath`, item list, grant token or bookmark. Their stable id is the
+ *  catalogue record UUID; their digest attests the scanned membership and
+ *  filesystem identity. A local resolver must re-prove the live folder at
+ *  open time before it can turn one of these rows into media. */
+export type SavedMirrorRow = Association & { kind: 'mirror'; title: string }
+export type SavedLocalRow = Association & { kind: 'local'; title: string }
+export type SavedRow = SavedCloudRow | SavedMirrorRow | SavedLocalRow
+
+const cloudRowKeys = ['account', 'hidden', 'id', 'kind', 'owner', 'slug', 'sourceDigest', 'title'] as const
+const folderRowKeys = ['account', 'hidden', 'id', 'kind', 'sourceDigest', 'title'] as const
+
+/** Rebuild one snapshot row in its canonical key order after strict runtime
+ *  validation. Builders use this before encryption and the reader uses the
+ *  same shape after decryption, so a cast, extra field, wrong type or mixed
+ *  row shape can never become trusted ownership evidence. */
+export const canonicalSavedRow = (value: unknown): SavedRow => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
+  const row = value as Record<string, unknown>
+  const keys = Object.keys(row)
+  const { account, hidden, id, kind, sourceDigest, title } = row
+  if (!['cloud', 'mirror', 'local'].includes(kind as string) ||
+      typeof account !== 'string' || !account.trim() ||
+      typeof id !== 'string' || !id.trim() ||
+      typeof sourceDigest !== 'string' || !/^[0-9a-f]{64}$/.test(sourceDigest) ||
+      typeof hidden !== 'boolean' ||
+      typeof title !== 'string' || !title.trim()) invalid()
+  if (kind === 'cloud') {
+    if (keys.length !== cloudRowKeys.length || !keys.every(key => (cloudRowKeys as readonly string[]).includes(key))) invalid()
+    const { owner, slug } = row
+    if (typeof owner !== 'string' || !owner.trim() || typeof slug !== 'string' || !slug.trim()) invalid()
+    return {
+      account: account as string,
+      hidden: hidden as boolean,
+      id: id as string,
+      kind: 'cloud',
+      owner: owner as string,
+      slug: slug as string,
+      sourceDigest: sourceDigest as string,
+      title: title as string,
+    }
+  }
+  if (keys.length !== folderRowKeys.length || !keys.every(key => (folderRowKeys as readonly string[]).includes(key)) ||
+      !UUID_PATTERN.test(id as string)) invalid()
+  return {
+    account: account as string,
+    hidden: hidden as boolean,
+    id: id as string,
+    kind: kind as 'mirror' | 'local',
+    sourceDigest: sourceDigest as string,
+    title: title as string,
+  }
+}
+
+/** Canonicalize all rows and reject the ambiguity no scoped reader may
+ *  resolve: mixed accounts or duplicate stable ids across any row kind. */
+export const canonicalSavedRows = (rows: unknown): SavedRow[] => {
+  if (!Array.isArray(rows)) invalid()
+  const canonical = (rows as unknown[]).map(canonicalSavedRow)
+  if (new Set(canonical.map(row => row.account)).size > 1) invalid()
+  const ids = new Set<string>()
+  for (const row of canonical) {
+    if (ids.has(row.id)) invalid()
+    ids.add(row.id)
+  }
+  return canonical
+}
 
 /** Test seam for everything time- and event-dependent. Production uses the
  *  real globals; a test injects deterministic fakes. Listeners are
@@ -115,22 +184,8 @@ export function createSavedScope(
   if (!Array.isArray(input.rows)) invalid()
   if (typeof input.evidence !== 'function' || typeof input.authorized !== 'function' ||
       typeof input.onLock !== 'function') invalid()
-  const seen = new Set<string>()
-  const rows: readonly SavedRow[] = input.rows.map(row => {
-    if (!row || typeof row !== 'object') invalid()
-    const { kind, account: rowAccount, id, sourceDigest, hidden, owner, slug, title } = row
-    if (kind !== 'cloud' ||
-        rowAccount !== account ||
-        typeof id !== 'string' || !id.trim() ||
-        typeof sourceDigest !== 'string' || !/^[0-9a-f]{64}$/.test(sourceDigest) ||
-        typeof hidden !== 'boolean' ||
-        typeof owner !== 'string' || !owner.trim() ||
-        typeof slug !== 'string' || !slug.trim() ||
-        typeof title !== 'string' || !title.trim()) invalid()
-    if (seen.has(id)) invalid()
-    seen.add(id)
-    return Object.freeze({ kind: 'cloud' as const, account: rowAccount, id, sourceDigest, hidden, owner, slug, title })
-  })
+  const rows: readonly SavedRow[] = canonicalSavedRows(input.rows).map(row => Object.freeze(row))
+  if (rows.some(row => row.account !== account)) invalid()
 
   const wall = environment.wall ?? (() => Date.now())
   const elapsed = environment.elapsed ?? (() => performance.now())
@@ -238,6 +293,10 @@ export function createSavedScope(
       return undefined
     }
     if (!eligibleNow.includes(row)) return undefined
+    // Folder rows are ownership evidence only at this stage: the scoped
+    // local resolver and live-folder re-proof are a later boundary. Until
+    // one exists they cannot be opened through the cloud Vault locator.
+    if (row.kind !== 'cloud') return undefined
     let candidate: OfflineGalleryLease | undefined
     try {
       candidate = await store.open(
@@ -314,8 +373,6 @@ export function createSavedScope(
   return { list, open, close, lock }
 }
 
-const snapshotRowKeys = ['account', 'hidden', 'id', 'kind', 'owner', 'slug', 'sourceDigest', 'title']
-
 /** Open an authenticated snapshot envelope into a scoped read-only viewer.
  *
  *  Nothing is decrypted while the caller is unauthorized or the grant
@@ -366,15 +423,9 @@ export async function openSavedSnapshot(
   if (payloadKeys.length !== 2 || !payloadKeys.every(k => ['rows', 'version'].includes(k)) ||
       payload.version !== 1 || !Array.isArray(payload.rows) ||
       JSON.stringify({ version: 1, rows: payload.rows }) !== plaintext) throw Error('Invalid snapshot')
-  for (const row of payload.rows) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('Invalid snapshot')
-    const keys = Object.keys(row)
-    if (keys.length !== snapshotRowKeys.length || !keys.every(k => snapshotRowKeys.includes(k))) {
-      throw Error('Invalid snapshot')
-    }
-  }
+  const rows = canonicalSavedRows(payload.rows)
   return createSavedScope(
-    { ...input, grant: boundGrant, account: boundBinding.account, rows: payload.rows as readonly SavedRow[] },
+    { ...input, grant: boundGrant, account: boundBinding.account, rows },
     store,
     environment,
   )
