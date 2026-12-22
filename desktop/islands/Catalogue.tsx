@@ -14,7 +14,8 @@ import { inspectDesktopOfflineLaunch, type OfflineLaunchInspection } from '../li
 import { OfflineUnlockError, verifyDesktopOfflineLibraryPassword } from '../lib/offline-access'
 import OfflineLibrary from './OfflineLibrary'
 import { OfflineEnrollmentSheet } from './OfflineEnrollment'
-import { syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
+import { OfflineLibrarySecurity } from './OfflineLibrarySecurity'
+import { OfflineLifecycleError, reactivateDesktopOfflineLibrary, syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
 import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
@@ -128,6 +129,7 @@ import {
   storeSession,
   checkDesktopAccount,
   offlineSessionProofFromToken,
+  proveOfflineSession,
   type AuthProvider,
   type DesktopSession,
 } from '../lib/session'
@@ -726,6 +728,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   />
 }
 
+/** Medium date + short time in the user's locale — the same treatment the
+ *  unlock gate gives the same fact. */
+const offlineEndDate = (seconds: number) =>
+  new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(seconds * 1000))
+
 function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection, offlineResume, onSessionVerification }: {
   apiBase: string
   inbox: AuthInbox
@@ -1002,6 +1009,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // options the web dashboard shows, fed by bearer-token API calls.
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [offlineEnrollmentOpen, setOfflineEnrollmentOpen] = useState(false)
+  const [offlineSecurityOpen, setOfflineSecurityOpen] = useState(false)
+  const [offlineDisableOpen, setOfflineDisableOpen] = useState(false)
+  const [offlineActionBusy, setOfflineActionBusy] = useState(false)
   const offlineRowFocusRef = useRef<HTMLDivElement>(null)
   // The pane's exit is a fade, not a cut — it stays mounted for the
   // length of the animation, then the Library returns in the same commit.
@@ -1426,6 +1436,63 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       : ` ${result.exclusions === 1 ? 'One saved gallery' : `${result.exclusions} saved galleries`} could not be verified for offline viewing.`
     const message = `${enrolledNote}${excludedNote}`
     setNotice(message)
+  }
+
+  // The enrolled record, when startup inspection found one: the source of
+  // the immutable account, the grant state and the real expiry the Settings
+  // rows speak about. Presence is not activation — `state` decides that.
+  const offlineMaterial = offlineInspection?.kind === 'enrolled' ? offlineInspection.material : null
+
+  const refreshOfflineInspection = () => {
+    void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
+  }
+
+  const turnOffOfflineViewing = async () => {
+    if (offlineActionBusy) return
+    setOfflineActionBusy(true)
+    try {
+      await revokeDesktopOfflineLibrary()
+      setOfflineDisableOpen(false)
+      refreshOfflineInspection()
+      setNotice('Offline viewing is off. Saved photographs stay in the Vault, and hidden galleries stay protected.')
+    } catch {
+      setNotice('Offline viewing could not be turned off. Try again.')
+    } finally {
+      setOfflineActionBusy(false)
+    }
+  }
+
+  const reactivateOfflineViewing = async () => {
+    if (offlineActionBusy || !sessionRef.current) return
+    setOfflineActionBusy(true)
+    try {
+      // Reactivation is explicit user intent, but it still proves the current
+      // sign-in against the server first — the verified online Library around
+      // these settings was checked at launch, not necessarily moments ago.
+      const proof = await proveOfflineSession(base, sessionRef.current.token)
+      if (!proof) {
+        setNotice('Your sign-in could not be verified. Check your connection and try again.')
+        return
+      }
+      await reactivateDesktopOfflineLibrary({ session: proof })
+      refreshOfflineInspection()
+      setNotice('Offline viewing is on again.')
+    } catch (error) {
+      setNotice(error instanceof OfflineLifecycleError && error.kind === 'account-mismatch'
+        ? 'Offline viewing on this device belongs to a different account.'
+        : 'Offline viewing could not be turned on. Try again.')
+    } finally {
+      setOfflineActionBusy(false)
+    }
+  }
+
+  const completeOfflineSecurityChange = (message: string) => {
+    setOfflineSecurityOpen(false)
+    // Rotation and reset advance the record generations — the rows speak
+    // from a fresh inspection, never from the stale launch-time one.
+    refreshOfflineInspection()
+    setNotice(message)
+    requestAnimationFrame(() => offlineRowFocusRef.current?.focus())
   }
 
   const persistPrefs = async (next: LibraryPrefs) => {
@@ -4866,7 +4933,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                         <div ref={offlineRowFocusRef} tabIndex={-1} class="offline-settings-row-focus" role="group" aria-label="Offline viewing settings">
                           <ActionRow
                             label="Offline viewing"
-                            value={offlineInspection?.kind === 'enrolled' ? 'Set up'
+                            value={offlineMaterial
+                              ? offlineMaterial.state === 'revoked' ? 'Turned off' : 'Set up'
                               : offlineInspection?.kind === 'unenrolled' ? 'Not set up'
                               : offlineInspection?.kind === 'unavailable' ? 'Unavailable'
                               : offlineInspection ? 'Needs repair' : 'Checking…'}
@@ -4877,14 +4945,50 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                               >
                                 Set up
                               </Button>
+                            ) : offlineMaterial?.state === 'active' ? (
+                              <Button
+                                variant="quiet"
+                                disabled={offlineActionBusy}
+                                onClick={() => setOfflineDisableOpen(true)}
+                              >
+                                Turn off…
+                              </Button>
+                            ) : offlineMaterial?.state === 'revoked' ? (
+                              <Button
+                                variant="quiet"
+                                disabled={offlineActionBusy}
+                                onClick={() => void reactivateOfflineViewing()}
+                              >
+                                {offlineActionBusy ? 'Turning on…' : 'Turn on'}
+                              </Button>
                             ) : undefined}
                           />
+                          {/* Password management rides on the enrolled record in
+                              either grant state: the same password gates Hidden
+                              galleries even while the expiring grant is off. */}
+                          {offlineMaterial ? (
+                            <ActionRow
+                              label="Library password"
+                              control={(
+                                <Button
+                                  variant="quiet"
+                                  onClick={() => setOfflineSecurityOpen(true)}
+                                >
+                                  Change…
+                                </Button>
+                              )}
+                            />
+                          ) : null}
                           <p class="m-note m-panel-note">
-                            {offlineInspection?.kind === 'enrolled'
-                              ? 'Offline viewing is set up on this device. Saved galleries stay read-only offline, and access ends when this sign-in ends.'
-                              : offlineInspection?.kind === 'unenrolled'
-                                ? 'Saved galleries can open without a network connection after setup. Access ends when this sign-in ends and can be restored by verifying online again.'
-                                : 'Offline viewing stays locked while secure storage needs attention.'}
+                            {offlineMaterial?.state === 'active'
+                              ? `Saved galleries stay read-only offline. ${Date.now() / 1000 >= offlineMaterial.exp
+                                ? `Offline viewing ended on ${offlineEndDate(offlineMaterial.exp)} — sign in again to renew it.`
+                                : `Offline viewing ends on ${offlineEndDate(offlineMaterial.exp)}.`}`
+                              : offlineMaterial?.state === 'revoked'
+                                ? 'Offline viewing is turned off on this device. Saved photographs stay in the Vault, and hidden galleries stay protected.'
+                                : offlineInspection?.kind === 'unenrolled'
+                                  ? 'Saved galleries can open without a network connection after setup. Access ends when this sign-in ends and can be restored by verifying online again.'
+                                  : 'Offline viewing stays locked while secure storage needs attention.'}
                           </p>
                         </div>
                         <ActionRow
@@ -5116,6 +5220,39 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           onClose={() => setOfflineEnrollmentOpen(false)}
           onEnrolled={completeOfflineEnrollment}
         />
+      ) : null}
+      {offlineSecurityOpen && session && offlineMaterial ? (
+        <OfflineLibrarySecurity
+          apiBase={base}
+          session={session}
+          expectedAccount={offlineMaterial.account}
+          authorized={() => sessionRef.current?.token === session.token}
+          onClose={() => setOfflineSecurityOpen(false)}
+          onChanged={completeOfflineSecurityChange}
+        />
+      ) : null}
+      {offlineDisableOpen ? (
+        <Sheet
+          open
+          onClose={() => { if (!offlineActionBusy) setOfflineDisableOpen(false) }}
+          title="Turn off offline viewing?"
+        >
+          <div class="offline-enrollment-form">
+            <p class="m-note">
+              Offline viewing ends on this device. Saved photographs stay in the Vault,
+              and hidden galleries stay protected by the Library password. You can turn
+              it back on here while signed in.
+            </p>
+            <div class="offline-enrollment-actions">
+              <Button variant="primary" disabled={offlineActionBusy} onClick={() => void turnOffOfflineViewing()}>
+                {offlineActionBusy ? 'Turning off…' : 'Turn off'}
+              </Button>
+              <Button variant="secondary" disabled={offlineActionBusy} onClick={() => setOfflineDisableOpen(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </Sheet>
       ) : null}
       {passwordPrompt ? (
         <Sheet

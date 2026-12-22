@@ -369,6 +369,96 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
         }
         return { slot: lockMaterial.slot, accepted: true }
       }
+      // The remaining transitions replicate library_transition.rs faithfully
+      // enough for integration: the same refusals in the same order, the same
+      // state preservation, and generations that move exactly when the native
+      // core moves them. The verifier is write-only across the real IPC too,
+      // so the harness tracks it the way the record would.
+      if (command === 'library_lock_reactivate') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const session = params.session as { account: string; fingerprint: string; iat: number; exp: number }
+        const now = Math.floor(Date.now() / 1000)
+        if (lockMaterial.state !== 'revoked' || now < lockMaterial.observedAt) throw Error('library-lock-invalid')
+        if (session.account !== lockMaterial.account || session.iat < lockMaterial.highestIat) throw Error('library-lock-invalid')
+        lockMaterial = {
+          ...lockMaterial,
+          state: 'active',
+          fingerprint: session.fingerprint,
+          iat: session.iat,
+          highestIat: session.iat,
+          exp: session.exp,
+          trustedAt: now,
+          observedAt: now,
+          slot: await nextLockSlot('reactivate'),
+        }
+        return { slot: lockMaterial.slot, accepted: true }
+      }
+      if (command === 'library_lock_rotate_password') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const rotation = params.rotation as {
+          session: { account: string; fingerprint: string; iat: number; exp: number }
+          candidate: string; verifier: string; digest: string; kdf: typeof lockMaterial.kdf
+        }
+        const now = Math.floor(Date.now() / 1000)
+        if (now < lockMaterial.observedAt || now < lockMaterial.nextAttemptAt) throw Error('library-lock-invalid')
+        if (rotation.session.account !== lockMaterial.account || rotation.session.iat < lockMaterial.highestIat) throw Error('library-lock-invalid')
+        const accepted = rotation.candidate === lockVerifier
+        if (accepted) {
+          lockVerifier = rotation.verifier
+          lockMaterial = {
+            ...lockMaterial,
+            fingerprint: rotation.session.fingerprint,
+            iat: rotation.session.iat,
+            highestIat: rotation.session.iat,
+            exp: rotation.session.exp,
+            trustedAt: now,
+            observedAt: now,
+            failedAttempts: 0,
+            nextAttemptAt: 0,
+            kdf: rotation.kdf,
+            digest: rotation.digest,
+            passwordGeneration: lockMaterial.passwordGeneration + 1,
+            snapshotGeneration: lockMaterial.snapshotGeneration + 1,
+            slot: await nextLockSlot('rotate'),
+          }
+        } else {
+          lockMaterial = {
+            ...lockMaterial,
+            failedAttempts: lockMaterial.failedAttempts + 1,
+            observedAt: now,
+            slot: await nextLockSlot('rotate'),
+          }
+        }
+        return { slot: lockMaterial.slot, accepted }
+      }
+      if (command === 'library_lock_reset_password') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const reset = params.reset as {
+          session: { account: string; fingerprint: string; iat: number; exp: number }
+          verifier: string; digest: string; kdf: typeof lockMaterial.kdf
+        }
+        const now = Math.floor(Date.now() / 1000)
+        if (now < lockMaterial.observedAt) throw Error('library-lock-invalid')
+        if (reset.session.account !== lockMaterial.account || reset.session.iat < lockMaterial.highestIat) throw Error('library-lock-invalid')
+        lockVerifier = reset.verifier
+        lockMaterial = {
+          ...lockMaterial,
+          fingerprint: reset.session.fingerprint,
+          iat: reset.session.iat,
+          highestIat: reset.session.iat,
+          exp: reset.session.exp,
+          trustedAt: now,
+          observedAt: now,
+          failedAttempts: 0,
+          nextAttemptAt: 0,
+          kdf: reset.kdf,
+          digest: reset.digest,
+          passwordGeneration: lockMaterial.passwordGeneration + 1,
+          snapshotGeneration: lockMaterial.snapshotGeneration + 1,
+          slot: await nextLockSlot('reset'),
+        }
+        return { slot: lockMaterial.slot, accepted: true }
+      }
       if (command === 'read_private_file') {
         // A gate can hold the catalogue read open so a drop can land while
         // the Library is still loading — the queue path's whole point.
@@ -2640,6 +2730,206 @@ describe('desktop catalogue workbench', () => {
     expect(invokeCalls.some((call) => call.command === 'vault_key_selftest')).toBe(true)
     expect(invokeCalls.some((call) => call.command === 'library_lock_enroll')).toBe(false)
     expect(files['offline-library.json']).toBeUndefined()
+  })
+
+  /** Enrolled-online settings mounting: a sealed envelope, an active native
+   *  record and the matching verifier in place before launch, then past the
+   *  launch gate with the explicit online choice. */
+  const mountEnrolledOnline = async (password: string, materialOverrides: Partial<LibraryLockMaterial> = {}, fileOverrides: Record<string, string> = {}) => {
+    sessionToken = validSessionToken()
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec, ...materialOverrides })
+    lockVerifier = sealed.verifier
+    const container = await mount(true, undefined, 'pro', {
+      'offline-library.json': sealed.envelope,
+      'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+      ...fileOverrides,
+    })
+    byText(container, 'Continue online')!.click()
+    await waitFor(() => container.querySelector('.admin-page'))
+    await settle()
+    return { container, sealed }
+  }
+
+  const openSettings = async (container: HTMLElement) => {
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+  }
+
+  const submitSheetForm = async (container: HTMLElement) => {
+    const form = container.querySelector('.m-sheet form')!
+    form.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+    await settle()
+  }
+
+  test('enrolled Settings names the real expiry and offers password management and turn-off', async () => {
+    const { container } = await mountEnrolledOnline('correct library password')
+    await openSettings(container)
+    const offlineRow = row(container, 'Offline viewing')!
+    expect(offlineRow.textContent).toContain('Set up')
+    expect([...offlineRow.querySelectorAll('button')].some((button) => button.textContent === 'Turn off…')).toBe(true)
+    const passwordRow = row(container, 'Library password')!
+    expect([...passwordRow.querySelectorAll('button')].some((button) => button.textContent === 'Change…')).toBe(true)
+    // The note speaks the record's own expiry, never a paraphrase — the
+    // launch material is a week out, so this is the future tense.
+    const group = offlineRow.closest('.offline-settings-row-focus')!
+    expect(group.textContent).toContain('Offline viewing ends on')
+  })
+
+  test('turning off offline viewing asks, revokes through the native transition, and turns the row around', async () => {
+    const { container } = await mountEnrolledOnline('correct library password')
+    await openSettings(container)
+    const offlineRow = () => row(container, 'Offline viewing')!
+    ;[...offlineRow().querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn off…')!.click()
+    await settle()
+    // The confirmation says what survives: the Vault copies and Hidden
+    // protection. Nothing is deleted here.
+    const sheet = container.querySelector('.m-sheet')!
+    expect(sheet.textContent).toContain('Saved photographs stay in the Vault')
+    expect(sheet.textContent).toContain('hidden galleries stay protected')
+    const revokesBefore = invokeCalls.filter((call) => call.command === 'library_lock_revoke').length
+    ;[...sheet.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn off')!.click()
+    await settle()
+    expect(invokeCalls.filter((call) => call.command === 'library_lock_revoke')).toHaveLength(revokesBefore + 1)
+    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Turned off'))
+    expect(offlineRow().textContent).toContain('Turned off')
+    expect([...offlineRow().querySelectorAll('button')].some((button) => button.textContent === 'Turn on')).toBe(true)
+    // Hidden protection is untouched: the verifier and the lock requirement
+    // survive the grant revocation exactly as the plan demands.
+    expect(lockMaterial!.state).toBe('revoked')
+    expect(JSON.parse(files['library-prefs.json']).lockRequired).toBe(true)
+  })
+
+  test('cancelling the turn-off confirmation revokes nothing', async () => {
+    const { container } = await mountEnrolledOnline('correct library password')
+    await openSettings(container)
+    ;[...row(container, 'Offline viewing')!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn off…')!.click()
+    await settle()
+    const sheet = container.querySelector('.m-sheet')!
+    const revokesBefore = invokeCalls.filter((call) => call.command === 'library_lock_revoke').length
+    ;[...sheet.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Cancel')!.click()
+    await settle()
+    expect(invokeCalls.filter((call) => call.command === 'library_lock_revoke')).toHaveLength(revokesBefore)
+    expect(lockMaterial!.state).toBe('active')
+    expect(container.querySelector('.m-sheet')).toBeNull()
+  })
+
+  test('turning on again re-proves the sign-in and reactivates through the native transition', async () => {
+    const { container } = await mountEnrolledOnline('correct library password', { state: 'revoked' })
+    await openSettings(container)
+    const offlineRow = () => row(container, 'Offline viewing')!
+    expect(offlineRow().textContent).toContain('Turned off')
+    const accountBefore = invokeCalls.filter((call) => call.command === 'library_lock_reactivate').length
+    ;[...offlineRow().querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn on')!.click()
+    await settle()
+    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Set up'))
+    expect(invokeCalls.filter((call) => call.command === 'library_lock_reactivate')).toHaveLength(accountBefore + 1)
+    expect(lockMaterial!.state).toBe('active')
+    // The row is whole again: the expiry sentence returns with the grant.
+    expect(offlineRow().closest('.offline-settings-row-focus')!.textContent).toContain('Offline viewing ends on')
+  })
+
+  test('changing the Library password rotates through the native transition and rewrites the envelope', async () => {
+    const password = 'correct library password'
+    const { container } = await mountEnrolledOnline(password)
+    await openSettings(container)
+    const before = { generation: lockMaterial!.passwordGeneration, envelope: files['offline-library.json'] }
+    ;[...row(container, 'Library password')!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Change…')!.click()
+    await settle()
+    expect(container.querySelector('.m-sheet')?.textContent).toContain('Change Library password')
+    const inputs = () => [...container.querySelectorAll<HTMLInputElement>('.m-sheet input[type="password"]')]
+    expect(inputs()).toHaveLength(3)
+    setInput(inputs()[0], password)
+    setInput(inputs()[1], 'a brand new library password')
+    setInput(inputs()[2], 'a brand new library password')
+    await settle()
+    await submitSheetForm(container)
+    await waitFor(() => invokeCalls.some((call) => call.command === 'library_lock_rotate_password'))
+    // The rotation is real: candidate first through the persistent verifier,
+    // then the atomic transition, then the envelope replacement — and the
+    // record generation moved exactly once.
+    expect(invokeCalls.some((call) => call.command === 'library_lock_verify_password')).toBe(true)
+    expect(lockMaterial!.passwordGeneration).toBe(before.generation + 1)
+    expect(files['offline-library.json']).not.toBe(before.envelope)
+    await waitFor(() => container.querySelector('.m-sheet') === null)
+    expect(container.textContent).toContain('Library password')
+  })
+
+  test('a wrong current password rotates nothing', async () => {
+    const { container } = await mountEnrolledOnline('correct library password')
+    await openSettings(container)
+    const before = { generation: lockMaterial!.passwordGeneration, digest: lockMaterial!.digest }
+    ;[...row(container, 'Library password')!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Change…')!.click()
+    await settle()
+    const inputs = () => [...container.querySelectorAll<HTMLInputElement>('.m-sheet input[type="password"]')]
+    setInput(inputs()[0], 'the wrong password altogether')
+    setInput(inputs()[1], 'a brand new library password')
+    setInput(inputs()[2], 'a brand new library password')
+    await settle()
+    await submitSheetForm(container)
+    await waitFor(() => container.querySelector('.m-sheet')?.textContent?.includes('does not match'))
+    expect(invokeCalls.some((call) => call.command === 'library_lock_rotate_password')).toBe(false)
+    expect(lockMaterial!.passwordGeneration).toBe(before.generation)
+    expect(lockMaterial!.digest).toBe(before.digest)
+  })
+
+  test('resetting the Library password rides the proof-only ceremony and rebuilds from current custody', async () => {
+    // An empty catalogue keeps the ownership rebuild on the cloud-only path:
+    // what this test proves is the ceremony, the proof binding and the reset
+    // transition — folder probing has its own enrollment coverage.
+    const emptyCatalogue = JSON.stringify({ version: 1, deviceId: DEVICE_ID, deviceLabel: 'This Mac', galleries: [] })
+    const { container } = await mountEnrolledOnline('correct library password', {}, { 'catalogue.json': emptyCatalogue })
+    await openSettings(container)
+    // The browser ceremony completes through the deep-link machinery, and
+    // the exchange answers a fresh valid session for the same account.
+    const defaultFetch = globals.fetch
+    const ceremonyToken = validSessionToken()
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/auth/desktop/exchange')) {
+        return new Response(JSON.stringify({ token: ceremonyToken, ownerSlug: 'thecontrarian' }), { status: 200 })
+      }
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      ;[...row(container, 'Library password')!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Change…')!.click()
+      await settle()
+      byText(container.querySelector('.m-sheet') as HTMLElement, 'Forgot the current password?')!.click()
+      await settle()
+      byText(container.querySelector('.m-sheet') as HTMLElement, 'Continue with Dropbox')!.click()
+      await settle()
+      expect(container.querySelector('.m-sheet')?.textContent).toContain('Finish signing in in your browser')
+      // No ordinary sign-in completes from what arrives next: the ceremony
+      // claims the handoff before the ordinary path ever sees it.
+      const storesBefore = invokeCalls.filter((call) => call.command === 'write_private_file'
+        && (call.args as Record<string, unknown>)?.name === 'session.json').length
+      ;(dom as unknown as { __manoramaEmitEvent: (event: string, payload: unknown) => void })
+        .__manoramaEmitEvent('manorama://deep-link', 'in.thecontrarian.manorama.desktop://auth/callback?handoff=reset-proof')
+      await waitFor(() => container.querySelector('.m-sheet')?.textContent?.includes('Choose the new Library password'))
+      expect(invokeCalls.filter((call) => call.command === 'write_private_file'
+        && (call.args as Record<string, unknown>)?.name === 'session.json')).toHaveLength(storesBefore)
+      const inputs = () => [...container.querySelectorAll<HTMLInputElement>('.m-sheet input[type="password"]')]
+      expect(inputs()).toHaveLength(2)
+      setInput(inputs()[0], 'a reset library password')
+      setInput(inputs()[1], 'a reset library password')
+      await settle()
+      const generationBefore = lockMaterial!.passwordGeneration
+      await submitSheetForm(container)
+      await waitFor(() => invokeCalls.some((call) => call.command === 'library_lock_reset_password'))
+      expect(lockMaterial!.passwordGeneration).toBe(generationBefore + 1)
+      // Reset preserves grant state exactly — it never itself re-enables.
+      expect(lockMaterial!.state).toBe('active')
+      await waitFor(() => container.querySelector('.m-sheet') === null)
+      expect(container.textContent).toContain('password was reset')
+    } finally {
+      globals.fetch = defaultFetch
+    }
   })
 
   test('the gear opens the shared Settings with the web groups and the Mac device rows', async () => {

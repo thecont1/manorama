@@ -13,6 +13,7 @@ import {
 } from '../lib/offline-enrollment'
 import { mayEnroll, type OfflineCredentialBackend } from '../lib/offline-key-store'
 import type { LocalOwnershipConfirmation, UnprovenLocalConfirmation } from '../lib/offline-local-ownership'
+import { OfflineOwnershipChoices } from './OfflineOwnershipChoices'
 import { offlineSessionProofFromToken, proveOfflineSession, type DesktopSession } from '../lib/session'
 import { announce } from '../../app/lib/announce'
 
@@ -57,19 +58,6 @@ const enrollmentErrorMessage = (error: unknown, step: 'verify' | 'rows' | 'enrol
   if (step === 'verify') return 'Your sign-in could not be verified. Check your connection and try again.'
   if (step === 'rows') return 'Saved galleries could not be checked. Check your connection and try again.'
   return 'Offline viewing could not be set up. Try again.'
-}
-
-const confirmationReasonText = (reason: UnprovenLocalConfirmation['reason']): string => {
-  if (reason === 'mirror-absent') return 'manorama could not find this gallery in your account.'
-  if (reason === 'mirror-mismatch') return 'The account details for this gallery do not match what is on this device.'
-  if (reason === 'mirror-duplicate') return 'More than one gallery in your account matches this one.'
-  return 'This gallery’s details belong to another device.'
-}
-
-const confirmationMeta = (candidate: UnprovenLocalConfirmation): string => {
-  const source = candidate.sourceKind === 'card' ? 'Card' : 'Folder'
-  const count = candidate.itemCount === 1 ? '1 photograph' : `${candidate.itemCount} photographs`
-  return [source, count, candidate.hidden ? 'Hidden' : null].filter(Boolean).join(' · ')
 }
 
 /** Explicit online-only enrollment. The sheet never opens the offline
@@ -378,31 +366,14 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
     ) : (
       <form class="offline-enrollment-form" noValidate onSubmit={(event) => void submit(event)}>
         {confirming ? (
-          <fieldset class="offline-enrollment-confirmations" aria-describedby={confirmationIntroId}>
-            <legend>Choose local galleries to include</legend>
-            <p id={confirmationIntroId} class="m-note">
-              manorama found these galleries on this device but could not match them to your account.
-              Choose the galleries you recognize as yours. Unselected galleries will not open offline.
-            </p>
-            <div class="offline-enrollment-choice-list">
-              {confirmations.map((candidate, index) => (
-                <label class="offline-enrollment-choice" key={candidate.id}>
-                  <input
-                    ref={index === 0 ? firstConfirmationRef : undefined}
-                    type="checkbox"
-                    checked={confirmedIds.includes(candidate.id)}
-                    disabled={busy}
-                    onChange={(event) => toggleConfirmation(candidate.id, (event.target as HTMLInputElement).checked)}
-                  />
-                  <span class="offline-enrollment-choice-text">
-                    <span class="offline-enrollment-choice-title">{candidate.title}</span>
-                    <span class="offline-enrollment-choice-meta">{confirmationMeta(candidate)}</span>
-                    <span class="offline-enrollment-choice-reason">{confirmationReasonText(candidate.reason)}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
+          <OfflineOwnershipChoices
+            confirmations={confirmations}
+            confirmedIds={confirmedIds}
+            disabled={busy}
+            introId={confirmationIntroId}
+            firstInputRef={firstConfirmationRef}
+            onToggle={toggleConfirmation}
+          />
         ) : (
           <>
         <p class="m-note">
