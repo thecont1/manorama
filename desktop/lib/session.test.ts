@@ -1,9 +1,13 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  authenticateLibraryReset,
+  beginDesktopSignIn,
   buildDesktopAuthUrl,
+  clearSession,
   exchangeDesktopHandoff,
   generateCodeVerifier,
   handoffFromDeepLink,
+  installDesktopAuth,
   normalizeApiBase,
   pkceChallenge,
   DESKTOP_AUTH_PROVIDERS,
@@ -11,7 +15,7 @@ import {
   verifyDesktopSession,
   proveOfflineSession,
   offlineSessionProofFromToken,
-} from './session'
+} from './session' 
 
 describe('verifyDesktopSession', () => {
   test('only an exact 200 can bind an untyped seven-day session', async () => {
@@ -264,5 +268,287 @@ describe('desktop sign-in callback completion', () => {
     resolve(session)
     await work
     expect(pending).toBe(newer)
+  })
+})
+
+describe('authenticateLibraryReset', () => {
+  const base = 'https://manorama.xyz'
+  const callbackUrl = (handoff: string) => `in.thecontrarian.manorama.desktop://auth/callback?handoff=${handoff}`
+
+  type Harness = {
+    openedUrls: string[]
+    files: Map<string, string>
+    invokeLog: string[]
+    emit: (event: string, payload: unknown) => void
+    exchangeCalls: { url: string; body: Record<string, unknown> }[]
+    restore: () => void
+  }
+
+  /** A miniature of the shell's IPC surface: the real opener, deep-link and
+   *  event plugin modules run against it, so the interception under test is
+   *  the production wiring rather than a mock of itself. */
+  const installHarness = (exchangeResponse: () => Response): Harness => {
+    const openedUrls: string[] = []
+    const files = new Map<string, string>()
+    const invokeLog: string[] = []
+    const exchangeCalls: { url: string; body: Record<string, unknown> }[] = []
+    const eventHandlers = new Map<string, Set<number>>()
+    const eventCallbacks = new Map<number, (payload: unknown) => void>()
+    let nextCallback = 1
+    const previousWindow = (globalThis as Record<string, unknown>).window
+    const previousFetch = globalThis.fetch
+    ;(globalThis as Record<string, unknown>).window = {
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args?: Record<string, unknown>) => {
+          invokeLog.push(command)
+          if (command === 'plugin:opener|open_url') { openedUrls.push(String(args?.url)); return null }
+          if (command === 'plugin:event|listen') {
+            const event = String(args?.event ?? '')
+            const handler = Number(args?.handler)
+            let set = eventHandlers.get(event)
+            if (!set) { set = new Set(); eventHandlers.set(event, set) }
+            set.add(handler)
+            return null
+          }
+          if (command === 'plugin:event|unlisten') {
+            const event = String(args?.event ?? '')
+            const handler = Number(args?.handler ?? args?.eventId)
+            eventHandlers.get(event)?.delete(handler)
+            return null
+          }
+          if (command === 'plugin:deep-link|get_current') return null
+          if (command === 'write_private_file') { files.set(String(args?.name), String(args?.contents)); return null }
+          if (command === 'read_private_file') return files.get(String(args?.name)) ?? null
+          if (command === 'delete_private_file') { files.delete(String(args?.name)); return null }
+          if (command === 'auth_forget_provider_session') return null
+          return null
+        },
+        transformCallback: (callback?: (payload: unknown) => void) => {
+          const id = nextCallback++
+          if (callback) eventCallbacks.set(id, callback)
+          return id
+        },
+      },
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+    }
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url)
+      if (href.includes('/api/auth/desktop/exchange')) {
+        exchangeCalls.push({ url: href, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> })
+        return exchangeResponse()
+      }
+      return new Response(JSON.stringify({ error: 'unauthenticated' }), { status: 401 })
+    }) as typeof fetch
+    return {
+      openedUrls, files, invokeLog, exchangeCalls,
+      emit: (event, payload) => {
+        for (const id of eventHandlers.get(event) ?? []) eventCallbacks.get(id)?.({ event, id, payload })
+      },
+      restore: () => {
+        if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window
+        else (globalThis as Record<string, unknown>).window = previousWindow
+        globalThis.fetch = previousFetch
+      },
+    }
+  }
+
+  const flush = async (rounds = 6) => {
+    for (let i = 0; i < rounds; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  let harness: Harness | null = null
+  let uninstall: (() => Promise<void>) | null = null
+  let signedIn: { token: string; ownerSlug: string }[] = []
+  let errors: string[] = []
+
+  afterEach(async () => {
+    if (uninstall) await uninstall().catch(() => undefined)
+    uninstall = null
+    // Module state is shared across the whole test process: no ceremony,
+    // no pending sign-in and no completer epoch may leak into other files.
+    await clearSession().catch(() => undefined)
+    harness?.restore()
+    harness = null
+    signedIn = []
+    errors = []
+  })
+
+  const install = (response?: () => Response) => {
+    harness = installHarness(response ?? (() => new Response(
+      JSON.stringify({ token: 'proof-token', ownerSlug: 'mahesh' }), { status: 200 },
+    )))
+    signedIn = []
+    errors = []
+    return installDesktopAuth(base, (session) => { signedIn.push(session) }, (message) => { errors.push(message) })
+      .then((un) => { uninstall = un })
+  }
+
+  test('a pending ceremony consumes the handoff — never an ordinary sign-in, never a stored session', async () => {
+    await install()
+    const proof = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    expect(harness!.openedUrls).toHaveLength(1)
+    // The proof must be interactive: the provider-session wipe is initiated
+    // by the ceremony itself — and it is ordered before the browser opens,
+    // so the auth sheet cannot complete out of a cached session.
+    const wipeIndex = harness!.invokeLog.indexOf('auth_forget_provider_session')
+    const openIndex = harness!.invokeLog.indexOf('plugin:opener|open_url')
+    expect(wipeIndex).toBeGreaterThanOrEqual(0)
+    expect(openIndex).toBeGreaterThan(wipeIndex)
+    harness!.emit('manorama://deep-link', callbackUrl('ceremony-handoff'))
+    const session = await proof
+    expect(session).toEqual({ token: 'proof-token', ownerSlug: 'mahesh' })
+    // The exchange ran exactly once, with a verifier the ceremony generated —
+    // and nothing else: no ordinary completion, no persistence.
+    expect(harness!.exchangeCalls).toHaveLength(1)
+    expect(harness!.exchangeCalls[0]!.body.handoffToken).toBe('ceremony-handoff')
+    expect(typeof harness!.exchangeCalls[0]!.body.codeVerifier).toBe('string')
+    expect(String(harness!.exchangeCalls[0]!.body.codeVerifier)).toHaveLength(43)
+    expect(signedIn).toEqual([])
+    expect(harness!.files.has('session.json')).toBe(false)
+    expect(errors).toEqual([])
+  })
+
+  test('an ordinary sign-in still completes when no ceremony is pending', async () => {
+    await install()
+    await beginDesktopSignIn('dropbox', base)
+    expect(harness!.openedUrls).toHaveLength(1)
+    harness!.emit('manorama://deep-link', callbackUrl('ordinary-handoff'))
+    await flush()
+    expect(signedIn).toEqual([{ token: 'proof-token', ownerSlug: 'mahesh' }])
+    expect(harness!.files.has('session.json')).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  test('consumption is once: duplicates and late foreign handoffs never exchange again', async () => {
+    await install()
+    const proof = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    harness!.emit('manorama://deep-link', callbackUrl('ceremony-handoff'))
+    harness!.emit('manorama://deep-link', callbackUrl('ceremony-handoff'))
+    await proof
+    harness!.emit('manorama://deep-link', callbackUrl('foreign-handoff'))
+    await flush()
+    expect(harness!.exchangeCalls).toHaveLength(1)
+    expect(harness!.exchangeCalls[0]!.body.handoffToken).toBe('ceremony-handoff')
+    // The foreign link fell through to the ordinary path, which refused it —
+    // it did not borrow the settled ceremony.
+    expect(signedIn).toEqual([])
+  })
+
+  test('aborting the ceremony rejects it, and a late handoff cannot complete it', async () => {
+    await install()
+    const control = new AbortController()
+    const proof = authenticateLibraryReset('dropbox', base, control.signal)
+    await flush()
+    // Observe the rejection synchronously — before the cause lands. An
+    // expect().rejects chain binds too late here: the cancellation rejects
+    // the ceremony inside the triggering call itself, and an unobserved
+    // rejection in that gap fails the run independently of the assertion.
+    const observed = proof.then(
+      () => { throw new Error('the ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+    control.abort()
+    expect(((await observed) as Error).name).toBe('AbortError')
+    harness!.emit('manorama://deep-link', callbackUrl('late-handoff'))
+    await flush()
+    expect(harness!.exchangeCalls).toHaveLength(0)
+    expect(signedIn).toEqual([])
+    // The ordinary path saw the orphaned link and said so — the failure is
+    // visible rather than silently swallowed.
+    expect(errors.some((message) => message.includes('Start sign-in in this app window first'))).toBe(true)
+  })
+
+  test('starting an ordinary sign-in cancels a pending ceremony', async () => {
+    await install()
+    const proof = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    expect(harness!.openedUrls).toHaveLength(1)
+    const observed = proof.then(
+      () => { throw new Error('the ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+    await beginDesktopSignIn('dropbox', base)
+    expect(((await observed) as Error).name).toBe('AbortError')
+    expect(harness!.openedUrls).toHaveLength(2)
+    // The ceremony's handoff now belongs to no-one: it reaches the ordinary
+    // path, which holds the NEW verifier and refuses nothing — but the
+    // ceremony itself never resolves.
+    harness!.emit('manorama://deep-link', callbackUrl('after-cancel'))
+    await flush()
+    expect(signedIn).toEqual([{ token: 'proof-token', ownerSlug: 'mahesh' }])
+  })
+
+  test('signing out cancels a pending ceremony', async () => {
+    await install()
+    const proof = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    const observed = proof.then(
+      () => { throw new Error('the ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+    await clearSession()
+    expect(((await observed) as Error).name).toBe('AbortError')
+  })
+
+  test('starting the ceremony invalidates a pending ordinary sign-in', async () => {
+    await install()
+    await beginDesktopSignIn('dropbox', base)
+    const proof = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    // The ceremony now owns the only live verifier. Its handoff must not
+    // persist a session or signal an ordinary sign-in — even though an
+    // ordinary flow was mid-flight when the ceremony began.
+    harness!.emit('manorama://deep-link', callbackUrl('shared-handoff'))
+    await proof
+    expect(signedIn).toEqual([])
+    expect(harness!.files.has('session.json')).toBe(false)
+    expect(harness!.exchangeCalls).toHaveLength(1)
+  })
+
+  test('a handoff delivered before the listener was ready still reaches the ceremony', async () => {
+    // Cold-start race coverage: installDesktopAuth reads getCurrent() after
+    // mounting its listeners. Emission through the cold-start channel is the
+    // same deliver() either way — this pins the channel wiring itself.
+    await install()
+    const proof = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    harness!.emit('deep-link://new-url', [callbackUrl('cold-handoff')])
+    const session = await proof
+    expect(session.token).toBe('proof-token')
+    expect(harness!.exchangeCalls).toHaveLength(1)
+    expect(signedIn).toEqual([])
+  })
+
+  test('a failed browser launch rejects the start without an unobserved ceremony rejection', async () => {
+    harness = installHarness(() => new Response('{}', { status: 200 }))
+    // Break the opener before anything starts.
+    const internals = (globalThis as Record<string, unknown>).window as { __TAURI_INTERNALS__: { invoke: unknown } }
+    const original = internals.__TAURI_INTERNALS__.invoke
+    internals.__TAURI_INTERNALS__.invoke = async (command: string) => {
+      if (command === 'plugin:opener|open_url') throw new Error('no browser')
+      return (original as (cmd: string) => Promise<unknown>)(command)
+    }
+    await expect(authenticateLibraryReset('dropbox', base, new AbortController().signal))
+      .rejects.toThrow('The browser could not open. Please try again.')
+    await flush()
+    expect(errors).toEqual([])
+    await install()
+  })
+
+  test('an abort landing before listener registration never opens the browser', async () => {
+    await install()
+    const control = new AbortController()
+    // Abort in the microtask gap: the signal is live but not yet observed
+    // when the ceremony registers — the round trip must not start.
+    const proof = authenticateLibraryReset('dropbox', base, control.signal)
+    const observed = proof.then(
+      () => { throw new Error('the ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+    control.abort()
+    expect(((await observed) as Error).name).toBe('AbortError')
+    expect(harness!.openedUrls).toHaveLength(0)
   })
 })

@@ -289,6 +289,7 @@ export const clearSession = async (options: { beforeDelete?: () => Promise<void>
   forgetProviderSession()
   pendingSignIn = null
   completeDesktopSignIn.invalidate()
+  cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
   await serializeSession(async () => {
     await options.beforeDelete?.()
     await invoke('delete_private_file', { name: SESSION_FILE })
@@ -304,6 +305,7 @@ export const clearSession = async (options: { beforeDelete?: () => Promise<void>
 export const beginDesktopSignIn = async (provider: AuthProvider, apiBase: string): Promise<void> => {
   completeDesktopSignIn.invalidate()
   pendingSignIn = null
+  cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
   if (providerSessionWipe) await providerSessionWipe
   const verifier = generateCodeVerifier()
   const challenge = await pkceChallenge(verifier)
@@ -370,6 +372,116 @@ export const completeDesktopSignIn = createDesktopSignInCompleter({
   consume: (pending) => { if (pendingSignIn === pending) pendingSignIn = null },
 })
 
+// --- Proof-only Library-reset authentication ---
+
+/** Resetting a forgotten Library password cannot reuse the ordinary sign-in
+ *  session: it needs an interactive provider ceremony performed while the
+ *  sheet waits, bound to nothing else. This pending ceremony is deliberately
+ *  separate from `pendingSignIn` — its exchange never persists a session,
+ *  never signals an ordinary sign-in, and is invalidated by starting one. */
+type PendingLibraryReset = {
+  verifier: string
+  resolve: (session: DesktopSession) => void
+  reject: (reason: unknown) => void
+  timer: ReturnType<typeof setTimeout>
+  signal: AbortSignal
+  onAbort: () => void
+  settled: boolean
+}
+let pendingLibraryReset: PendingLibraryReset | null = null
+
+const LIBRARY_RESET_TIMEOUT_MS = 5 * 60 * 1000
+
+const finalizeLibraryReset = (pending: PendingLibraryReset): boolean => {
+  if (pending.settled) return false
+  pending.settled = true
+  if (pendingLibraryReset === pending) pendingLibraryReset = null
+  clearTimeout(pending.timer)
+  pending.signal.removeEventListener('abort', pending.onAbort)
+  return true
+}
+
+const cancelLibraryReset = (reason: unknown) => {
+  const pending = pendingLibraryReset
+  if (pending && finalizeLibraryReset(pending)) pending.reject(reason)
+}
+
+/** One proof-only PKCE ceremony: same browser door as ordinary sign-in, but
+ *  the verifier is held apart, the handoff is intercepted before the ordinary
+ *  completion path, the exchanged session is never stored, and the promise
+ *  resolves only with the interactive result — abort, a replaced ceremony or
+ *  five minutes without a callback all end it. */
+export const authenticateLibraryReset = async (
+  provider: AuthProvider,
+  apiBase: string,
+  signal: AbortSignal,
+): Promise<DesktopSession> => {
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  // Never concurrent with an ordinary sign-in: starting this ceremony
+  // invalidates a pending ordinary flow, exactly as an ordinary start or a
+  // sign-out below cancels this one.
+  completeDesktopSignIn.invalidate()
+  pendingSignIn = null
+  cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
+  // The proof must be interactive, and the ceremony begins while the user
+  // is still signed in — no sign-out has wiped the provider session for it.
+  // Where the shell keeps one (the macOS auth sheet's cookies), forgetting
+  // it here is what forces the provider to ask again rather than silently
+  // completing a cached session. The wipe is fire-and-forget by design —
+  // shells without the command simply reject it into the void — but the
+  // round trip below must wait for it to land first.
+  forgetProviderSession()
+  if (providerSessionWipe) await providerSessionWipe
+  const verifier = generateCodeVerifier()
+  const challenge = await pkceChallenge(verifier)
+  const completion = new Promise<DesktopSession>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cancelLibraryReset(new Error('The sign-in took too long. Please try again.'))
+    }, LIBRARY_RESET_TIMEOUT_MS)
+    const onAbort = () => cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort)
+    pendingLibraryReset = { verifier, resolve, reject, timer, signal, onAbort, settled: false }
+  })
+  // The abort can land in the gap before listener registration — never open
+  // a browser round trip for a ceremony the caller already walked away from.
+  if (signal.aborted) {
+    // Reject through the ceremony promise itself — a bare throw here would
+    // strand the rejected completion unobserved.
+    cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
+    return completion
+  }
+  const { openUrl } = await import('@tauri-apps/plugin-opener')
+  try {
+    await openUrl(buildDesktopAuthUrl(provider, apiBase, challenge))
+  } catch {
+    cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
+    // The throw is the caller's error; the ceremony's own rejection must not
+    // escape unobserved merely because the browser never opened.
+    completion.catch(() => undefined)
+    throw new Error('The browser could not open. Please try again.')
+  }
+  return completion
+}
+
+/** The deep-link interception point. While a proof-only ceremony waits it
+ *  claims every handoff: the first callback consumes the ceremony outright,
+ *  so duplicates, late arrivals and foreign links never borrow a later
+ *  attempt, and the exchange runs only with the ceremony's own verifier —
+ *  nothing is persisted and no ordinary sign-in is signalled. Results
+ *  landing after the ceremony settled are dropped with it. */
+const deliverLibraryResetHandoff = (url: string, apiBase: string): boolean => {
+  const pending = pendingLibraryReset
+  if (!pending) return false
+  const handoff = handoffFromDeepLink(url)
+  if (!handoff) return false
+  if (!finalizeLibraryReset(pending)) return true
+  void exchangeDesktopHandoff(handoff, pending.verifier, apiBase).then(
+    (session) => pending.resolve(session),
+    (reason) => pending.reject(reason),
+  )
+  return true
+}
+
 /**
  * Wires deep-link delivery: the plugin's onOpenUrl for the already-running
  * instance, plus the app's own event for cold-start launch URLs forwarded
@@ -398,6 +510,9 @@ export const installDesktopAuth = async (
     }
     if (deliveries.has(url)) return
     deliveries.add(url)
+    // A pending proof-only reset ceremony claims the handoff first; it never
+    // reaches — and never completes — the ordinary sign-in path.
+    if (deliverLibraryResetHandoff(url, apiBase)) return
     void completeDesktopSignIn(url, apiBase).then(onSignedIn).catch((reason: unknown) => {
       deliveries.delete(url)
       onError(reason instanceof Error && reason.message.trim() ? reason.message : 'Sign-in could not be completed. Please try again.')
