@@ -4,6 +4,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
 import ImageIO
+import LocalAuthentication
 import Security
 import WebKit
 
@@ -11,6 +12,67 @@ import WebKit
 /// agree on — one constant so neither surface can quietly admit a file the
 /// other would never have scanned.
 fileprivate let localGalleryImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "avif", "heic", "heif"]
+
+
+/// The explicit, one-item-at-a-time migration of pre-access-group keychain
+/// copies into the shared store. Every keychain operation is an injected
+/// closure, so the engine itself is testable without a genuine Keychain:
+/// the production closures live on the bridge, the isolated suite's over
+/// in-memory tables. The rules are the owner's consent contract — an
+/// inventory counts names without ever reading values, one explicit step
+/// migrates at most one item insert-only and proves it by read-back, a
+/// refusal or any uncertain state throws with nothing removed, and no
+/// pending legacy entry ever has a replacement minted for it.
+enum VaultMigration {
+    struct Operations {
+        var legacyNames: () throws -> [String]
+        var sharedExists: (String) throws -> Bool
+        var readShared: (String) throws -> String?
+        var readLegacyInteractive: (String) throws -> String?
+        /// Insert-only: true when the value was written, false when a
+        /// shared copy already exists. Never overwrites.
+        var addShared: (String, String) throws -> Bool
+    }
+
+    /// The strict filter: exactly the vault and gallery key namespaces.
+    /// The device identity, the registry and anything merely resembling
+    /// a key name stay out — the migration never touches them.
+    static func eligible(_ name: String) -> Bool {
+        name.hasPrefix("manorama-vault-key-v1:") || name.hasPrefix("manorama.gallery-key.v1.")
+    }
+
+    /// The pending inventory: eligible legacy names with no shared copy
+    /// yet, in canonical order. Any refusal propagates — uncertainty must
+    /// never read as an empty inventory.
+    static func pending(ops: Operations) throws -> [String] {
+        var names: [String] = []
+        for name in try ops.legacyNames() where eligible(name) {
+            if try ops.sharedExists(name) { continue }
+            names.append(name)
+        }
+        return names.sorted()
+    }
+
+    /// One explicit step: migrate at most one pending item. The legacy
+    /// value read is the consent moment and happens before any write; the
+    /// insert is insert-only and proven by a byte-identical read-back. An
+    /// already identical shared copy counts as migrated without a write;
+    /// a conflicting one throws with both sides untouched. The legacy
+    /// copy is never removed here.
+    static func migrateNext(ops: Operations) throws -> Bool {
+        guard let name = try pending(ops: ops).first else { return false }
+        guard let value = try ops.readLegacyInteractive(name) else {
+            throw BridgeError.failed("the legacy copy the inventory named could not be read")
+        }
+        let inserted = try ops.addShared(name, value)
+        guard let readback = try ops.readShared(name), readback == value else {
+            throw BridgeError.failed(inserted
+                ? "the migrated copy could not be verified"
+                : "a different shared copy already exists")
+        }
+        return true
+    }
+}
 
 /// The native shell's implementation of the desktop bundle's runtime API.
 ///
@@ -61,6 +123,23 @@ final class NativeBridge {
     /// test bundles whose CFBundleIdentifier differs, and a bundle-id-
     /// derived group would lose them custody.
     private nonisolated static let keychainAccessGroup = "373K7W3LKU.manorama.shared"
+
+    /// The one supported way to forbid keychain interaction.
+    /// `kSecUseAuthenticationUISkip` is documented for SecItemCopyMatching
+    /// alone — it silently skips protected items, making existence probes
+    /// unsafe and SecItemAdd invalid — so every noninteractive query
+    /// carries a context that simply cannot interact instead. A protected
+    /// item then refuses with errSecInteractionNotAllowed rather than
+    /// vanishing, and a refusal can never read as absence.
+    /// Launched with `--config` the app is an isolated test fixture: no
+    /// real Keychain inventory or migration is ever attempted for it.
+    private nonisolated static let isIsolatedConfig = CommandLine.arguments.contains("--config")
+
+    private nonisolated static func noninteractiveContext() -> LAContext {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return context
+    }
 
     /// The private documents the renderer may read and write.
     ///
@@ -951,11 +1030,40 @@ final class NativeBridge {
                 try LibraryLockCore.recoverPending(store: KeychainLibraryLockStore())
                 return nil
             } catch { throw libraryLockBridgeError(error) }
+        case "vault_migration_status":
+            // Counts only — never names, never values. Isolated fixtures
+            // and direct builds have no migration to report: the former by
+            // isolation, the latter because the shared store the migration
+            // copies into does not exist for them.
+            guard !Self.isIsolatedConfig else {
+                throw BridgeError.failed("keychain migration is unavailable in an isolated configuration")
+            }
+            return ["remaining": try VaultMigration.pending(ops: migrationOperations()).count]
+        case "vault_migrate_next":
+            // One item per explicit request — the Settings action loops
+            // this command with a Stop affordance between steps, and the
+            // first refusal ends the loop by throwing here.
+            guard !Self.isIsolatedConfig else {
+                throw BridgeError.failed("keychain migration is unavailable in an isolated configuration")
+            }
+            let migrated = try VaultMigration.migrateNext(ops: migrationOperations())
+            return ["migrated": migrated, "remaining": try VaultMigration.pending(ops: migrationOperations()).count]
         case "vault_key_selftest":
             return libraryKeychainProbe()
         case "vault_key_get_strict":
-            let (value, status) = keychainReadShared(args["name"] as? String ?? "")
-            if status == errSecItemNotFound { return nil }
+            let name = args["name"] as? String ?? ""
+            let (value, status) = keychainReadShared(name)
+            if status == errSecItemNotFound {
+                // Strict absence is only ever a verified answer: a pending
+                // legacy copy means the key EXISTS, and reporting nil would
+                // send the vault down a re-mint or missing-copy path that
+                // strands the very bytes the key protects.
+                if VaultMigration.eligible(name),
+                   try legacyExistsNoninteractive(name) {
+                    throw BridgeError.failed("An older saved copy needs keychain migration first — open Settings to migrate it")
+                }
+                return nil
+            }
             guard status == errSecSuccess, let value else { throw BridgeError.failed("Secure storage unavailable") }
             return value
         case "vault_key_get":
@@ -2574,6 +2682,22 @@ final class NativeBridge {
         guard status == errSecItemNotFound || status == errSecMissingEntitlement else {
             throw BridgeError.failed("the keychain refused the read")
         }
+        // A confirmed shared absence on a PROFILED build — the shared query
+        // resolved, so the entitlement is present — ends the read for the
+        // migration-eligible names. Their legacy copies belong to foreign
+        // signatures whose per-item prompt is the explicit migration's
+        // consent moment, never an ordinary launch's surprise. The read
+        // reports absence only when the legacy store verifiably agrees;
+        // a pending copy refuses actionably instead. Names outside the
+        // filter — the device identity, the registry — keep the legacy
+        // fallback exactly as before, and direct builds, whose shared
+        // query is refused for want of the entitlement, keep it wholesale.
+        if status == errSecItemNotFound, VaultMigration.eligible(name) {
+            if try legacyExistsNoninteractive(name) {
+                throw BridgeError.failed("An older saved copy needs keychain migration first — open Settings to migrate it")
+            }
+            return nil
+        }
         guard let value = try keychainGetLegacy(name) else { return nil }
         // Migrate custody: the shared copy is written before the legacy
         // item is touched, so a failed write can never strand the key —
@@ -2603,6 +2727,129 @@ final class NativeBridge {
         return status
     }
 
+    /// `keychainWrite` with user interaction forbidden: where a foreign
+    /// signature's ACL would force a consent prompt the operation instead
+    /// fails with `errSecInteractionNotAllowed`, which callers swallow as
+    /// the best-effort miss it is. Routine writes must never prompt — the
+    /// only consent moment is the explicit migration.
+    private func keychainWriteNoninteractive(_ query: [String: Any], _ value: String) -> OSStatus {
+        var silent = query
+        silent[kSecUseAuthenticationContext as String] = Self.noninteractiveContext()
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        let status = SecItemUpdate(silent as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var insert = silent
+            insert.merge(attributes) { current, _ in current }
+            return SecItemAdd(insert as CFDictionary, nil)
+        }
+        return status
+    }
+
+    /// Metadata-only existence probe against the legacy store: attribute
+    /// bytes are asked for — never secret bytes — and interaction is
+    /// forbidden, so the answer never costs a prompt. Any refusal or
+    /// interaction requirement is an error rather than a guess —
+    /// uncertainty must never read as absence.
+    private func legacyExistsNoninteractive(_ name: String) throws -> Bool {
+        var query = legacyQuery(name)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecReturnAttributes as String] = true
+        query[kSecUseAuthenticationContext as String] = Self.noninteractiveContext()
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return false }
+        if status == errSecSuccess { return true }
+        throw BridgeError.failed("the keychain refused the read")
+    }
+
+    /// The production keychain operations behind the migration engine.
+    /// Inventory is attribute-only and interaction-free; the one interactive
+    /// piece — the legacy value read — runs only inside `migrateNext`, which
+    /// only ever runs at the owner's explicit request.
+    private func migrationOperations() -> VaultMigration.Operations {
+        VaultMigration.Operations(
+            legacyNames: {
+                var query: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: Self.keychainService,
+                    kSecReturnAttributes as String: true,
+                    kSecMatchLimit as String: kSecMatchLimitAll,
+                    kSecUseAuthenticationContext as String: Self.noninteractiveContext(),
+                ]
+                var item: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &item)
+                if status == errSecItemNotFound { return [] }
+                guard status == errSecSuccess, let rows = item as? [[String: Any]] else {
+                    throw BridgeError.failed("the keychain refused the inventory")
+                }
+                var names: [String] = []
+                for row in rows {
+                    if let account = row[kSecAttrAccount as String] as? String { names.append(account) }
+                }
+                return names
+            },
+            sharedExists: { name in
+                var query = Self.sharedQuery(name)
+                query[kSecMatchLimit as String] = kSecMatchLimitOne
+                query[kSecReturnAttributes as String] = true
+                query[kSecUseAuthenticationContext as String] = Self.noninteractiveContext()
+                var item: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &item)
+                if status == errSecItemNotFound { return false }
+                if status == errSecSuccess { return true }
+                throw BridgeError.failed("the keychain refused the read")
+            },
+            readShared: { name in
+                var query = Self.sharedQuery(name)
+                query[kSecReturnData as String] = true
+                query[kSecMatchLimit as String] = kSecMatchLimitOne
+                query[kSecUseAuthenticationContext as String] = Self.noninteractiveContext()
+                var item: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &item)
+                if status == errSecItemNotFound { return nil }
+                guard status == errSecSuccess, let data = item as? Data,
+                      let value = String(data: data, encoding: .utf8) else {
+                    throw BridgeError.failed("the keychain refused the read")
+                }
+                return value
+            },
+            readLegacyInteractive: { name in
+                // The one prompt the owner consented to when they asked for
+                // this migration step — no UI suppression here.
+                let query = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: Self.keychainService,
+                    kSecAttrAccount as String: name,
+                    kSecReturnData as String: true,
+                    kSecMatchLimit as String: kSecMatchLimitOne,
+                ] as [String: Any]
+                var item: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &item)
+                if status == errSecItemNotFound { return nil }
+                guard status == errSecSuccess, let data = item as? Data,
+                      let value = String(data: data, encoding: .utf8) else {
+                    throw BridgeError.failed("the legacy copy could not be read")
+                }
+                return value
+            },
+            addShared: { name, value in
+                var insert = Self.sharedQuery(name)
+                insert[kSecValueData as String] = Data(value.utf8)
+                insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+                insert[kSecUseAuthenticationContext as String] = Self.noninteractiveContext()
+                let status = SecItemAdd(insert as CFDictionary, nil)
+                if status == errSecDuplicateItem { return false }
+                guard status == errSecSuccess else {
+                    throw BridgeError.failed("the shared keychain refused the write")
+                }
+                return true
+            }
+        )
+    }
+
     private func keychainSet(_ name: String, _ value: String) throws {
         let shared = keychainWrite(Self.sharedQuery(name), value)
         if shared == errSecSuccess {
@@ -2611,8 +2858,11 @@ final class NativeBridge {
             // only, so a delete would strand its custody of the same key.
             // Best-effort — the shared store is already authoritative,
             // and a denied legacy write costs the Tauri leg nothing the
-            // old world did not already cost it.
-            _ = keychainWrite(legacyQuery(name), value)
+            // old world did not already cost it. The write is the silent
+            // kind: updating an item a foreign signature owns would force
+            // a prompt, and items like that are the migration inventory's
+            // own now — routine dual-writes never ask.
+            _ = keychainWriteNoninteractive(legacyQuery(name), value)
             return
         }
         // Only a build without the access-group entitlement may fall back
