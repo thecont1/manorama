@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'hono/jsx'
 import Sheet from '../../app/components/ui/Sheet'
 import Button from '../../app/components/ui/Button'
+import { PasswordInput } from '../../app/components/ui/PasswordInput'
 import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import type { AuthProvider } from '../../app/lib/identity-repository'
 import {
@@ -118,7 +119,6 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, auth
   const [current, setCurrent] = useState('')
   const [password, setPassword] = useState('')
   const [repeat, setRepeat] = useState('')
-  const [showPasswords, setShowPasswords] = useState(false)
   const [busy, setBusy] = useState(false)
   const [stage, setStage] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
@@ -231,8 +231,8 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, auth
       failValidation('current', 'Enter the current Library password.')
       return false
     }
-    if (passwordLength(password) < 12) {
-      failValidation('password', 'Use at least 12 characters.')
+    if (passwordLength(password) < 4) {
+      failValidation('password', 'Use at least 4 characters.')
       return false
     }
     if (password !== repeat) {
@@ -459,7 +459,6 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, auth
     setCurrent('')
     setPassword('')
     setRepeat('')
-    setShowPasswords(false)
     entitlementRef.current = null
     clearError()
   }
@@ -479,64 +478,55 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, auth
       {requireCurrent ? (
         <div class="m-field">
           <label for={currentId}>Current Library password</label>
-          <input
+          <PasswordInput
             id={currentId}
-            ref={currentRef}
-            class="m-input"
-            type={showPasswords ? 'text' : 'password'}
+            inputRef={currentRef}
             autoComplete="current-password"
-            aria-describedby={describedBy(currentHintId, 'current')}
-            aria-invalid={invalidField === 'current' ? 'true' : undefined}
+            describedBy={describedBy(currentHintId, 'current')}
+            invalid={invalidField === 'current'}
             value={current}
             disabled={busy}
             required
-            onInput={(event) => { setCurrent((event.target as HTMLInputElement).value); clearError() }}
+            eyeLabel="current Library password"
+            onInput={(value) => { setCurrent(value); clearError() }}
           />
           <small id={currentHintId}>The password offline viewing and Hidden galleries use now.</small>
         </div>
       ) : null}
+      <div class="offline-password-pair">
       <div class="m-field">
         <label for={passwordId}>{requireCurrent ? 'New Library password' : 'Library password'}</label>
-        <input
+        <PasswordInput
           id={passwordId}
-          ref={passwordRef}
-          class="m-input"
-          type={showPasswords ? 'text' : 'password'}
+          inputRef={passwordRef}
           autoComplete="new-password"
-          aria-describedby={describedBy(passwordHintId, 'password')}
-          aria-invalid={invalidField === 'password' ? 'true' : undefined}
+          describedBy={describedBy(passwordHintId, 'password')}
+          invalid={invalidField === 'password'}
           value={password}
           disabled={busy}
           required
-          onInput={(event) => { setPassword((event.target as HTMLInputElement).value); clearError() }}
+          eyeLabel={(requireCurrent ? 'new ' : '') + 'Library password'}
+          onInput={(value) => { setPassword(value); clearError() }}
         />
-        <small id={passwordHintId}>At least 12 characters. It protects saved offline galleries on this device.</small>
+        <small id={passwordHintId}>At least 4 characters.</small>
       </div>
       <div class="m-field">
         <label for={repeatId}>Repeat {requireCurrent ? 'new' : ''} Library password</label>
-        <input
+        <PasswordInput
           id={repeatId}
-          ref={repeatRef}
-          class="m-input"
-          type={showPasswords ? 'text' : 'password'}
+          inputRef={repeatRef}
           autoComplete="new-password"
-          aria-describedby={describedBy(repeatHintId, 'repeat')}
-          aria-invalid={invalidField === 'repeat' ? 'true' : undefined}
+          describedBy={describedBy(repeatHintId, 'repeat')}
+          invalid={invalidField === 'repeat'}
           value={repeat}
           disabled={busy}
           required
-          onInput={(event) => { setRepeat((event.target as HTMLInputElement).value); clearError() }}
+          eyeLabel="repeated Library password"
+          onInput={(value) => { setRepeat(value); clearError() }}
         />
-        <small id={repeatHintId}>Enter the same Library password again.</small>
+        <small id={repeatHintId}>Enter the same password again.</small>
       </div>
-      <Button
-        variant="quiet"
-        aria-pressed={showPasswords ? 'true' : 'false'}
-        disabled={busy}
-        onClick={() => setShowPasswords((visible) => !visible)}
-      >
-        {showPasswords ? 'Hide passwords' : 'Show passwords'}
-      </Button>
+      </div>
     </>
   )
 

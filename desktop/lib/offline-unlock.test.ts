@@ -18,7 +18,7 @@ test('NFKC, long paste, fresh salt/nonce and authenticated, identity-bound snaps
   const rotated = await sealSnapshot(password, binding, data)
   expect(rotated.spec.salt).not.toBe(sealed.spec.salt)
   expect(rotated.verifier).not.toBe(sealed.verifier)
-  await expect(sealSnapshot('😀'.repeat(11), binding, data)).rejects.toThrow()
+  await expect(sealSnapshot('😀'.repeat(3), binding, data)).rejects.toThrow()
   await expect(openSnapshot(password, binding, { ...sealed, envelope: sealed.envelope + ' ' })).rejects.toThrow('repair')
   await expect(openSnapshot(password, binding, { ...sealed, spec: { ...sealed.spec, iterations: 1 as 600000 } })).rejects.toThrow('policy')
   await expect(openSnapshot(password + 'x', binding, sealed)).rejects.toThrow('Incorrect')
@@ -53,7 +53,7 @@ test('interrupted upgrade never activates both verifiers, even if the old file s
       },
     }
     await expect(migrateLegacy(store, '', password, binding, '[]')).rejects.toThrow()
-    await expect(migrateLegacy(store, 'short', 'too short', binding, '[]')).rejects.toThrow()
+    await expect(migrateLegacy(store, 'short', 'abc', binding, '[]')).rejects.toThrow()
     expect(pending).toBe(false)
     const work = migrateLegacy(store, 'short', password, binding, '[]')
     if (stop === 'success') await work

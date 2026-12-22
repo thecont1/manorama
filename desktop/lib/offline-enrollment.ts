@@ -112,17 +112,26 @@ const validSession = (session: OfflineSessionProof, nowSeconds: number): boolean
   session.iat >= 0 && session.iat <= nowSeconds && nowSeconds < session.exp &&
   session.iat < session.exp && session.exp - session.iat <= 604800
 
+// `unavailable`/`absent` are the credential store's own answers; anything
+// without a library-lock kind is a defect in the enrollment exchange —
+// a serialization or argument failure — and must never be masked as a
+// storage refusal, which sends the owner hunting their device settings for
+// what is actually an application bug. (The macOS bridge once refused every
+// real proof this way: its integer check misread NSNumber 1 as a boolean,
+// and the owner saw "Secure storage is unavailable" for a parse error.)
 const readFailure = (error: unknown): never => {
   const kind = libraryLockErrorKind(error)
   if (kind === 'pending' || kind === 'corrupt' || kind === 'repair') repair()
-  throw new OfflineEnrollmentError('native-unavailable', 'Secure storage is unavailable')
+  if (kind === 'unavailable' || kind === 'absent') unavailable()
+  return invalid('Offline viewing could not be set up')
 }
 
 const enrollFailure = (error: unknown): never => {
   const kind = libraryLockErrorKind(error)
   if (kind === 'pending' || kind === 'corrupt' || kind === 'repair' || kind === 'stale') repair()
   if (kind === 'invalid' || kind === 'overflow') invalid()
-  throw new OfflineEnrollmentError('native-unavailable', 'Secure storage is unavailable')
+  if (kind === 'unavailable' || kind === 'absent') unavailable()
+  return invalid('Offline viewing could not be set up')
 }
 
 const sameKdf = (material: LibraryLockMaterial, spec: LibraryLockEnrollmentProof['kdf']): boolean =>
@@ -216,7 +225,7 @@ export const enrollOfflineLibrary = async (
     if (error instanceof OfflineEnrollmentError) throw error
     invalid()
   }
-  if (typeof input.password !== 'string' || Array.from(input.password.normalize('NFKC')).length < 12) invalid()
+  if (typeof input.password !== 'string' || Array.from(input.password.normalize('NFKC')).length < 4) invalid()
   let device = ''
   try {
     device = await io.deviceId()

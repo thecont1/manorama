@@ -159,13 +159,13 @@ describe('OfflineEnrollmentSheet', () => {
     const { container } = mount(ops)
     await settle()
     const inputs = () => passwordInputs(container)
-    setInput(inputs()[0]!, 'short')
+    setInput(inputs()[0]!, 'abc')
     await settle()
-    setInput(inputs()[1]!, 'short')
+    setInput(inputs()[1]!, 'abc')
     await settle()
     submit(container)
     await settle()
-    expect(container.textContent).toContain('Use at least 12 characters')
+    expect(container.textContent).toContain('Use at least 4 characters')
     expect(proofs).toBe(0)
     expect(rows).toBe(0)
 
@@ -254,19 +254,31 @@ describe('OfflineEnrollmentSheet', () => {
     expect(dom.document.activeElement).toBe(repeatInput)
   })
 
-  test('the show-password control reveals every password entry without changing autofill semantics', async () => {
+  test('each field’s eye reveals only its own entry without changing autofill semantics', async () => {
     const ops = operations()
     const { container } = mount(ops, { legacyPasswordRequired: true })
     await settle()
     expect(passwordInputs(container).every((input) => input.type === 'password')).toBe(true)
     expect(passwordInputs(container)[0]!.getAttribute('autocomplete')).toBe('current-password')
 
-    sheetButton(container, 'Show passwords')!.click()
+    const eye = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')]
+      .find((button) => button.getAttribute('aria-label') === label)
+    expect(eye('Show Library password')).toBeTruthy()
+    expect(eye('Show repeated Library password')).toBeTruthy()
+    expect(eye('Show current Hidden galleries password')).toBeTruthy()
+
+    eye('Show Library password')!.click()
     await settle()
-    const shown = [...container.querySelectorAll<HTMLInputElement>('.m-sheet input[type="text"]')]
-    expect(shown).toHaveLength(3)
-    expect(shown.every((input) => input.getAttribute('autocomplete')?.includes('password'))).toBe(true)
-    expect(sheetButton(container, 'Hide passwords')?.getAttribute('aria-pressed')).toBe('true')
+    const allInputs = () => [...container.querySelectorAll<HTMLInputElement>('.m-sheet .m-passwordwrap input')]
+    const library = allInputs().find((input) => input.id.includes('password') && !input.id.includes('repeat') && !input.id.includes('legacy'))!
+    expect(library.type).toBe('text')
+    expect(allInputs().filter((input) => input.type === 'text')).toHaveLength(1)
+    expect(library.getAttribute('autocomplete')).toBe('new-password')
+    expect(eye('Hide Library password')?.getAttribute('aria-pressed')).toBe('true')
+
+    eye('Hide Library password')!.click()
+    await settle()
+    expect(passwordInputs(container).every((input) => input.type === 'password')).toBe(true)
   })
 
   test('cancel during online preparation aborts before ownership evidence or enrollment', async () => {
@@ -349,6 +361,9 @@ describe('OfflineEnrollmentSheet', () => {
     submit(container)
     await settle()
     await settle()
+    if (enrollCalls !== 1) {
+      const err = container.querySelector('.m-error')
+    }
     expect(enrollCalls).toBe(1)
     expect(container.textContent).toContain('Protecting offline access')
 

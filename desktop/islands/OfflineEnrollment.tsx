@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'hono/jsx'
 import Sheet from '../../app/components/ui/Sheet'
 import Button from '../../app/components/ui/Button'
+import { PasswordInput } from '../../app/components/ui/PasswordInput'
 import type { DeviceKind } from '../../packages/core/devices'
 import {
   buildDesktopOwnership,
@@ -87,7 +88,6 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   const [legacyPassword, setLegacyPassword] = useState('')
   const [password, setPassword] = useState('')
   const [repeat, setRepeat] = useState('')
-  const [showPasswords, setShowPasswords] = useState(false)
   const [busy, setBusy] = useState(false)
   const [cancellable, setCancellable] = useState(false)
   const [stage, setStage] = useState<string | null>(null)
@@ -312,8 +312,8 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         failValidation('legacy', 'Enter the current Hidden galleries password.')
         return
       }
-      if (passwordLength(password) < 12) {
-        failValidation('password', 'Use at least 12 characters.')
+      if (passwordLength(password) < 4) {
+        failValidation('password', 'Use at least 4 characters.')
         return
       }
       if (password !== repeat) {
@@ -381,70 +381,61 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
           Use one Library password for offline viewing and Hidden galleries.
         </p>
         <p class="m-note">
-          Saved galleries stay read-only offline. Offline viewing ends when this sign-in ends{sessionEndText ? `: ${sessionEndText}` : ''}. To use it again after that, connect and verify your sign-in. The Library password cannot be recovered, so keep it somewhere safe.
+          Saved galleries stay read-only offline. Offline viewing ends when this sign-in ends{sessionEndText ? `: ${sessionEndText}` : ''}. To use it again after that, connect and verify your sign-in. If you forget the Library password you can choose a new one online — your galleries always stay yours in the cloud — but whatever it protects on this device stays locked until then.
         </p>
         <p class="m-note">All fields are required.</p>
         {legacyPasswordRequired ? (
           <div class="m-field">
             <label for={legacyId}>Current Hidden galleries password</label>
-            <input
+            <PasswordInput
               id={legacyId}
-              ref={legacyRef}
-              class="m-input"
-              type={showPasswords ? 'text' : 'password'}
+              inputRef={legacyRef}
               autoComplete="current-password"
-              aria-describedby={describedBy(legacyHintId, 'legacy')}
-              aria-invalid={invalidField === 'legacy' ? 'true' : undefined}
+              describedBy={describedBy(legacyHintId, 'legacy')}
+              invalid={invalidField === 'legacy'}
               value={legacyPassword}
               disabled={busy}
               required
-              onInput={(event) => { setLegacyPassword((event.target as HTMLInputElement).value); clearError() }}
+              eyeLabel="current Hidden galleries password"
+              onInput={(value) => { setLegacyPassword(value); clearError() }}
             />
             <small id={legacyHintId}>Your new Library password will replace it.</small>
           </div>
         ) : null}
-        <div class="m-field">
-          <label for={passwordId}>Library password</label>
-          <input
-            id={passwordId}
-            ref={passwordRef}
-            class="m-input"
-            type={showPasswords ? 'text' : 'password'}
-            autoComplete="new-password"
-            aria-describedby={describedBy(passwordHintId, 'password')}
-            aria-invalid={invalidField === 'password' ? 'true' : undefined}
-            value={password}
-            disabled={busy}
-            required
-            onInput={(event) => { setPassword((event.target as HTMLInputElement).value); clearError() }}
-          />
-          <small id={passwordHintId}>At least 12 characters. It protects saved offline galleries on this device.</small>
+        <div class="offline-password-pair">
+          <div class="m-field">
+            <label for={passwordId}>Library password</label>
+            <PasswordInput
+              id={passwordId}
+              inputRef={passwordRef}
+              autoComplete="new-password"
+              describedBy={describedBy(passwordHintId, 'password')}
+              invalid={invalidField === 'password'}
+              value={password}
+              disabled={busy}
+              required
+              eyeLabel="Library password"
+              onInput={(value) => { setPassword(value); clearError() }}
+            />
+            <small id={passwordHintId}>At least 4 characters.</small>
+          </div>
+          <div class="m-field">
+            <label for={repeatId}>Repeat Library password</label>
+            <PasswordInput
+              id={repeatId}
+              inputRef={repeatRef}
+              autoComplete="new-password"
+              describedBy={describedBy(repeatHintId, 'repeat')}
+              invalid={invalidField === 'repeat'}
+              value={repeat}
+              disabled={busy}
+              required
+              eyeLabel="repeated Library password"
+              onInput={(value) => { setRepeat(value); clearError() }}
+            />
+            <small id={repeatHintId}>Enter the same password again.</small>
+          </div>
         </div>
-        <div class="m-field">
-          <label for={repeatId}>Repeat Library password</label>
-          <input
-            id={repeatId}
-            ref={repeatRef}
-            class="m-input"
-            type={showPasswords ? 'text' : 'password'}
-            autoComplete="new-password"
-            aria-describedby={describedBy(repeatHintId, 'repeat')}
-            aria-invalid={invalidField === 'repeat' ? 'true' : undefined}
-            value={repeat}
-            disabled={busy}
-            required
-            onInput={(event) => { setRepeat((event.target as HTMLInputElement).value); clearError() }}
-          />
-          <small id={repeatHintId}>Enter the same Library password again.</small>
-        </div>
-        <Button
-          variant="quiet"
-          aria-pressed={showPasswords ? 'true' : 'false'}
-          disabled={busy}
-          onClick={() => setShowPasswords((visible) => !visible)}
-        >
-          {showPasswords ? 'Hide passwords' : 'Show passwords'}
-        </Button>
           </>
         )}
         {note ? <p id={errorId} ref={errorRef} class="m-error offline-enrollment-error" role="alert" tabIndex={-1}>{note}</p> : null}

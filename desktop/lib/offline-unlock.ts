@@ -39,7 +39,7 @@ export const deriveLibraryKeys = async (password: string, spec: PasswordSpec, op
       Object.entries(parameters).some(([k, v]) => spec[k as keyof PasswordSpec] !== v)) throw Error('Unsupported password policy')
   const salt = decode(spec.salt, 16)
   const normalized = password.normalize('NFKC')
-  if (options.enforceMinimum !== false && Array.from(normalized).length < 12) throw Error('Use at least 12 characters')
+  if (options.enforceMinimum !== false && Array.from(normalized).length < 4) throw Error('Use at least 4 characters')
   const input = utf8.encode(normalized)
   try {
     const base = await crypto.subtle.importKey('raw', input, 'PBKDF2', false, ['deriveBits'])

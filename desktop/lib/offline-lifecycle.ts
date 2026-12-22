@@ -119,7 +119,7 @@ const requireProof = (session: OfflineSessionProof, nowSeconds?: number): void =
 }
 
 const requireNewPassword = (password: string): void => {
-  if (typeof password !== 'string' || Array.from(password.normalize('NFKC')).length < 12) invalid()
+  if (typeof password !== 'string' || Array.from(password.normalize('NFKC')).length < 4) invalid()
 }
 
 const requireMatchingMaterial = (

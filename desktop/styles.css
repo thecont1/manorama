@@ -1373,3 +1373,42 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .offline-enrollment-choice-reason {
   color: var(--m-meta);
 }
+
+/* The password pair: the two fields of an enrollment or rotation sit
+   side-by-side so the repeat reads as a mirror of the first, collapsing to
+   one column when the sheet runs out of room. */
+.offline-password-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+/* A field carrying its own visibility toggle: the eye rides inside the
+   input's trailing edge, muted until hovered, and the input's padding makes
+   room so masked glyphs never pass beneath it. */
+.m-passwordwrap {
+  position: relative;
+}
+.m-input--eyefield {
+  padding-right: 44px;
+}
+.m-password-eye {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--m-meta);
+  cursor: pointer;
+  padding: 0;
+}
+.m-password-eye:hover { color: var(--m-ink); }
+.m-password-eye:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 1px; color: var(--m-ink); }
+.m-password-eye[aria-pressed="true"] { color: var(--m-ink); }
+.m-password-eye:disabled { opacity: 0.4; cursor: default; }
