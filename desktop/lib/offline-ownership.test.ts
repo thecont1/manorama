@@ -697,7 +697,7 @@ test('rows sealed by snapshotPayload open through the real authenticated envelop
   expect(scope).toBeDefined()
   // alpha is visible; beta carries hiddenAt in its summary, so its row is
   // hidden and the default scope listing keeps it concealed.
-  expect(await scope!.list()).toEqual([{ id: 'id-alpha', title: 'Title alpha' }])
+  expect(await scope!.list()).toEqual({ rows: [{ id: 'id-alpha', title: 'Title alpha' }], hiddenCount: 1 })
 
   const opened = await scope!.open('id-alpha')
   expect(opened).toBeDefined()
@@ -735,7 +735,7 @@ test('the authenticated envelope accepts folder rows even before a folder opener
   const { store, calls } = makeStore()
   const scope = await openSavedSnapshot(input, binding, key, sealed.envelope, sealed.digest, store, environment())
   expect(scope).toBeDefined()
-  expect(await scope!.list()).toEqual([])
+  expect(await scope!.list()).toEqual({ rows: [], hiddenCount: 0 })
   expect(await scope!.open('0b9f3188-e636-4ab4-b2fb-f73f933ce810')).toBeUndefined()
   expect(calls).toEqual([])
   scope!.lock()
