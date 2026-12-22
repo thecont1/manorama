@@ -75,13 +75,13 @@ const surfaces = [
     name: 'protected inventory without a readable record',
     inventory: 'protected',
     heading: 'Library protection needs repair.',
-    firstAction: 'Continue online',
+    firstAction: 'Open full Library online',
   },
   {
     name: 'repair inventory',
     inventory: 'repair',
     heading: 'Library protection needs repair.',
-    firstAction: 'Continue online',
+    firstAction: 'Open full Library online',
   },
   {
     name: 'interrupted native update',
@@ -94,7 +94,7 @@ const surfaces = [
     name: 'unavailable secure storage',
     inventory: 'unavailable',
     heading: 'Secure storage is unavailable.',
-    firstAction: 'Continue online',
+    firstAction: 'Open full Library online',
   },
 ] as const
 
@@ -157,14 +157,14 @@ for (const surface of terminalGrantSurfaces) {
     })
     await page.goto(base)
 
-    const heading = page.getByRole('heading', { name: 'Your Library is locked.', exact: true })
+    const heading = page.getByRole('heading', { name: 'Your Library', exact: true })
     await expect(heading).toBeVisible()
     await expect(heading).toBeFocused()
     await expect(page.locator('.library-lock-panel')).toContainText(surface.copy)
     await expect(page.getByLabel('Library password')).toHaveCount(0)
     expect((await new AxeBuilder({ page }).include('main').analyze()).violations).toEqual([])
     await page.keyboard.press('Tab')
-    await expect(page.getByRole('button', { name: 'Continue online', exact: true })).toBeFocused()
+    await expect(page.getByRole('button', { name: 'Open full Library online', exact: true })).toBeFocused()
     expect(external).toEqual([])
   })
 }
@@ -176,9 +176,11 @@ for (const theme of ['dark', 'light'] as const) {
     else await expect(page.locator('html')).not.toHaveClass(/light/)
 
     const input = page.getByLabel('Library password')
-    const unlock = page.getByRole('button', { name: 'Unlock offline', exact: true })
-    const online = page.getByRole('button', { name: 'Continue online', exact: true })
-    await expect(page.getByRole('heading', { name: 'Your Library is locked.', exact: true })).toBeVisible()
+    const unlock = page.getByRole('button', { name: 'Open saved photographs', exact: true })
+    const online = page.getByRole('button', { name: 'Open full Library online', exact: true })
+    await expect(page.getByRole('heading', { name: 'Your Library', exact: true })).toBeVisible()
+    await expect(page.locator('.library-lock-panel')).toContainText('Enter your Library password to look at the photographs saved on this device.')
+    await expect(page.locator('.library-lock-panel')).toContainText('Available offline until')
     await expect(input).toBeFocused()
     await expect(input).toHaveAttribute('type', 'password')
     await expect(input).toHaveAttribute('autocomplete', 'current-password')

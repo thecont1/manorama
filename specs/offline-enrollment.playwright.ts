@@ -25,9 +25,9 @@ const watchExternal = async (page: Page) => {
   return external
 }
 
-const openHarness = async (page: Page, theme: 'dark' | 'light') => {
+const openHarness = async (page: Page, theme: 'dark' | 'light', extra = '') => {
   const external = await watchExternal(page)
-  await page.goto(`${base}/offline-enrollment-harness.html?theme=${theme}`)
+  await page.goto(`${base}/offline-enrollment-harness.html?theme=${theme}${extra}`)
   await expect(page.getByRole('dialog', { name: 'Set up offline viewing', exact: true })).toBeVisible()
   return external
 }
@@ -80,6 +80,13 @@ for (const engine of ['chromium', 'webkit'] as const) {
         await first.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab')
         await expect(second).toBeFocused()
         await page.getByRole('button', { name: 'Include selected gallery and continue', exact: true }).click()
+        // The result is a focused persistent summary before Done exists as
+        // the way out — keyboard and screen-reader users land on it first.
+        const completion = page.getByText('Offline viewing is set up for one saved gallery', { exact: false })
+        await expect(completion).toBeVisible()
+        await expect(page.locator('[role="status"][aria-live="polite"]')).toBeFocused()
+        expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+        await page.getByRole('button', { name: 'Done', exact: true }).click()
         await expect(page.getByRole('heading', { name: 'Offline viewing is set up.', exact: true })).toBeVisible()
         const calls = await page.evaluate(() => (window as unknown as {
           __offlineEnrollmentHarness: { confirmations: unknown[]; enrollments: Array<{ rows: Array<{ id: string; kind: string }> }> }
@@ -92,6 +99,43 @@ for (const engine of ['chromium', 'webkit'] as const) {
     }
   })
 }
+
+test('a zero outcome commits nothing and its completion is focused and actionable', async ({ page }) => {
+  await openHarness(page, 'dark', '&outcome=zero')
+  await fillPasswords(page, 'correct current password')
+  await page.getByRole('button', { name: 'Set up offline viewing', exact: true }).click()
+  await expect(page.getByText('No saved galleries are ready for offline viewing right now', { exact: false })).toBeVisible()
+  await expect(page.getByText('Add or repair a saved copy', { exact: false })).toBeVisible()
+  await expect(page.locator('[role="status"][aria-live="polite"]')).toBeFocused()
+  expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+  // Nothing enrolled: Done is the only way out, and Escape is the same
+  // dismissal — the harness completion page proves the callback ran.
+  const calls = await page.evaluate(() => (window as unknown as {
+    __offlineEnrollmentHarness: { enrollments: unknown[] }
+  }).__offlineEnrollmentHarness)
+  expect(calls.enrollments).toEqual([])
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('heading', { name: 'Offline viewing was not set up.', exact: true })).toBeVisible()
+})
+
+test('a partial outcome names every exclusion reason in human terms before Done', async ({ page }) => {
+  await openHarness(page, 'light', '&outcome=partial')
+  await fillPasswords(page, 'correct current password')
+  await page.getByRole('button', { name: 'Set up offline viewing', exact: true }).click()
+  const status = page.locator('[role="status"][aria-live="polite"]')
+  // The summary is one joined sentence per reason inside a single status
+  // region — assertions match substrings of that text, never exact nodes.
+  await expect(status).toContainText('Offline viewing is set up for one saved gallery')
+  await expect(status).toContainText('One gallery is not saved on this device')
+  await expect(status).toContainText('One gallery needs updating')
+  await expect(status).toContainText('One gallery has no visible photographs')
+  await expect(status).toContainText('One gallery could not be verified')
+  await expect(status).toBeFocused()
+  expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+  // Backdrop-style dismissal through Escape follows the Done path here too.
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('heading', { name: 'Offline viewing is set up.', exact: true })).toBeVisible()
+})
 
 test('confirmation remains reachable without horizontal overflow at a short narrow size', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 430 })
