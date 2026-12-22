@@ -15,7 +15,10 @@ import {
 import { mayEnroll, type OfflineCredentialBackend } from '../lib/offline-key-store'
 import type { LocalOwnershipConfirmation, UnprovenLocalConfirmation } from '../lib/offline-local-ownership'
 import { OfflineOwnershipChoices } from './OfflineOwnershipChoices'
-import { offlineSessionProofFromToken, proveOfflineSession, type DesktopSession } from '../lib/session'
+import { proveOfflineSession, type DesktopSession } from '../lib/session'
+import { refreshDesktopOfflineLibrary } from '../lib/offline-lifecycle'
+import { verifyDesktopOfflineLibraryPassword } from '../lib/offline-access'
+import { offlineExclusionSummaryText, summarizeOfflineExclusions, type OfflineOwnershipSummary } from '../lib/offline-summary'
 import { announce } from '../../app/lib/announce'
 
 export type OfflineEnrollmentCompletion = { slot: string; rows: number; exclusions: number }
@@ -31,6 +34,14 @@ export type OfflineEnrollmentOperations = {
     confirmation?: LocalOwnershipConfirmation
   }, signal?: AbortSignal): Promise<DesktopOwnershipSnapshot>
   enroll(input: EnrollOfflineLibraryInput): Promise<{ slot: string; rows: number }>
+  verifyPassword?(password: string): Promise<{ revision: string }>
+  refresh?(input: {
+    session: OfflineSessionProof
+    password: string
+    rows: DesktopOwnershipSnapshot['rows']
+    expectedSlot: string
+    authorized: () => boolean
+  }): Promise<{ revision: string; rows: number }>
 }
 
 const productionOperations: OfflineEnrollmentOperations = {
@@ -38,6 +49,8 @@ const productionOperations: OfflineEnrollmentOperations = {
   proveSession: (apiBase, token, signal) => proveOfflineSession(apiBase, token, { signal }),
   buildRows: (input, signal) => buildDesktopOwnership({ ...input, signal }),
   enroll: enrollDesktopOfflineLibrary,
+  verifyPassword: (password) => verifyDesktopOfflineLibraryPassword({ password }),
+  refresh: refreshDesktopOfflineLibrary,
 }
 
 export const offlineBackendForDevice = (kind: DeviceKind): OfflineCredentialBackend =>
@@ -69,7 +82,7 @@ const enrollmentErrorMessage = (error: unknown, step: 'verify' | 'rows' | 'enrol
  *  networked preparation can be cancelled; once the local commit starts it
  *  stays non-dismissible so the cross-store transaction cannot be raced by
  *  the chrome around it. */
-export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPasswordRequired, verifyLegacyPassword, authorized, onClose, onEnrolled, operations = productionOperations }: {
+export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPasswordRequired, verifyLegacyPassword, authorized, onClose, onEnrolled, operations = productionOperations, mode = 'enroll', expectedSlot, migrationPending = null }: {
   apiBase: string
   session: DesktopSession
   deviceKind: DeviceKind
@@ -82,9 +95,15 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   onClose: () => void
   onEnrolled: (result: OfflineEnrollmentCompletion) => void
   operations?: OfflineEnrollmentOperations
+  mode?: 'enroll' | 'refresh'
+  /** Active authenticated revision retained across networked preparation. */
+  expectedSlot?: string
+  /** Older keychain copies awaiting migration on macOS — surfaced inside
+   *  the sheet itself, because setup saves copies whose keys may still sit
+   *  in the legacy store and a toast behind the sheet would be lost. */
+  migrationPending?: number | null
 }) {
   const [storage, setStorage] = useState<'checking' | 'ready' | 'blocked'>('checking')
-  const [sessionEndsAt, setSessionEndsAt] = useState<number | null>(null)
   const [legacyPassword, setLegacyPassword] = useState('')
   const [password, setPassword] = useState('')
   const [repeat, setRepeat] = useState('')
@@ -96,6 +115,7 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   const [confirming, setConfirming] = useState(false)
   const [confirmations, setConfirmations] = useState<UnprovenLocalConfirmation[]>([])
   const [confirmedIds, setConfirmedIds] = useState<readonly string[]>([])
+  const [completion, setCompletion] = useState<(OfflineEnrollmentCompletion & { summary: OfflineOwnershipSummary; refreshed: boolean; committed: boolean }) | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
   const workingRef = useRef(false)
@@ -111,6 +131,7 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   const errorRef = useRef<HTMLParagraphElement>(null)
   const firstConfirmationRef = useRef<HTMLInputElement>(null)
   const returnFocusPendingRef = useRef(false)
+  const completionRef = useRef<HTMLDivElement>(null)
 
   const uid = useId()
   const legacyId = `${uid}-legacy`
@@ -135,18 +156,6 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
     return () => { live = false }
   }, [apiBase, deviceKind])
 
-  useEffect(() => {
-    let live = true
-    setSessionEndsAt(null)
-    // Display-only use of the already server-verified bearer: authentication
-    // still comes from the fresh `/api/account` proof during submit. Reading
-    // its expiry here only makes the offline-access limit concrete.
-    void offlineSessionProofFromToken(apiBase, session.token, session.ownerSlug)
-      .then((proof) => { if (live) setSessionEndsAt(proof?.exp ?? null) })
-      .catch(() => { if (live) setSessionEndsAt(null) })
-    return () => { live = false }
-  }, [apiBase, session.token, session.ownerSlug])
-
   useEffect(() => () => { abortRef.current?.abort() }, [])
 
   // Validation errors move focus to their field. A non-field failure has no
@@ -169,6 +178,10 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
     }
   }, [confirming])
 
+  useEffect(() => {
+    if (completion) requestAnimationFrame(() => completionRef.current?.focus())
+  }, [completion])
+
   const clearError = () => {
     setNote(null)
     setInvalidField(null)
@@ -186,7 +199,19 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   const describedBy = (hintId: string, field: ErrorField) =>
     [hintId, invalidField === field && note ? errorId : null].filter(Boolean).join(' ')
 
+  const finishCompletion = () => {
+    if (!completion) return
+    onEnrolled({ slot: completion.slot, rows: completion.rows, exclusions: completion.exclusions })
+  }
+
   const cancelSetup = () => {
+    // Once a completion is on screen there is nothing left to cancel:
+    // Escape and the backdrop are dismissal of the result, exactly like
+    // Done, so the committed native protection is reflected by the caller.
+    if (completion) {
+      finishCompletion()
+      return
+    }
     if (busy && (!cancellable || commitStartedRef.current)) return
     if (busy) {
       cancelRequestedRef.current = true
@@ -237,6 +262,23 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
       if (!proof) throw Error('Offline session verification failed')
       if (authorized() !== true) throw new OfflineEnrollmentError('authorization-lost', 'Offline Library authorization was lost')
 
+      let preparationSlot = expectedSlot ?? ''
+      if (mode === 'refresh') {
+        if (typeof operationsRef.current.verifyPassword !== 'function' ||
+            typeof operationsRef.current.refresh !== 'function') {
+          throw Error('Offline refresh is unavailable')
+        }
+        setStage('Checking the Library password…')
+        // Disclosure ordering is explicit: the persistent native password
+        // attempt succeeds before any local folder title may reach the
+        // confirmation surface. The native refresh transition verifies the
+        // same candidate again as part of its atomic commit.
+        const verification = await operationsRef.current.verifyPassword(password)
+        if (controller.signal.aborted) throw Error('Offline enrollment cancelled')
+        preparationSlot = verification.revision
+      }
+      if (!preparationSlot && mode === 'refresh') throw Error('Offline refresh is unavailable')
+
       step = 'rows'
       setStage('Checking saved galleries…')
       const ownership = await operationsRef.current.buildRows({
@@ -255,28 +297,83 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         return
       }
 
+      if (mode === 'refresh' && ownership.exclusions.some((exclusion) => exclusion.reason === 'online-unavailable')) {
+        // A refresh rebuilds the row set from what it can verify right now.
+        // Publishing over partial online evidence would drop galleries that
+        // are fine but momentarily unreachable — this is a retry, never a
+        // successful update.
+        setNote('Some saved galleries could not be verified online. Nothing was updated — check your connection and try again.')
+        return
+      }
+
+      const summary = summarizeOfflineExclusions(ownership.exclusions)
+      if (ownership.rows.length === 0) {
+        // An empty fresh grant is never activated. On refresh the existing
+        // authenticated rows remain untouched; on first enrollment a legacy
+        // Hidden-password-only configuration likewise remains exactly as it
+        // was rather than pretending to become offline protection.
+        setCompletion({
+          slot: '',
+          rows: 0,
+          exclusions: ownership.exclusions.length,
+          summary,
+          refreshed: mode === 'refresh',
+          committed: false,
+        })
+        return
+      }
+
       step = 'enroll'
       commitStartedRef.current = true
       setCancellable(false)
-      setStage('Protecting offline access…')
-      const result = await operationsRef.current.enroll({
-        session: proof,
-        password,
-        ...(legacyPasswordRequired ? { legacyPassword } : {}),
-        rows: ownership.rows,
-        authorized,
-      })
-      if (authorized() !== true) throw new OfflineEnrollmentError('authorization-lost', 'Offline Library authorization was lost')
+      setStage(mode === 'refresh' ? 'Updating offline access…' : 'Protecting offline access…')
+      if (mode === 'refresh') {
+        const result = await operationsRef.current.refresh!({
+          session: proof,
+          password,
+          rows: ownership.rows,
+          expectedSlot: preparationSlot,
+          authorized,
+        })
+        if (authorized() !== true) throw new OfflineEnrollmentError('authorization-lost', 'Offline Library authorization was lost')
+        setCompletion({
+          slot: result.revision,
+          rows: result.rows,
+          exclusions: ownership.exclusions.length,
+          summary,
+          refreshed: true,
+          committed: true,
+        })
+      } else {
+        const result = await operationsRef.current.enroll({
+          session: proof,
+          password,
+          ...(legacyPasswordRequired ? { legacyPassword } : {}),
+          rows: ownership.rows,
+          authorized,
+        })
+        if (authorized() !== true) throw new OfflineEnrollmentError('authorization-lost', 'Offline Library authorization was lost')
+        setCompletion({
+          slot: result.slot,
+          rows: result.rows,
+          exclusions: ownership.exclusions.length,
+          summary,
+          refreshed: false,
+          committed: true,
+        })
+      }
       setPassword('')
       setRepeat('')
       setLegacyPassword('')
-      onEnrolled({ ...result, exclusions: ownership.exclusions.length })
     } catch (error) {
       setStage(null)
       if (cancelRequestedRef.current) return
-      const message = enrollmentErrorMessage(error, step)
+      const kind = typeof error === 'object' && error !== null && 'kind' in error ? String((error as { kind?: unknown }).kind) : ''
+      const message = mode === 'refresh' && kind === 'incorrect-password'
+        ? 'The current Library password does not match.'
+        : enrollmentErrorMessage(error, step)
       setNote(message)
-      if (error instanceof OfflineEnrollmentError && error.kind === 'incorrect-password') {
+      if (kind === 'incorrect-password') {
         // Native verification is authoritative. If it disagrees after a
         // confirmation pass — for example because the legacy preferences
         // changed between the early privacy check and the commit — the
@@ -285,8 +382,9 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         setConfirming(false)
         setConfirmations([])
         setConfirmedIds([])
-        setInvalidField('legacy')
-        focusField('legacy')
+        const field = mode === 'refresh' ? 'password' : 'legacy'
+        setInvalidField(field)
+        focusField(field)
       }
     } finally {
       workingRef.current = false
@@ -308,19 +406,26 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         await runEnrollment({ confirmedIds, complete: true })
         return
       }
-      if (legacyPasswordRequired && !legacyPassword) {
-        failValidation('legacy', 'Enter the current Hidden galleries password.')
-        return
+      if (mode === 'refresh') {
+        if (!password) {
+          failValidation('password', 'Enter the current Library password.')
+          return
+        }
+      } else {
+        if (legacyPasswordRequired && !legacyPassword) {
+          failValidation('legacy', 'Enter the current Hidden galleries password.')
+          return
+        }
+        if (passwordLength(password) < 4) {
+          failValidation('password', 'Use at least 4 characters.')
+          return
+        }
+        if (password !== repeat) {
+          failValidation('repeat', 'The repeated password does not match the Library password.')
+          return
+        }
       }
-      if (passwordLength(password) < 4) {
-        failValidation('password', 'Use at least 4 characters.')
-        return
-      }
-      if (password !== repeat) {
-        failValidation('repeat', 'The repeated password does not match the Library password.')
-        return
-      }
-      if (legacyPasswordRequired) {
+      if (mode !== 'refresh' && legacyPasswordRequired) {
         if (typeof verifyLegacyPassword !== 'function') {
           setNote('The current Hidden galleries password could not be checked. Close this sheet and try again.')
           return
@@ -342,18 +447,43 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
     }
   }
 
-  const sessionEndText = sessionEndsAt
-    ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(sessionEndsAt * 1000))
-    : null
   const statusText = storage === 'checking'
     ? 'Checking secure storage…'
     : storage === 'blocked'
       ? 'Offline viewing is not available on this device.'
       : stage ?? ''
 
-  return <Sheet open onClose={cancelSetup} title="Set up offline viewing" dismissible={!busy || cancellable}>
+  return <Sheet open onClose={cancelSetup} title={mode === 'refresh' ? 'Update offline Library' : 'Set up offline viewing'} dismissible={!busy || cancellable}>
+    {migrationPending ? (
+      <p class="m-note offline-enrollment-migration">
+        {migrationPending === 1
+          ? 'One older saved copy needs keychain migration in Settings before it can open here.'
+          : `${migrationPending} older saved copies need keychain migration in Settings before they can open here.`}
+      </p>
+    ) : null}
     <p ref={statusRef} class="m-note offline-enrollment-status" role="status" tabIndex={-1}>{statusText}</p>
-    {storage === 'checking' ? null : storage === 'blocked' ? (
+    {completion ? (
+      <div ref={completionRef} class="offline-enrollment-form" role="status" tabIndex={-1} aria-live="polite">
+        <p class="m-note">
+          {completion.committed
+            ? completion.refreshed
+              ? `Offline viewing is updated for ${completion.rows === 1 ? 'one saved gallery' : `${completion.rows} saved galleries`}.`
+              : `Offline viewing is set up for ${completion.rows === 1 ? 'one saved gallery' : `${completion.rows} saved galleries`}.`
+            : completion.refreshed
+              ? 'No saved galleries are ready for offline viewing right now. Your existing offline Library was left unchanged.'
+              : 'No saved galleries are ready for offline viewing right now. Offline viewing was not set up, and any existing Hidden galleries password was left unchanged.'}
+        </p>
+        {offlineExclusionSummaryText(completion.summary) || completion.rows === 0 ? (
+          <p class="m-note">
+            {offlineExclusionSummaryText(completion.summary)}
+            {completion.rows === 0 ? `${offlineExclusionSummaryText(completion.summary) ? ' ' : ''}Add or repair a saved copy, then update offline viewing again.` : ''}
+          </p>
+        ) : null}
+        <div class="offline-enrollment-actions">
+          <Button variant="primary" onClick={finishCompletion}>Done</Button>
+        </div>
+      </div>
+    ) : storage === 'checking' ? null : storage === 'blocked' ? (
       <div class="offline-enrollment-form">
         <p class="m-note">
           Offline viewing requires secure storage that manorama can trust on this device.
@@ -377,14 +507,15 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         ) : (
           <>
         <p class="m-note">
-          Offline viewing lets your saved galleries open on this device without a network connection.
-          Use one Library password for offline viewing and Hidden galleries.
+          {mode === 'refresh'
+            ? 'Update the offline Library from your currently saved galleries. Enter the current Library password; it stays unchanged.'
+            : 'Offline viewing lets your saved galleries open on this device without a network connection. Use one Library password for offline viewing and Hidden galleries.'}
         </p>
         <p class="m-note">
-          Saved galleries stay read-only offline. Offline viewing ends when this sign-in ends{sessionEndText ? `: ${sessionEndText}` : ''}. To use it again after that, connect and verify your sign-in. If you forget the Library password you can choose a new one online — your galleries always stay yours in the cloud — but whatever it protects on this device stays locked until then.
+          Saved galleries stay read-only offline. Offline viewing ends 30 days after the last successful online check on this device. To use it again after that, connect and verify your sign-in. If you forget the Library password you can choose a new one online — your galleries always stay yours in the cloud — but whatever it protects on this device stays locked until then.
         </p>
         <p class="m-note">All fields are required.</p>
-        {legacyPasswordRequired ? (
+        {mode !== 'refresh' && legacyPasswordRequired ? (
           <div class="m-field">
             <label for={legacyId}>Current Hidden galleries password</label>
             <PasswordInput
@@ -404,11 +535,11 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         ) : null}
         <div class="offline-password-pair">
           <div class="m-field">
-            <label for={passwordId}>Library password</label>
+            <label for={passwordId}>{mode === 'refresh' ? 'Current Library password' : 'Library password'}</label>
             <PasswordInput
               id={passwordId}
               inputRef={passwordRef}
-              autoComplete="new-password"
+              autoComplete={mode === 'refresh' ? 'current-password' : 'new-password'}
               describedBy={describedBy(passwordHintId, 'password')}
               invalid={invalidField === 'password'}
               value={password}
@@ -417,8 +548,9 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
               eyeLabel="Library password"
               onInput={(value) => { setPassword(value); clearError() }}
             />
-            <small id={passwordHintId}>At least 4 characters.</small>
+            <small id={passwordHintId}>{mode === 'refresh' ? 'The password already protecting this device. It is not changed.' : 'At least 4 characters.'}</small>
           </div>
+          {mode !== 'refresh' ? (
           <div class="m-field">
             <label for={repeatId}>Repeat Library password</label>
             <PasswordInput
@@ -435,6 +567,7 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
             />
             <small id={repeatHintId}>Enter the same password again.</small>
           </div>
+          ) : null}
         </div>
           </>
         )}
@@ -442,12 +575,12 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         <div class="offline-enrollment-actions">
           <Button variant="primary" type="submit" disabled={busy}>
             {busy
-              ? 'Setting up…'
+              ? (mode === 'refresh' ? 'Updating…' : 'Setting up…')
               : confirming
                 ? confirmedIds.length > 0
                   ? `Include ${confirmedIds.length === 1 ? 'selected gallery' : 'selected galleries'} and continue`
                   : 'Continue without them'
-                : 'Set up offline viewing'}
+                : (mode === 'refresh' ? 'Update offline Library' : 'Set up offline viewing')}
           </Button>
           {confirming ? (
             <Button variant="quiet" disabled={busy} onClick={returnToPasswords}>

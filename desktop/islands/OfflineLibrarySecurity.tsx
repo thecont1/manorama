@@ -12,6 +12,7 @@ import {
 import {
   changeDesktopOfflineLibraryPassword,
   OfflineLifecycleError,
+  readDesktopOfflineLibraryRevision,
   resetDesktopOfflineLibraryPassword,
 } from '../lib/offline-lifecycle'
 import type { SavedRow } from '../lib/offline-library'
@@ -22,6 +23,7 @@ import {
 } from '../lib/session'
 import type { LocalOwnershipConfirmation, UnprovenLocalConfirmation } from '../lib/offline-local-ownership'
 import { OfflineOwnershipChoices } from './OfflineOwnershipChoices'
+import { offlineExclusionSummaryText, summarizeOfflineExclusions } from '../lib/offline-summary'
 
 export type OfflineSecurityOperations = {
   proveSession(apiBase: string, token: string, signal?: AbortSignal): Promise<OfflineSessionProof | null>
@@ -41,8 +43,13 @@ export type OfflineSecurityOperations = {
     session: OfflineSessionProof
     newPassword: string
     rows: readonly SavedRow[]
+    expectedSlot?: string
   }): Promise<{ revision: string; rows: number }>
   authenticate: typeof authenticateLibraryReset
+  /** Fresh authenticated revision captured at the start of preparation —
+   *  never the render-time inspection slot, which password attempts and
+   *  reconciliation blocks have already rotated. */
+  readRevision?(): Promise<string | null>
 }
 
 const productionOperations: OfflineSecurityOperations = {
@@ -51,6 +58,7 @@ const productionOperations: OfflineSecurityOperations = {
   changePassword: (input) => changeDesktopOfflineLibraryPassword(input),
   resetPassword: (input) => resetDesktopOfflineLibraryPassword(input),
   authenticate: (provider, apiBase, signal) => authenticateLibraryReset(provider, apiBase, signal),
+  readRevision: readDesktopOfflineLibraryRevision,
 }
 
 const passwordLength = (password: string) => Array.from(password.normalize('NFKC')).length
@@ -101,13 +109,14 @@ type ResetEntitlement = {
  *  token nor its expiry is ever replaced by the ceremony. Neither flow ever
  *  runs offline: the sheet only exists inside the verified online Library,
  *  and losing that authorization at any point cancels the work. */
-export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, authorized, initialMode = 'change', onClose, onChanged, operations = productionOperations }: {
+export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expectedSlot, authorized, initialMode = 'change', onClose, onChanged, operations = productionOperations }: {
   apiBase: string
   /** The live session. Rotating it proves nothing: only the interactive
    *  ceremony this sheet starts can entitle a reset, and the entitlement
    *  dies with the token it was bound to. */
   session: DesktopSession
   expectedAccount: string
+  expectedSlot?: string
   authorized: () => boolean
   initialMode?: Mode
   onClose: () => void
@@ -357,6 +366,10 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, auth
     setInvalidField(null)
     let step: 'verify' | 'rows' | 'reset' = 'verify'
     try {
+      // Preparation starts here: the revision that must survive unchanged
+      // until commit is captured now — never the render-time inspection
+      // slot, which password attempts and reconciliation blocks rotate.
+      const preparationSlot = await operationsRef.current.readRevision?.().catch(() => null) ?? null
       setStage('Checking your sign-in…')
       requestAnimationFrame(() => { if (workingRef.current) statusRef.current?.focus() })
       // The commit proof is the CURRENT original online token, freshly
@@ -391,6 +404,15 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, auth
         return
       }
 
+      if (ownership.exclusions.some((exclusion) => exclusion.reason === 'online-unavailable')) {
+        // Reset rebuilds the row set from what it can verify right now.
+        // Publishing over partial online evidence would drop galleries that
+        // are fine but momentarily unreachable — retry, never a partial
+        // reset.
+        setNote('Some saved galleries could not be verified online. Nothing was reset — check your connection and try again.')
+        return
+      }
+
       step = 'reset'
       if (Date.now() >= entitlement.expiresAt) {
         entitlementRef.current = null
@@ -404,14 +426,15 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, auth
         session: proof,
         newPassword: password,
         rows: ownership.rows,
+        ...(preparationSlot ? { expectedSlot: preparationSlot } : expectedSlot ? { expectedSlot } : {}),
       })
       setCurrent('')
       setPassword('')
       setRepeat('')
-      const excluded = ownership.exclusions.length
-      const message = excluded === 0
-        ? `The Library password was reset. Offline viewing now covers ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}.`
-        : `The Library password was reset. ${excluded === 1 ? 'One saved gallery' : `${excluded} saved galleries`} could not be verified and will not open offline.`
+      const detail = offlineExclusionSummaryText(summarizeOfflineExclusions(ownership.exclusions))
+      const message = detail
+        ? `The Library password was reset. Offline viewing now covers ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}. ${detail}.`
+        : `The Library password was reset. Offline viewing now covers ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}.`
       onChanged(message)
     } catch (error) {
       const message = step === 'verify'

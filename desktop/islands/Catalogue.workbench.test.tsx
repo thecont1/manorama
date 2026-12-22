@@ -161,6 +161,9 @@ let lockRevokeGate: Gate | null
 let lockVerifier: string | null
 let lockMaterialError: string | null
 let lockRecoverEffect: (() => void) | null
+let migrationPending: number
+let migrationRefusalAt: number
+let migrationFailureAt: number
 
 const encodeJwtPart = (value: unknown) => btoa(JSON.stringify(value)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
 
@@ -184,6 +187,8 @@ const hexDigest = async (value: string): Promise<string> => {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+const offlineGrantExp = (iat: number) => Math.min(iat + 2_592_000, 9_007_199_254_740_991)
+
 let lockRevision = 0
 const nextLockSlot = async (label: string): Promise<string> => {
   lockRevision += 1
@@ -203,7 +208,7 @@ const activeLockMaterial = async (overrides: Partial<LibraryLockMaterial> = {}):
     fingerprint: base64Bytes(2, 32),
     iat: now - 60,
     highestIat: now - 60,
-    exp: now + 604740,
+    exp: offlineGrantExp(now),
     trustedAt: now,
     observedAt: now,
     failedAttempts: 0,
@@ -307,6 +312,20 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
       if (command === 'vault_key_get' || command === 'vault_key_get_strict') return vaultKeys.get(String((args as Record<string, unknown>)?.name)) ?? null
       if (command === 'vault_key_set') { vaultKeys.set(String((args as Record<string, unknown>)?.name), String((args as Record<string, unknown>)?.value)); return null }
       if (command === 'vault_key_remove') { vaultKeys.delete(String((args as Record<string, unknown>)?.name)); return null }
+      if (command === 'vault_migration_status') return { remaining: migrationPending }
+      if (command === 'vault_migrate_next') {
+        if (migrationRefusalAt >= 0 && migrationPending === migrationRefusalAt) {
+          migrationRefusalAt = -1
+          throw Error('user declined')
+        }
+        if (migrationFailureAt >= 0 && migrationPending === migrationFailureAt) {
+          migrationFailureAt = -1
+          throw Error('the shared keychain refused the write')
+        }
+        if (migrationPending === 0) return { migrated: false, remaining: 0 }
+        migrationPending -= 1
+        return { migrated: true, remaining: migrationPending }
+      }
       const params = args as Record<string, unknown> | undefined
       if (command === 'library_lock_inventory') return lockInventory ?? (lockMaterial ? 'protected' : 'absent')
       if (command === 'library_lock_material') {
@@ -349,10 +368,28 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
           fingerprint: session.fingerprint,
           iat: session.iat,
           highestIat: session.iat,
-          exp: session.exp,
+          exp: offlineGrantExp(now),
           trustedAt: now,
           observedAt: now,
           slot: await nextLockSlot('rebind'),
+        }
+        return { slot: lockMaterial.slot, accepted: true }
+      }
+      if (command === 'library_lock_block') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const idHash = String(params?.idHash ?? '')
+        if (!/^[0-9a-f]{32}$/.test(idHash)) throw Error('library-lock-invalid')
+        const before = lockMaterial.blocked ?? []
+        let blocked = before
+        if (!before.includes('*') && !before.includes(idHash)) {
+          blocked = before.length >= 24 ? ['*'] : [...before, idHash].sort()
+        }
+        const changed = blocked.length !== before.length || blocked.some((entry, index) => entry !== before[index])
+        lockMaterial = {
+          ...lockMaterial,
+          blocked,
+          observedAt: Math.max(Math.floor(Date.now() / 1000), lockMaterial.observedAt),
+          slot: changed ? await nextLockSlot('block') : lockMaterial.slot,
         }
         return { slot: lockMaterial.slot, accepted: true }
       }
@@ -386,7 +423,7 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
           fingerprint: session.fingerprint,
           iat: session.iat,
           highestIat: session.iat,
-          exp: session.exp,
+          exp: offlineGrantExp(now),
           trustedAt: now,
           observedAt: now,
           slot: await nextLockSlot('reactivate'),
@@ -410,7 +447,7 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
             fingerprint: rotation.session.fingerprint,
             iat: rotation.session.iat,
             highestIat: rotation.session.iat,
-            exp: rotation.session.exp,
+            exp: offlineGrantExp(now),
             trustedAt: now,
             observedAt: now,
             failedAttempts: 0,
@@ -446,18 +483,55 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
           fingerprint: reset.session.fingerprint,
           iat: reset.session.iat,
           highestIat: reset.session.iat,
-          exp: reset.session.exp,
+          exp: offlineGrantExp(now),
           trustedAt: now,
           observedAt: now,
           failedAttempts: 0,
           nextAttemptAt: 0,
           kdf: reset.kdf,
           digest: reset.digest,
+          blocked: undefined,
           passwordGeneration: lockMaterial.passwordGeneration + 1,
           snapshotGeneration: lockMaterial.snapshotGeneration + 1,
           slot: await nextLockSlot('reset'),
         }
         return { slot: lockMaterial.slot, accepted: true }
+      }
+      if (command === 'library_lock_refresh') {
+        if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
+        const refresh = params.refresh as {
+          session: { account: string; fingerprint: string; iat: number; exp: number }
+          candidate: string; digest: string
+        }
+        const now = Math.floor(Date.now() / 1000)
+        if (lockMaterial.state !== 'active' || now < lockMaterial.observedAt || now < lockMaterial.nextAttemptAt) throw Error('library-lock-invalid')
+        if (refresh.session.account !== lockMaterial.account || refresh.session.iat < lockMaterial.highestIat) throw Error('library-lock-invalid')
+        const accepted = refresh.candidate === lockVerifier
+        if (accepted) {
+          lockMaterial = {
+            ...lockMaterial,
+            fingerprint: refresh.session.fingerprint,
+            iat: refresh.session.iat,
+            highestIat: refresh.session.iat,
+            exp: offlineGrantExp(now),
+            trustedAt: now,
+            observedAt: now,
+            failedAttempts: 0,
+            nextAttemptAt: 0,
+            digest: refresh.digest,
+            blocked: undefined,
+            snapshotGeneration: lockMaterial.snapshotGeneration + 1,
+            slot: await nextLockSlot('refresh'),
+          }
+        } else {
+          lockMaterial = {
+            ...lockMaterial,
+            failedAttempts: lockMaterial.failedAttempts + 1,
+            observedAt: now,
+            slot: await nextLockSlot('refresh'),
+          }
+        }
+        return { slot: lockMaterial.slot, accepted }
       }
       if (command === 'read_private_file') {
         // A gate can hold the catalogue read open so a drop can land while
@@ -689,6 +763,9 @@ beforeEach(() => {
   lockVerifier = null
   lockMaterialError = null
   lockRecoverEffect = null
+  migrationPending = 0
+  migrationRefusalAt = -1
+  migrationFailureAt = -1
   lockRevokeGate?.reject(new Error('test teardown'))
   lockRevokeGate = null
   lockRevision = 0
@@ -1134,7 +1211,7 @@ describe('desktop catalogue workbench', () => {
         'offline-library.json': sealed.envelope,
         'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
       })
-      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library is locked')
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
       expect(dom.document.activeElement).toBe(container.querySelector('#library-password'))
 
@@ -1505,10 +1582,10 @@ describe('desktop catalogue workbench', () => {
     }) as unknown as typeof fetch
     try {
       const container = await mount(true)
-      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library is locked')
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
-      byText(container, 'Continue online')!.click()
+      byText(container, 'Open full Library online')!.click()
       expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
       expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
       expect(invokeCalls.some((call) => call.command === 'library_lock_attempt')).toBe(false)
@@ -1569,8 +1646,142 @@ describe('desktop catalogue workbench', () => {
       expect(container.querySelector('#library-password')).toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
-      byText(container, 'Continue online')!.click()
+      byText(container, 'Open full Library online')!.click()
       expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('day eight: the expired bound token bypasses verification — no bearer sent, no revocation, return preserved', async () => {
+    // The online token lived its seven days and expired yesterday; the
+    // thirty-day offline grant it was bound to is still valid. Choosing
+    // online must not send the certainly-dead bearer (its 401 would read
+    // as a rejection and revoke the independent grant): the app routes to
+    // sign-in locally and keeps the offline Library one click away.
+    const now = Math.floor(Date.now() / 1000)
+    const iat = now - 8 * 86400
+    sessionToken = [
+      encodeJwtPart({ alg: 'HS256' }),
+      encodeJwtPart({ sub: 'account', iat, exp: iat + 604800 }),
+      'a'.repeat(43),
+    ].join('.')
+    const fingerprint = btoa(String.fromCharCode(...new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionToken)))))
+    lockMaterial = await activeLockMaterial({ fingerprint, iat, highestIat: iat, trustedAt: iat, exp: Math.min(iat + 2_592_000, 9_007_199_254_740_991) })
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push(String(url))
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
+
+      byText(container, 'Open full Library online')!.click()
+      // The sign-in surface appears without a single verification request.
+      expect(await waitFor(() => container.querySelector('.desktop-welcome'))).not.toBeNull()
+      await settle()
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+      expect(lockMaterial?.state).toBe('active')
+      expect(files['session.json']).toBeDefined()
+      expect(container.textContent).toContain('online sign-in has ended')
+
+      // The way back to the still-valid offline Library is explicit.
+      const back = byText(container, 'Return to saved photographs')
+      expect(back).toBeDefined()
+      back!.click()
+      expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
+      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('day eight after unlocking: the suspended offline scope resumes from the expired-token sign-in', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const iat = now - 8 * 86400
+    sessionToken = [
+      encodeJwtPart({ alg: 'HS256' }),
+      encodeJwtPart({ sub: 'account', iat, exp: iat + 604800 }),
+      'a'.repeat(43),
+    ].join('.')
+    const fingerprint = btoa(String.fromCharCode(...new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionToken)))))
+    const password = 'correct library password'
+    const sealed = await sealSnapshot(password, {
+      account: 'account',
+      device: DEVICE_ID,
+      origin: 'https://manorama.xyz',
+      passwordGeneration: 1,
+      snapshotGeneration: 1,
+    }, snapshotPayload([]))
+    lockMaterial = await activeLockMaterial({
+      fingerprint, iat, highestIat: iat, trustedAt: iat,
+      exp: Math.min(iat + 2_592_000, 9_007_199_254_740_991),
+      digest: sealed.digest, kdf: sealed.spec,
+    })
+    lockVerifier = sealed.verifier
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push(String(url))
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      // Day 8: the offline grant itself never needed the online token —
+      // the password opens the saved photographs exactly as on day one.
+      setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+
+      byText(container, 'Go online')!.click()
+      expect(await waitFor(() => container.querySelector('.desktop-welcome'))).not.toBeNull()
+      await settle()
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+      expect(lockMaterial?.state).toBe('active')
+
+      byText(container, 'Return to saved photographs')!.click()
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('an expired token that is NOT the bound one still travels — a real 401 revokes', async () => {
+    // Same age, same shape — but never the token the record was bound to
+    // (the fingerprint cannot match). There is no local exemption for it:
+    // it goes to the server, and the server's 401 is the rejection that
+    // revokes, exactly like any other invalid sign-in.
+    const now = Math.floor(Date.now() / 1000)
+    const iat = now - 8 * 86400
+    sessionToken = [
+      encodeJwtPart({ alg: 'HS256' }),
+      encodeJwtPart({ sub: 'account', iat, exp: iat + 604800 }),
+      'a'.repeat(43),
+    ].join('.')
+    lockMaterial = await activeLockMaterial({
+      fingerprint: base64Bytes(2, 32), iat, highestIat: iat, trustedAt: iat,
+      exp: Math.min(iat + 2_592_000, 9_007_199_254_740_991),
+    })
+    const defaultFetch = globals.fetch
+    const calls: string[] = []
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      if (path.endsWith('/api/account')) return new Response('{"error":"Authentication required"}', { status: 401 })
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      const container = await mount(true)
+      byText(container, 'Open full Library online')!.click()
+      expect(await waitFor(() => lockMaterial?.state === 'revoked')).toBe(true)
+      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(true)
+      expect(files['session.json']).toBeUndefined()
+      expect(byText(container, 'Return to saved photographs')).toBeUndefined()
     } finally {
       globals.fetch = defaultFetch
     }
@@ -1637,7 +1848,7 @@ describe('desktop catalogue workbench', () => {
       expect(dom.document.activeElement).toBe(container.querySelector('#library-unenrolled-title'))
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
-      byText(container, 'Continue online')!.click()
+      byText(container, 'Open full Library online')!.click()
       await settle()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(true)
     } finally {
@@ -2751,7 +2962,7 @@ describe('desktop catalogue workbench', () => {
       'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
       ...fileOverrides,
     })
-    byText(container, 'Continue online')!.click()
+    byText(container, 'Open full Library online')!.click()
     await waitFor(() => container.querySelector('.admin-page'))
     await settle()
     return { container, sealed }
@@ -2767,6 +2978,120 @@ describe('desktop catalogue workbench', () => {
     form.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
     await settle()
   }
+
+  test('macOS keychain migration migrates one copy at a time with progress across the bridge', async () => {
+    dom.document.documentElement.dataset.macosShell = '1'
+    migrationPending = 3
+    try {
+      const { container } = await mountEnrolledOnline('correct library password')
+      await openSettings(container)
+      expect(await waitFor(() => row(container, 'Older saved copies'))).not.toBeNull()
+      const migrationRow = row(container, 'Older saved copies')!
+      expect(migrationRow.textContent).toContain('3 need migration')
+      expect(migrationRow.textContent).not.toContain('secret')
+
+      const migrate = [...migrationRow.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Migrate…')!
+      migrate.click()
+      expect(await waitFor(() => migrationPending === 0)).toBe(true)
+      expect(invokeCalls.filter((call) => call.command === 'vault_migrate_next').length).toBe(3)
+      // Counts only ever cross the bridge — no account names, no values.
+      for (const call of invokeCalls.filter((entry) => entry.command.startsWith('vault_migration') || entry.command === 'vault_migrate_next')) {
+        expect(JSON.stringify(call.args ?? {})).not.toContain('manorama.gallery-key')
+      }
+      await settle()
+    } finally {
+      delete dom.document.documentElement.dataset.macosShell
+    }
+  })
+
+  test('the migration row offers Stop only while a run is busy', async () => {
+    dom.document.documentElement.dataset.macosShell = '1'
+    migrationPending = 1
+    try {
+      const { container } = await mountEnrolledOnline('correct library password')
+      await openSettings(container)
+      expect(await waitFor(() => row(container, 'Older saved copies'))).not.toBeNull()
+      const migrationRow = row(container, 'Older saved copies')!
+      // Idle: the only action is Migrate — Stop belongs to a running loop.
+      expect([...migrationRow.querySelectorAll('button')].some((button) => button.textContent === 'Stop')).toBe(false)
+      expect([...migrationRow.querySelectorAll('button')].some((button) => button.textContent === 'Migrate…')).toBe(true)
+    } finally {
+      delete dom.document.documentElement.dataset.macosShell
+    }
+  })
+
+  test('macOS keychain migration stops between items and resumes later through the same action', async () => {
+    dom.document.documentElement.dataset.macosShell = '1'
+    migrationPending = 3
+    // One refusal mid-run: the loop ends immediately with an honest
+    // remainder, and the same Migrate action resumes the rest later.
+    migrationRefusalAt = 2
+    try {
+      const { container } = await mountEnrolledOnline('correct library password')
+      await openSettings(container)
+      expect(await waitFor(() => row(container, 'Older saved copies'))).not.toBeNull()
+
+      const migrateButton = () => [...row(container, 'Older saved copies')!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent === 'Migrate…')!
+      migrateButton().click()
+      // First item migrates, the second step is refused — the run ends there.
+      expect(await waitFor(() => migrationPending === 2)).toBe(true)
+      expect(await waitFor(() => container.textContent?.includes('Migration paused'))).toBe(true)
+      expect(invokeCalls.filter((call) => call.command === 'vault_migrate_next').length).toBe(2)
+
+      // Resume: the remainder drains through the same action.
+      migrateButton().click()
+      expect(await waitFor(() => migrationPending === 0)).toBe(true)
+      expect(await waitFor(() => container.textContent?.includes('are migrated'))).toBe(true)
+    } finally {
+      delete dom.document.documentElement.dataset.macosShell
+    }
+  })
+
+  test('a generic storage failure never reads as the owner declining', async () => {
+    dom.document.documentElement.dataset.macosShell = '1'
+    migrationPending = 2
+    migrationFailureAt = 1
+    try {
+      const { container } = await mountEnrolledOnline('correct library password')
+      await openSettings(container)
+      expect(await waitFor(() => row(container, 'Older saved copies'))).not.toBeNull()
+      const migrateButton = [...row(container, 'Older saved copies')!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent === 'Migrate…')!
+      migrateButton.click()
+      expect(await waitFor(() => container.textContent?.includes('Migration could not continue'))).toBe(true)
+      expect(container.textContent).not.toContain('one was declined')
+      // The Migrate action returns after the run ends — the failure is not a dead end.
+      expect(await waitFor(() => [...row(container, 'Older saved copies')!.querySelectorAll<HTMLButtonElement>('button')]
+        .some((button) => button.textContent === 'Migrate…'))).toBe(true)
+    } finally {
+      delete dom.document.documentElement.dataset.macosShell
+    }
+  })
+
+  test('closing Settings stops a running migration between items', async () => {
+    dom.document.documentElement.dataset.macosShell = '1'
+    migrationPending = 50
+    try {
+      const { container } = await mountEnrolledOnline('correct library password')
+      await openSettings(container)
+      expect(await waitFor(() => row(container, 'Older saved copies'))).not.toBeNull()
+      const migrateButton = [...row(container, 'Older saved copies')!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent === 'Migrate…')!
+      migrateButton.click()
+      // Let the run start, then close the surface it belongs to mid-run.
+      expect(await waitFor(() => migrationPending < 50)).toBe(true)
+      container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+      await settle()
+      const remainder = migrationPending
+      expect(remainder).toBeGreaterThan(0)
+      // Nothing migrates after the close — the loop ended between items.
+      await settle()
+      expect(migrationPending).toBe(remainder)
+    } finally {
+      delete dom.document.documentElement.dataset.macosShell
+    }
+  })
 
   test('enrolled Settings names the real expiry and offers password management and turn-off', async () => {
     const { container } = await mountEnrolledOnline('correct library password')
@@ -2921,8 +3246,8 @@ describe('desktop catalogue workbench', () => {
       await settle()
       const generationBefore = lockMaterial!.passwordGeneration
       await submitSheetForm(container)
-      await waitFor(() => invokeCalls.some((call) => call.command === 'library_lock_reset_password'))
-      expect(lockMaterial!.passwordGeneration).toBe(generationBefore + 1)
+      await waitFor(() => lockMaterial!.passwordGeneration === generationBefore + 1)
+      expect(invokeCalls.some((call) => call.command === 'library_lock_reset_password')).toBe(true)
       // Reset preserves grant state exactly — it never itself re-enables.
       expect(lockMaterial!.state).toBe('active')
       await waitFor(() => container.querySelector('.m-sheet') === null)
@@ -3513,7 +3838,23 @@ describe('desktop catalogue workbench', () => {
       return new Response(JSON.stringify({}), { status: 200 })
     }) as unknown as typeof fetch
     try {
-      const container = await mount(true)
+      sessionToken = validSessionToken()
+      const lockPassword = 'correct library password'
+      const lockSnapshot = await sealSnapshot(lockPassword, {
+        account: 'account',
+        device: DEVICE_ID,
+        origin: 'https://manorama.xyz',
+        passwordGeneration: 1,
+        snapshotGeneration: 1,
+      }, snapshotPayload([]))
+      lockMaterial = await activeLockMaterial({ digest: lockSnapshot.digest, kdf: lockSnapshot.spec })
+      lockVerifier = lockSnapshot.verifier
+      const container = await mount(true, undefined, 'pro', {
+        'offline-library.json': lockSnapshot.envelope,
+        'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+      })
+      byText(container, 'Open full Library online')!.click()
+      await waitFor(() => container.querySelector<HTMLElement>('[aria-labelledby="lib-compact-title"]'))
       const accountSection = container.querySelector<HTMLElement>('[aria-labelledby="lib-compact-title"]')!
       expect(accountSection.querySelector(`[data-gallery-card="kashmir"]`)).not.toBeNull()
 
@@ -3527,11 +3868,26 @@ describe('desktop catalogue workbench', () => {
       const hide = calls.find((call) => call.url.includes('/api/galleries/kashmir/hide'))
       expect(hide?.method).toBe('PATCH')
       expect(JSON.parse(hide?.body ?? '{}').hidden).toBe(true)
+      const blockIndex = invokeCalls.findIndex((call) => call.command === 'library_lock_block')
+      expect(blockIndex).toBeGreaterThanOrEqual(0)
+      expect(invokeCalls[blockIndex]?.args?.idHash).toBe((await hexDigest('g1')).slice(0, 32))
+      expect(invokeCalls[blockIndex]?.args?.idHash).not.toBe((await hexDigest('kashmir')).slice(0, 32))
+      const hideIndex = calls.findIndex((call) => call.url.includes('/api/galleries/kashmir/hide'))
+      expect(hideIndex).toBeGreaterThanOrEqual(0)
+      expect(lockMaterial?.blocked).toEqual([invokeCalls[blockIndex]?.args?.idHash])
       const hiddenSection = container.querySelector<HTMLElement>('.lib-hidden-section')!
       expect(hiddenSection).not.toBeNull()
       hiddenSection.querySelector<HTMLButtonElement>('.lib-hidden-toggle')!.click()
       await settle()
-      expect(hiddenSection.querySelector(`[data-gallery-card="kashmir"]`)).not.toBeNull()
+      // Enrolled devices gate Hidden galleries behind the Library password.
+      const gateField = container.querySelector<HTMLInputElement>('.m-sheet input[type="password"]')
+      if (gateField) {
+        setInput(gateField, lockPassword)
+        await settle()
+        sheetButton(container, 'Open')!.click()
+        await settle()
+      }
+      expect(await waitFor(() => hiddenSection.querySelector(`[data-gallery-card="kashmir"]`))).not.toBeNull()
       expect(container.querySelector('[aria-labelledby="lib-compact-title"] [data-gallery-card="kashmir"]')).toBeNull()
     } finally {
       globals.fetch = defaultFetch
@@ -3600,13 +3956,14 @@ describe('desktop catalogue workbench', () => {
     }) as unknown as typeof fetch
     try {
       const container = await mount(true, undefined, 'pro', {
+        'offline-library.json': sealed.envelope,
         'library-prefs.json': JSON.stringify({
           version: 2,
           lockRequired: true,
           hidden: [`local:${GALLERY_ID}`],
         }),
       })
-      byText(container, 'Continue online')!.click()
+      byText(container, 'Open full Library online')!.click()
       expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
       const toggle = () => container.querySelector<HTMLButtonElement>('.lib-hidden-toggle')!
       await waitFor(() => toggle())

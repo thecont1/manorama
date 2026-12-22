@@ -259,7 +259,14 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
         <ul class="offline-library-list" aria-label="Saved galleries available offline" aria-busy={openingId !== null}>
           {rows.map(renderRow)}
         </ul>
-      ) : <p class="desktop-notice">No saved galleries are available offline.</p>}
+      ) : hiddenCount > 0 ? (
+        // A Hidden-only Library is not empty: saying so here would
+        // contradict the section below, so the update direction appears
+        // only when nothing at all is saved.
+        null
+      ) : (
+        <p class="desktop-notice">No galleries are saved for offline viewing yet. Go online and open Settings → Update offline Library to save them on this device.</p>
+      )}
     {hiddenCount > 0 ? (
       <section class="offline-hidden-section" aria-labelledby="offline-hidden-title">
         <button

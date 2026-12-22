@@ -15,6 +15,7 @@ import {
   verifyDesktopSession,
   proveOfflineSession,
   offlineSessionProofFromToken,
+  matchesExpiredBoundToken,
 } from './session' 
 
 describe('verifyDesktopSession', () => {
@@ -69,6 +70,53 @@ describe('verifyDesktopSession', () => {
   test('a verification that never answers times out as unreachable', async () => {
     const hanging = (async () => new Promise<Response>(() => {})) as typeof fetch
     await expect(verifyDesktopSession('https://manorama.xyz', 'token', { fetcher: hanging, timeoutMs: 1 })).resolves.toBe('unreachable')
+  })
+})
+
+describe('matchesExpiredBoundToken', () => {
+  const encode = (value: unknown) => btoa(JSON.stringify(value)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+  const tokenFor = (claims: Record<string, unknown>, alg = 'HS256') =>
+    [encode({ alg }), encode(claims), 'a'.repeat(43)].join('.')
+  const fingerprintOf = async (token: string) =>
+    btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))))
+
+  test('the exact expired bound token matches by fingerprint and original claims', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    // Day 8: the seven-day online token expired a day ago, inside the
+    // thirty-day offline grant that was bound to it.
+    const iat = now - 8 * 86400
+    const token = tokenFor({ sub: 'account', iat, exp: iat + 604800 })
+    const material = { fingerprint: await fingerprintOf(token), account: 'account', iat }
+    expect(await matchesExpiredBoundToken(token, material, now)).toBe(true)
+  })
+
+  test('a still-valid token, another token, wrong claims and tampered structure never match', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const iat = now - 8 * 86400
+    const token = tokenFor({ sub: 'account', iat, exp: iat + 604800 })
+    const fingerprint = await fingerprintOf(token)
+    const material = { fingerprint, account: 'account', iat }
+    // valid token — must travel to the server, never bypass
+    const valid = tokenFor({ sub: 'account', iat: now - 60, exp: now + 604739 })
+    expect(await matchesExpiredBoundToken(valid, { fingerprint: await fingerprintOf(valid), account: 'account', iat: now - 60 }, now)).toBe(false)
+    // same claims, different bytes — the fingerprint binds the exact token
+    const other = tokenFor({ sub: 'account', iat, exp: iat + 604800 }, 'HS256') + ''
+    const lookalike = tokenFor({ sub: 'account', iat, exp: iat + 604799 })
+    expect(await matchesExpiredBoundToken(lookalike, material, now)).toBe(false)
+    expect(other).not.toBe(lookalike)
+    // claim drift against authenticated material
+    expect(await matchesExpiredBoundToken(token, { fingerprint, account: 'other-account', iat }, now)).toBe(false)
+    expect(await matchesExpiredBoundToken(token, { fingerprint, account: 'account', iat: iat - 1 }, now)).toBe(false)
+    expect(await matchesExpiredBoundToken(token, { fingerprint: 'AAAA', account: 'account', iat }, now)).toBe(false)
+    // structural rejections
+    expect(await matchesExpiredBoundToken(token, null, now)).toBe(false)
+    expect(await matchesExpiredBoundToken('not-a-token', material, now)).toBe(false)
+    expect(await matchesExpiredBoundToken(tokenFor({ sub: 'account', iat, exp: iat + 604800, typ: 'handoff' }), material, now)).toBe(false)
+    expect(await matchesExpiredBoundToken(tokenFor({ sub: 'other', iat, exp: iat + 604800 }), material, now)).toBe(false)
+    // a token whose bindings match but which is not expired yet must not bypass
+    const futureIat = now - 100
+    const validBound = tokenFor({ sub: 'account', iat: futureIat, exp: now + 604700 - 100 })
+    expect(await matchesExpiredBoundToken(validBound, { fingerprint: await fingerprintOf(validBound), account: 'account', iat: futureIat }, now)).toBe(false)
   })
 })
 

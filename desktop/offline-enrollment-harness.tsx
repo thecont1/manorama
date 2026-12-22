@@ -61,11 +61,48 @@ const calls: {
 } = { confirmations: [], enrollments: [] }
 Object.assign(window, { __offlineEnrollmentHarness: calls })
 
+// Completion outcomes the spec drives directly: a zero-result enrollment
+// (nothing ready, nothing committed) and a partial one (a row committed
+// while every exclusion reason is represented). Both are fixture-local.
+const outcome = params.get('outcome')
+const cloudRow: SavedRow = {
+  account: proof.account,
+  hidden: false,
+  id: 'aa6f2d41-3f0c-4f1e-9d62-7d3c34f0a112',
+  kind: 'cloud',
+  owner: proof.ownerSlug,
+  slug: 'monsoon',
+  sourceDigest: 'd'.repeat(64),
+  title: 'Monsoon',
+}
+
 const operations: OfflineEnrollmentOperations = {
   checkStorage: async () => true,
   proveSession: async () => proof,
   buildRows: async (input) => {
     calls.confirmations.push(input.confirmation ? structuredClone(input.confirmation) : null)
+    if (outcome === 'zero') {
+      return {
+        rows: [],
+        exclusions: [
+          { reason: 'copy-missing', id: 'missing-one', slug: 'missing-one' },
+          { reason: 'copy-missing', id: 'missing-two', slug: 'missing-two' },
+        ],
+        confirmations: [],
+      }
+    }
+    if (outcome === 'partial') {
+      return {
+        rows: [cloudRow],
+        exclusions: [
+          { reason: 'copy-missing', id: 'missing', slug: 'missing' },
+          { reason: 'stale-copy', id: 'stale', slug: 'stale' },
+          { reason: 'all-concealed', id: 'concealed', slug: 'concealed' },
+          { reason: 'online-identity-mismatch', id: 'unverified', slug: 'unverified' },
+        ],
+        confirmations: [],
+      }
+    }
     if (!input.confirmation) return { rows: [], exclusions: [], confirmations: structuredClone(candidates) }
     const confirmed = new Set(input.confirmation.confirmedIds)
     return {
@@ -82,10 +119,12 @@ const operations: OfflineEnrollmentOperations = {
 }
 
 function Harness() {
-  const [enrolled, setEnrolled] = useState(false)
+  const [enrolled, setEnrolled] = useState<{ rows: number } | null>(null)
   if (enrolled) {
+    // The zero outcome must not celebrate a setup that never happened:
+    // the harness completion page mirrors the committed row count.
     return <main class="offline-enrollment-harness-complete">
-      <h1>Offline viewing is set up.</h1>
+      <h1>{enrolled.rows > 0 ? 'Offline viewing is set up.' : 'Offline viewing was not set up.'}</h1>
     </main>
   }
   return <OfflineEnrollmentSheet
@@ -96,7 +135,7 @@ function Harness() {
     verifyLegacyPassword={async (candidate) => candidate === 'correct current password'}
     authorized={() => true}
     onClose={() => undefined}
-    onEnrolled={() => setEnrolled(true)}
+    onEnrolled={(result) => setEnrolled({ rows: result.rows })}
     operations={operations}
   />
 }

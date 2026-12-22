@@ -46,11 +46,22 @@ const tokenEndingAt = (exp: number) => {
 
 type EnrollmentCall = EnrollOfflineLibraryInput
 
+const readyRow = {
+  kind: 'cloud' as const,
+  account: 'account-1',
+  hidden: false,
+  id: 'gallery-1',
+  owner: 'owner',
+  slug: 'mist',
+  sourceDigest: 'a'.repeat(64),
+  title: 'Mist',
+}
+
 const operations = (over: Partial<OfflineEnrollmentOperations> = {}) => ({
   checkStorage: async () => true,
   proveSession: async () => proof,
-  buildRows: async () => ({ rows: [], exclusions: [], confirmations: [] }),
-  enroll: async () => ({ slot: 'slot', rows: 0 }),
+  buildRows: async () => ({ rows: [readyRow], exclusions: [], confirmations: [] }),
+  enroll: async (input: EnrollOfflineLibraryInput) => ({ slot: 'slot', rows: input.rows.length }),
   calls: {
     enrollments: [] as EnrollmentCall[],
     checks: 0,
@@ -140,13 +151,12 @@ describe('OfflineEnrollmentSheet', () => {
     expect(enrollments).toBe(0)
   })
 
-  test('the password copy names when the current sign-in ends', async () => {
-    const exp = Math.floor(Date.now() / 1000) + 1800
+  test('the password copy names the thirty-day grant from the last online check', async () => {
     const ops = operations()
-    const { container } = mount(ops, { session: { token: tokenEndingAt(exp), ownerSlug: 'owner', tier: 'pro' } })
+    const { container } = mount(ops)
     await settle()
-    const expected = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(exp * 1000))
-    expect(container.textContent).toContain(`Offline viewing ends when this sign-in ends: ${expected}`)
+    expect(container.textContent).toContain('Offline viewing ends 30 days after the last successful online check')
+    expect(container.textContent).not.toContain('ends when this sign-in ends')
   })
 
   test('password policy and confirmation are enforced before verification or ownership network work', async () => {
@@ -231,6 +241,10 @@ describe('OfflineEnrollmentSheet', () => {
       legacyPassword: 'old hidden password',
       rows: [row],
     })
+    expect(container.textContent).toContain('Offline viewing is set up for one saved gallery')
+    expect(enrolled).toEqual([])
+    sheetButton(container, 'Done')!.click()
+    await settle()
     expect(enrolled).toEqual([{ slot: 'slot', rows: 1, exclusions: 0 }])
   })
 
@@ -374,8 +388,12 @@ describe('OfflineEnrollmentSheet', () => {
     expect(closed).toBe(0)
     expect(container.querySelector('.m-sheet')).not.toBeNull()
 
-    resolveEnroll({ slot: 'slot', rows: 0 })
+    resolveEnroll({ slot: 'slot', rows: 1 })
     await settle()
+    await settle()
+    expect(container.textContent).toContain('Offline viewing is set up for one saved gallery')
+    expect(enrolled).toHaveLength(0)
+    sheetButton(container, 'Done')!.click()
     await settle()
     expect(enrolled).toHaveLength(1)
   })
@@ -470,6 +488,10 @@ describe('OfflineEnrollmentSheet', () => {
     expect(builds[1].confirmation).toEqual({ confirmedIds: [id], complete: true })
     expect(enrollments).toHaveLength(1)
     expect(enrollments[0].rows).toEqual([localRow])
+    expect(container.textContent).toContain('Offline viewing is set up for one saved gallery')
+    expect(enrolled).toEqual([])
+    sheetButton(container, 'Done')!.click()
+    await settle()
     expect(enrolled).toEqual([{ slot: 'slot', rows: 1, exclusions: 0 }])
   })
 
@@ -503,9 +525,9 @@ describe('OfflineEnrollmentSheet', () => {
     await settle()
 
     expect(builds[1].confirmation).toEqual({ confirmedIds: [], complete: true })
-    expect(enrollments).toHaveLength(1)
-    expect(enrollments[0].rows).toEqual([])
-    expect(enrolled).toEqual([{ slot: 'slot', rows: 0, exclusions: 1 }])
+    expect(enrollments).toHaveLength(0)
+    expect(container.textContent).toContain('Offline viewing was not set up')
+    expect(enrolled).toEqual([])
   })
 
   test('a renewed confirmation request after completion fails closed before enrollment', async () => {
@@ -649,7 +671,7 @@ describe('OfflineEnrollmentSheet', () => {
         confirmations.push(input.confirmation)
         if (builds === 1) return { rows: [], exclusions: [], confirmations: [candidate] }
         if (builds === 2) throw Error('network down')
-        return { rows: [], exclusions: [], confirmations: [] }
+        return { rows: [readyRow], exclusions: [], confirmations: [] }
       },
       enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
     })
@@ -692,7 +714,7 @@ describe('OfflineEnrollmentSheet', () => {
         builds += 1
         return builds === 1
           ? { rows: [], exclusions: [], confirmations: [candidate] }
-          : { rows: [], exclusions: [], confirmations: [] }
+          : { rows: [readyRow], exclusions: [], confirmations: [] }
       },
       enroll: async () => {
         throw new OfflineEnrollmentError('incorrect-password', 'Incorrect Library password')
@@ -722,6 +744,162 @@ describe('OfflineEnrollmentSheet', () => {
     expect(passwordInputs(container)).toHaveLength(3)
     expect(dom.document.activeElement).toBe(passwordInputs(container)[0])
     expect(passwordInputs(container)[0]!.getAttribute('aria-invalid')).toBe('true')
+  })
+
+
+  test('refresh mode verifies the current password, persists a focused summary, and closes only through Done', async () => {
+    const order: string[] = []
+    const refreshes: Array<Parameters<NonNullable<OfflineEnrollmentOperations['refresh']>>[0]> = []
+    const ops = operations({
+      verifyPassword: async () => { order.push('password'); return { revision: 'slot-after-password' } },
+      buildRows: async () => {
+        order.push('rows')
+        return {
+          rows: [readyRow],
+          exclusions: [
+            { reason: 'copy-missing', id: 'missing', slug: 'missing' },
+            { reason: 'all-concealed', id: 'hidden', slug: 'hidden' },
+            { reason: 'stale-copy', id: 'stale', slug: 'stale' },
+            { reason: 'online-identity-mismatch', id: 'mismatch', slug: 'mismatch' },
+          ],
+          confirmations: [],
+        }
+      },
+      refresh: async (input) => { refreshes.push(input); return { revision: 'slot-after-refresh', rows: input.rows.length } },
+    })
+    const { container, enrolled } = mount(ops, { mode: 'refresh', expectedSlot: 'slot-before' })
+    await settle()
+    expect(passwordInputs(container)).toHaveLength(1)
+    expect(passwordInputs(container)[0]!.getAttribute('autocomplete')).toBe('current-password')
+    expect(container.textContent).not.toContain('Repeat Library password')
+
+    setInput(passwordInputs(container)[0]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+
+    expect(order).toEqual(['password', 'rows'])
+    expect(refreshes).toHaveLength(1)
+    expect(refreshes[0]).toMatchObject({
+      password: 'correct horse battery',
+      rows: [readyRow],
+      expectedSlot: 'slot-after-password',
+    })
+    expect(container.textContent).toContain('Offline viewing is updated for one saved gallery')
+    expect(container.textContent).toContain('One gallery is not saved on this device')
+    expect(container.textContent).toContain('One gallery needs updating')
+    expect(container.textContent).toContain('One gallery has no visible photographs')
+    expect(container.textContent).toContain('One gallery could not be verified')
+    const status = container.querySelector<HTMLElement>('[role="status"][aria-live="polite"]')
+    expect(status).toBeTruthy()
+    expect(dom.document.activeElement).toBe(status)
+    expect(enrolled).toEqual([])
+
+    sheetButton(container, 'Done')!.click()
+    await settle()
+    expect(enrolled).toEqual([{ slot: 'slot-after-refresh', rows: 1, exclusions: 4 }])
+  })
+
+  test('refresh over partial online evidence publishes nothing and presents a retry', async () => {
+    const refreshes: unknown[] = []
+    const ops = operations({
+      verifyPassword: async () => ({ revision: 'slot-after-password' }),
+      buildRows: async () => ({
+        rows: [readyRow],
+        exclusions: [{ reason: 'online-unavailable', id: 'offline', slug: 'offline' }],
+        confirmations: [],
+      }),
+      refresh: async (input) => { refreshes.push(input); return { revision: 'slot-after-refresh', rows: input.rows.length } },
+    })
+    const { container, enrolled } = mount(ops, { mode: 'refresh', expectedSlot: 'slot-before' })
+    await settle()
+    setInput(passwordInputs(container)[0]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+
+    expect(refreshes).toHaveLength(0)
+    expect(container.textContent).toContain('Some saved galleries could not be verified online')
+    expect(container.textContent).toContain('Nothing was updated')
+    expect(enrolled).toEqual([])
+    // The form stays open for a retry — no completion, no Done.
+    expect(sheetButton(container, 'Done')).toBeFalsy()
+  })
+
+  test('refresh mode shows an actionable zero-result summary without replacing the existing snapshot', async () => {
+    let refreshes = 0
+    const ops = operations({
+      verifyPassword: async () => ({ revision: 'slot-after-password' }),
+      buildRows: async () => ({ rows: [], exclusions: [{ reason: 'copy-missing', id: 'missing', slug: 'missing' }], confirmations: [] }),
+      refresh: async () => { refreshes += 1; return { revision: 'slot-after-refresh', rows: 0 } },
+    })
+    const { container, enrolled } = mount(ops, { mode: 'refresh', expectedSlot: 'slot-before' })
+    await settle()
+    setInput(passwordInputs(container)[0]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+
+    expect(refreshes).toBe(0)
+    expect(container.textContent).toContain('Your existing offline Library was left unchanged')
+    expect(container.textContent).toContain('Add or repair a saved copy, then update offline viewing again')
+    expect(sheetButton(container, 'Done')).toBeTruthy()
+    sheetButton(container, 'Done')!.click()
+    await settle()
+    expect(enrolled).toEqual([{ slot: '', rows: 0, exclusions: 1 }])
+  })
+
+  test('refresh wrong password is a persistent-verifier failure before titles or ownership work', async () => {
+    let rows = 0
+    let verifies = 0
+    let proofs = 0
+    const ops = operations({
+      proveSession: async () => { proofs += 1; return proof },
+      verifyPassword: async () => { verifies += 1; throw { kind: 'incorrect-password' } },
+      refresh: async () => { throw Error('must not refresh') },
+      buildRows: async () => { rows += 1; return { rows: [readyRow], exclusions: [], confirmations: [] } },
+    })
+    const { container } = mount(ops, { mode: 'refresh', expectedSlot: 'slot-before' })
+    await settle()
+    setInput(passwordInputs(container)[0]!, 'wrong')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+
+    expect(rows).toBe(0)
+    expect(container.textContent).toContain('The current Library password does not match')
+    expect({ proofs, verifies }).toEqual({ proofs: 1, verifies: 1 })
+    expect(passwordInputs(container)[0]!.getAttribute('aria-invalid')).toBe('true')
+    expect(dom.document.activeElement).toBe(passwordInputs(container)[0])
+  })
+
+  test('first enrollment with zero ready rows does not activate an empty grant', async () => {
+    let enrollments = 0
+    const ops = operations({
+      buildRows: async () => ({ rows: [], exclusions: [{ reason: 'copy-missing', id: 'missing', slug: 'missing' }], confirmations: [] }),
+      enroll: async () => { enrollments += 1; return { slot: 'slot', rows: 0 } },
+    })
+    const { container, enrolled } = mount(ops)
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    submit(container)
+    await settle()
+    await settle()
+
+    expect(enrollments).toBe(0)
+    expect(container.textContent).toContain('Offline viewing was not set up')
+    expect(sheetButton(container, 'Done')).toBeTruthy()
+    sheetButton(container, 'Done')!.click()
+    await settle()
+    expect(enrolled).toEqual([{ slot: '', rows: 0, exclusions: 1 }])
   })
 
 })

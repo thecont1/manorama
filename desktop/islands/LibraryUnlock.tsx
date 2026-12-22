@@ -14,9 +14,9 @@ const unlockMessage = (error: unknown): string => {
     if (error.kind === 'throttled') {
       return error.retryAt ? `Too many tries. Try again after ${endDate(error.retryAt)}.` : 'Too many tries. Try again later.'
     }
-    if (error.kind === 'expired') return 'Offline viewing has ended. Continue online to renew it.'
-    if (error.kind === 'revoked') return 'Offline viewing is off for this device. Continue online to open your Library.'
-    if (error.kind === 'clock-rollback') return 'The clock on this device moved backwards. Continue online to check your Library.'
+    if (error.kind === 'expired') return 'Offline viewing has ended. Open the full Library online to renew it.'
+    if (error.kind === 'revoked') return 'Offline viewing is off for this device. Open your full Library online.'
+    if (error.kind === 'clock-rollback') return 'The clock on this device moved backwards. Open the full Library online to check your Library.'
     if (error.kind === 'native-unavailable') return 'Secure storage is unavailable on this device.'
   }
   return 'Offline access needs repair. Your files have not been replaced.'
@@ -43,7 +43,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
   const headingRef = useRef<HTMLHeadingElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
   const repairRef = useRef<HTMLButtonElement>(null)
-  const onlineLabel = hasSession === false ? 'Sign in online' : 'Continue online'
+  const onlineLabel = hasSession === false ? 'Sign in online' : 'Open full Library online'
   const focusState = !inspection ? 'checking'
     : inspection.kind !== 'enrolled' ? inspection.kind
     : offlineState(inspection.material, Math.floor(Date.now() / 1000))
@@ -145,7 +145,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       <section class="library-lock-panel" aria-labelledby="library-unenrolled-title">
         <p class="library-lock-kicker">Offline Library</p>
         <h1 id="library-unenrolled-title" ref={headingRef} tabIndex={-1}>Offline viewing is not set up.</h1>
-        <p>Continue online to open your Library.</p>
+        <p>Open the full Library online to look at your photographs.</p>
         <div class="library-lock-actions">
           <button type="button" class="m-btn m-btn--primary library-lock-primary" onClick={onOnline}>{onlineLabel}</button>
         </div>
@@ -160,10 +160,11 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     <div class="desktop-titlebar" data-tauri-drag-region />
     <section class="library-lock-panel" aria-labelledby="library-lock-title">
       <p class="library-lock-kicker">Offline Library</p>
-      <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}>Your Library is locked.</h1>
+      <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}>Your Library</h1>
       {state === 'active' ? (
         <>
-          <p>Enter the Library password on this device to open saved galleries without a network connection. Offline viewing ends on {endDate(material.exp)}.</p>
+          <p>Enter your Library password to look at the photographs saved on this device.</p>
+          <p class="library-lock-until">Available offline until {endDate(material.exp)}.</p>
           <form class="library-lock-form" onSubmit={(event) => void submit(event)}>
             <label htmlFor="library-password">Library password</label>
             <input
@@ -180,7 +181,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
             {message ? <p id="library-lock-error" class="library-lock-error" role="alert">{message}</p> : null}
             <div class="library-lock-actions">
               <button type="submit" class="m-btn m-btn--primary library-lock-primary" disabled={busy || !password}>
-                {busy ? 'Unlocking…' : 'Unlock offline'}
+                {busy ? 'Opening…' : 'Open saved photographs'}
               </button>
               <button type="button" class="m-btn m-btn--secondary library-lock-secondary" disabled={busy} onClick={onOnline}>{onlineLabel}</button>
             </div>
@@ -189,9 +190,9 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       ) : (
         <>
           <p>
-            {state === 'revoked' ? 'Offline viewing is off for this device. Continue online to open your Library.'
-              : state === 'expired' ? `Offline viewing ended on ${endDate(material.exp)}. Continue online to renew it.`
-              : 'The clock on this device moved backwards. Continue online to check your Library.'}
+            {state === 'revoked' ? 'Offline viewing is off for this device. Open your full Library online.'
+              : state === 'expired' ? `Offline viewing ended on ${endDate(material.exp)}. Open the full Library online to renew it.`
+              : 'The clock on this device moved backwards. Open the full Library online to check your Library.'}
           </p>
           {message ? <p class="library-lock-error" role="alert">{message}</p> : null}
           <div class="library-lock-actions">

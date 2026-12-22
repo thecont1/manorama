@@ -138,6 +138,44 @@ export const offlineSessionProofFromToken = async (
   } catch { return null }
 }
 
+/** A locally expired bearer proves nothing online — sending it only buys a
+ *  certain 401, which the verification path correctly treats as a revocation
+ *  signal. The offline grant is independent of the seven-day online token by
+ *  design, so exactly one expired bearer is exempted from that trip: the
+ *  token the authenticated native record was originally bound to, byte for
+ *  byte. The match is a routing decision only — the fingerprint of the exact
+ *  token bytes plus the original sub/iat claims against authenticated
+ *  material — and the decoded claims never authorize anything online.
+ *  Anything else expired (another account's, a rotated-in replacement, a
+ *  forged lookalike) is not matched here: it follows the ordinary path and
+ *  its server answer decides. */
+export const matchesExpiredBoundToken = async (
+  token: string,
+  material: { fingerprint: string; account: string; iat: number } | null,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): Promise<boolean> => {
+  if (!material) return false
+  const parts = token.split('.')
+  if (parts.length !== 3 || parts[2].length !== 43 || parts.some(p => !/^[A-Za-z0-9_-]+$/.test(p))) return false
+  const decode = (segment: string) => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(atob(segment.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)),
+  ))
+  try {
+    const header = decode(parts[0])
+    const claims = decode(parts[1])
+    const { sub, iat, exp } = claims
+    if (header.alg !== 'HS256' || 'typ' in claims || typeof sub !== 'string' || !sub.trim() ||
+        !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || iat < 0 || iat > nowSeconds ||
+        iat >= exp || exp - iat > 604800) return false
+    // The exemption exists only for natural expiry — a still-valid token
+    // must travel to the server like any other.
+    if (nowSeconds < exp) return false
+    if (sub !== material.account || iat !== material.iat) return false
+    const fingerprint = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+    return btoa(String.fromCharCode(...new Uint8Array(fingerprint))) === material.fingerprint
+  } catch { return false }
+}
+
 // The server establishes authenticity. Decode only the very same credential
 // after a 200; never turn decoding into a substitute for verification.
 export const proveOfflineSession = async (

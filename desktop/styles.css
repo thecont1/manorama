@@ -226,6 +226,24 @@ body.manorama-desktop {
 /* Inside the stack the pill holds its own place — .admin-toast's fixed
    centering and slide-up would double-apply otherwise. */
 .desktop-toast-stack .admin-toast { position: static; transform: none; animation: none; }
+/* The update action inside a Keep toast is a real button, not toast text:
+   nothing in the toast chain may swallow its clicks, and it must read as
+   the one tappable thing inside an otherwise passive status pill. */
+.desktop-toast-action {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+  display: block;
+  margin: 6px auto 0;
+  padding: 4px 12px;
+  border: 1px solid rgba(var(--ink), .32);
+  border-radius: var(--m-pill);
+  background: transparent;
+  color: rgba(var(--ink), .88);
+  font: inherit;
+  cursor: pointer;
+}
+.desktop-toast-action:hover, .desktop-toast-action:focus-visible { border-color: rgba(var(--ink), .72); color: rgb(var(--ink)); }
 .desktop-device-line {
   margin: 14px 0 0;
   /* .72, not .6: the pane's ground is light in light mode and .6 lands at

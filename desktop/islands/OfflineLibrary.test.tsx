@@ -328,4 +328,20 @@ describe('OfflineLibrary', () => {
     expect(calls.opened).toEqual(['hidden-1'])
     expect(container.querySelector('.viewer-stage')).not.toBeNull()
   })
+
+  test('a truly empty Library points at online Settings → Update offline Library', async () => {
+    const { result } = resultFor({ rows: [], hidden: [] })
+    const container = await mount(result)
+    expect(container.textContent).toContain('No galleries are saved for offline viewing yet')
+    expect(container.textContent).toContain('Settings → Update offline Library')
+  })
+
+  test('a Hidden-only Library never contradicts itself with an empty message', async () => {
+    const { result } = resultFor({ rows: [], hidden: [{ id: 'hidden-1', title: 'Hidden album' }] })
+    const container = await mount(result)
+    expect(container.textContent).not.toContain('No galleries are saved for offline viewing yet')
+    expect(container.textContent).not.toContain('No saved galleries are available offline')
+    // The Hidden section itself is still there — the Library is not empty.
+    expect(container.querySelector('.offline-hidden-toggle')).not.toBeNull()
+  })
 })
