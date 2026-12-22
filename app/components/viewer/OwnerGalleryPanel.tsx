@@ -84,6 +84,9 @@ export type OwnerGalleryPanelProps = {
   onRefreshed?: () => void
   /** Post-remove landing — defaults to `libraryHref ?? '/'`. */
   onRemoved?: () => void
+  /** Host-specific protection that must complete before any cloud gallery
+   *  mutation. A rejection prevents the network write. */
+  beforeGalleryMutation?: () => Promise<void>
   /** Which slice of rows this instance renders. 'quick' is the front
    *  layer's common actions — share, reorder, refresh; 'rest' is
    *  everything else under More Settings; unset renders all rows. */
@@ -153,6 +156,7 @@ export default function OwnerGalleryPanel({
   onRenamed,
   onRefreshed,
   onRemoved,
+  beforeGalleryMutation,
   layer = 'all',
   management = false,
 }: OwnerGalleryPanelProps) {
@@ -213,6 +217,7 @@ export default function OwnerGalleryPanel({
     setEditNote(null)
     void (async () => {
       try {
+        await beforeGalleryMutation?.()
         const response = await api(`/api/galleries/${encodeURIComponent(slug)}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -308,6 +313,7 @@ export default function OwnerGalleryPanel({
     setReadNote(null)
     void (async () => {
       try {
+        await beforeGalleryMutation?.()
         const response = await api(`/api/galleries/${encodeURIComponent(slug)}/refresh`, {
           ...(await refreshRequestInit({ id: galleryId, sourceUrl, keyStore })),
           signal: AbortSignal.timeout(REFRESH_CLIENT_TIMEOUT_MS),
@@ -347,6 +353,7 @@ export default function OwnerGalleryPanel({
     setRemoveNote(null)
     void (async () => {
       try {
+        await beforeGalleryMutation?.()
         const response = await api(`/api/galleries/${encodeURIComponent(slug)}`, { method: 'DELETE' })
         const payload = await response.json().catch(() => ({})) as { error?: string }
         if (!response.ok) throw new Error(payload.error || 'That gallery could not be removed')

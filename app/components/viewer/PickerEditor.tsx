@@ -220,10 +220,12 @@ type Props = {
    *  receive the same draft shape: every item's orderKey, then the hidden
    *  orderKeys. A rejection lands in the note slot like an API failure. */
   onSaveOrder?: (order: string[], hidden: string[]) => Promise<void>
+  /** Host-specific protection required before the cloud picker PATCH. */
+  beforeGalleryMutation?: () => Promise<void>
 }
 
 export default function PickerEditor({
-  slug, displayTitle, galleryId, items, apiBase = '', token, selIndex, frameRef, pan, suppressClickRef, actionsRef, itemHeight, onItemHeight, currentPhotoId, onExit, onDone, doneHref, onSaved, onSaveOrder,
+  slug, displayTitle, galleryId, items, apiBase = '', token, selIndex, frameRef, pan, suppressClickRef, actionsRef, itemHeight, onItemHeight, currentPhotoId, onExit, onDone, doneHref, onSaved, onSaveOrder, beforeGalleryMutation,
 }: Props) {
   const [session, setSession] = useState<ReorderState<PickerEditItem>>(() => createReorderSession(items))
   // Concealment is a draft like order: nothing is hidden until Save
@@ -487,6 +489,7 @@ export default function PickerEditor({
         if (onSaveOrder) {
           await onSaveOrder(order, hidden)
         } else {
+          await beforeGalleryMutation?.()
           const base = apiBase.replace(/\/$/, '')
           const url = base ? `${base}/api/galleries/${encodeURIComponent(slug)}` : `/api/galleries/${encodeURIComponent(slug)}`
           const headers: Record<string, string> = { 'Content-Type': 'application/json' }

@@ -181,6 +181,8 @@ type Props = {
   onGalleryRenamed?: (slug: string) => void
   onGalleryRefreshed?: () => void
   onGalleryRemoved?: () => void
+  /** Host protection required before owner cloud mutations. */
+  beforeGalleryMutation?: () => Promise<void>
   foldLayout?: FoldLayout | null
   /** Homepage-only system-bar presentation; native geometry stays authoritative. */
   demoVerticalBarEdge?: FoldVerticalBarEdge
@@ -335,7 +337,7 @@ const writeViewPrefs = (slug: string, patch: Partial<ViewPrefs>) => {
  *  preserve their aspect ratio, fit height-first in strip mode, width-first in
  *  vertical mode (portraits contain both axes instead, so they cannot run
  *  past the fold), and within both axes in single mode without upscaling. */
-export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, readMetadata, persistPreferences = true }: Props) {
+export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
   const [settings, setSettings] = useState<GallerySettings>(initialSettings)
   const viewPrefs = useMemo(() => (embedded || typeof localStorage === 'undefined' ? {} : readViewPrefs(slug)), [slug, embedded])
   const [mode, setMode] = useState<Mode>(viewPrefs.mode ?? initialSettings.defaultMode)
@@ -1341,6 +1343,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     onRenamed: onGalleryRenamed,
     onRefreshed: onGalleryRefreshed,
     onRemoved: onGalleryRemoved,
+    beforeGalleryMutation,
     onReorder: openPickerEdit,
     currentPhotoId: () => images[indexRef.current]?.id ?? '',
     onTitleSaved: (title: string) => setTitleOverride(title),
@@ -4111,6 +4114,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                   onEditSaved?.(photoId)
                 } : undefined}
                 onSaveOrder={editStore?.save}
+                beforeGalleryMutation={editStore ? undefined : beforeGalleryMutation}
               />
             ) : (
             <>
