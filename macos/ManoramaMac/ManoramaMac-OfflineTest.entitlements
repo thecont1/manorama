@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Offline end-to-end test builds: a Developer ID signed shell carrying
+	     the shared keychain access group, validated by the embedded Developer
+	     ID provisioning profile (manorama-developer-id.provisionprofile, on
+	     the base App ID in.thecontrarian.manorama, which authorises the team
+	     wildcard group). Both pieces together, per the note in
+	     scripts/build-macos.sh — neither alone would survive AMFI. This is
+	     the custody shape the offline Library targets for distribution, so
+	     end-to-end evidence gathered under it is production-representative. -->
+	<key>com.apple.application-identifier</key>
+	<string>373K7W3LKU.in.thecontrarian.manorama</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>373K7W3LKU</string>
+
+	<key>keychain-access-groups</key>
+	<array>
+		<string>373K7W3LKU.manorama.shared</string>
+	</array>
+
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
+
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+</dict>
+</plist>

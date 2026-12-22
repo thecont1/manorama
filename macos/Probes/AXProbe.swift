@@ -57,6 +57,10 @@ func title(_ element: AXUIElement) -> String {
         ?? ""
 }
 
+func stringValue(_ element: AXUIElement, _ attribute: String) -> String {
+    value(element, attribute, as: String.self) ?? ""
+}
+
 func parent(_ element: AXUIElement) -> AXUIElement? {
     value(element, kAXParentAttribute, as: AXUIElement.self)
 }
@@ -211,6 +215,25 @@ func pressKey(_ code: UInt16, repeatCount: Int = 1, alt: Bool = false, cmd: Bool
     }
 }
 
+/// Type text through the real keyboard pipeline. Each character rides a
+/// unicode key event rather than a virtual keycode, so capitals, symbols
+/// and non-ASCII input all arrive exactly — the difference between a probe
+/// and a person with a clipboard manager. Controlled web inputs see the
+/// same input events physical typing produces.
+func typeText(_ text: String) {
+    let source = CGEventSource(stateID: .hidSystemState)
+    for scalar in text {
+        let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+        var utf16 = Array(String(scalar).utf16)
+        down?.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+        down?.post(tap: .cghidEventTap)
+        usleep(30_000)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+        up?.post(tap: .cghidEventTap)
+        usleep(30_000)
+    }
+}
+
 switch command {
 case "focus":
     guard let focused = value(app, kAXFocusedUIElementAttribute, as: AXUIElement.self) else {
@@ -289,6 +312,16 @@ case "key":
     let cmd = CommandLine.arguments.count >= 7 && CommandLine.arguments[6] == "cmd"
     pressKey(code, repeatCount: times, alt: alt, cmd: cmd)
     print("key \(code) x\(times)\(alt ? " alt" : "")\(cmd ? " cmd" : "")")
+
+case "type":
+    // type <text> — types into whatever holds focus, through the real
+    // keyboard pipeline. The caller is responsible for aiming focus first.
+    guard CommandLine.arguments.count >= 4 else {
+        print("usage: type <text>")
+        exit(1)
+    }
+    typeText(CommandLine.arguments[3])
+    print("typed \(CommandLine.arguments[3].count) characters")
 
 case "click":
     guard CommandLine.arguments.count >= 5,
@@ -385,6 +418,75 @@ case "clickweb":
     let y = frame.y + frame.h / 2
     click(at: CGPoint(x: x, y: y))
     print("clicked web at \(Int(x)),\(Int(y))")
+
+case "scroll":
+    // scroll <dy> — wheel steps inside the web area, negative down.
+    // Aimed at the web frame centre the way a person's trackpad is aimed
+    // at whatever is under the pointer.
+    let dy = CommandLine.arguments.count >= 4 ? Int(CommandLine.arguments[3]) ?? -3 : -3
+    var webFrame: (x: Double, y: Double, w: Double, h: Double)?
+    func findWebFrame(_ element: AXUIElement, _ depth: Int) -> Bool {
+        guard depth < 14 else { return false }
+        if role(element) == "AXScrollArea",
+           let pos = axPoint(element, kAXPositionAttribute),
+           let size = axSize(element, kAXSizeAttribute),
+           size.width > 200, size.height > 200 {
+            webFrame = (pos.x, pos.y, size.width, size.height)
+            return true
+        }
+        for child in children(element) where findWebFrame(child, depth + 1) { return true }
+        return false
+    }
+    _ = findWebFrame(window, 0)
+    guard let frame = webFrame else { print("scroll: no web frame"); exit(3) }
+    let point = CGPoint(x: frame.x + frame.w / 2, y: frame.y + frame.h / 2)
+    let source = CGEventSource(stateID: .hidSystemState)
+    CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(80_000)
+    for _ in 0..<abs(dy) {
+        let wheel = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(dy > 0 ? 60 : -60), wheel2: 0, wheel3: 0)
+        wheel?.post(tap: .cghidEventTap)
+        usleep(60_000)
+    }
+    print("scrolled \(dy)")
+
+case "clicklabel":
+    // Click a web element by its accessible label at its frame centre —
+    // the generic form for the cards, links and controls that are not
+    // AXButtons, since the WKWebView tree surfaces much of the Library as
+    // AXLink or AXStaticText. Matches any element whose title, description
+    // or value contains the argument, preferring interactive roles.
+    let needle = CommandLine.arguments.count >= 4 ? CommandLine.arguments[3] : ""
+    var interactive: AXUIElement?
+    var anyText: AXUIElement?
+    func scan(_ element: AXUIElement, _ depth: Int) {
+        guard depth < 18, interactive == nil else { return }
+        let r = role(element)
+        let names = [title(element),
+                     stringValue(element, kAXDescriptionAttribute),
+                     stringValue(element, kAXValueAttribute)]
+        let matched = names.contains { $0.contains(needle) && !needle.isEmpty }
+        if matched, axPoint(element, kAXPositionAttribute) != nil {
+            if r == "AXLink" || r == "AXButton" || r == "AXCheckBox" || r == "AXTextField" {
+                if interactive == nil { interactive = element }
+            } else if anyText == nil {
+                anyText = element
+            }
+        }
+        for child in children(element) { scan(child, depth + 1) }
+    }
+    scan(window, 0)
+    guard let target = interactive ?? anyText else {
+        print("clicklabel: nothing matches \"(needle)\"")
+        exit(3)
+    }
+    if let pos = axPoint(target, kAXPositionAttribute), let size = axSize(target, kAXSizeAttribute) {
+        click(at: CGPoint(x: pos.x + size.width / 2, y: pos.y + size.height / 2))
+        print("clicked \"(needle)\" as \(role(target)) at frame centre")
+        exit(0)
+    }
+    print("clicklabel: match has no frame")
+    exit(4)
 
 case "pressweb":
     // Press a button inside the web surface by its label.

@@ -310,6 +310,21 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     /// throwaway run cannot change the real account.
     private static let isIsolatedTestConfig = CommandLine.arguments.contains("--config")
 
+    /// `--forward-auth` exempts exactly the sign-in exchanges from the
+    /// isolation guard. Neither endpoint mutates the account: the desktop
+    /// exchange consumes a one-time handoff into a session, and the native
+    /// Apple exchange mints that handoff — a test run that must evidence
+    /// real enrolment (which exists only against the production origin)
+    /// cannot otherwise sign in at all. Everything else — registration,
+    /// sync, ordering, hidden flags — stays fake-answered, so the guard
+    /// still fully protects the account. Opt-in rather than default so
+    /// existing isolated lanes keep their fully hermetic sign-in surface.
+    private static let forwardsAuth = CommandLine.arguments.contains("--forward-auth")
+    private static let authExchangePaths: Set<String> = [
+        "api/auth/desktop/exchange",
+        "api/auth/native/apple",
+    ]
+
     /// Answer an API call from the shell.
     ///
     /// The page's origin is the shell's own scheme, so the API is reached
@@ -319,7 +334,8 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     /// browser sent it — the shell adds no authority of its own.
     private func proxyAPI(relative: String, request: URLRequest, task: WKURLSchemeTask, taskID: ObjectIdentifier) {
         if Self.isIsolatedTestConfig,
-           !["GET", "HEAD", "OPTIONS"].contains((request.httpMethod ?? "GET").uppercased()) {
+           !["GET", "HEAD", "OPTIONS"].contains((request.httpMethod ?? "GET").uppercased()),
+           !(Self.forwardsAuth && Self.authExchangePaths.contains(relative)) {
             Trace.log("isolated: answered \(request.httpMethod ?? "?") \(relative) locally, not forwarded")
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
