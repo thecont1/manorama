@@ -25,6 +25,18 @@
 # confined to.
 #
 # Usage: scripts/probe-macos-cold-storage.sh [--sign]
+#
+# Reboot evidence is the same measurement split across the restart the
+# plan asks for. Once, before rebooting:
+#   scripts/probe-macos-cold-storage.sh --reboot-write
+# and once after the machine comes back:
+#   scripts/probe-macos-cold-storage.sh --reboot-verify
+# The first stores a random nonce through the production bridge and exits;
+# the second cold-reads it back, compares, and cleans up. The binary is
+# cached under ~/Library/Caches so both halves run the exact same bytes —
+# a recompiled copy would carry a new cdhash and the login keychain would
+# rightly treat it as a foreign binary. The nonce is random probe
+# material, not a secret, and it is deleted either way.
 
 set -euo pipefail
 
@@ -36,7 +48,14 @@ export CLANG_MODULE_CACHE_PATH="$SCRATCH/modules"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
 
 SIGN=false
-[ "${1:-}" = "--sign" ] && SIGN=true
+MODE="sequence"
+for arg in "$@"; do
+  case "$arg" in
+    --sign) SIGN=true ;;
+    --reboot-write) MODE="reboot-write" ;;
+    --reboot-verify) MODE="reboot-verify" ;;
+  esac
+done
 
 # The compile below mirrors scripts/test-macos-boundary.sh exactly — same
 # production sources, same Billing shim, same frameworks — so the probe
@@ -58,21 +77,43 @@ SWIFT_SOURCES=(
   "$CORE"/*.swift
 )
 
-echo "==> compiling the probe binary (production bridge sources)"
-"$SWIFTC" -O \
-  -sdk "$SDK_PATH" \
-  -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-  -I "$BILLING_OUT" \
-  "${SWIFT_SOURCES[@]}" \
-  "$ROOT/macos/BoundaryTests"/*.swift \
-  "$BILLING_OUT/RevenueCat.o" \
-  -framework AppKit \
-  -framework WebKit \
-  -framework Security \
-  -framework Vision \
-  -framework CoreServices \
-  -framework StoreKit \
-  -o "$SCRATCH/coldprobe"
+# The probe binary lives in a stable cache rather than this run's scratch:
+# the reboot-split modes must run the exact same bytes on both sides of a
+# restart, because the login keychain binds item ACLs to the accessing
+# binary — a recompiled copy carries a new cdhash and is rightly treated
+# as foreign. Freshness is by source modification time; deleting the cache
+# directory forces a rebuild.
+CACHE_DIR="$HOME/Library/Caches/manorama-coldprobe"
+mkdir -p "$CACHE_DIR"
+PROBE_CACHED="$CACHE_DIR/coldprobe"
+NEEDS_BUILD=true
+if [ -x "$PROBE_CACHED" ]; then
+  NEEDS_BUILD=false
+  for source in "${SWIFT_SOURCES[@]}" "$ROOT/macos/BoundaryTests"/*.swift; do
+    if [ "$source" -nt "$PROBE_CACHED" ]; then NEEDS_BUILD=true; break; fi
+  done
+fi
+if $NEEDS_BUILD; then
+  echo "==> compiling the probe binary (production bridge sources)"
+  "$SWIFTC" -O \
+    -sdk "$SDK_PATH" \
+    -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    -I "$BILLING_OUT" \
+    "${SWIFT_SOURCES[@]}" \
+    "$ROOT/macos/BoundaryTests"/*.swift \
+    "$BILLING_OUT/RevenueCat.o" \
+    -framework AppKit \
+    -framework WebKit \
+    -framework Security \
+    -framework Vision \
+    -framework CoreServices \
+    -framework StoreKit \
+    -o "$PROBE_CACHED.new"
+  mv "$PROBE_CACHED.new" "$PROBE_CACHED"
+else
+  echo "==> reusing the cached probe binary (sources unchanged)"
+fi
+cp "$PROBE_CACHED" "$SCRATCH/coldprobe"
 
 PROBE_BIN="$SCRATCH/coldprobe"
 if $SIGN; then
@@ -145,10 +186,40 @@ EOF
   fi
 fi
 
+probe() { "$PROBE_BIN" --keychain-cold-probe "$@" 2>/dev/null || true; }
+
+NONCE_STATE="$CACHE_DIR/reboot-nonce"
+if [ "$MODE" = "reboot-write" ]; then
+  NONCE="$(openssl rand -hex 32)"
+  OUT="$(probe write "$NONCE")"
+  echo "$OUT" | sed 's/^/  write: /'
+  echo "$OUT" | grep -q 'probe.write.ok=true' || { echo "FATAL: the write itself failed"; exit 1; }
+  printf '%s' "$NONCE" > "$NONCE_STATE"
+  chmod 600 "$NONCE_STATE"
+  echo "probe nonce stored through the production bridge."
+  echo "reboot the machine, then run: scripts/probe-macos-cold-storage.sh --reboot-verify"
+  exit 0
+fi
+
+if [ "$MODE" = "reboot-verify" ]; then
+  [ -f "$NONCE_STATE" ] || { echo "FATAL: no probe nonce from --reboot-write at $NONCE_STATE"; exit 1; }
+  NONCE="$(cat "$NONCE_STATE")"
+  READ_OUT="$(probe read)"
+  echo "$READ_OUT" | sed 's/^/  read:  /'
+  BRIDGE_READ="$(echo "$READ_OUT" | sed -n 's/^probe.read.bridge=//p')"
+  DELETE_OUT="$(probe delete)"
+  echo "$DELETE_OUT" | sed 's/^/  delete:/'
+  rm -f "$NONCE_STATE"
+  if [ "$BRIDGE_READ" = "$NONCE" ]; then
+    echo "REBOOT STORAGE PROBE: PASS — the exact nonce survived the restart"
+    exit 0
+  fi
+  echo "REBOOT STORAGE PROBE: FAIL — cold read answered '${BRIDGE_READ:0:12}…' instead of the stored nonce"
+  exit 1
+fi
+
 NONCE="$(openssl rand -hex 32)"
 echo "==> cold-process sequence for nonce ${NONCE:0:12}…"
-
-probe() { "$PROBE_BIN" --keychain-cold-probe "$@" 2>/dev/null || true; }
 
 WRITE_OUT="$(probe write "$NONCE")"
 echo "$WRITE_OUT" | sed 's/^/  write: /'
