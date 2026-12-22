@@ -209,6 +209,95 @@ test('hiddenAt converts to the row hidden boolean; display title comes from the 
   expect(visible.rows[0].hidden).toBe(false)
 })
 
+test('fifteen visible of twenty-six online items are the only committed presentation, with the gallery hidden flag preserved', async () => {
+  const all = Array.from({ length: 26 }, (_, index) =>
+    image(`mixed-${String(index).padStart(2, '0')}`, index >= 15 ? { hidden: true } : {}))
+  const onlineManifest = manifest('mixed', { images: all })
+  const committedManifest = { ...onlineManifest, images: all.slice(0, 15) }
+  const settings = settingsFor(onlineManifest)
+  const association: OfflineSourceAssociation = { id: 'id-mixed', sourceUrl: 'https://dropbox.invalid/shared/mixed' }
+  const digest = (await offlineSourceDigest(committedManifest, association))!
+  const copy = completeCopy(committedManifest, settings, association, digest)
+  const { inspector } = makeInspector({ [`${owner}/mixed`]: copy })
+  const { loadOnline } = onlineWith({ mixed: { manifest: onlineManifest, settings } })
+  const result = await buildCloudOwnershipSnapshot({
+    account, owner,
+    summaries: [summary('id-mixed', 'mixed', { hiddenAt: '2026-02-01T00:00:00.000Z' })],
+    inspector, loadOnline,
+  })
+  expect(result.exclusions).toEqual([])
+  expect(result.rows).toHaveLength(1)
+  expect(result.rows[0].hidden).toBe(true)
+  expect(result.rows[0].sourceDigest).toBe(digest)
+})
+
+test('a stale online reorder of the visible presentation excludes the row', async () => {
+  const visible = [image('reorder-one'), image('reorder-two'), image('reorder-three')]
+  const hidden = image('reorder-hidden', { hidden: true })
+  const committedManifest = manifest('reorder', { images: visible })
+  const settings = settingsFor(committedManifest)
+  const association: OfflineSourceAssociation = { id: 'id-reorder', sourceUrl: 'https://dropbox.invalid/shared/reorder' }
+  const digest = (await offlineSourceDigest(committedManifest, association))!
+  const copy = completeCopy(committedManifest, settings, association, digest)
+  const { inspector } = makeInspector({ [`${owner}/reorder`]: copy })
+  const reordered = { ...committedManifest, images: [visible[1], visible[0], visible[2], hidden] }
+  const { loadOnline } = onlineWith({ reorder: { manifest: reordered, settings } })
+  const result = await buildCloudOwnershipSnapshot({
+    account, owner, summaries: [summary('id-reorder', 'reorder')], inspector, loadOnline,
+  })
+  expect(result.rows).toEqual([])
+  expect(result.exclusions).toEqual([{ reason: 'stale-copy', id: 'id-reorder', slug: 'reorder' }])
+})
+
+test('a committed copy carrying concealed items, an all-concealed online gallery and malformed flags fail closed', async () => {
+  const alpha = await gallery('id-alpha', 'alpha')
+  const nonvisibleCopy = {
+    ...alpha.copy,
+    manifest: { ...alpha.manifest, images: [...alpha.manifest.images, image('alpha-hidden', { hidden: true })] },
+  }
+  const beta = await gallery('id-beta', 'beta')
+  const allHiddenOnline = {
+    ...beta.manifest,
+    images: beta.manifest.images.map((item) => ({ ...item, hidden: true as const })),
+  }
+  const { inspector } = makeInspector({
+    [`${owner}/alpha`]: nonvisibleCopy,
+    [`${owner}/beta`]: beta.copy,
+  })
+  const { loadOnline } = onlineWith({
+    alpha: { manifest: alpha.manifest, settings: alpha.settings },
+    beta: { manifest: allHiddenOnline, settings: beta.settings },
+  })
+  const result = await buildCloudOwnershipSnapshot({
+    account, owner,
+    summaries: [summary('id-alpha', 'alpha'), summary('id-beta', 'beta')],
+    inspector, loadOnline,
+  })
+  expect(result.rows).toEqual([])
+  expect(result.exclusions).toEqual([
+    { reason: 'copy-nonvisible', id: 'id-alpha', slug: 'alpha' },
+    { reason: 'all-concealed', id: 'id-beta', slug: 'beta' },
+  ])
+
+  const malformedCopy = {
+    ...alpha.copy,
+    manifest: { ...alpha.manifest, images: [{ ...alpha.manifest.images[0], hidden: 'yes' }, alpha.manifest.images[1]] },
+  }
+  const badInspector = makeInspector({ [`${owner}/alpha`]: malformedCopy as never })
+  await expect(buildCloudOwnershipSnapshot({
+    account, owner, summaries: [summary('id-alpha', 'alpha')],
+    inspector: badInspector.inspector, loadOnline,
+  })).rejects.toThrow('Invalid copy inspection')
+
+  const malformedOnline = { ...alpha.manifest, images: [{ ...alpha.manifest.images[0], hidden: 1 }, alpha.manifest.images[1]] }
+  const goodInspector = makeInspector({ [`${owner}/alpha`]: alpha.copy })
+  const badOnline = onlineWith({ alpha: { manifest: malformedOnline as never, settings: alpha.settings } })
+  await expect(buildCloudOwnershipSnapshot({
+    account, owner, summaries: [summary('id-alpha', 'alpha')],
+    inspector: goodInspector.inspector, loadOnline: badOnline.loadOnline,
+  })).rejects.toThrow('Invalid online gallery')
+})
+
 test('drift in the online manifest or settings excludes the row as a stale copy', async () => {
   const alpha = await gallery('id-alpha', 'alpha')
   const beta = await gallery('id-beta', 'beta')

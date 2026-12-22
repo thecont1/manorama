@@ -264,13 +264,29 @@ export function createSavedScope(
   win?.addEventListener('pagehide', onPageHide)
   doc?.addEventListener('visibilitychange', onVisibilityChange)
 
-  let delay = 0
-  try {
-    delay = Math.max(0, grant.exp * 1000 - wall())
-  } catch {
-    delay = 0
+  // Browser timers use signed 32-bit millisecond delays, shorter than the
+  // thirty-day grant. Chain a capped timer and re-read the wall clock at
+  // every wake instead of letting an overflowing delay become immediate.
+  const MAX_TIMER_MS = 2_147_000_000
+  let timerHandle: unknown
+  const expiryDelay = () => Math.max(0, grant.exp * 1000 - wall())
+  const scheduleExpiry = () => {
+    if (!prove()) { lock(); return }
+    let delay = 0
+    try {
+      delay = expiryDelay()
+      if (!Number.isFinite(delay) || delay < 0) throw Error('Invalid offline expiry')
+    } catch {
+      lock()
+      return
+    }
+    if (delay <= 0) { lock(); return }
+    timerHandle = setTimer(() => {
+      timerHandle = undefined
+      scheduleExpiry()
+    }, Math.min(delay, MAX_TIMER_MS))
   }
-  let timerHandle: unknown = setTimer(() => lock(), delay)
+  scheduleExpiry()
 
   const emptyListing = { rows: [] as { id: string; title: string }[], hiddenCount: 0 }
   const list = async (): Promise<{ rows: { id: string; title: string }[]; hiddenCount: number }> => {
@@ -438,22 +454,16 @@ export function createSavedScope(
  *  `createSavedScope` then strictly validates, including account equality
  *  with the binding. The account comes from the verified binding, never
  *  from the payload. */
-export async function openSavedSnapshot(
+export async function openSavedSnapshotPlaintext(
   input: Omit<Parameters<typeof createSavedScope>[0], 'rows' | 'account'>,
-  binding: SnapshotBinding,
-  key: CryptoKey,
-  envelope: string,
-  expectedDigest: string,
+  account: string,
+  plaintext: string,
   store: Pick<OfflineGalleryStore, 'open'>,
   environment: SavedScopeEnvironment = {},
 ): Promise<ReturnType<typeof createSavedScope> | undefined> {
   const wall = environment.wall ?? (() => Date.now())
   const elapsed = environment.elapsed ?? (() => performance.now())
-  // Bound copies before the first await: a caller mutating the binding or
-  // the grant while decryption is in flight cannot move the expiry or the
-  // account this envelope is opened under.
   const boundGrant = { ...input.grant }
-  const boundBinding = { ...binding }
   const guard = clockGuard(wall, elapsed)
   const valid = () => {
     try {
@@ -462,8 +472,6 @@ export async function openSavedSnapshot(
       return false
     }
   }
-  if (!valid()) return undefined
-  const plaintext = await decryptSnapshot(key, boundBinding, envelope, expectedDigest)
   if (!valid()) return undefined
   let parsed: unknown
   try {
@@ -478,9 +486,28 @@ export async function openSavedSnapshot(
       payload.version !== 1 || !Array.isArray(payload.rows) ||
       JSON.stringify({ version: 1, rows: payload.rows }) !== plaintext) throw Error('Invalid snapshot')
   const rows = canonicalSavedRows(payload.rows)
+  if (!valid()) return undefined
   return createSavedScope(
-    { ...input, grant: boundGrant, account: boundBinding.account, rows },
+    { ...input, grant: boundGrant, account, rows },
     store,
     environment,
   )
+}
+
+export async function openSavedSnapshot(
+  input: Omit<Parameters<typeof createSavedScope>[0], 'rows' | 'account'>,
+  binding: SnapshotBinding,
+  key: CryptoKey,
+  envelope: string,
+  expectedDigest: string,
+  store: Pick<OfflineGalleryStore, 'open'>,
+  environment: SavedScopeEnvironment = {},
+): Promise<ReturnType<typeof createSavedScope> | undefined> {
+  // Both inputs are copied before the first await: the caller's objects may
+  // be reused or mutated while decryption is in flight, and the grant the
+  // scope proves must be the one this open was asked under.
+  const boundInput = { ...input, grant: { ...input.grant } }
+  const boundBinding = { ...binding }
+  const plaintext = await decryptSnapshot(key, boundBinding, envelope, expectedDigest)
+  return openSavedSnapshotPlaintext(boundInput, boundBinding.account, plaintext, store, environment)
 }

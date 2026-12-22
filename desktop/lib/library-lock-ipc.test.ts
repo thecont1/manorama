@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import {
   attemptLibraryLock,
+  blockLibraryLockGallery,
   enrollLibraryLock,
+  libraryLockBlockedIdHash,
   libraryLockErrorKind,
   parseLibraryLockMaterial,
   readLibraryLockMaterial,
@@ -64,6 +66,25 @@ test('material accepts exactly the non-secret authenticated shape and null means
   expect(parseLibraryLockMaterial(material())).toEqual(material())
 })
 
+test('material accepts an omitted or canonical blocked list and rejects malformed protection evidence', () => {
+  const one = '0'.repeat(32)
+  const two = 'f'.repeat(32)
+  expect(parseLibraryLockMaterial(material({ blocked: [one, two] }))).toEqual(material({ blocked: [one, two] }))
+  expect(parseLibraryLockMaterial(material({ blocked: ['*'] }))).toEqual(material({ blocked: ['*'] }))
+  for (const blocked of [
+    [two, one],
+    [one, one],
+    [two.toUpperCase()],
+    [one.slice(1)],
+    Array.from({ length: 25 }, (_, index) => `${index}`.padStart(2, '0').repeat(16)),
+    ['*', one],
+    [],
+    [''],
+  ]) {
+    expect(() => parseLibraryLockMaterial(material({ blocked }))).toThrow('Secure storage unavailable')
+  }
+})
+
 test('material rejects verifier leakage, unknown keys, weak KDF parameters and clock inconsistencies', () => {
   for (const bad of [
     { verifier: b64(4) },
@@ -98,6 +119,7 @@ test('commands use narrow names and validate their structured answers', async ()
   expect(await reactivateLibraryLock(slot, session(), invoke)).toEqual({ slot, accepted: true })
   expect(await rotateLibraryLockPassword(slot, rotation(), invoke)).toEqual({ slot, accepted: true })
   expect(await resetLibraryLockPassword(slot, reset(), invoke)).toEqual({ slot, accepted: true })
+  expect(await blockLibraryLockGallery(slot, '0'.repeat(32), invoke)).toEqual({ slot, accepted: true })
   expect(await revokeLibraryLock(slot, invoke)).toEqual({ slot, accepted: true })
   expect(calls).toEqual([
     { command: 'library_lock_material', args: undefined },
@@ -108,6 +130,7 @@ test('commands use narrow names and validate their structured answers', async ()
     { command: 'library_lock_reactivate', args: { expectedSlot: slot, session: session() } },
     { command: 'library_lock_rotate_password', args: { expectedSlot: slot, rotation: rotation() } },
     { command: 'library_lock_reset_password', args: { expectedSlot: slot, reset: reset() } },
+    { command: 'library_lock_block', args: { expectedSlot: slot, idHash: '0'.repeat(32) } },
     { command: 'library_lock_revoke', args: { expectedSlot: slot } },
   ])
 })
@@ -120,6 +143,7 @@ test('command inputs and malformed outcomes fail before or after IPC exactly onc
   await expect(rebindLibraryLock(slot, { ...session(), exp: 100 }, invoke)).rejects.toThrow('Invalid offline session rebinding')
   await expect(rebindLibraryLock(slot, { ...session(), account: '' }, invoke)).rejects.toThrow('Invalid offline session rebinding')
   await expect(rebindLibraryLock(slot, { fingerprint: b64(2), iat: 100, exp: 200 } as never, invoke)).rejects.toThrow('Invalid offline session rebinding')
+  await expect(blockLibraryLockGallery(slot, 'not-hex', invoke)).rejects.toThrow('Invalid offline gallery protection')
   await expect(rotateLibraryLockPassword(slot, { ...rotation(), candidate: 'x' }, invoke)).rejects.toThrow('Invalid Library password rotation')
   await expect(resetLibraryLockPassword(slot, { ...reset(), extra: true } as never, invoke)).rejects.toThrow('Invalid Library password reset')
   expect(count).toBe(0)
@@ -142,4 +166,10 @@ test('recover invokes only the narrow recovery command and error kinds parse sta
   expect(libraryLockErrorKind(new Error('library-lock-pending'))).toBe('pending')
   expect(libraryLockErrorKind('library-lock-stale')).toBe('stale')
   expect(libraryLockErrorKind(new Error('something else'))).toBeUndefined()
+})
+
+test('blocked id hashes are SHA-256 UTF-8 prefixes, never slugs or joined metadata', async () => {
+  await expect(libraryLockBlockedIdHash('gallery-1')).resolves.toBe('24e1c5ac9c39f564dfbcd1ecc64dd1e1')
+  await expect(libraryLockBlockedIdHash('é')).resolves.toBe('4a99557e4033c3539de2eb65472017ca')
+  await expect(libraryLockBlockedIdHash('')).rejects.toThrow('Invalid offline gallery protection')
 })

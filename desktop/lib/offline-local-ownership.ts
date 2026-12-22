@@ -25,6 +25,7 @@ export type LocalOwnershipProbe = (
 ) => Promise<LocalProbeReply>
 
 export type LocalOwnershipExclusionReason =
+  | 'all-concealed'
   | 'foreign-device-catalogue'
   | 'scan-referenced'
   | 'scanner-inconsistent'
@@ -447,6 +448,11 @@ export const buildLocalOwnershipSnapshot = async (
   for (const record of catalogue.galleries) {
     if ((catalogueIdCounts.get(record.id) ?? 0) !== 1) {
       exclusions.push({ recordId: record.id, reason: 'scanner-inconsistent' })
+      continue
+    }
+    const hiddenIds = new Set(record.hidden ?? [])
+    if (record.items.length > 0 && record.items.every((item) => hiddenIds.has(item.id))) {
+      exclusions.push({ recordId: record.id, reason: 'all-concealed' })
       continue
     }
     const proof = await proveLocalRecordOwnership({

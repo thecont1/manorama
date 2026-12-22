@@ -125,8 +125,32 @@ describe('openLocalSavedRow', () => {
   })
 
   test('a gallery whose committed members are all concealed has no read-only viewing lease', async () => {
-    const enrolled = record({ hidden: ['zeta.jpg', 'alpha.png'] })
-    const { row, proof } = await enrolledRow(enrolled)
-    expect(await openWith(row, enrolled, proof)).toBeUndefined()
+    // Pre-fix snapshots could contain such a row before enrollment learned to
+    // exclude it. Reproduce its authenticated digest explicitly; the resolver
+    // must still refuse to manufacture a viewing lease from zero visible items.
+    const enrolled = record({ hidden: ['alpha.png', 'zeta.jpg'] })
+    const proof = replyFor(enrolled)
+    const digestBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([
+      'manorama.local-source.v1',
+      DEVICE,
+      RECORD_ID,
+      ROOT,
+      [proof.root.device, proof.root.inode],
+      enrolled.items.map((entry, index) => {
+        const member = proof.items[index]
+        return [entry.id, member.device, member.inode, true]
+      }),
+      ['alpha.png', 'zeta.jpg'],
+    ])))
+    const sourceDigest = [...new Uint8Array(digestBytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    const legacyRow: SavedMirrorRow = {
+      account: ACCOUNT,
+      hidden: false,
+      id: RECORD_ID,
+      kind: 'mirror',
+      sourceDigest,
+      title: 'Trip',
+    }
+    expect(await openWith(legacyRow, enrolled, proof)).toBeUndefined()
   })
 })

@@ -1,4 +1,5 @@
 import type { GallerySummary } from '../../app/lib/gallery-repository'
+import type { GalleryManifest } from '../../app/lib/imagesource'
 import type { NativeGalleryResponse } from '../../native/lib/api'
 import {
   offlineManifestMatches,
@@ -41,10 +42,12 @@ export type CloudOwnershipExclusionReason =
   | 'copy-corrupt'
   | 'copy-incomplete'
   | 'copy-association-missing'
+  | 'copy-nonvisible'
   | 'copy-identity-mismatch'
   | 'source-association-mismatch'
   | 'online-unavailable'
   | 'online-identity-mismatch'
+  | 'all-concealed'
   | 'stale-copy'
 
 /** One excluded summary. Only stable row locators are reported — never a
@@ -142,6 +145,21 @@ const requireOnlineGallery = (value: unknown): NativeGalleryResponse => {
   }
   return value as NativeGalleryResponse
 }
+
+const requireBooleanVisibility = (images: readonly unknown[], invalid: () => never): void => {
+  for (const item of images) {
+    if (!isRecord(item)) invalid()
+    if ('hidden' in item && typeof item.hidden !== 'boolean') invalid()
+  }
+}
+
+/** The presentation an offline row may own. Hidden members are removed
+ *  before both comparison and digesting; a concealed member is never proof
+ *  of what the visible gallery contains. */
+const visiblePresentation = (manifest: GalleryManifest): GalleryManifest => ({
+  ...manifest,
+  images: manifest.images.filter((item) => item.hidden !== true),
+})
 
 type Candidate = {
   summary: GallerySummary
@@ -257,6 +275,13 @@ export const buildCloudOwnershipSnapshot = async (
       continue
     }
 
+    requireBooleanVisibility(copy.manifest.images, invalidInspection)
+    if (copy.manifest.images.some((item) => item.hidden === true)) {
+      candidate.exclusion = 'copy-nonvisible'
+      exclude(candidate, candidate.exclusion)
+      continue
+    }
+
     // Ownership keys on the committed association alone. A copy without one
     // — cached before the caller supplied verified fields — can never prove
     // custody, whatever id/sourceUrl the fetched manifest itself claims.
@@ -303,7 +328,14 @@ export const buildCloudOwnershipSnapshot = async (
       exclude(candidate, candidate.exclusion)
       continue
     }
-    if (!offlineManifestMatches(copy.manifest, online.manifest, copy.settings, online.settings)) {
+    requireBooleanVisibility(online.manifest.images, invalidOnlineGallery)
+    const visibleOnline = visiblePresentation(online.manifest)
+    if (!visibleOnline.images.length) {
+      candidate.exclusion = 'all-concealed'
+      exclude(candidate, candidate.exclusion)
+      continue
+    }
+    if (!offlineManifestMatches(copy.manifest, visibleOnline, copy.settings, online.settings)) {
       candidate.exclusion = 'stale-copy'
       exclude(candidate, candidate.exclusion)
       continue

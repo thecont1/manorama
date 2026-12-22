@@ -1,6 +1,8 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import {
   attemptLibraryLock,
+  blockLibraryLockGallery,
+  libraryLockBlockedIdHash,
   libraryLockErrorKind,
   readLibraryLockMaterial,
   revokeLibraryLock,
@@ -9,7 +11,8 @@ import {
 } from './library-lock-ipc'
 import { LIBRARY_PREFS_FILE } from './library-prefs'
 import { deserializeLocalCatalogue } from './catalogue'
-import { openSavedSnapshot, type Attestation, type SavedLocalRow, type SavedMirrorRow, type SavedRow } from './offline-library'
+import { openSavedSnapshotPlaintext, type Attestation, type SavedLocalRow, type SavedMirrorRow, type SavedRow } from './offline-library'
+import { decryptOfflineSnapshot } from './offline-snapshot'
 import { evidenceForSavedRows } from './offline-ownership'
 import { openLocalSavedRow } from './offline-local-resolver'
 import type { LocalOwnershipProbe, LocalProbeReply } from './offline-local-ownership'
@@ -73,7 +76,7 @@ export type UnlockOfflineLibraryInput = {
    *  authoritative; this callback is the local revocation/lockout seam. */
   authorized?: () => boolean
   onLock?: () => void
-  environment?: Parameters<typeof openSavedSnapshot>[6]
+  environment?: Parameters<typeof openSavedSnapshotPlaintext>[4]
   nowSeconds?: number
 }
 
@@ -149,14 +152,63 @@ export const unlockOfflineLibrary = async (
   }
 
   // Verification accepts arbitrary strings so every plausible wrong answer
-  // reaches the persistent native counter. Enrollment remains the only place
-  // the twelve-character policy is enforced.
+  // reaches the persistent native counter. The four-character floor applies
+  // only when a password is being enrolled, changed or reset.
   const { verifier, key } = await deriveLibraryKeys(input.password, material.kdf, { enforceMinimum: false })
     .catch(() => invalid())
   const attempt = await io.attemptNative(material.slot, verifier)
     .catch((error: unknown) => attemptFailure(error))
   if (!attempt.accepted) {
     throw new OfflineUnlockError('incorrect-password', 'Incorrect Library password')
+  }
+
+  // The attempt itself advanced the authenticated revision. Re-read that
+  // exact revision before opening anything: evidence and mutation protection
+  // speak from live native state, never from the pre-attempt copy, and any
+  // binding movement is terminal rather than an opportunity to guess.
+  const liveMaterial = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+  if (!liveMaterial) repair()
+  const live = liveMaterial as LibraryLockMaterial
+  const sameBinding = live.slot === attempt.slot
+    && live.account === material.account
+    && live.backend === material.backend
+    && live.device === material.device
+    && live.origin === material.origin
+    && live.state === 'active'
+    && live.digest === material.digest
+    && live.fingerprint === material.fingerprint
+    && live.iat === material.iat
+    && live.highestIat === material.highestIat
+    && live.exp === material.exp
+    && live.passwordGeneration === material.passwordGeneration
+    && live.snapshotGeneration === material.snapshotGeneration
+  if (!sameBinding) repair()
+
+  const binding = bindingFor(live)
+  const blockedEvidence = async (rows: readonly SavedRow[]): Promise<readonly Attestation[]> => {
+    const current = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+    if (!current) throw new OfflineUnlockError('authorization-lost', 'Offline Library authorization was lost')
+    const unchanged = current.account === live.account
+      && current.backend === live.backend
+      && current.device === live.device
+      && current.origin === live.origin
+      && current.state === live.state
+      && current.digest === live.digest
+      && current.fingerprint === live.fingerprint
+      && current.iat === live.iat
+      && current.highestIat === live.highestIat
+      && current.exp === live.exp
+      && current.passwordGeneration === live.passwordGeneration
+      && current.snapshotGeneration === live.snapshotGeneration
+    if (!unchanged) throw new OfflineUnlockError('authorization-lost', 'Offline Library authorization was lost')
+    const blocked = current.blocked ?? []
+    if (blocked.includes('*')) return []
+    const denied = new Set(blocked)
+    const allowed: SavedRow[] = []
+    for (const row of rows) {
+      if (!denied.has(await libraryLockBlockedIdHash(row.id))) allowed.push(row)
+    }
+    return io.evidence(allowed, current.device)
   }
 
   let envelope: string | null = null
@@ -170,18 +222,17 @@ export const unlockOfflineLibrary = async (
   const openLocal = io.openLocal
   let scope
   try {
-    scope = await openSavedSnapshot(
+    const decrypted = await decryptOfflineSnapshot(key, binding, envelope, live.digest)
+    scope = await openSavedSnapshotPlaintext(
       {
-        grant: grantFor(material),
-        evidence: (rows) => io.evidence(rows, material.device),
-        ...(openLocal ? { openLocal: (row: SavedMirrorRow | SavedLocalRow) => openLocal(row, material.device) } : {}),
+        grant: grantFor(live),
+        evidence: blockedEvidence,
+        ...(openLocal ? { openLocal: (row: SavedMirrorRow | SavedLocalRow) => openLocal(row, live.device) } : {}),
         authorized,
         onLock,
       },
-      bindingFor(material),
-      key,
-      envelope,
-      material.digest,
+      live.account,
+      decrypted.plaintext,
       io.store,
       input.environment ?? {},
     )
@@ -192,7 +243,7 @@ export const unlockOfflineLibrary = async (
   if (!scope) {
     throw new OfflineUnlockError('authorization-lost', 'Offline Library authorization was lost')
   }
-  return { scope, material, revision: attempt.slot }
+  return { scope, material: live, revision: attempt.slot }
 }
 
 export type OfflineUnlockResult = Awaited<ReturnType<typeof unlockOfflineLibrary>>
@@ -287,6 +338,73 @@ export const revokeOfflineLibrary = async (io: OfflineRevocationIO): Promise<Off
     && after.kdf.version === material.kdf.version
   if (!unchanged) repair()
   return 'revoked'
+}
+
+export type OfflineBlockIO = {
+  readNativeMaterial(): Promise<LibraryLockMaterial | null>
+  blockNative(expectedSlot: string, idHash: string): Promise<{ slot: string; accepted: boolean }>
+}
+
+const sameKdf = (left: LibraryLockMaterial['kdf'], right: LibraryLockMaterial['kdf']): boolean =>
+  left.alg === right.alg && left.hash === right.hash && left.iterations === right.iterations &&
+  left.salt === right.salt && left.dkLen === right.dkLen && left.normalization === right.normalization &&
+  left.version === right.version
+
+/** Commit immediate mutation protection for one stable gallery id. An
+ *  unenrolled device is a confirmed no-op; otherwise the native authenticated
+ *  commit must be re-read and proven additive before the caller may perform
+ *  the cloud mutation. Any uncertainty refuses the mutation. */
+const commitBlockedGalleryHash = async (idHash: string, io: OfflineBlockIO, material: LibraryLockMaterial): Promise<void> => {
+  const outcome = await io.blockNative(material.slot, idHash).catch((error: unknown) => attemptFailure(error))
+  if (!outcome.accepted) repair()
+
+  const after = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+  const beforeBlocked = material.blocked ?? []
+  const afterBlocked = after?.blocked ?? []
+  const additive = beforeBlocked.includes('*')
+    ? afterBlocked.includes('*')
+    : afterBlocked.includes('*') || beforeBlocked.every((entry) => afterBlocked.includes(entry))
+  const unchanged = after !== null
+    && after.slot === outcome.slot
+    && additive
+    && (afterBlocked.includes(idHash) || afterBlocked.includes('*'))
+    && after.account === material.account
+    && after.backend === material.backend
+    && after.device === material.device
+    && after.origin === material.origin
+    && after.state === material.state
+    && after.digest === material.digest
+    && after.fingerprint === material.fingerprint
+    && after.iat === material.iat
+    && after.exp === material.exp
+    && after.highestIat === material.highestIat
+    && after.passwordGeneration === material.passwordGeneration
+    && after.snapshotGeneration === material.snapshotGeneration
+    && after.failedAttempts === material.failedAttempts
+    && after.nextAttemptAt === material.nextAttemptAt
+    && after.trustedAt === material.trustedAt
+    && after.observedAt >= material.observedAt
+    && sameKdf(after.kdf, material.kdf)
+  if (!unchanged) repair()
+}
+
+export const blockOfflineGalleryHash = async (idHash: string, io: OfflineBlockIO): Promise<void> => {
+  if (!io || typeof io.readNativeMaterial !== 'function' || typeof io.blockNative !== 'function') invalid()
+  if (!/^[0-9a-f]{32}$/.test(idHash)) invalid()
+  const material = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+  if (!material) return
+  await commitBlockedGalleryHash(idHash, io, material)
+}
+
+export const blockOfflineGallery = async (id: string, io: OfflineBlockIO): Promise<void> => {
+  if (!io || typeof io.readNativeMaterial !== 'function' || typeof io.blockNative !== 'function') invalid()
+  const material = await io.readNativeMaterial().catch((error: unknown) => readFailure(error))
+  if (!material) return
+  // Missing stable ids are harmless only while there is no enrollment to
+  // protect. Once enrolled, a known mutation without one must be refused
+  // rather than silently bypassing protection.
+  if (typeof id !== 'string' || !id.trim()) invalid()
+  await commitBlockedGalleryHash(await libraryLockBlockedIdHash(id.trim()), io, material)
 }
 
 /** Serialize attempts per native store. Without this, two overlapping correct
@@ -401,4 +519,19 @@ export const revokeDesktopOfflineLibrary = (): Promise<OfflineRevocation> =>
   enqueueOfflineLibraryWork(() => revokeOfflineLibrary({
     readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
     revokeNative: (expectedSlot) => revokeLibraryLock(expectedSlot, nativeInvoke),
+  }))
+
+/** Production immediate protection binding. The cloud mutation caller runs
+ *  only after this native commit has been re-read as additive; an unenrolled
+ *  device is the confirmed no-op. */
+export const blockDesktopOfflineGallery = (id: string): Promise<void> =>
+  enqueueOfflineLibraryWork(() => blockOfflineGallery(id, {
+    readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
+    blockNative: (expectedSlot, idHash) => blockLibraryLockGallery(expectedSlot, idHash, nativeInvoke),
+  }))
+
+export const blockDesktopOfflineGalleryHash = (idHash: string): Promise<void> =>
+  enqueueOfflineLibraryWork(() => blockOfflineGalleryHash(idHash, {
+    readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
+    blockNative: (expectedSlot, hash) => blockLibraryLockGallery(expectedSlot, hash, nativeInvoke),
   }))

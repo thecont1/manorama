@@ -12,9 +12,11 @@ import {
 import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from './library-prefs'
 import { buildCloudOwnershipSnapshot, snapshotPayload, type BuildCloudOwnershipSnapshotInput, type CloudOnlineGalleryLoader, type CloudOwnershipExclusion } from './offline-ownership'
 import { desktopOfflineStore } from './offline-gallery'
-import { sealSnapshot, type SnapshotBinding } from './offline-unlock'
+import { sealOfflineSnapshot } from './offline-snapshot'
+import type { SnapshotBinding } from './offline-unlock'
 import { normalizeApiBase } from './session'
 import { enqueueOfflineLibraryWork } from './offline-queue'
+import { offlineGrantExpiryForTrustedAt } from './offline-grant'
 import type { SavedRow } from './offline-library'
 import { deserializeLocalCatalogue, type LocalCatalogue } from './catalogue'
 import {
@@ -82,8 +84,9 @@ export type OfflineEnrollmentIO = {
 }
 
 export type EnrollOfflineLibraryInput = {
-  /** Fresh owner-verified online session proof. `exp` is the hard outer
-   *  boundary of offline access; enrollment never extends it. */
+  /** Fresh owner-verified online session proof. Its seven-day `exp` only
+   *  authenticates the online proof; the native record derives the separate
+   *  thirty-day offline grant from its trusted native verification time. */
   session: OfflineSessionProof
   /** The new single Library password. If a legacy Hidden-galleries password
    *  exists, `legacyPassword` must verify against it before migration. */
@@ -183,7 +186,7 @@ export const enrollOfflineLibrary = async (
   if (!input || typeof input !== 'object') invalid()
   const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
   if (!Number.isSafeInteger(nowSeconds) || !validSession(input.session, nowSeconds) ||
-      !Array.isArray(input.rows)) invalid()
+      !Array.isArray(input.rows) || input.rows.length === 0) invalid()
   if (!io || !io.documents || typeof io.deviceId !== 'function' ||
       typeof io.readNativeMaterial !== 'function' || typeof io.enrollNative !== 'function') invalid()
   if (input.authorized && input.authorized() !== true) {
@@ -240,7 +243,7 @@ export const enrollOfflineLibrary = async (
     snapshotGeneration: 1,
   }
 
-  const sealed = await sealSnapshot(input.password, binding, plaintext)
+  const sealed = await sealOfflineSnapshot(input.password, binding, plaintext, { rows: input.rows })
     .catch((error: unknown) => invalid(error instanceof Error ? error.message : 'Invalid offline enrollment'))
 
   try {
@@ -273,9 +276,9 @@ export const enrollOfflineLibrary = async (
       material.state !== 'active' || material.digest !== sealed.digest ||
       material.fingerprint !== input.session.fingerprint ||
       material.iat !== input.session.iat || material.highestIat !== input.session.iat ||
-      material.exp !== input.session.exp ||
+      material.exp !== offlineGrantExpiryForTrustedAt(material.trustedAt) ||
       material.passwordGeneration !== 1 || material.snapshotGeneration !== 1 ||
-      !sameKdf(material, sealed.spec)) repair()
+      material.blocked !== undefined || !sameKdf(material, sealed.spec)) repair()
 
   const { hiddenPassword: _legacy, ...rest } = prefs
   const after = serializeLibraryPrefs({ ...rest, version: 2, lockRequired: true })

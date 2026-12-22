@@ -1,4 +1,5 @@
 import { requireLibraryPrefs, serializeLibraryPrefs, verifyPassword } from './library-prefs'
+import { validOfflineGrantExpiry } from './offline-grant'
 
 // Snapshot cryptography is independent of Vault media encryption. These
 // helpers take a verified binding, never a bearer or a native MAC key.
@@ -16,7 +17,8 @@ const decode = (s: string, length?: number) => {
   if (encode(raw) !== s || (length !== undefined && raw.length !== length)) throw Error('Invalid encoding')
   return raw
 }
-const digest = async (text: string) => encode(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(text))))
+export const digestSnapshotText = async (text: string) => encode(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(text))))
+const digest = digestSnapshotText
 const parameters = {
   version: 1, alg: 'PBKDF2', hash: 'SHA-256', iterations: 600000, dkLen: 32, normalization: 'NFKC',
 } as const
@@ -110,7 +112,7 @@ export function clockGuard(wall = Date.now, elapsed = () => performance.now()) {
     const { iat, exp, trustedAt, observedAt, highestIat } = grant
     return [iat, exp, trustedAt, observedAt, highestIat, now].every(t => Number.isSafeInteger(t) && t >= 0) &&
       iat === highestIat && iat <= trustedAt && trustedAt <= observedAt && observedAt <= now &&
-      now < exp && exp - iat <= 604800 && delta >= 0 && Math.floor((start + delta) / 1000) <= now
+      now < exp && validOfflineGrantExpiry({ iat, exp, trustedAt }) && delta >= 0 && Math.floor((start + delta) / 1000) <= now
   }
 }
 

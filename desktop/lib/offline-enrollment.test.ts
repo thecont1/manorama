@@ -10,7 +10,8 @@ import {
 } from './offline-enrollment'
 import { hashPassword, serializeLibraryPrefs } from './library-prefs'
 import type { LibraryLockEnrollmentProof, LibraryLockMaterial } from './library-lock-ipc'
-import { decryptSnapshot, deriveLibraryKeys } from './offline-unlock'
+import { deriveLibraryKeys } from './offline-unlock'
+import { decryptOfflineSnapshot } from './offline-snapshot'
 import { snapshotPayload } from './offline-ownership'
 import type { SavedRow } from './offline-library'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
@@ -56,7 +57,7 @@ const materialFrom = (proof: LibraryLockEnrollmentProof, device: string): Librar
   fingerprint: proof.fingerprint,
   iat: proof.iat,
   highestIat: proof.iat,
-  exp: proof.exp,
+  exp: Math.min(150 + 2_592_000, 9_007_199_254_740_991),
   trustedAt: 150,
   observedAt: 150,
   failedAttempts: 0,
@@ -170,6 +171,8 @@ test('fresh enrollment orders envelope, native commit and preferences activation
   const material = f.nativeMaterial()
   expect(material).not.toBeNull()
   expect(f.enrolledProof()?.digest).toBe(material?.digest)
+  expect(f.enrolledProof()?.exp).toBe(700)
+  expect(material?.exp).toBe(2_592_150)
   expect(f.enrolledProof()?.verifier).toBeTruthy()
   expect(material && 'verifier' in material).toBe(false)
 
@@ -185,12 +188,12 @@ test('fresh enrollment orders envelope, native commit and preferences activation
   expect('hiddenPassword' in prefs).toBe(false)
 
   const keys = await deriveLibraryKeys(password, material!.kdf)
-  const plaintext = await decryptSnapshot(
+  const plaintext = (await decryptOfflineSnapshot(
     keys.key,
     { account: 'account-1', device: 'device-1', origin: 'https://manorama.xyz', passwordGeneration: 1, snapshotGeneration: 1 },
     f.files.get('offline-library.json')!,
     material!.digest,
-  )
+  )).plaintext
   expect(plaintext).toBe(snapshotPayload([row()]))
 })
 

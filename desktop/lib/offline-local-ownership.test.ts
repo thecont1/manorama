@@ -114,6 +114,25 @@ describe('buildLocalOwnershipSnapshot', () => {
     expect(seen).toEqual([{ path: ROOT, ids: ['zeta.jpg', 'alpha.png'] }])
   })
 
+  test('excludes an all-concealed local row before probing it', async () => {
+    const current = record({ hidden: ['zeta.jpg', 'alpha.png'] })
+    let probes = 0
+    const result = await buildLocalOwnershipSnapshot({
+      account: ACCOUNT,
+      catalogue: catalogue([current]),
+      nativeDeviceId: DEVICE,
+      mirrors: [mirror({ hidden: false })],
+      probe: async (path, ids) => {
+        probes += 1
+        return replyFor(current)
+      },
+    })
+    expect(result.rows).toEqual([])
+    expect(result.confirmations).toEqual([])
+    expect(result.exclusions).toEqual([{ recordId: RECORD_ID, reason: 'all-concealed' }])
+    expect(probes).toBe(0)
+  })
+
   test('requests confirmation for an eligible unmirrored folder and binds it only after complete confirmation', async () => {
     const current = record()
     const probe = probeReturning(new Map([[ROOT, replyFor(current)]]))

@@ -4,6 +4,7 @@ import {
   OfflineLifecycleError,
   reactivateOfflineLibrary,
   rebindOfflineLibrary,
+  refreshOfflineLibrary,
   resetOfflineLibraryPassword,
   syncOfflineLibrarySession,
 } from './offline-lifecycle'
@@ -11,6 +12,7 @@ import type { OfflineLifecycleIO } from './offline-lifecycle'
 import type { LibraryLockMaterial, LibraryLockOutcome, LibraryLockSessionRebinding } from './library-lock-ipc'
 import type { OfflineSessionProof, PrivateDocuments } from './offline-enrollment'
 import { decryptSnapshot, deriveLibraryKeys, sealSnapshot } from './offline-unlock'
+import { decryptOfflineSnapshot, selectOfflineSnapshot } from './offline-snapshot'
 import { snapshotPayload } from './offline-ownership'
 import type { SavedRow } from './offline-library'
 
@@ -56,7 +58,7 @@ class FakeNative {
 
   io(): Pick<OfflineLifecycleIO,
     'readNativeMaterial' | 'rebindNative' | 'reactivateNative' | 'verifyNative' |
-    'rotateNative' | 'resetNative' | 'revokeNative'> {
+    'rotateNative' | 'resetNative' | 'refreshNative' | 'revokeNative'> {
     return {
       readNativeMaterial: async () => clone(this.material),
       rebindNative: async (slot, next) => this.rebind(slot, next),
@@ -64,6 +66,7 @@ class FakeNative {
       verifyNative: async (slot, candidate) => this.verify(slot, candidate),
       rotateNative: async (slot, rotation) => this.rotate(slot, rotation),
       resetNative: async (slot, reset) => this.reset(slot, reset),
+      refreshNative: async (slot, refresh) => this.refresh(slot, refresh),
       revokeNative: async (slot) => this.revoke(slot),
     }
   }
@@ -84,7 +87,7 @@ class FakeNative {
     draft.fingerprint = next.fingerprint
     draft.iat = next.iat
     draft.highestIat = next.iat
-    draft.exp = next.exp
+    draft.exp = Math.min(this.clock + 2_592_000, 9_007_199_254_740_991)
     draft.trustedAt = this.clock
     draft.observedAt = this.clock
   }
@@ -164,7 +167,33 @@ class FakeNative {
       draft.nextAttemptAt = 0
       draft.passwordGeneration += 1
       draft.snapshotGeneration += 1
+      delete draft.blocked
     })
+  }
+
+  private refresh(slot: string, refresh: {
+    session: LibraryLockSessionRebinding
+    candidate: string
+    digest: string
+  }) {
+    this.calls.push('refresh')
+    expect(slot).toBe(this.material.slot)
+    const accepted = refresh.candidate === this.verifier
+    const outcome = this.outcome(draft => {
+      if (accepted) {
+        this.sessionPatch(draft, refresh.session)
+        draft.digest = refresh.digest
+        draft.failedAttempts = 0
+        draft.nextAttemptAt = 0
+        draft.snapshotGeneration += 1
+        delete draft.blocked
+      } else {
+        draft.failedAttempts += 1
+        draft.nextAttemptAt = this.clock + 2
+        draft.observedAt = this.clock
+      }
+    })
+    return { ...outcome, accepted }
   }
 
   private revoke(slot: string) {
@@ -197,7 +226,7 @@ const fixture = async (state: 'active' | 'revoked' = 'active', rows: readonly Sa
   const material: LibraryLockMaterial = {
     slot: slotFor(1), account: 'account-1', backend: 'macos-keychain', device: 'device-1',
     origin: 'https://manorama.xyz', state, digest: sealed.digest, fingerprint: b64(7),
-    iat: 100, highestIat: 100, exp: 1000, trustedAt: 100, observedAt: 100,
+    iat: 100, highestIat: 100, exp: 2_592_100, trustedAt: 100, observedAt: 100,
     failedAttempts: 0, nextAttemptAt: 0, passwordGeneration: 1, snapshotGeneration: 1,
     kdf: sealed.spec,
   }
@@ -214,10 +243,24 @@ test('fresh online proof rebinds an active grant without replacing password mate
   expect(result.material.fingerprint).toBe(b64(8))
   expect(result.material.iat).toBe(120)
   expect(result.material.highestIat).toBe(120)
+  expect(result.material.exp).toBe(2_592_151)
   expect(result.material.digest).toBe(sealed.digest)
   expect(result.material.passwordGeneration).toBe(1)
   expect(native.calls).toEqual(['rebind'])
   expect(docs.files.get('offline-library.json')).toBe(sealed.envelope)
+})
+
+test('the same seven-day token may rebind on day six with expiry derived from trusted native time', async () => {
+  const { native, sealed } = await fixture()
+  const now = 100 + 6 * 86_400
+  native.clock = now - 1
+  const proof = session({ iat: 100, exp: 604_900 })
+  const result = await rebindOfflineLibrary({ session: proof, nowSeconds: now }, native.io())
+  expect(result.material.iat).toBe(100)
+  expect(result.material.highestIat).toBe(100)
+  expect(result.material.trustedAt).toBe(now)
+  expect(result.material.exp).toBe(now + 2_592_000)
+  expect(result.material.digest).toBe(sealed.digest)
 })
 
 test('session sync never reactivates revocation and account mismatch revokes custody', async () => {
@@ -245,6 +288,57 @@ test('explicit reactivation uses fresh proof and preserves password evidence', a
   expect(result.material.failedAttempts).toBe(0)
   expect(native.calls).toEqual(['reactivate'])
 })
+
+test('mutation protection survives session and rotation transitions and clears only on rebuilt reset', async () => {
+  const hash = '0'.repeat(32)
+  const active = await fixture()
+  active.native.material.blocked = [hash]
+  const rebound = await rebindOfflineLibrary({
+    session: session({ fingerprint: b64(8), iat: 120 }), nowSeconds: 150,
+  }, active.native.io())
+  expect(rebound.material.blocked).toEqual([hash])
+
+  await changeOfflineLibraryPassword({
+    session: session({ fingerprint: b64(9), iat: 140 }),
+    currentPassword: active.password,
+    newPassword: 'a completely new library password',
+    nowSeconds: 150,
+  }, { documents: active.docs, ...active.native.io() })
+  expect(active.native.material.blocked).toEqual([hash])
+
+  await resetOfflineLibraryPassword({
+    session: session({ fingerprint: b64(10), iat: 160 }),
+    newPassword: 'reset library password',
+    rows: active.rows,
+    nowSeconds: 170,
+  }, { documents: active.docs, ...active.native.io() })
+  expect(active.native.material.blocked).toBeUndefined()
+
+  const revoked = await fixture('revoked')
+  revoked.native.material.blocked = [hash]
+  const reactivated = await reactivateOfflineLibrary({
+    session: session({ fingerprint: b64(11), iat: 180 }), nowSeconds: 190,
+  }, revoked.native.io())
+  expect(reactivated.material.blocked).toEqual([hash])
+}, 30000)
+
+test('a transition read-back that drops mutation protection is repair', async () => {
+  const hash = '0'.repeat(32)
+  const { native } = await fixture()
+  native.material.blocked = [hash]
+  const base = native.io()
+  const io = {
+    ...base,
+    rebindNative: async (slot: string, next: LibraryLockSessionRebinding) => {
+      const outcome = await base.rebindNative(slot, next)
+      delete native.material.blocked
+      return outcome
+    },
+  }
+  await expect(rebindOfflineLibrary({
+    session: session({ fingerprint: b64(8), iat: 120 }), nowSeconds: 150,
+  }, io)).rejects.toMatchObject({ kind: 'needs-repair' })
+}, 30000)
 
 test('password rotation atomically replaces verifier, digest, binding and envelope', async () => {
   const { native, docs, password, rows } = await fixture()
@@ -306,13 +400,13 @@ test('forgotten-password reset rebuilds rows online while preserving revocation'
   expect(native.material.passwordGeneration).toBe(2)
 
   const keys = await deriveLibraryKeys('reset library password', native.material.kdf)
-  const plaintext = await decryptSnapshot(keys.key, {
+  const plaintext = (await decryptOfflineSnapshot(keys.key, {
     account: native.material.account,
     device: native.material.device,
     origin: native.material.origin,
     passwordGeneration: 2,
     snapshotGeneration: 2,
-  }, docs.files.get('offline-library.json') as string, native.material.digest)
+  }, docs.files.get('offline-library.json') as string, native.material.digest)).plaintext
   expect(plaintext).toBe(snapshotPayload([replacementRow]))
 })
 
@@ -350,4 +444,124 @@ test('short replacement passwords are rejected before the old password is consum
     session: session(), currentPassword: password, newPassword: 'abc', nowSeconds: 150,
   }, { documents: docs, ...native.io() })).rejects.toMatchObject({ kind: 'invalid-input' })
   expect(native.calls).toEqual([])
+})
+
+
+test('password-confirmed refresh adds a rebuilt gallery while preserving password material', async () => {
+  const added = row({ id: 'gallery-2', slug: 'gallery-two', title: 'Gallery Two' })
+  const { native, docs, password, rows } = await fixture()
+  native.material.blocked = ['0'.repeat(32)]
+  const verifierBefore = native.verifier
+  const kdfBefore = JSON.stringify(native.material.kdf)
+  const result = await refreshOfflineLibrary({
+    session: session({ fingerprint: b64(9), iat: 140 }),
+    password,
+    rows: [...rows, added],
+    expectedSlot: native.material.slot,
+    authorized: () => true,
+    nowSeconds: 150,
+  }, { documents: docs, ...native.io() })
+  expect(result.rows).toBe(2)
+  expect(native.calls).toEqual(['verify', 'refresh'])
+  expect(native.material.passwordGeneration).toBe(1)
+  expect(native.material.snapshotGeneration).toBe(2)
+  expect(native.material.blocked).toBeUndefined()
+  expect(native.verifier).toBe(verifierBefore)
+  expect(JSON.stringify(native.material.kdf)).toBe(kdfBefore)
+
+  const stored = docs.files.get('offline-library.json') as string
+  const keys = await deriveLibraryKeys(password, native.material.kdf)
+  const opened = await decryptOfflineSnapshot(keys.key, {
+    account: native.material.account,
+    device: native.material.device,
+    origin: native.material.origin,
+    passwordGeneration: 1,
+    snapshotGeneration: 2,
+  }, stored, native.material.digest)
+  expect(opened.plaintext).toBe(snapshotPayload([...rows, added]))
+  expect(opened.index?.length).toBe(2)
+  expect(stored).not.toContain('Gallery Two')
+})
+
+test('a refresh CAS failure leaves the previously authenticated snapshot readable', async () => {
+  const added = row({ id: 'gallery-2', slug: 'gallery-two', title: 'Gallery Two' })
+  const { native, docs, password, rows, sealed } = await fixture()
+  const base = native.io()
+  const io = {
+    ...base,
+    refreshNative: async () => { throw Error('library-lock-stale') },
+  }
+  await expect(refreshOfflineLibrary({
+    session: session({ fingerprint: b64(9), iat: 140 }),
+    password,
+    rows: [...rows, added],
+    expectedSlot: native.material.slot,
+    authorized: () => true,
+    nowSeconds: 150,
+  }, { documents: docs, ...io })).rejects.toMatchObject({ kind: 'stale-revision' })
+
+  const stored = docs.files.get('offline-library.json') as string
+  expect(JSON.parse(stored).version).toBe(2)
+  const keys = await deriveLibraryKeys(password, native.material.kdf)
+  const opened = await decryptOfflineSnapshot(keys.key, {
+    account: native.material.account,
+    device: native.material.device,
+    origin: native.material.origin,
+    passwordGeneration: 1,
+    snapshotGeneration: 1,
+  }, stored, native.material.digest)
+  expect(opened.plaintext).toBe(snapshotPayload(rows))
+  expect((await selectOfflineSnapshot(stored, sealed.digest)).payload).toBe(sealed.envelope)
+})
+
+test('a wrong refresh password consumes the native verifier and publishes neither envelope', async () => {
+  const { native, docs, rows } = await fixture()
+  const before = docs.files.get('offline-library.json')
+  await expect(refreshOfflineLibrary({
+    session: session(), password: 'wrong password', rows,
+    expectedSlot: native.material.slot, authorized: () => true, nowSeconds: 150,
+  }, { documents: docs, ...native.io() })).rejects.toMatchObject({ kind: 'incorrect-password' })
+  expect(native.calls).toEqual(['verify'])
+  expect(native.material.failedAttempts).toBe(1)
+  expect(docs.files.get('offline-library.json')).toBe(before)
+})
+
+test('refresh requires active state, nonempty rebuilt rows and the retained preparation revision', async () => {
+  const revoked = await fixture('revoked')
+  await expect(refreshOfflineLibrary({
+    session: session(), password: revoked.password, rows: revoked.rows,
+    expectedSlot: revoked.native.material.slot, authorized: () => true, nowSeconds: 150,
+  }, { documents: revoked.docs, ...revoked.native.io() })).rejects.toMatchObject({ kind: 'revoked' })
+
+  const active = await fixture()
+  await expect(refreshOfflineLibrary({
+    session: session(), password: active.password, rows: [],
+    expectedSlot: active.native.material.slot, authorized: () => true, nowSeconds: 150,
+  }, { documents: active.docs, ...active.native.io() })).rejects.toMatchObject({ kind: 'invalid-input' })
+  await expect(refreshOfflineLibrary({
+    session: session(), password: active.password, rows: active.rows,
+    expectedSlot: slotFor(99), authorized: () => true, nowSeconds: 150,
+  }, { documents: active.docs, ...active.native.io() })).rejects.toMatchObject({ kind: 'stale-revision' })
+  expect(active.native.calls).toEqual([])
+})
+
+test('authorization loss before refresh commit leaves the previous snapshot selected', async () => {
+  const { native, docs, password, rows, sealed } = await fixture()
+  let allowed = true
+  const writingDocs = {
+    files: docs.files,
+    read: docs.read,
+    write: async (name: 'library-prefs.json' | 'offline-library.json', contents: string) => {
+      await docs.write(name, contents)
+      if (name === 'offline-library.json' && contents.includes('"previous"')) allowed = false
+    },
+  }
+  await expect(refreshOfflineLibrary({
+    session: session({ fingerprint: b64(9), iat: 140 }), password, rows,
+    expectedSlot: native.material.slot, authorized: () => allowed, nowSeconds: 150,
+  }, { documents: writingDocs, ...native.io() })).rejects.toMatchObject({ kind: 'authorization-lost' })
+  expect(native.calls).toEqual(['verify'])
+  const stored = docs.files.get('offline-library.json') as string
+  expect(JSON.parse(stored).version).toBe(2)
+  expect((await selectOfflineSnapshot(stored, sealed.digest)).payload).toBe(sealed.envelope)
 })

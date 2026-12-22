@@ -4,6 +4,7 @@ import {
   readLibraryLockMaterial,
   rebindLibraryLock,
   reactivateLibraryLock,
+  refreshLibraryLock,
   resetLibraryLockPassword,
   rotateLibraryLockPassword,
   revokeLibraryLock,
@@ -16,9 +17,16 @@ import {
 } from './library-lock-ipc'
 import { desktopPrivateDocuments, type OfflineSessionProof, type PrivateDocuments } from './offline-enrollment'
 import { snapshotPayload } from './offline-ownership'
-import { decryptSnapshot, deriveLibraryKeys, sealSnapshot, type SnapshotBinding } from './offline-unlock'
+import { deriveLibraryKeys, type SnapshotBinding } from './offline-unlock'
+import {
+  decryptOfflineSnapshot,
+  offlineSnapshotTransitionContainer,
+  sealOfflineSnapshot,
+  selectOfflineSnapshot,
+} from './offline-snapshot'
 import { revokeOfflineLibrary } from './offline-access'
 import { enqueueOfflineLibraryWork } from './offline-queue'
+import { offlineGrantExpiryForTrustedAt } from './offline-grant'
 import type { SavedRow } from './offline-library'
 
 const OFFLINE_LIBRARY_FILE = 'offline-library.json'
@@ -34,6 +42,7 @@ export type OfflineLifecycleErrorKind =
   | 'transition-refused'
   | 'needs-repair'
   | 'native-unavailable'
+  | 'authorization-lost'
 
 export class OfflineLifecycleError extends Error {
   constructor(readonly kind: OfflineLifecycleErrorKind, message: string) {
@@ -108,6 +117,11 @@ export type OfflineLifecycleIO = {
     verifier: string
     digest: string
   }): Promise<LibraryLockOutcome>
+  refreshNative(expectedSlot: string, refresh: {
+    session: LibraryLockSessionRebinding
+    candidate: string
+    digest: string
+  }): Promise<LibraryLockOutcome>
   revokeNative(expectedSlot: string): Promise<LibraryLockOutcome>
 }
 
@@ -150,6 +164,12 @@ const sameIdentity = (before: LibraryLockMaterial, after: LibraryLockMaterial): 
   after.account === before.account && after.backend === before.backend &&
   after.device === before.device && after.origin === before.origin
 
+const sameBlocked = (before: LibraryLockMaterial, after: LibraryLockMaterial): boolean => {
+  const left = before.blocked ?? []
+  const right = after.blocked ?? []
+  return left.length === right.length && left.every((entry, index) => entry === right[index])
+}
+
 const verifySessionCommit = (
   before: LibraryLockMaterial,
   after: LibraryLockMaterial | null,
@@ -158,10 +178,10 @@ const verifySessionCommit = (
 ): LibraryLockMaterial => {
   if (!after || after.slot !== slot || !sameIdentity(before, after) ||
       after.fingerprint !== session.fingerprint || after.iat !== session.iat ||
-      after.highestIat !== session.iat || after.exp !== session.exp ||
+      after.highestIat !== session.iat || after.exp !== offlineGrantExpiryForTrustedAt(after.trustedAt) ||
       after.trustedAt !== after.observedAt || after.observedAt < before.observedAt ||
       after.failedAttempts !== before.failedAttempts || after.nextAttemptAt !== before.nextAttemptAt ||
-      !samePasswordState(before, after)) repair()
+      !samePasswordState(before, after) || !sameBlocked(before, after)) repair()
   return after as LibraryLockMaterial
 }
 
@@ -172,21 +192,44 @@ const verifyPasswordCommit = (
   session: OfflineSessionProof,
   spec: LibraryLockKdf,
   digest: string,
+  resetRows: boolean,
 ): LibraryLockMaterial => {
   if (!after || after.slot !== slot || !sameIdentity(before, after) ||
       after.state !== before.state ||
       after.fingerprint !== session.fingerprint || after.iat !== session.iat ||
-      after.highestIat !== session.iat || after.exp !== session.exp ||
+      after.highestIat !== session.iat || after.exp !== offlineGrantExpiryForTrustedAt(after.trustedAt) ||
       after.trustedAt !== after.observedAt || after.observedAt < before.observedAt ||
       after.failedAttempts !== 0 || after.nextAttemptAt !== 0 ||
       after.digest !== digest || !sameKdf(after, spec) ||
       after.passwordGeneration !== before.passwordGeneration + 1 ||
-      after.snapshotGeneration !== before.snapshotGeneration + 1) repair()
+      after.snapshotGeneration !== before.snapshotGeneration + 1 ||
+      (resetRows ? after.blocked !== undefined : !sameBlocked(before, after))) repair()
   return after as LibraryLockMaterial
 }
 
-/** Replace the binding of an active grant after server verification. This
- *  is the sole fresh-sign-in exception to the exact-expiry rule; it never
+const verifyRefreshCommit = (
+  before: LibraryLockMaterial,
+  after: LibraryLockMaterial | null,
+  slot: string,
+  session: OfflineSessionProof,
+  digest: string,
+): LibraryLockMaterial => {
+  if (!after || after.slot !== slot || !sameIdentity(before, after) ||
+      after.state !== 'active' ||
+      after.fingerprint !== session.fingerprint || after.iat !== session.iat ||
+      after.highestIat !== session.iat || after.exp !== offlineGrantExpiryForTrustedAt(after.trustedAt) ||
+      after.trustedAt !== after.observedAt || after.observedAt < before.observedAt ||
+      after.failedAttempts !== 0 || after.nextAttemptAt !== 0 ||
+      after.digest !== digest || !sameKdf(after, before.kdf) ||
+      after.passwordGeneration !== before.passwordGeneration ||
+      after.snapshotGeneration !== before.snapshotGeneration + 1 ||
+      after.blocked !== undefined) repair()
+  return after as LibraryLockMaterial
+}
+
+/** Replace the binding of an active grant after server verification. The
+ *  seven-day proof is only the online authentication input; native code
+ *  derives the separate thirty-day offline expiry from trusted native time. This never
  *  reactivates a revoked grant. */
 export const rebindOfflineLibrary = async (
   input: { session: OfflineSessionProof; nowSeconds?: number },
@@ -317,17 +360,23 @@ export const changeOfflineLibraryPassword = async (
       before.digest !== initial.digest || !sameKdf(before, initial.kdf)) repair()
 
   let plaintext = ''
+  let priorIndex
+  let priorRowCount
   try {
     const envelope = await io.documents.read(OFFLINE_LIBRARY_FILE)
     if (!envelope) repair()
-    plaintext = await decryptSnapshot(currentKeys.key, bindingFor(before), envelope as string, before.digest)
+    const decrypted = await decryptOfflineSnapshot(currentKeys.key, bindingFor(before), envelope as string, before.digest)
+    plaintext = decrypted.plaintext
+    priorIndex = decrypted.index
+    priorRowCount = decrypted.rowCount
   } catch (error) {
     if (error instanceof OfflineLifecycleError) throw error
     repair()
   }
 
   const binding = nextBindingFor(before)
-  const sealed = await sealSnapshot(input.newPassword, binding, plaintext)
+  const sealed = await sealOfflineSnapshot(input.newPassword, binding, plaintext,
+    priorIndex ? { index: priorIndex, ...(priorRowCount === undefined ? {} : { rowCount: priorRowCount }) } : {})
     .catch((error: unknown) => invalid(error instanceof Error ? error.message : 'Invalid Library password'))
   const outcome = await io.rotateNative(before.slot, {
     session: sessionBinding(input.session),
@@ -340,7 +389,7 @@ export const changeOfflineLibraryPassword = async (
     throw new OfflineLifecycleError('incorrect-password', 'Incorrect Library password')
   }
   const after = verifyPasswordCommit(
-    before, await readMaterial(io), outcome.slot, input.session, sealed.spec, sealed.digest)
+    before, await readMaterial(io), outcome.slot, input.session, sealed.spec, sealed.digest, false)
   await writeActivatedEnvelope(io.documents, sealed.envelope, () => readMaterial(io), after)
   return { revision: outcome.slot }
 }
@@ -354,6 +403,7 @@ export const resetOfflineLibraryPassword = async (
     session: OfflineSessionProof
     newPassword: string
     rows: readonly SavedRow[]
+    expectedSlot?: string
     nowSeconds?: number
   },
   io: Pick<OfflineLifecycleIO, 'documents' | 'readNativeMaterial' | 'resetNative'>,
@@ -362,6 +412,9 @@ export const resetOfflineLibraryPassword = async (
   requireNewPassword(input.newPassword)
   if (!Array.isArray(input.rows)) invalid()
   const before = requireMatchingMaterial(await readMaterial(io), input.session)
+  if (input.expectedSlot !== undefined && before.slot !== input.expectedSlot) {
+    throw new OfflineLifecycleError('stale-revision', 'Offline Library state changed during preparation')
+  }
   if (input.rows.some(row => row.account !== input.session.account || (row.kind === 'cloud' && row.owner !== input.session.ownerSlug))) invalid()
   let plaintext = ''
   try {
@@ -369,7 +422,7 @@ export const resetOfflineLibraryPassword = async (
   } catch { invalid() }
 
   const binding = nextBindingFor(before)
-  const sealed = await sealSnapshot(input.newPassword, binding, plaintext)
+  const sealed = await sealOfflineSnapshot(input.newPassword, binding, plaintext, { rows: input.rows })
     .catch((error: unknown) => invalid(error instanceof Error ? error.message : 'Invalid Library password'))
   const outcome = await io.resetNative(before.slot, {
     session: sessionBinding(input.session),
@@ -378,7 +431,136 @@ export const resetOfflineLibraryPassword = async (
     digest: sealed.digest,
   }).catch((error: unknown) => transitionFailure(error))
   const after = verifyPasswordCommit(
-    before, await readMaterial(io), outcome.slot, input.session, sealed.spec, sealed.digest)
+    before, await readMaterial(io), outcome.slot, input.session, sealed.spec, sealed.digest, true)
+  await writeActivatedEnvelope(io.documents, sealed.envelope, () => readMaterial(io), after)
+  return { revision: outcome.slot, rows: input.rows.length }
+}
+
+const requireRefreshMaterial = (
+  material: LibraryLockMaterial | null,
+  session: OfflineSessionProof,
+  nowSeconds: number,
+): LibraryLockMaterial => {
+  const current = requireMatchingMaterial(material, session)
+  if (current.state !== 'active') throw new OfflineLifecycleError('revoked', 'Offline Library access was revoked')
+  if (nowSeconds >= current.exp) throw new OfflineLifecycleError('transition-refused', 'Offline Library access has expired')
+  return current
+}
+
+const sameSnapshotState = (left: LibraryLockMaterial, right: LibraryLockMaterial): boolean =>
+  sameIdentity(left, right) && left.state === right.state && left.digest === right.digest &&
+  left.fingerprint === right.fingerprint && left.iat === right.iat && left.highestIat === right.highestIat &&
+  left.exp === right.exp && left.trustedAt === right.trustedAt &&
+  left.passwordGeneration === right.passwordGeneration && left.snapshotGeneration === right.snapshotGeneration &&
+  sameKdf(left, right.kdf) && sameBlocked(left, right)
+
+const writePreparedContainer = async (
+  documents: PrivateDocuments,
+  current: string,
+  previous: string,
+): Promise<string> => {
+  const container = offlineSnapshotTransitionContainer(current, previous)
+  try {
+    await documents.write(OFFLINE_LIBRARY_FILE, container)
+    if (await documents.read(OFFLINE_LIBRARY_FILE) !== container) repair()
+  } catch (error) {
+    if (error instanceof OfflineLifecycleError) throw error
+    repair()
+  }
+  return container
+}
+
+/** Rebuild and refresh the encrypted snapshot after online proof plus the
+ *  current Library password. The persistent native attempt happens before
+ *  callers may rely on any locally displayed row titles; the transitional
+ *  two-envelope container is written before native commit so a rejected CAS
+ *  or interruption leaves the previously authenticated snapshot selectable. */
+export const refreshOfflineLibrary = async (
+  input: {
+    session: OfflineSessionProof
+    password: string
+    rows: readonly SavedRow[]
+    expectedSlot: string
+    authorized: () => boolean
+    nowSeconds?: number
+  },
+  io: Pick<OfflineLifecycleIO, 'documents' | 'readNativeMaterial' | 'verifyNative' | 'refreshNative'>,
+): Promise<{ revision: string; rows: number }> => {
+  const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
+  requireProof(input.session, nowSeconds)
+  if (!Number.isSafeInteger(nowSeconds) || typeof input.password !== 'string' ||
+      typeof input.expectedSlot !== 'string' || !input.expectedSlot || typeof input.authorized !== 'function' ||
+      !Array.isArray(input.rows) || input.rows.length === 0) invalid()
+  if (input.authorized() !== true) {
+    throw new OfflineLifecycleError('authorization-lost', 'Offline Library authorization was lost')
+  }
+  const initial = requireRefreshMaterial(await readMaterial(io), input.session, nowSeconds)
+  if (initial.slot !== input.expectedSlot) {
+    throw new OfflineLifecycleError('stale-revision', 'Offline Library state changed during preparation')
+  }
+
+  // The candidate is a persistent native attempt before any plaintext-derived
+  // confirmation is allowed to be shown. Failure counters and throttling are
+  // therefore identical to unlock and rotation.
+  const keys = await deriveLibraryKeys(input.password, initial.kdf, { enforceMinimum: false })
+    .catch(() => invalid())
+  const verified = await io.verifyNative(initial.slot, keys.verifier)
+    .catch((error: unknown) => transitionFailure(error))
+  if (!verified.accepted) {
+    throw new OfflineLifecycleError('incorrect-password', 'Incorrect Library password')
+  }
+
+  const before = requireRefreshMaterial(await readMaterial(io), input.session, nowSeconds)
+  if (before.slot !== verified.slot || !sameSnapshotState(initial, before)) repair()
+  if (input.authorized() !== true) {
+    throw new OfflineLifecycleError('authorization-lost', 'Offline Library authorization was lost')
+  }
+  if (input.rows.some(row => row.account !== input.session.account || (row.kind === 'cloud' && row.owner !== input.session.ownerSlug))) invalid()
+
+  let plaintext = ''
+  try {
+    plaintext = snapshotPayload(input.rows)
+  } catch { invalid() }
+  const binding: SnapshotBinding = {
+    ...bindingFor(before),
+    snapshotGeneration: before.snapshotGeneration + 1,
+  }
+  const sealed = await sealOfflineSnapshot(input.password, binding, plaintext, {
+    rows: input.rows,
+    spec: before.kdf,
+  }).catch((error: unknown) => invalid(error instanceof Error ? error.message : 'Invalid Library password'))
+  if (sealed.verifier !== keys.verifier) invalid()
+
+  let stored: string | null = null
+  try {
+    stored = await io.documents.read(OFFLINE_LIBRARY_FILE)
+  } catch { repair() }
+  if (typeof stored !== 'string' || !stored) repair()
+  const previous = (await selectOfflineSnapshot(stored as string, before.digest)).payload
+  await writePreparedContainer(io.documents, sealed.envelope, previous)
+
+  // Authorization and revision are checked after all preparation and the
+  // publication write, immediately before the native commit. Any concurrent
+  // enrollment mutation advances the authenticated slot and makes this CAS
+  // impossible rather than merely overwriting evidence.
+  if (input.authorized() !== true) {
+    throw new OfflineLifecycleError('authorization-lost', 'Offline Library authorization was lost')
+  }
+  const immediate = requireRefreshMaterial(await readMaterial(io), input.session, nowSeconds)
+  if (immediate.slot !== before.slot || !sameSnapshotState(before, immediate)) {
+    throw new OfflineLifecycleError('stale-revision', 'Offline Library state changed during the transition')
+  }
+
+  const outcome = await io.refreshNative(before.slot, {
+    session: sessionBinding(input.session),
+    candidate: keys.verifier,
+    digest: sealed.digest,
+  }).catch((error: unknown) => transitionFailure(error))
+  if (!outcome.accepted) {
+    throw new OfflineLifecycleError('incorrect-password', 'Incorrect Library password')
+  }
+  const after = verifyRefreshCommit(
+    before, await readMaterial(io), outcome.slot, input.session, sealed.digest)
   await writeActivatedEnvelope(io.documents, sealed.envelope, () => readMaterial(io), after)
   return { revision: outcome.slot, rows: input.rows.length }
 }
@@ -394,6 +576,7 @@ const desktopLifecycleIO: OfflineLifecycleIO = {
   verifyNative: (expectedSlot, candidate) => verifyLibraryLockPassword(expectedSlot, candidate, nativeInvoke),
   rotateNative: (expectedSlot, rotation) => rotateLibraryLockPassword(expectedSlot, rotation, nativeInvoke),
   resetNative: (expectedSlot, reset) => resetLibraryLockPassword(expectedSlot, reset, nativeInvoke),
+  refreshNative: (expectedSlot, refresh) => refreshLibraryLock(expectedSlot, refresh, nativeInvoke),
   revokeNative: (expectedSlot) => revokeLibraryLock(expectedSlot, nativeInvoke),
 }
 
@@ -419,6 +602,24 @@ export const resetDesktopOfflineLibraryPassword = (
     session: OfflineSessionProof
     newPassword: string
     rows: readonly SavedRow[]
+    expectedSlot?: string
     nowSeconds?: number
   },
 ) => enqueueOfflineLibraryWork(() => resetOfflineLibraryPassword(input, desktopLifecycleIO))
+
+/** Fresh authenticated revision read for preparation-time capture. Password
+ *  attempts, rebinds and blocks all rotate the slot, so any revision a
+ *  render captured earlier is already stale. */
+export const readDesktopOfflineLibraryRevision = async (): Promise<string | null> =>
+  (await readLibraryLockMaterial(nativeInvoke).catch(() => null))?.slot ?? null
+
+export const refreshDesktopOfflineLibrary = (
+  input: {
+    session: OfflineSessionProof
+    password: string
+    rows: readonly SavedRow[]
+    expectedSlot: string
+    authorized: () => boolean
+    nowSeconds?: number
+  },
+) => enqueueOfflineLibraryWork(() => refreshOfflineLibrary(input, desktopLifecycleIO))

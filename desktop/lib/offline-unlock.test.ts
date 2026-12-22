@@ -97,7 +97,7 @@ test('one queue serializes Hidden and Library attempts and rereads after restart
   await expect(failed(async () => true)).rejects.toThrow('unavailable')
 })
 
-test('exact expiry, issuance high-water and wall rollback during a process', () => {
+test('thirty-day expiry, issuance high-water and wall rollback during a process', () => {
   let now = 100000
   let elapsed = 0
   const check = clockGuard(() => now, () => elapsed)
@@ -105,7 +105,11 @@ test('exact expiry, issuance high-water and wall rollback during a process', () 
   expect(check(grant)).toBe(true)
   expect(check({ ...grant, highestIat: 91 })).toBe(false)
   expect(check({ ...grant, observedAt: 101 })).toBe(false)
-  expect(check({ ...grant, exp: 604891 })).toBe(false)
+  expect(check({ ...grant, exp: 604_890 })).toBe(true)
+  expect(check({ ...grant, exp: 604_891 })).toBe(false)
+  expect(check({ ...grant, exp: 2_592_095 })).toBe(true)
+  expect(check({ ...grant, exp: 2_592_094 })).toBe(false)
+  expect(check({ ...grant, exp: 2_592_096 })).toBe(false)
   elapsed = 3000
   expect(check(grant)).toBe(false)
   now = 109999

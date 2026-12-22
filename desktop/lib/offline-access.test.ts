@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  blockOfflineGallery,
   createOfflineUnlocker,
   revokeOfflineLibrary,
   unlockOfflineLibrary,
@@ -7,7 +8,7 @@ import {
   OfflineUnlockError,
   type OfflineUnlockIO,
 } from './offline-access'
-import type { LibraryLockMaterial } from './library-lock-ipc'
+import { libraryLockBlockedIdHash, type LibraryLockMaterial } from './library-lock-ipc'
 import type { Attestation, SavedRow } from './offline-library'
 import { snapshotPayload } from './offline-ownership'
 import { deriveLibraryKeys, sealSnapshot } from './offline-unlock'
@@ -289,6 +290,106 @@ test('the serialized unlocker lets a queued correct attempt use the revision com
   expect(f.attempts[0].expectedSlot).toBe(slotA)
   expect(f.attempts[1].expectedSlot).toBe(slotB)
 }, 30000)
+
+test('blocked rows are excluded from live evidence on list and open without weakening the snapshot join', async () => {
+  for (const blocked of [[await libraryLockBlockedIdHash(row.id)], ['*']]) {
+    const f = await makeIO({ initialMaterial: material({ digest: (await fixture).sealed.digest, blocked }) })
+    const result = await unlockOfflineLibrary({ password, environment: environment(), nowSeconds: 150 }, f.io)
+    expect((await result.scope.list()).rows).toEqual([])
+    if (blocked[0] === '*') expect(f.evidenceCalls).toHaveLength(0)
+    else {
+      expect(f.evidenceCalls.length).toBeGreaterThan(0)
+      expect(f.evidenceCalls.every((rows) => rows.length === 0)).toBe(true)
+    }
+    expect(await result.scope.open(row.id)).toBeUndefined()
+    expect(f.events.filter(event => event === 'store:open')).toHaveLength(0)
+  }
+}, 30000)
+
+test('a live native binding change fails closed during evidence instead of trusting launch-time material', async () => {
+  const base = await makeIO()
+  let reads = 0
+  const io: OfflineUnlockIO = {
+    ...base.io,
+    async readNativeMaterial() {
+      reads += 1
+      const value = await base.io.readNativeMaterial()
+      if (value && reads > 2) return { ...value, digest: 'changed-after-unlock' }
+      return value
+    },
+  }
+  let locks = 0
+  const result = await unlockOfflineLibrary({
+    password,
+    environment: environment(),
+    nowSeconds: 150,
+    onLock: () => { locks += 1 },
+  }, io)
+  expect((await result.scope.list()).rows).toEqual([])
+  expect(locks).toBe(1)
+}, 30000)
+
+test('blocking is a confirmed no-op when unenrolled and a verified additive native commit otherwise', async () => {
+  let mutations = 0
+  await blockOfflineGallery(row.id, {
+    readNativeMaterial: async () => null,
+    blockNative: async () => { mutations += 1; throw Error('must not block') },
+  })
+  expect(mutations).toBe(0)
+
+  const before = material()
+  const hash = await libraryLockBlockedIdHash(row.id)
+  let reads = 0
+  const calls: string[][] = []
+  await blockOfflineGallery(row.id, {
+    async readNativeMaterial() {
+      reads += 1
+      return reads === 1 ? before : { ...before, slot: slotB, blocked: [hash], observedAt: 151 }
+    },
+    async blockNative(expectedSlot, idHash) {
+      calls.push([expectedSlot, idHash])
+      return { slot: slotB, accepted: true }
+    },
+  })
+  expect(calls).toEqual([[slotA, hash]])
+  expect(reads).toBe(2)
+})
+
+test('a missing stable id is a no-op only while unenrolled and never bypasses enrolled protection', async () => {
+  let mutations = 0
+  await blockOfflineGallery('', {
+    readNativeMaterial: async () => null,
+    blockNative: async () => { mutations += 1; throw Error('must not block') },
+  })
+  expect(mutations).toBe(0)
+
+  const failure = await blockOfflineGallery('  ', {
+    readNativeMaterial: async () => material(),
+    blockNative: async () => { mutations += 1; throw Error('must not block') },
+  }).catch(error => error)
+  expect(failure.kind).toBe('invalid-input')
+  expect(mutations).toBe(0)
+})
+
+test('blocking refuses the mutation when native read-back is not additive protection', async () => {
+  const before = material()
+  const hash = await libraryLockBlockedIdHash(row.id)
+  for (const after of [
+    { ...before, slot: slotB },
+    { ...before, slot: slotB, blocked: [hash], state: 'revoked' as const },
+    { ...before, slot: slotB, blocked: [hash], digest: btoa(String.fromCharCode(...Array(32).fill(9))) },
+  ]) {
+    let reads = 0
+    const failure = await blockOfflineGallery(row.id, {
+      async readNativeMaterial() {
+        reads += 1
+        return reads === 1 ? before : after
+      },
+      blockNative: async () => ({ slot: slotB, accepted: true }),
+    }).catch(error => error)
+    expect(failure.kind).toBe('needs-repair')
+  }
+})
 
 test('revocation commits through native storage and verifies the authenticated read-back', async () => {
   const before = material()
