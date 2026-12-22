@@ -69,11 +69,11 @@ enum LibraryLockTestSuite {
     // canonical record bytes, content-addressed slot and authenticated
     // enrollment intent for `enrollmentProof()` at now=1500.
     private static let enrollmentSlot =
-        "account-56c546f3fd1e053970806fcbc8baa9ae6f2238e1472430c40aaa748b2b5c5af1-0e29e55bae54157f3338e68c279fab9c26dea3efc04720e464b0a823399502c9"
+        "account-56c546f3fd1e053970806fcbc8baa9ae6f2238e1472430c40aaa748b2b5c5af1-2a48818d6d0bb452f951b44ef1ea3d295e169854b861938678d673aaa124b14d"
     private static let enrollmentRecordBase64 =
-        "eyJib2R5Ijp7ImFjY291bnQiOiJlbnJvbGxtZW50LWFjY291bnQiLCJiYWNrZW5kIjoibWFjb3Mta2V5Y2hhaW4iLCJkZXZpY2UiOiJkZXZpY2UiLCJkaWdlc3QiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4PSIsImV4cCI6MjAwMCwiZmFpbGVkQXR0ZW1wdHMiOjAsImZpbmdlcnByaW50IjoiSUNFaUl5UWxKaWNvS1NvckxDMHVMekF4TWpNME5UWTNPRGs2T3p3OVBqOD0iLCJoaWdoZXN0SWF0IjoxMDAwLCJpYXQiOjEwMDAsImtkZiI6eyJhbGciOiJQQktERjIiLCJka0xlbiI6MzIsImhhc2giOiJTSEEtMjU2IiwiaXRlcmF0aW9ucyI6NjAwMDAwLCJub3JtYWxpemF0aW9uIjoiTkZLQyIsInNhbHQiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R3PT0iLCJ2ZXJzaW9uIjoxfSwibmV4dEF0dGVtcHRBdCI6MCwib2JzZXJ2ZWRBdCI6MTUwMCwib3JpZ2luIjoiaHR0cHM6Ly9tYW5vcmFtYS54eXoiLCJwYXNzd29yZEdlbmVyYXRpb24iOjEsInNuYXBzaG90R2VuZXJhdGlvbiI6MSwic3RhdGUiOiJhY3RpdmUiLCJ0cnVzdGVkQXQiOjE1MDAsInZlcmlmaWVyIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOD0iLCJ2ZXJzaW9uIjoxfSwidGFnIjoiL2Z3MzRTR3gxaXd0U3BpOXkyY1ZhUVdUcDd4V0NMRkJka3NldjE5YjNDZz0ifQ=="
+        "eyJib2R5Ijp7ImFjY291bnQiOiJlbnJvbGxtZW50LWFjY291bnQiLCJiYWNrZW5kIjoibWFjb3Mta2V5Y2hhaW4iLCJkZXZpY2UiOiJkZXZpY2UiLCJkaWdlc3QiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4PSIsImV4cCI6MjU5MzUwMCwiZmFpbGVkQXR0ZW1wdHMiOjAsImZpbmdlcnByaW50IjoiSUNFaUl5UWxKaWNvS1NvckxDMHVMekF4TWpNME5UWTNPRGs2T3p3OVBqOD0iLCJoaWdoZXN0SWF0IjoxMDAwLCJpYXQiOjEwMDAsImtkZiI6eyJhbGciOiJQQktERjIiLCJka0xlbiI6MzIsImhhc2giOiJTSEEtMjU2IiwiaXRlcmF0aW9ucyI6NjAwMDAwLCJub3JtYWxpemF0aW9uIjoiTkZLQyIsInNhbHQiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R3PT0iLCJ2ZXJzaW9uIjoxfSwibmV4dEF0dGVtcHRBdCI6MCwib2JzZXJ2ZWRBdCI6MTUwMCwib3JpZ2luIjoiaHR0cHM6Ly9tYW5vcmFtYS54eXoiLCJwYXNzd29yZEdlbmVyYXRpb24iOjEsInNuYXBzaG90R2VuZXJhdGlvbiI6MSwic3RhdGUiOiJhY3RpdmUiLCJ0cnVzdGVkQXQiOjE1MDAsInZlcmlmaWVyIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOD0iLCJ2ZXJzaW9uIjoxfSwidGFnIjoiQ0hTaGcvSzJvTFRlbEc1QW92R05ENURrYi9xOGtDQ1p5NXlaYzVENmhCOD0ifQ=="
     private static let enrollmentPendingBase64 =
-        "eyJib2R5Ijp7ImtpbmQiOiJlbnJvbGwiLCJuZXdTbG90IjoiYWNjb3VudC01NmM1NDZmM2ZkMWUwNTM5NzA4MDZmY2JjOGJhYTlhZTZmMjIzOGUxNDcyNDMwYzQwYWFhNzQ4YjJiNWM1YWYxLTBlMjllNTViYWU1NDE1N2YzMzM4ZTY4YzI3OWZhYjljMjZkZWEzZWZjMDQ3MjBlNDY0YjBhODIzMzk5NTAyYzkiLCJvbGRTbG90IjoiIiwidmVyc2lvbiI6Mn0sInRhZyI6IkhNOERxN25yMDJjUEVzanJuc1NaODIreDVIMHVSenZYMFlsb2M2b3c2OHc9In0="
+        "eyJib2R5Ijp7ImtpbmQiOiJlbnJvbGwiLCJuZXdTbG90IjoiYWNjb3VudC01NmM1NDZmM2ZkMWUwNTM5NzA4MDZmY2JjOGJhYTlhZTZmMjIzOGUxNDcyNDMwYzQwYWFhNzQ4YjJiNWM1YWYxLTJhNDg4MThkNmQwYmI0NTJmOTUxYjQ0ZWYxZWEzZDI5NWUxNjk4NTRiODYxOTM4Njc4ZDY3M2FhYTEyNGIxNGQiLCJvbGRTbG90IjoiIiwidmVyc2lvbiI6Mn0sInRhZyI6Ikx5Wm5UV0xXNGh0bERrbjV3WUJvQkRrTUtkRGtHbnMwRUVZV3NleDdNTzQ9In0="
 
     static func enrollmentProof() -> LibraryLockEnrollmentProof {
         LibraryLockEnrollmentProof(
@@ -411,7 +411,7 @@ enum LibraryLockTestSuite {
             if let body = activeBody(sr) {
                 check("lock rebind replaces only session",
                       body.state == "active" && body.fingerprint == Data(repeating: 2, count: 32).base64EncodedString()
-                        && body.iat == 20 && body.highestIat == 20 && body.exp == 1000
+                        && body.iat == 20 && body.highestIat == 20 && body.exp == 2_592_100
                         && body.trustedAt == 100 && body.observedAt == 100
                         && body.failedAttempts == fixtureBody.failedAttempts
                         && body.nextAttemptAt == fixtureBody.nextAttemptAt
@@ -425,6 +425,25 @@ enum LibraryLockTestSuite {
             }
         case .failure(let error):
             check("lock rebind commits", false, "threw \(error)")
+        }
+
+        // Same-token rebind on day six remains inside the seven-day online
+        // proof window, while the separate offline expiry restarts only at
+        // trusted native verification time.
+        let (sd6, oldd6) = freshStore()
+        let daySix = UInt64(10 + 6 * 86_400)
+        switch mutate(sd6, oldd6, .rebind(session: session(10, 604_810, 2)), daySix) {
+        case .success(let reboundDaySix):
+            if let body = activeBody(sd6) {
+                check("lock same-token day-six rebind uses trusted time",
+                      reboundDaySix.accepted && body.iat == 10 && body.highestIat == 10
+                        && body.trustedAt == daySix && body.observedAt == daySix
+                        && body.exp == daySix + 2_592_000, "")
+            } else {
+                check("lock day-six rebound record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("lock same-token day-six rebind commits", false, "threw \(error)")
         }
 
         // 4d. Reactivation is the sole revoked -> active transition. It
@@ -486,7 +505,7 @@ enum LibraryLockTestSuite {
                         && body.kdf.salt == Data(repeating: 2, count: 16).base64EncodedString()
                         && body.passwordGeneration == 2 && body.snapshotGeneration == 2
                         && body.failedAttempts == 0 && body.nextAttemptAt == 0
-                        && body.iat == 20 && body.exp == 1000
+                        && body.iat == 20 && body.exp == 2_592_100
                         && body.trustedAt == 100 && body.observedAt == 100
                         && body.state == "active", "")
             } else {
@@ -517,6 +536,63 @@ enum LibraryLockTestSuite {
             check("lock wrong rotation not accepted", false, "threw \(error)")
         }
 
+        let protectedHashForRefresh = "0123456789abcdef0123456789abcdef"
+        // 4ea. Password-confirmed refresh moves only rebuilt snapshot
+        //      evidence: verifier, KDF and password generation are preserved,
+        //      snapshot generation advances, fresh proof applies and blocks clear.
+        let (srf, oldrf) = freshStore()
+        guard case .success(let refreshBlocked) = mutate(srf, oldrf, .block(idHash: protectedHashForRefresh), 99) else {
+            check("lock refresh fixture blocks", false, "")
+            return
+        }
+        let refreshParts = rotationMaterial(7)
+        let snapshotRefresh = LibraryLockSnapshotRefresh(
+            session: session(20, 1000, 2), candidate: right, digest: refreshParts.2)
+        switch mutate(srf, refreshBlocked.slot, .refresh(refresh: snapshotRefresh), 100) {
+        case .success(let out):
+            check("lock correct refresh accepted", out.accepted, "")
+            if let body = activeBody(srf) {
+                check("lock refresh replaces only snapshot evidence",
+                      body.digest == refreshParts.2 && body.verifier == fixtureBody.verifier
+                        && body.kdf.salt == fixtureBody.kdf.salt
+                        && body.passwordGeneration == fixtureBody.passwordGeneration
+                        && body.snapshotGeneration == fixtureBody.snapshotGeneration + 1
+                        && body.blocked == nil && body.failedAttempts == 0 && body.nextAttemptAt == 0
+                        && body.iat == 20 && body.exp == 2_592_100
+                        && body.trustedAt == 100 && body.observedAt == 100, "")
+                let wrongRefreshParts = rotationMaterial(8)
+                let wrongRefresh = LibraryLockSnapshotRefresh(
+                    session: session(30, 1000, 3), candidate: wrong, digest: wrongRefreshParts.2)
+                switch mutate(srf, out.slot, .refresh(refresh: wrongRefresh), 101) {
+                case .success(let wrongOut):
+                    check("lock wrong refresh not accepted", !wrongOut.accepted, "")
+                    if let afterWrong = activeBody(srf) {
+                        check("lock wrong refresh moves no snapshot evidence",
+                              afterWrong.digest == refreshParts.2 && afterWrong.iat == 20
+                                && afterWrong.snapshotGeneration == body.snapshotGeneration
+                                && afterWrong.failedAttempts == 1, "")
+                    } else {
+                        check("lock wrong refresh record authenticates", false, "")
+                    }
+                    guard case .success(let revokedRefresh) = revoke(srf, wrongOut.slot, 102) else {
+                        check("lock refresh revocation fixture commits", false, "")
+                        return
+                    }
+                    let revokedRefreshInput = LibraryLockSnapshotRefresh(
+                        session: session(40, 1000, 4), candidate: right, digest: wrongRefreshParts.2)
+                    expectError("lock revoked refresh refused",
+                                mutate(srf, revokedRefresh.slot, .refresh(refresh: revokedRefreshInput), 103), .invalid)
+                case .failure(let error):
+                    check("lock wrong refresh not accepted", false, "threw \(error)")
+                }
+            } else {
+                check("lock refreshed record authenticates", false, "")
+            }
+        case .failure(let error):
+            check("lock correct refresh accepted", false, "threw \(error)")
+        }
+
+        // 4f. Forgotten-password reset preserves revocation and therefore
         // 4f. Forgotten-password reset preserves revocation and therefore
         //     still cannot itself reopen offline Library access.
         let (sz, oldz) = freshStore()
@@ -548,6 +624,129 @@ enum LibraryLockTestSuite {
             }
         case .failure(let error):
             check("lock reset commits", false, "threw \(error)")
+        }
+
+        // 4g. Mutation protection is additive and authenticated. Rotation,
+        //     rebind and reactivation preserve it; only a successful reset
+        //     of rebuilt rows clears it.
+        let protectedHash = "0123456789abcdef0123456789abcdef"
+        let (sb, oldb) = freshStore()
+        switch mutate(sb, oldb, .block(idHash: protectedHash), 1) {
+        case .success(let blocked):
+            if let body = activeBody(sb) {
+                check("lock block adds only hash",
+                      body.blocked == [protectedHash] && body.state == fixtureBody.state
+                        && body.failedAttempts == fixtureBody.failedAttempts
+                        && body.nextAttemptAt == fixtureBody.nextAttemptAt
+                        && body.verifier == fixtureBody.verifier && body.digest == fixtureBody.digest, "")
+            } else {
+                check("lock blocked record authenticates", false, "")
+            }
+            switch mutate(sb, blocked.slot, .block(idHash: protectedHash), 5000) {
+            case .success(let repeated):
+                check("lock repeated block is byte identical", repeated.slot == blocked.slot, "")
+            case .failure(let error):
+                check("lock repeated block commits", false, "threw \(error)")
+            }
+            expectError("lock malformed block hash refused",
+                        mutate(sb, blocked.slot, .block(idHash: "not-hex"), 5001), .invalid)
+
+            switch mutate(sb, blocked.slot, .rebind(session: session(20, 1000, 2)), 100) {
+            case .success(let rebound):
+                check("lock rebind preserves block", activeBody(sb)?.blocked == [protectedHash], "")
+                let rotationPartsB = rotationMaterial(2)
+                let rotationB = LibraryLockPasswordRotation(
+                    session: session(30, 1000, 3), candidate: right,
+                    kdf: rotationPartsB.0, verifier: rotationPartsB.1, digest: rotationPartsB.2)
+                switch mutate(sb, rebound.slot, .rotate(rotation: rotationB), 102) {
+                case .success(let rotated):
+                    check("lock rotation preserves block", activeBody(sb)?.blocked == [protectedHash], "")
+                    guard case .success(let revokedB) = revoke(sb, rotated.slot, 103) else {
+                        check("lock block lifecycle fixture revokes", false, "")
+                        return
+                    }
+                    switch mutate(sb, revokedB.slot, .reactivate(session: session(40, 1000, 4)), 104) {
+                    case .success(let reactivated):
+                        check("lock reactivation preserves block", activeBody(sb)?.blocked == [protectedHash], "")
+                        let resetPartsB = rotationMaterial(5)
+                        let resetB = LibraryLockPasswordReset(
+                            session: session(50, 1000, 5), kdf: resetPartsB.0,
+                            verifier: resetPartsB.1, digest: resetPartsB.2)
+                        switch mutate(sb, reactivated.slot, .reset(reset: resetB), 105) {
+                        case .success:
+                            check("lock reset of rebuilt rows clears block", activeBody(sb)?.blocked == nil, "")
+                        case .failure(let error):
+                            check("lock reset after block commits", false, "threw \(error)")
+                        }
+                    case .failure(let error):
+                        check("lock reactivation after block commits", false, "threw \(error)")
+                    }
+                case .failure(let error):
+                    check("lock rotation after block commits", false, "threw \(error)")
+                }
+            case .failure(let error):
+                check("lock rebind after block commits", false, "threw \(error)")
+            }
+        case .failure(let error):
+            check("lock block commits", false, "threw \(error)")
+        }
+
+        let (so24, old24) = freshStore()
+        var slot24 = old24
+        var overflowSetup = true
+        for index in 0..<24 {
+            let hash = String(repeating: String(format: "%02x", index), count: 16)
+            switch mutate(so24, slot24, .block(idHash: hash), UInt64(100 + index)) {
+            case .success(let out): slot24 = out.slot
+            case .failure: overflowSetup = false
+            }
+        }
+        check("lock twenty-four blocks remain individual",
+              overflowSetup && activeBody(so24)?.blocked?.count == 24,
+              "count=\(String(describing: activeBody(so24)?.blocked?.count))")
+        switch mutate(so24, slot24, .block(idHash: String(repeating: "ff", count: 16)), 200) {
+        case .success:
+            check("lock block overflow collapses to deny-all", activeBody(so24)?.blocked == ["*"], "")
+        case .failure(let error):
+            check("lock block overflow commits", false, "threw \(error)")
+        }
+
+        // 4h. The material wire shape: an absent block list is a missing
+        //     key on the bridge — never the JSON null the TypeScript parser
+        //     refuses — a present one is a plain array, and the stored
+        //     verifier never crosses either way.
+        let (swm, oldwm) = freshStore()
+        do {
+            if let material = try libraryLockMaterial(store: swm) {
+                let data = try JSONSerialization.data(withJSONObject: material)
+                let wire = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                check("lock material omits the block key entirely when nothing is blocked",
+                      wire != nil && wire?.keys.contains("blocked") == false, "")
+                check("lock material never carries the verifier",
+                      wire != nil && wire?.keys.contains("verifier") == false, "")
+            } else {
+                check("lock material answers for an enrolled store", false, "")
+                check("lock material never carries the verifier", false, "no material")
+            }
+            guard case .success(let blockedWire) = mutate(swm, oldwm, .block(idHash: protectedHash), 2) else {
+                check("lock material wire fixture blocks", false, "")
+                return
+            }
+            _ = blockedWire
+            if let material = try libraryLockMaterial(store: swm) {
+                let data = try JSONSerialization.data(withJSONObject: material)
+                let wire = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                check("lock material carries the block list as a plain array once blocked",
+                      (wire?["blocked"] as? [String]) == [protectedHash],
+                      "got \(String(describing: wire?["blocked"]))")
+                check("lock blocked material never carries the verifier",
+                      wire != nil && wire?.keys.contains("verifier") == false, "")
+            } else {
+                check("lock material answers for a blocked store", false, "")
+                check("lock blocked material never carries the verifier", false, "no material")
+            }
+        } catch {
+            check("lock material wire shape proves through the JSON bridge", false, "threw \(error)")
         }
 
         // 5. An attempt interrupted before the publish recovers forward —

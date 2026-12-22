@@ -67,6 +67,16 @@ pub struct PasswordRotation {
     pub digest: String,
 }
 
+/// Password-confirmed refresh of the encrypted snapshot digest. The same
+/// password verifier and KDF stay in place; only the snapshot generation,
+/// digest, session binding and mutation-protection state move.
+#[derive(Clone)]
+pub struct SnapshotRefresh {
+    pub session: SessionRebinding,
+    pub candidate: [u8; 32],
+    pub digest: String,
+}
+
 /// Forgotten-password reset after fresh online proof for the same account.
 /// The session binding is carried into the same transaction so the reset
 /// cannot be replayed against an older issuance. The record's active or
@@ -102,9 +112,16 @@ pub enum Change {
     /// Reset a forgotten password after fresh online proof, preserving the
     /// record's active/revoked state.
     ResetPassword(PasswordReset),
+    /// Replace rebuilt snapshot evidence after password confirmation while
+    /// preserving the password verifier and KDF exactly.
+    RefreshSnapshot(SnapshotRefresh),
     /// Revoke the offline grant. Commits even after expiry or clock
     /// rollback; preserves the verifier and the failure counters.
     Revoke,
+    /// Add one stable-gallery-id hash to the authenticated mutation block
+    /// list. The transition is additive only and preserves every other
+    /// authenticated fact, including active/revoked state.
+    BlockGallery(String),
 }
 
 /// The fixed v1 password-KDF parameters carried by enrollment proof
@@ -458,12 +475,18 @@ fn validate_session(session: &SessionRebinding, now: u64) -> Result<(), LockErro
     Ok(())
 }
 
+fn offline_expiry(trusted_at: u64) -> u64 {
+    trusted_at.checked_add(2_592_000)
+        .filter(|exp| *exp <= library_record::MAX_SAFE)
+        .unwrap_or(library_record::MAX_SAFE)
+}
+
 fn apply_session(body: &mut library_record::Body, session: SessionRebinding, now: u64) {
     body.fingerprint = session.fingerprint;
     body.iat = session.iat;
     body.highest_iat = session.iat;
-    body.exp = session.exp;
     body.trusted_at = now;
+    body.exp = offline_expiry(now);
     body.observed_at = now;
 }
 
@@ -517,7 +540,7 @@ fn increment_generation(value: u64) -> Result<u64, LockError> {
 /// Strictly validate proof material before any write — including the
 /// possible device-key write — may occur. This mirrors the authenticated v1
 /// record gate rather than broadening it: fixed KDF parameters, canonical
-/// fixed-length base64, the production origin and the one-week grant window.
+/// fixed-length base64, the production origin and the one-week online proof window.
 fn validate_enrollment(proof: &EnrollmentProof, now: u64) -> Result<(), LockError> {
     validate_password_material(&proof.kdf, &proof.verifier, &proof.digest)?;
     validate_session(
@@ -604,9 +627,10 @@ fn enroll_with_random(
     let body = library_record::Body {
         account: proof.account,
         backend: backend.into(),
+        blocked: None,
         device,
         digest: proof.digest,
-        exp: proof.exp,
+        exp: offline_expiry(now),
         failed_attempts: 0,
         fingerprint: proof.fingerprint,
         highest_iat: proof.iat,
@@ -676,6 +700,30 @@ fn enroll_with_random(
     verify_slot(store, ACTIVE, new_slot.as_bytes())?;
     finish_enrollment_publish(store, &new_slot)?;
     Ok(EnrollmentOutcome { slot: new_slot })
+}
+
+fn valid_blocked_id_hash(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn add_blocked(blocked: &mut Option<Vec<String>>, id_hash: &str) -> bool {
+    if blocked.as_deref().is_some_and(|values| {
+        (values.len() == 1 && values[0] == "*") || values.iter().any(|value| value == id_hash)
+    }) {
+        return false;
+    }
+    let mut values = blocked.take().unwrap_or_default();
+    if values.len() >= 24 {
+        *blocked = Some(vec!["*".into()]);
+        return true;
+    }
+    values.push(id_hash.into());
+    values.sort();
+    *blocked = Some(values);
+    true
 }
 
 /// Commit one authenticated transition against the current record.
@@ -813,14 +861,57 @@ pub fn transition(
             new_body.kdf = record_kdf(reset.kdf);
             new_body.verifier = reset.verifier;
             new_body.digest = reset.digest;
+            // A successful reset commits rows rebuilt from current online
+            // evidence, so prior mutation blocks no longer apply to them.
+            new_body.blocked = None;
             new_body.password_generation = increment_generation(old.password_generation)?;
             new_body.snapshot_generation = increment_generation(old.snapshot_generation)?;
+        }
+        Change::RefreshSnapshot(refresh) => {
+            // Refresh is itself a password attempt with rotation's rollback,
+            // throttle and monotonicity rules, but it is valid only while the
+            // offline grant is active. A correct candidate installs rebuilt
+            // snapshot evidence without touching password material.
+            if old.state != "active" || now < old.observed_at || now < old.next_attempt_at {
+                return Err(LockError::Invalid);
+            }
+            validate_session(&refresh.session, now)?;
+            if refresh.session.account != old.account || refresh.session.iat < old.highest_iat {
+                return Err(LockError::Invalid);
+            }
+            if !library_record::binary(&refresh.digest, 32) {
+                return Err(LockError::Invalid);
+            }
+            let verifier = stored_verifier(&old)?;
+            accepted = constant_time_eq(&refresh.candidate, &verifier);
+            new_body.observed_at = now;
+            if accepted {
+                apply_session(&mut new_body, refresh.session, now);
+                new_body.failed_attempts = 0;
+                new_body.next_attempt_at = 0;
+                new_body.digest = refresh.digest;
+                new_body.blocked = None;
+                new_body.snapshot_generation = increment_generation(old.snapshot_generation)?;
+            } else {
+                apply_failed_attempt(&mut new_body, &old, now)?;
+            }
         }
         Change::Revoke => {
             // No state, expiry or clock gate: revocation must always land.
             // Verifier and counters are preserved byte for byte.
             new_body.state = "revoked".into();
             new_body.observed_at = now.max(old.observed_at);
+        }
+        Change::BlockGallery(id_hash) => {
+            // Protection must land whenever the credential store is writable,
+            // including after expiry or rollback. It only adds evidence-denial
+            // state; nothing else about the grant changes.
+            if !valid_blocked_id_hash(&id_hash) {
+                return Err(LockError::Invalid);
+            }
+            if add_blocked(&mut new_body.blocked, &id_hash) {
+                new_body.observed_at = now.max(old.observed_at);
+            }
         }
     }
 
@@ -897,6 +988,7 @@ fn valid_reactivation(old: &library_record::Body, new: &library_record::Body) ->
         && new.iat >= old.highest_iat
         && new.account == old.account
         && new.backend == old.backend
+        && new.blocked == old.blocked
         && new.device == old.device
         && new.origin == old.origin
         && new.digest == old.digest
@@ -1235,9 +1327,9 @@ mod tests {
     // Enrollment parity constants shared with the Swift boundary suite.
     // They pin the exact canonical record, content-addressed slot and
     // authenticated enrollment intent for the proof below at now=1500.
-    const ENROLLMENT_SLOT: &str = "account-56c546f3fd1e053970806fcbc8baa9ae6f2238e1472430c40aaa748b2b5c5af1-0e29e55bae54157f3338e68c279fab9c26dea3efc04720e464b0a823399502c9";
-    const ENROLLMENT_RECORD_B64: &str = "eyJib2R5Ijp7ImFjY291bnQiOiJlbnJvbGxtZW50LWFjY291bnQiLCJiYWNrZW5kIjoibWFjb3Mta2V5Y2hhaW4iLCJkZXZpY2UiOiJkZXZpY2UiLCJkaWdlc3QiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4PSIsImV4cCI6MjAwMCwiZmFpbGVkQXR0ZW1wdHMiOjAsImZpbmdlcnByaW50IjoiSUNFaUl5UWxKaWNvS1NvckxDMHVMekF4TWpNME5UWTNPRGs2T3p3OVBqOD0iLCJoaWdoZXN0SWF0IjoxMDAwLCJpYXQiOjEwMDAsImtkZiI6eyJhbGciOiJQQktERjIiLCJka0xlbiI6MzIsImhhc2giOiJTSEEtMjU2IiwiaXRlcmF0aW9ucyI6NjAwMDAwLCJub3JtYWxpemF0aW9uIjoiTkZLQyIsInNhbHQiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R3PT0iLCJ2ZXJzaW9uIjoxfSwibmV4dEF0dGVtcHRBdCI6MCwib2JzZXJ2ZWRBdCI6MTUwMCwib3JpZ2luIjoiaHR0cHM6Ly9tYW5vcmFtYS54eXoiLCJwYXNzd29yZEdlbmVyYXRpb24iOjEsInNuYXBzaG90R2VuZXJhdGlvbiI6MSwic3RhdGUiOiJhY3RpdmUiLCJ0cnVzdGVkQXQiOjE1MDAsInZlcmlmaWVyIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOD0iLCJ2ZXJzaW9uIjoxfSwidGFnIjoiL2Z3MzRTR3gxaXd0U3BpOXkyY1ZhUVdUcDd4V0NMRkJka3NldjE5YjNDZz0ifQ==";
-    const ENROLLMENT_PENDING_B64: &str = "eyJib2R5Ijp7ImtpbmQiOiJlbnJvbGwiLCJuZXdTbG90IjoiYWNjb3VudC01NmM1NDZmM2ZkMWUwNTM5NzA4MDZmY2JjOGJhYTlhZTZmMjIzOGUxNDcyNDMwYzQwYWFhNzQ4YjJiNWM1YWYxLTBlMjllNTViYWU1NDE1N2YzMzM4ZTY4YzI3OWZhYjljMjZkZWEzZWZjMDQ3MjBlNDY0YjBhODIzMzk5NTAyYzkiLCJvbGRTbG90IjoiIiwidmVyc2lvbiI6Mn0sInRhZyI6IkhNOERxN25yMDJjUEVzanJuc1NaODIreDVIMHVSenZYMFlsb2M2b3c2OHc9In0=";
+    const ENROLLMENT_SLOT: &str = "account-56c546f3fd1e053970806fcbc8baa9ae6f2238e1472430c40aaa748b2b5c5af1-2a48818d6d0bb452f951b44ef1ea3d295e169854b861938678d673aaa124b14d";
+    const ENROLLMENT_RECORD_B64: &str = "eyJib2R5Ijp7ImFjY291bnQiOiJlbnJvbGxtZW50LWFjY291bnQiLCJiYWNrZW5kIjoibWFjb3Mta2V5Y2hhaW4iLCJkZXZpY2UiOiJkZXZpY2UiLCJkaWdlc3QiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4PSIsImV4cCI6MjU5MzUwMCwiZmFpbGVkQXR0ZW1wdHMiOjAsImZpbmdlcnByaW50IjoiSUNFaUl5UWxKaWNvS1NvckxDMHVMekF4TWpNME5UWTNPRGs2T3p3OVBqOD0iLCJoaWdoZXN0SWF0IjoxMDAwLCJpYXQiOjEwMDAsImtkZiI6eyJhbGciOiJQQktERjIiLCJka0xlbiI6MzIsImhhc2giOiJTSEEtMjU2IiwiaXRlcmF0aW9ucyI6NjAwMDAwLCJub3JtYWxpemF0aW9uIjoiTkZLQyIsInNhbHQiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R3PT0iLCJ2ZXJzaW9uIjoxfSwibmV4dEF0dGVtcHRBdCI6MCwib2JzZXJ2ZWRBdCI6MTUwMCwib3JpZ2luIjoiaHR0cHM6Ly9tYW5vcmFtYS54eXoiLCJwYXNzd29yZEdlbmVyYXRpb24iOjEsInNuYXBzaG90R2VuZXJhdGlvbiI6MSwic3RhdGUiOiJhY3RpdmUiLCJ0cnVzdGVkQXQiOjE1MDAsInZlcmlmaWVyIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOD0iLCJ2ZXJzaW9uIjoxfSwidGFnIjoiQ0hTaGcvSzJvTFRlbEc1QW92R05ENURrYi9xOGtDQ1p5NXlaYzVENmhCOD0ifQ==";
+    const ENROLLMENT_PENDING_B64: &str = "eyJib2R5Ijp7ImtpbmQiOiJlbnJvbGwiLCJuZXdTbG90IjoiYWNjb3VudC01NmM1NDZmM2ZkMWUwNTM5NzA4MDZmY2JjOGJhYTlhZTZmMjIzOGUxNDcyNDMwYzQwYWFhNzQ4YjJiNWM1YWYxLTJhNDg4MThkNmQwYmI0NTJmOTUxYjQ0ZWYxZWEzZDI5NWUxNjk4NTRiODYxOTM4Njc4ZDY3M2FhYTEyNGIxNGQiLCJvbGRTbG90IjoiIiwidmVyc2lvbiI6Mn0sInRhZyI6Ikx5Wm5UV0xXNGh0bERrbjV3WUJvQkRrTUtkRGtHbnMwRUVZV3NleDdNTzQ9In0=";
 
     fn enrollment_proof() -> EnrollmentProof {
         EnrollmentProof {
@@ -1873,6 +1965,127 @@ mod tests {
         );
     }
 
+    #[test]
+    fn block_adds_only_the_hash_and_repeats_byte_identically() {
+        let (store, old_slot) = fresh_store();
+        let (_, _, body) = fixture();
+        let hash = "0123456789abcdef0123456789abcdef";
+        let out = transition(&store, &old_slot, Change::BlockGallery(hash.into()), 1).unwrap();
+        assert!(out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.blocked, Some(vec![hash.to_string()]));
+        assert_eq!(after.observed_at, body.observed_at);
+        assert_eq!(after.state, body.state);
+        assert_eq!(after.failed_attempts, body.failed_attempts);
+        assert_eq!(after.next_attempt_at, body.next_attempt_at);
+        assert_eq!(after.verifier, body.verifier);
+        assert_eq!(after.digest, body.digest);
+
+        let again = transition(&store, &out.slot, Change::BlockGallery(hash.into()), 5000).unwrap();
+        assert_eq!(again.slot, out.slot);
+        assert_eq!(active_body(&store).blocked, Some(vec![hash.to_string()]));
+
+        assert_eq!(
+            transition(
+                &store,
+                &out.slot,
+                Change::BlockGallery("not-hex".into()),
+                5001
+            ),
+            Err(LockError::Invalid)
+        );
+    }
+
+    #[test]
+    fn block_overflow_collapses_to_the_deny_all_singleton() {
+        let (store, mut slot) = fresh_store();
+        for index in 0..24u8 {
+            let hash = format!("{index:02x}").repeat(16);
+            let out = transition(
+                &store,
+                &slot,
+                Change::BlockGallery(hash),
+                100 + u64::from(index),
+            )
+            .unwrap();
+            slot = out.slot;
+        }
+        let after24 = active_body(&store);
+        assert_eq!(after24.blocked.as_ref().unwrap().len(), 24);
+        let overflow =
+            transition(&store, &slot, Change::BlockGallery("ff".repeat(16)), 200).unwrap();
+        let after = active_body(&store);
+        assert_eq!(after.blocked, Some(vec!["*".into()]));
+        let repeat = transition(
+            &store,
+            &overflow.slot,
+            Change::BlockGallery("ee".repeat(16)),
+            201,
+        )
+        .unwrap();
+        assert_eq!(repeat.slot, overflow.slot);
+    }
+
+    #[test]
+    fn block_survives_rebind_rotation_and_reactivation_but_reset_clears_it() {
+        let (store, old_slot) = fresh_store();
+        let hash = "0123456789abcdef0123456789abcdef";
+        let blocked =
+            transition(&store, &old_slot, Change::BlockGallery(hash.into()), 100).unwrap();
+        let rebound = transition(
+            &store,
+            &blocked.slot,
+            Change::RebindSession(session(20, 1000, 2)),
+            101,
+        )
+        .unwrap();
+        assert_eq!(active_body(&store).blocked, Some(vec![hash.to_string()]));
+
+        let (kdf, verifier, digest) = rotation_material(2);
+        let current = active_body(&store);
+        let rotated = transition(
+            &store,
+            &rebound.slot,
+            Change::RotatePassword(PasswordRotation {
+                session: session(30, 1000, 3),
+                candidate: candidate_for(&current),
+                kdf: kdf.clone(),
+                verifier,
+                digest,
+            }),
+            102,
+        )
+        .unwrap();
+        assert!(rotated.accepted);
+        assert_eq!(active_body(&store).blocked, Some(vec![hash.to_string()]));
+
+        let revoked = transition(&store, &rotated.slot, Change::Revoke, 103).unwrap();
+        let reactivated = transition(
+            &store,
+            &revoked.slot,
+            Change::Reactivate(session(40, 1000, 4)),
+            104,
+        )
+        .unwrap();
+        assert_eq!(active_body(&store).blocked, Some(vec![hash.to_string()]));
+
+        let (_, verifier, digest) = rotation_material(5);
+        let reset = transition(
+            &store,
+            &reactivated.slot,
+            Change::ResetPassword(PasswordReset {
+                session: session(50, 1000, 5),
+                kdf,
+                verifier,
+                digest,
+            }),
+            105,
+        )
+        .unwrap();
+        assert_eq!(active_body(&store).blocked, None);
+        assert!(reset.accepted);
+    }
+
     fn session(iat: u64, exp: u64, byte: u8) -> SessionRebinding {
         SessionRebinding {
             account: "fixture".into(),
@@ -1915,7 +2128,7 @@ mod tests {
         assert_eq!(after.fingerprint, STANDARD.encode([2; 32]));
         assert_eq!(after.iat, 20);
         assert_eq!(after.highest_iat, 20);
-        assert_eq!(after.exp, 1000);
+        assert_eq!(after.exp, 2_592_100);
         assert_eq!(after.trusted_at, 100);
         assert_eq!(after.observed_at, 100);
         // Rebinding is not a password attempt: backoff evidence survives.
@@ -1940,6 +2153,30 @@ mod tests {
             Err(LockError::Invalid)
         );
         assert_eq!(active_body(&store).account, body.account);
+    }
+
+    #[test]
+    fn same_token_rebind_on_day_six_extends_only_from_native_trusted_time() {
+        let (store, old_slot) = fresh_store();
+        // Fixture issuance is at 10 and remains the high-water mark. Six
+        // days later the same seven-day proof is still inside its online
+        // window, while the separate offline expiry must restart at the
+        // native verification instant rather than at issuance.
+        let now = 10 + 6 * 86_400;
+        let out = transition(
+            &store,
+            &old_slot,
+            Change::RebindSession(session(10, 604_810, 2)),
+            now,
+        )
+        .unwrap();
+        assert!(out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.iat, 10);
+        assert_eq!(after.highest_iat, 10);
+        assert_eq!(after.trusted_at, now);
+        assert_eq!(after.observed_at, now);
+        assert_eq!(after.exp, now + 2_592_000);
     }
 
     #[test]
@@ -2025,10 +2262,79 @@ mod tests {
         assert_eq!(after.failed_attempts, 0);
         assert_eq!(after.next_attempt_at, 0);
         assert_eq!(after.iat, 20);
-        assert_eq!(after.exp, 1000);
+        assert_eq!(after.exp, 2_592_100);
         assert_eq!(after.trusted_at, 100);
         assert_eq!(after.observed_at, 100);
         assert_eq!(after.state, "active");
+    }
+
+    #[test]
+    fn refresh_replaces_snapshot_evidence_only_after_the_correct_password() {
+        let (store, old_slot) = fresh_store();
+        let (_, _, body) = fixture();
+        let protected = "0123456789abcdef0123456789abcdef";
+        let blocked = transition(&store, &old_slot, Change::BlockGallery(protected.into()), 99).unwrap();
+        let (_, _, digest) = rotation_material(7);
+        let out = transition(
+            &store,
+            &blocked.slot,
+            Change::RefreshSnapshot(SnapshotRefresh {
+                session: session(20, 1000, 2),
+                candidate: candidate_for(&body),
+                digest: digest.clone(),
+            }),
+            100,
+        )
+        .unwrap();
+        assert!(out.accepted);
+        let after = active_body(&store);
+        assert_eq!(after.digest, digest);
+        assert_eq!(after.verifier, body.verifier);
+        assert!(same_kdf(&after.kdf, &body.kdf));
+        assert_eq!(after.password_generation, body.password_generation);
+        assert_eq!(after.snapshot_generation, body.snapshot_generation + 1);
+        assert_eq!(after.blocked, None);
+        assert_eq!(after.failed_attempts, 0);
+        assert_eq!(after.next_attempt_at, 0);
+        assert_eq!(after.iat, 20);
+        assert_eq!(after.highest_iat, 20);
+        assert_eq!(after.exp, 2_592_100);
+        assert_eq!(after.trusted_at, 100);
+        assert_eq!(after.observed_at, 100);
+
+        let (_, _, wrong_digest) = rotation_material(8);
+        let wrong = transition(
+            &store,
+            &out.slot,
+            Change::RefreshSnapshot(SnapshotRefresh {
+                session: session(30, 1000, 3),
+                candidate: [9; 32],
+                digest: wrong_digest.clone(),
+            }),
+            101,
+        )
+        .unwrap();
+        assert!(!wrong.accepted);
+        let unchanged = active_body(&store);
+        assert_eq!(unchanged.digest, digest);
+        assert_eq!(unchanged.iat, 20);
+        assert_eq!(unchanged.snapshot_generation, after.snapshot_generation);
+        assert_eq!(unchanged.failed_attempts, after.failed_attempts + 1);
+
+        let revoked = transition(&store, &wrong.slot, Change::Revoke, 102).unwrap();
+        assert_eq!(
+            transition(
+                &store,
+                &revoked.slot,
+                Change::RefreshSnapshot(SnapshotRefresh {
+                    session: session(40, 1000, 4),
+                    candidate: candidate_for(&unchanged),
+                    digest: wrong_digest,
+                }),
+                103,
+            ),
+            Err(LockError::Invalid)
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::library_record;
 use crate::library_transition::{
     enroll, pointer_slot, recover_pending, transition, AttemptPurpose, Change, EnrollmentKdf,
     EnrollmentOutcome, EnrollmentProof, LockError, LockStore, OsStore, Outcome, PasswordReset,
-    PasswordRotation, SessionRebinding,
+    PasswordRotation, SessionRebinding, SnapshotRefresh,
 };
 
 fn error_kind(error: LockError) -> &'static str {
@@ -137,6 +137,14 @@ pub struct PasswordRotationInput {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SnapshotRefreshInput {
+    session: SessionRebindingInput,
+    candidate: String,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PasswordResetInput {
     session: SessionRebindingInput,
     kdf: EnrollmentKdfInput,
@@ -165,6 +173,8 @@ pub struct LibraryLockMaterial {
     slot: String,
     account: String,
     backend: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<Vec<String>>,
     device: String,
     origin: String,
     state: String,
@@ -200,6 +210,7 @@ fn read_material(store: &impl LockStore) -> Result<Option<LibraryLockMaterial>, 
         slot,
         account: body.account,
         backend: body.backend,
+        blocked: body.blocked,
         device: body.device,
         origin: body.origin,
         state: body.state,
@@ -384,6 +395,28 @@ pub async fn library_lock_rotate_password(
     .map_err(|_| join_error())?
 }
 
+/// Refresh rebuilt snapshot evidence after password confirmation. Password
+/// material is preserved exactly; only the snapshot digest/generation, fresh
+/// session binding and mutation-protection state move.
+#[tauri::command]
+pub async fn library_lock_refresh(
+    expected_slot: String,
+    refresh: SnapshotRefreshInput,
+) -> Result<Outcome, String> {
+    let candidate = decode_candidate(&refresh.candidate).map_err(lock_error)?;
+    let refresh = SnapshotRefresh {
+        session: refresh.session.into(),
+        candidate,
+        digest: refresh.digest,
+    };
+    let now = now_seconds().map_err(lock_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transition(&OsStore, &expected_slot, Change::RefreshSnapshot(refresh), now).map_err(lock_error)
+    })
+    .await
+    .map_err(|_| join_error())?
+}
+
 /// Reset a forgotten password after fresh online proof. The native transition
 /// preserves active/revoked state, so this cannot itself re-enable offline
 /// viewing.
@@ -401,6 +434,20 @@ pub async fn library_lock_reset_password(
     let now = now_seconds().map_err(lock_error)?;
     tauri::async_runtime::spawn_blocking(move || {
         transition(&OsStore, &expected_slot, Change::ResetPassword(reset), now).map_err(lock_error)
+    })
+    .await
+    .map_err(|_| join_error())?
+}
+
+/// Add one gallery identity hash to the authenticated mutation-protection
+/// list. Like revocation, this must land whenever the credential store is
+/// writable: expiry or clock rollback must not leave a destructive cloud
+/// mutation unprotected.
+#[tauri::command]
+pub async fn library_lock_block(expected_slot: String, id_hash: String) -> Result<Outcome, String> {
+    let now = now_seconds().map_err(lock_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transition(&OsStore, &expected_slot, Change::BlockGallery(id_hash), now).map_err(lock_error)
     })
     .await
     .map_err(|_| join_error())?

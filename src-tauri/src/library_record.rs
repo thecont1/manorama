@@ -26,6 +26,8 @@ pub(super) struct Kdf {
 pub(super) struct Body {
     pub(super) account: String,
     pub(super) backend: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) blocked: Option<Vec<String>>,
     pub(super) device: String,
     pub(super) digest: String,
     pub(super) exp: u64,
@@ -68,6 +70,28 @@ pub(super) fn binary(value: &str, size: usize) -> bool {
         .is_ok_and(|v| v.len() == size && STANDARD.encode(v) == value)
 }
 
+fn valid_blocked(blocked: &Option<Vec<String>>) -> bool {
+    let Some(values) = blocked else {
+        return true;
+    };
+    if values.len() == 1 && values[0] == "*" {
+        return true;
+    }
+    if values.is_empty() || values.len() > 24 {
+        return false;
+    }
+    let mut previous: Option<&str> = None;
+    values.iter().all(|value| {
+        let valid = value.len() == 32
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        let ordered = previous.is_none_or(|before| before < value.as_str());
+        previous = Some(value.as_str());
+        valid && ordered
+    })
+}
+
 pub(super) fn authenticated(raw: &[u8], key: &[u8]) -> Option<Body> {
     if raw.len() > 2400 {
         return None;
@@ -93,14 +117,20 @@ pub(super) fn authenticated(raw: &[u8], key: &[u8]) -> Option<Body> {
         || !binary(&b.digest, 32)
         || !binary(&b.fingerprint, 32)
         || !binary(&record.tag, 32)
+        || !valid_blocked(&b.blocked)
         || b.account.trim().is_empty()
         || b.device.trim().is_empty()
         || !matches!(b.state.as_str(), "active" | "revoked")
         || b.origin != "https://manorama.xyz"
         || b.highest_iat != b.iat
         || b.iat >= b.exp
-        || b.exp - b.iat > 604800
         || b.iat > b.trusted_at
+        || !(b.exp <= b.iat.saturating_add(604800)
+            || b.exp
+                == b.trusted_at
+                    .checked_add(2592000)
+                    .filter(|exp| *exp <= MAX_SAFE)
+                    .unwrap_or(MAX_SAFE))
         || b.trusted_at > b.observed_at
         || b.password_generation == 0
         || b.snapshot_generation == 0
@@ -215,5 +245,40 @@ mod tests {
         invalid.body.kdf.iterations = 1;
         invalid.tag = STANDARD.encode(mac(&invalid.body, &key).unwrap().finalize().into_bytes());
         assert!(authenticated(&serde_json::to_vec(&invalid).unwrap(), &key).is_none());
+    }
+
+    #[test]
+    fn blocked_list_validation_is_canonical_and_bounded() {
+        let raw = include_str!("../tests/library-record-v1.json").trim();
+        let key = [7; 32];
+        let mut record: Record = serde_json::from_str(raw).unwrap();
+        let encode = |record: &Record| serde_json::to_vec(record).unwrap();
+        let seal = |record: &mut Record| {
+            record.tag = STANDARD.encode(mac(&record.body, &key).unwrap().finalize().into_bytes());
+        };
+
+        record.body.blocked = Some(vec!["0".repeat(32), "f".repeat(32)]);
+        seal(&mut record);
+        assert!(authenticated(&encode(&record), &key).is_some());
+
+        for values in [
+            vec!["0".repeat(32), "0".repeat(32)],
+            vec!["f".repeat(32), "0".repeat(32)],
+            vec!["A".repeat(32)],
+            vec!["0".repeat(31)],
+            (0..25).map(|i| format!("{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}{i:02x}")).collect::<Vec<_>>(),
+            vec!["*".into(), "0".repeat(32)],
+            vec![],
+        ] {
+            let mut invalid: Record = serde_json::from_str(raw).unwrap();
+            invalid.body.blocked = Some(values);
+            seal(&mut invalid);
+            assert!(authenticated(&encode(&invalid), &key).is_none());
+        }
+
+        let mut wildcard: Record = serde_json::from_str(raw).unwrap();
+        wildcard.body.blocked = Some(vec!["*".into()]);
+        seal(&mut wildcard);
+        assert!(authenticated(&encode(&wildcard), &key).is_some());
     }
 }

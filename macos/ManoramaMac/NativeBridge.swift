@@ -909,6 +909,26 @@ final class NativeBridge {
                     change: .rotate(rotation: rotation), now: libraryLockNow())
                 return ["slot": outcome.slot, "accepted": outcome.accepted]
             } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_refresh":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
+                let refresh = try libraryLockRefresh(args["refresh"])
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .refresh(refresh: refresh), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
+        case "library_lock_block":
+            do {
+                guard let expectedSlot = args["expectedSlot"] as? String,
+                      let idHash = args["idHash"] as? String,
+                      idHash.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil
+                else { throw LibraryLockError.invalid }
+                let outcome = try LibraryLockCore.transition(
+                    store: KeychainLibraryLockStore(), expectedSlot: expectedSlot,
+                    change: .block(idHash: idHash), now: libraryLockNow())
+                return ["slot": outcome.slot, "accepted": outcome.accepted]
+            } catch { throw libraryLockBridgeError(error) }
         case "library_lock_reset_password":
             do {
                 guard let expectedSlot = args["expectedSlot"] as? String else { throw LibraryLockError.invalid }
@@ -2379,6 +2399,10 @@ final class NativeBridge {
             var exp, failedAttempts, highestIat, iat, nextAttemptAt, observedAt: UInt64
             var passwordGeneration, snapshotGeneration, trustedAt, version: UInt64
             var kdf: KDF
+            /// Authenticated mutation-protection evidence: stable-id hashes
+            /// denied from offline evidence, or the deny-all wildcard. Omitted
+            /// entirely when absent — never an empty array.
+            var blocked: [String]? = nil
         }
         let body: Body
         let tag: String
@@ -2412,8 +2436,12 @@ final class NativeBridge {
                   !b.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !b.device.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   b.origin == "https://manorama.xyz", b.state == "active" || b.state == "revoked",
-                  b.highestIat == b.iat, b.iat < b.exp, b.exp - b.iat <= 604800,
+                  b.highestIat == b.iat, b.iat < b.exp,
+                  // Legacy records carry the seven-day online window; current
+                  // ones derive the thirty-day offline grant from trustedAt.
+                  (b.exp <= b.iat + 604800 || b.exp == offlineGrantExpiry(b.trustedAt)),
                   b.iat <= b.trustedAt, b.trustedAt <= b.observedAt,
+                  validBlockedList(b.blocked),
                   b.passwordGeneration > 0, b.snapshotGeneration > 0 else { return nil }
             return record.body
         }
@@ -2665,6 +2693,31 @@ final class NativeBridge {
 
 /// Strict failures for the lock store — the Swift mirror of the Rust
 /// `LockError`. No case carries record contents or key material.
+/// The thirty-day offline grant, derived from the trusted native time of the
+/// last successful online verification — never from the token's issuance.
+fileprivate func offlineGrantExpiry(_ trustedAt: UInt64) -> UInt64 {
+    let maxSafe: UInt64 = 9_007_199_254_740_991
+    let (sum, overflow) = trustedAt.addingReportingOverflow(2_592_000)
+    return overflow || sum > maxSafe ? maxSafe : sum
+}
+
+/// The authenticated block list shape: absent, the deny-all wildcard alone,
+/// or one to twenty-four unique lowercase 32-hex-character stable-id hash
+/// prefixes in strict ascending order.
+fileprivate func validBlockedList(_ blocked: [String]?) -> Bool {
+    guard let values = blocked else { return true }
+    if values.count == 1 && values[0] == "*" { return true }
+    if values.isEmpty || values.count > 24 { return false }
+    var previous: String? = nil
+    for value in values {
+        let valid = value.count == 32 && value.allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }
+        if !valid { return false }
+        if let before = previous, !(before < value) { return false }
+        previous = value
+    }
+    return true
+}
+
 enum LibraryLockError: Error, Equatable {
     case unavailable, absent, corrupt, stale, pending, invalid, repair, overflow
 }
@@ -2699,6 +2752,15 @@ struct LibraryLockPasswordRotation {
     var digest: String
 }
 
+/// Password-confirmed refresh of the encrypted snapshot digest. The same
+/// password verifier and KDF stay in place; only the snapshot generation,
+/// digest, session binding and mutation-protection state move.
+struct LibraryLockSnapshotRefresh {
+    var session: LibraryLockSessionRebinding
+    var candidate: [UInt8]
+    var digest: String
+}
+
 /// Forgotten-password reset after fresh online proof for the same account.
 /// The session binding is carried into the same transaction so the reset
 /// cannot be replayed against an older issuance. The record's active or
@@ -2727,9 +2789,16 @@ enum LibraryLockChange {
     /// Reset a forgotten password after fresh online proof, preserving the
     /// record's active/revoked state.
     case reset(reset: LibraryLockPasswordReset)
+    /// Replace rebuilt snapshot evidence after password confirmation while
+    /// preserving the password verifier and KDF exactly.
+    case refresh(refresh: LibraryLockSnapshotRefresh)
     /// Revoke the offline grant; commits even after expiry or clock
     /// rollback and preserves the verifier and failure counters.
     case revoke
+    /// Add one stable-gallery-id hash to the authenticated mutation block
+    /// list. The transition is additive only and preserves every other
+    /// authenticated fact, including active/revoked state.
+    case block(idHash: String)
 }
 
 /// The fixed v1 password-KDF parameters carried by enrollment proof
@@ -2857,8 +2926,8 @@ enum LibraryLockCore {
         body.fingerprint = session.fingerprint
         body.iat = session.iat
         body.highestIat = session.iat
-        body.exp = session.exp
         body.trustedAt = now
+        body.exp = offlineGrantExpiry(now)
         body.observedAt = now
     }
 
@@ -2989,7 +3058,7 @@ enum LibraryLockCore {
             origin: proof.origin,
             state: "active",
             verifier: proof.verifier,
-            exp: proof.exp,
+            exp: offlineGrantExpiry(now),
             failedAttempts: 0,
             highestIat: proof.iat,
             iat: proof.iat,
@@ -3169,13 +3238,58 @@ enum LibraryLockCore {
             newBody.kdf = recordKdf(reset.kdf)
             newBody.verifier = reset.verifier
             newBody.digest = reset.digest
+            // A successful reset commits rows rebuilt from current online
+            // evidence, so prior mutation blocks no longer apply to them.
+            newBody.blocked = nil
             newBody.passwordGeneration = try incrementGeneration(old.passwordGeneration)
             newBody.snapshotGeneration = try incrementGeneration(old.snapshotGeneration)
+        case .refresh(let refresh):
+            // Refresh is itself a password attempt with rotation's rollback,
+            // throttle and monotonicity rules, but it is valid only while the
+            // offline grant is active. A correct candidate installs rebuilt
+            // snapshot evidence without touching password material.
+            guard old.state == "active", now >= old.observedAt, now >= old.nextAttemptAt
+            else { throw LibraryLockError.invalid }
+            try validateSession(refresh.session, now: now)
+            guard refresh.session.account == old.account, refresh.session.iat >= old.highestIat
+            else { throw LibraryLockError.invalid }
+            guard binary(refresh.digest, 32) else { throw LibraryLockError.invalid }
+            guard refresh.candidate.count == 32 else { throw LibraryLockError.corrupt }
+            let refreshVerifier = try storedVerifier(old)
+            accepted = constantTimeEqual(refresh.candidate, refreshVerifier)
+            newBody.observedAt = now
+            if accepted {
+                applySession(&newBody, refresh.session, now: now)
+                newBody.failedAttempts = 0
+                newBody.nextAttemptAt = 0
+                newBody.digest = refresh.digest
+                newBody.blocked = nil
+                newBody.snapshotGeneration = try incrementGeneration(old.snapshotGeneration)
+            } else {
+                try applyFailedAttempt(&newBody, old: old, now: now)
+            }
         case .revoke:
             // No state, expiry or clock gate: revocation must always land.
             // Verifier and counters are preserved byte for byte.
             newBody.state = "revoked"
             newBody.observedAt = max(now, old.observedAt)
+        case .block(let idHash):
+            // Protection must land whenever the credential store is writable,
+            // including after expiry or rollback. It only adds evidence-denial
+            // state; nothing else about the grant changes.
+            guard idHash.count == 32,
+                  idHash.allSatisfy({ $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) })
+            else { throw LibraryLockError.invalid }
+            let existing = newBody.blocked ?? []
+            let already = existing == ["*"] || existing.contains(idHash)
+            if !already {
+                if existing.count >= 24 {
+                    newBody.blocked = ["*"]
+                } else {
+                    newBody.blocked = (existing + [idHash]).sorted()
+                }
+                newBody.observedAt = max(now, old.observedAt)
+            }
         }
 
         let encoder = canonicalEncoder()
@@ -3250,6 +3364,7 @@ enum LibraryLockCore {
             && new.iat >= old.highestIat
             && new.account == old.account
             && new.backend == old.backend
+            && new.blocked == old.blocked
             && new.device == old.device
             && new.origin == old.origin
             && new.digest == old.digest
@@ -3717,6 +3832,17 @@ private func libraryLockRotation(_ value: Any?) throws -> LibraryLockPasswordRot
         digest: try libraryLockString(rotation["digest"], "rotation.digest"))
 }
 
+private func libraryLockRefresh(_ value: Any?) throws -> LibraryLockSnapshotRefresh {
+    guard let refresh = value as? [String: Any] else {
+        throw BridgeError.badArguments("refresh must be an object")
+    }
+    try libraryLockRequireKeys(refresh, ["session", "candidate", "digest"], "refresh")
+    return LibraryLockSnapshotRefresh(
+        session: try libraryLockSession(refresh["session"], label: "refresh.session"),
+        candidate: try libraryLockCandidate(refresh["candidate"], label: "refresh.candidate"),
+        digest: try libraryLockString(refresh["digest"], "refresh.digest"))
+}
+
 private func libraryLockReset(_ value: Any?) throws -> LibraryLockPasswordReset {
     guard let reset = value as? [String: Any] else {
         throw BridgeError.badArguments("reset must be an object")
@@ -3750,7 +3876,10 @@ private func libraryLockEnrollmentProof(_ args: [String: Any]) throws -> Library
 /// Authenticated non-secret record material for the unlock flow. Confirmed
 /// absence is nil; pending/corrupt/refused states are errors. The stored
 /// verifier deliberately has no key in the answer.
-private func libraryLockMaterial<S: LibraryLockStore>(store: S) throws -> [String: Any]? {
+// Internal rather than file-private so the boundary fixture can prove the
+// wire shape — in particular that an absent block list is a missing key,
+// never the null the TypeScript parser refuses.
+func libraryLockMaterial<S: LibraryLockStore>(store: S) throws -> [String: Any]? {
     if try store.readSlot("pending") != nil { throw LibraryLockError.pending }
     guard let pointer = try store.readSlot("active") else { return nil }
     let slot = try LibraryLockCore.pointerSlot(pointer)
@@ -3760,7 +3889,7 @@ private func libraryLockMaterial<S: LibraryLockStore>(store: S) throws -> [Strin
     guard let body = NativeBridge.LibraryRecord.authenticatedActive(
         raw, key: key, backend: store.backend, device: device, slot: slot)
     else { throw LibraryLockError.corrupt }
-    return [
+    var answer: [String: Any] = [
         "slot": slot,
         "account": body.account,
         "backend": body.backend,
@@ -3788,6 +3917,8 @@ private func libraryLockMaterial<S: LibraryLockStore>(store: S) throws -> [Strin
             "version": body.kdf.version,
         ],
     ]
+    if let blocked = body.blocked { answer["blocked"] = blocked }
+    return answer
 }
 
 /// The website-data scope an account-auth flow may leave behind.
