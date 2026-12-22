@@ -49,6 +49,9 @@ for suite in BoundaryTests ManoramaMacTests; do
     -o "$SCRATCH/$suite"
 
   "$SCRATCH/$suite"
+  if [[ "$suite" == BoundaryTests ]]; then
+    "$SCRATCH/$suite" --config "$SCRATCH/config" --offline --forward-auth --offline-policy-probe
+  fi
 done
 
 # Slice 6's budget is part of the normal macOS boundary lane, not a silent

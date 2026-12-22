@@ -51,6 +51,66 @@ final class BoundaryTests {
             }
         }
 
+        if CommandLine.arguments.contains("--offline-policy-probe") {
+            // This is a separate process launched with --config, --offline
+            // and --forward-auth. The production predicate must fire before
+            // the auth exception: even the exact exchange path that isolation
+            // would otherwise forward is failed locally as offline.
+            check("offline policy requires both isolated config and offline flags",
+                  LocalSchemeHandler.offlineSimulationEnabled(arguments: ["--config", "/tmp/scratch", "--offline"]) &&
+                  !LocalSchemeHandler.offlineSimulationEnabled(arguments: ["--offline"]) &&
+                  !LocalSchemeHandler.offlineSimulationEnabled(arguments: ["--config", "/tmp/scratch"]))
+            check("offline probe launch enables the isolated simulation",
+                  LocalSchemeHandler.offlineSimulationEnabled(arguments: CommandLine.arguments))
+            LocalSchemeHandler.resetOfflineSimulatedAttempts()
+            let handler = LocalSchemeHandler(bundleRoot: URL(fileURLWithPath: NSTemporaryDirectory()))
+            let webView = WKWebView()
+            func drive(_ request: URLRequest) -> RecordingSchemeTask {
+                let task = RecordingSchemeTask(request: request)
+                handler.webView(webView, start: task)
+                let deadline = Date().addingTimeInterval(3)
+                while !task.answered, Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                }
+                return task
+            }
+            var auth = URLRequest(url: URL(string: "manorama://localhost/api/auth/desktop/exchange")!)
+            auth.httpMethod = "POST"
+            let authTask = drive(auth)
+            check("offline simulation fails even the forward-auth exchange before its exception",
+                  authTask.failed && !authTask.finished && !authTask.receivedResponse,
+                  authTask.answerSummary)
+            check("offline failure is not-connected-to-internet",
+                  (authTask.failure as? URLError)?.code == .notConnectedToInternet,
+                  String(describing: authTask.failure))
+
+            let readTask = drive(URLRequest(url: URL(string: "manorama://localhost/api/galleries")!))
+            check("offline simulation fails reads through the same local policy",
+                  readTask.failed && (readTask.failure as? URLError)?.code == .notConnectedToInternet,
+                  readTask.answerSummary)
+            check("offline attempts are counted without recording paths",
+                  LocalSchemeHandler.offlineSimulatedAttemptCount() == 2,
+                  "count=\(LocalSchemeHandler.offlineSimulatedAttemptCount())")
+
+            let stopped = RecordingSchemeTask(request: URLRequest(url: URL(string: "manorama://localhost/api/galleries")!))
+            handler.webView(webView, start: stopped)
+            handler.webView(webView, stop: stopped)
+            let quietDeadline = Date().addingTimeInterval(0.3)
+            while Date() < quietDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            check("offline-stopped task is cleaned up without an answer",
+                  !stopped.answered && LocalSchemeHandler.offlineSimulatedAttemptCount() == 3,
+                  "\(stopped.answerSummary) count=\(LocalSchemeHandler.offlineSimulatedAttemptCount())")
+            print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
+            exit(failures == 0 ? 0 : 1)
+        }
+
+        check("ordinary launch keeps offline simulation disabled",
+              !LocalSchemeHandler.offlineSimulationEnabled(arguments: CommandLine.arguments) &&
+              LocalSchemeHandler.offlineSimulatedAttemptCount() == 0,
+              "count=\(LocalSchemeHandler.offlineSimulatedAttemptCount())")
+
         let vector = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("src-tauri/tests/library-record-v1.json")
@@ -65,6 +125,7 @@ final class BoundaryTests {
         // constants and fault-injection store — in-memory only, never a
         // credential store.
         LibraryLockTestSuite.run(raw: raw, slot: slot, key: testKey, check: check)
+        VaultMigrationTestSuite.run(check: check)
 
         // A fixture folder with real images.
         let fixture = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -1630,6 +1691,7 @@ final class RecordingSchemeTask: NSObject, WKURLSchemeTask {
     private(set) var receivedData = 0
     private(set) var finished = false
     private(set) var failed = false
+    private(set) var failure: Error?
 
     init(request: URLRequest) {
         self.request = request
@@ -1643,5 +1705,5 @@ final class RecordingSchemeTask: NSObject, WKURLSchemeTask {
     func didReceive(_ response: URLResponse) { receivedResponse = true }
     func didReceive(_ data: Data) { receivedData += data.count }
     func didFinish() { finished = true }
-    func didFailWithError(_ error: Error) { failed = true }
+    func didFailWithError(_ error: Error) { failed = true; failure = error }
 }

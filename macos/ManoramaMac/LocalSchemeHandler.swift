@@ -325,6 +325,38 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
         "api/auth/native/apple",
     ]
 
+    /// Test-only offline simulation evidence. The counter deliberately has
+    /// no URL, path, method or bearer attached to it: it exists so isolated
+    /// boundary tests can prove requests reached the local failure policy
+    /// without recording sensitive destinations.
+    private static var offlineSimulatedAttempts = 0
+    private static let offlineSimulatedAttemptsLock = NSLock()
+
+    static func resetOfflineSimulatedAttempts() {
+        offlineSimulatedAttemptsLock.lock()
+        offlineSimulatedAttempts = 0
+        offlineSimulatedAttemptsLock.unlock()
+    }
+
+    static func offlineSimulatedAttemptCount() -> Int {
+        offlineSimulatedAttemptsLock.lock()
+        defer { offlineSimulatedAttemptsLock.unlock() }
+        return offlineSimulatedAttempts
+    }
+
+    private static func recordOfflineSimulatedAttempt() {
+        offlineSimulatedAttemptsLock.lock()
+        offlineSimulatedAttempts += 1
+        offlineSimulatedAttemptsLock.unlock()
+    }
+
+    /// The policy predicate isolated boundary launches can evaluate without
+    /// mutating host networking. Production still checks the real launch
+    /// arguments at the proxy entry point before every forwarding branch.
+    static func offlineSimulationEnabled(arguments: [String]) -> Bool {
+        arguments.contains("--config") && arguments.contains("--offline")
+    }
+
     /// Answer an API call from the shell.
     ///
     /// The page's origin is the shell's own scheme, so the API is reached
@@ -333,6 +365,19 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     /// deployment. The bearer token travels with the request exactly as the
     /// browser sent it — the shell adds no authority of its own.
     private func proxyAPI(relative: String, request: URLRequest, task: WKURLSchemeTask, taskID: ObjectIdentifier) {
+        if Self.offlineSimulationEnabled(arguments: CommandLine.arguments) {
+            Self.recordOfflineSimulatedAttempt()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.wasStopped(taskID) {
+                    self.clearStopped(taskID)
+                    return
+                }
+                defer { self.clearStopped(taskID) }
+                task.didFailWithError(URLError(.notConnectedToInternet))
+            }
+            return
+        }
         if Self.isIsolatedTestConfig,
            !["GET", "HEAD", "OPTIONS"].contains((request.httpMethod ?? "GET").uppercased()),
            !(Self.forwardsAuth && Self.authExchangePaths.contains(relative)) {
