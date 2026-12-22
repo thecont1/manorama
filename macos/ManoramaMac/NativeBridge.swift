@@ -3649,8 +3649,14 @@ private func libraryLockString(_ value: Any?, _ label: String) throws -> String 
 
 /// JavaScript integers arrive as NSNumber. Reject booleans, fractions,
 /// infinities and anything outside the exact-integer range before converting.
+/// The boolean test must go by the CoreFoundation type tag, not `is Bool`:
+/// Swift's NSNumber-to-Bool cast is value-based, so the legitimate integers
+/// 0 and 1 cast as booleans and would be refused — enrollment's kdf version
+/// is always exactly 1. CFBoolean carries a distinct type tag a CFNumber
+/// never shares, whatever its value; JavaScript booleans bridge to that tag.
 private func libraryLockUInt(_ value: Any?, _ label: String) throws -> UInt64 {
-    guard !(value is Bool), let number = value as? NSNumber else {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) == CFNumberGetTypeID() else {
         throw BridgeError.badArguments("\(label) must be an integer")
     }
     let double = number.doubleValue

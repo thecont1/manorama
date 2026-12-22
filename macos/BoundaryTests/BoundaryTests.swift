@@ -1070,6 +1070,42 @@ final class BoundaryTests {
                       "path": probeRootLink.path,
                       "itemIds": ["probe-zeta.jpg"],
                   ]) != nil)
+            // JavaScript numbers cross the bridge as NSNumber, where Swift's
+            // `is Bool` cast is value-based — exactly 0 and 1 cast as
+            // booleans. Enrollment's kdf version is always 1, so a
+            // Bool-discriminated integer check refused every real enrollment
+            // before it could start; this is the regression pin. The
+            // window is deliberately long past so validation fails before
+            // any credential-store write — parsing is the only thing proven.
+            let proofB64 = Data(repeating: 2, count: 32).base64EncodedString()
+            let proofSalt = Data(repeating: 1, count: 16).base64EncodedString()
+            func enrollmentProofDict(_ version: Any) -> [String: Any] {
+                [
+                    "account": "account-1",
+                    "origin": "https://manorama.xyz",
+                    "fingerprint": proofB64,
+                    "iat": NSNumber(value: 1),
+                    "exp": NSNumber(value: 2),
+                    "kdf": [
+                        "alg": "PBKDF2",
+                        "hash": "SHA-256",
+                        "normalization": "NFKC",
+                        "iterations": NSNumber(value: 600000),
+                        "dkLen": NSNumber(value: 32),
+                        "salt": proofSalt,
+                        "version": version,
+                    ],
+                    "verifier": proofB64,
+                    "digest": proofB64,
+                ]
+            }
+            let integerVersionError = invokeError("library_lock_enroll", ["proof": enrollmentProofDict(NSNumber(value: 1))])
+            check("bridged integers zero and one parse as integers",
+                  integerVersionError != nil && integerVersionError?.contains("must be an integer") == false,
+                  "error=\(String(describing: integerVersionError))")
+            check("a bridged boolean is still refused as an integer",
+                  invokeError("library_lock_enroll", ["proof": enrollmentProofDict(NSNumber(value: true))])?
+                      .contains("must be an integer") == true)
             let status = invoke("get_raw_dump_status") as? [String: Any]
             check("status reports the dump configured and reachable",
                   status?["configured"] as? Bool == true && status?["isAvailable"] as? Bool == true,
