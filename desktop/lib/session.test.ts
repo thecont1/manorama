@@ -585,6 +585,54 @@ describe('authenticateLibraryReset', () => {
     await install()
   })
 
+  test('a stale browser-launch failure never cancels the newer ceremony', async () => {
+    await install()
+    // Park the first ceremony inside the opener. Starting its replacement
+    // finalizes the first registration immediately, but the stale async
+    // continuation only wakes when that opener call later fails — after the
+    // replacement has become the globally pending ceremony.
+    const internals = (globalThis as Record<string, unknown>).window as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> }
+    }
+    const original = internals.__TAURI_INTERNALS__.invoke
+    let openerCalls = 0
+    let rejectFirstOpen!: (reason: Error) => void
+    const firstOpen = new Promise<null>((_resolve, reject) => { rejectFirstOpen = reject })
+    internals.__TAURI_INTERNALS__.invoke = async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'plugin:opener|open_url') {
+        openerCalls += 1
+        if (openerCalls === 1) return firstOpen
+        return null
+      }
+      return original(command, args)
+    }
+
+    const stale = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    expect(openerCalls).toBe(1)
+    const staleObserved = stale.then(
+      () => { throw new Error('the stale ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+
+    const fresh = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    await flush()
+    expect(openerCalls).toBe(2)
+
+    rejectFirstOpen(new Error('no browser'))
+    await flush()
+    expect(((await staleObserved) as Error).message).toBe('The browser could not open. Please try again.')
+
+    // The regression asserted here is precise: before the fix, the stale
+    // catch called the global cancel path and rejected this newer pending
+    // ceremony, so the handoff below could never complete it.
+    harness!.emit('manorama://deep-link', callbackUrl('newer-handoff'))
+    const session = await fresh
+    expect(session.token).toBe('proof-token')
+    expect(harness!.exchangeCalls).toHaveLength(1)
+    expect(harness!.exchangeCalls[0]!.body.handoffToken).toBe('newer-handoff')
+  })
+
   test('a sign-out during the pre-registration window never opens the browser', async () => {
     await install()
     // The ceremony suspends at the provider-wipe await before anything is

@@ -493,38 +493,51 @@ export const authenticateLibraryReset = async (
   if (libraryResetGeneration !== generation || signal.aborted) {
     throw libraryResetCancelReason instanceof DOMException ? libraryResetCancelReason : new DOMException('Aborted', 'AbortError')
   }
+  let pending!: PendingLibraryReset
   const completion = new Promise<DesktopSession>((resolve, reject) => {
     const timer = setTimeout(() => {
       cancelLibraryReset(new Error('The sign-in took too long. Please try again.'))
     }, LIBRARY_RESET_TIMEOUT_MS)
     const onAbort = () => cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
     signal.addEventListener('abort', onAbort)
-    pendingLibraryReset = { verifier, resolve, reject, timer, signal, onAbort, claimed: false, settled: false }
+    pending = { verifier, resolve, reject, timer, signal, onAbort, claimed: false, settled: false }
+    pendingLibraryReset = pending
   })
+  // Settle only THIS ceremony once it exists. A stale continuation that
+  // observes a generation move must never call cancelLibraryReset itself:
+  // that global cancellation belongs to whoever advanced the generation —
+  // often a newer ceremony — and repeating it here would reject that newer
+  // pending reset as well.
+  const settleThis = (reason: unknown): void => {
+    if (finalizeLibraryReset(pending)) pending.reject(reason)
+  }
+  // The outer call is still awaiting the opener when an abort or replacement
+  // can settle this promise. Until the outer function returns and adopts it,
+  // no caller-attached handler exists on the inner promise itself.
+  completion.catch(() => undefined)
   // The abort can land in the gap before listener registration — never open
   // a browser round trip for a ceremony the caller already walked away from.
   if (signal.aborted) {
     // Reject through the ceremony promise itself — a bare throw here would
     // strand the rejected completion unobserved.
-    cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
+    settleThis(new DOMException('Aborted', 'AbortError'))
     return completion
   }
   const { openUrl } = await import('@tauri-apps/plugin-opener')
   // The import itself is an await: a cancel landing here — or the abort
   // listener's cancel resolving the ceremony already — must stop the
-  // browser round trip too.
+  // browser round trip too. When the generation moved, the cancel that moved
+  // it already settled this ceremony if it was registered; if it somehow was
+  // not, settleThis finishes only this promise and leaves newer global state
+  // alone.
   if (libraryResetGeneration !== generation || signal.aborted) {
-    cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
-    completion.catch(() => undefined)
+    settleThis(new DOMException('Aborted', 'AbortError'))
     throw new DOMException('Aborted', 'AbortError')
   }
   try {
     await openUrl(buildDesktopAuthUrl(provider, apiBase, challenge))
   } catch {
-    cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
-    // The throw is the caller's error; the ceremony's own rejection must not
-    // escape unobserved merely because the browser never opened.
-    completion.catch(() => undefined)
+    settleThis(new DOMException('Aborted', 'AbortError'))
     throw new Error('The browser could not open. Please try again.')
   }
   return completion
