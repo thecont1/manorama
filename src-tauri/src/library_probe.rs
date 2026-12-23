@@ -75,6 +75,12 @@ pub async fn library_lock_inventory() -> Result<&'static str, String> {
         Ok(
             match (read("device-mac")?, read("active")?, read("pending")?) {
                 (None, None, None) => "absent",
+                // A minted key with neither a record pointer nor a pending
+                // transaction is the remnant of an enrollment that failed
+                // before its intent write — a state enrollment itself
+                // accepts, distinguished here from genuine corruption so the
+                // app can offer setup rather than only repair.
+                (Some(_), None, None) => "key-only",
                 (Some(key), Some(pointer), None) => {
                     let Ok(slot) = std::str::from_utf8(&pointer) else {
                         return Ok("repair");

@@ -246,9 +246,14 @@ fn windows_private_file(file: &Path) -> Result<(), String> {
     }
 }
 
-// Restrict this file to a single canonical AES-GCM envelope. Authenticity
-// is a separate check against the digest in the protected native record.
-fn valid_snapshot(text: &str) -> bool {
+// Restrict this file to the canonical snapshot shapes the writer emits.
+// Authenticity is a separate check against the digest in the protected
+// native record. Every validation below byte-matches a canonical
+// reconstruction against the input: serde derives serialize fields in
+// declaration order, so a reserialized struct only compares equal when the
+// input carried exactly those keys in exactly that order with no extra
+// keys and no decorative whitespace.
+fn valid_envelope_v1(text: &str) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine};
     #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(deny_unknown_fields)]
@@ -266,6 +271,86 @@ fn valid_snapshot(text: &str) -> bool {
             .decode(&value.ciphertext)
             .is_ok_and(|b| b.len() >= 16)
         && serde_json::to_string(&value).is_ok_and(|canonical| canonical == text)
+}
+
+fn valid_wrapper_v3(text: &str) -> bool {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct IndexEntry {
+        #[serde(rename = "idHash")]
+        id_hash: String,
+        #[serde(rename = "proofHash")]
+        proof_hash: String,
+    }
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wrapper {
+        version: u8,
+        #[serde(rename = "rowCount", default, skip_serializing_if = "Option::is_none")]
+        row_count: Option<u64>,
+        index: Vec<IndexEntry>,
+        envelope: String,
+    }
+    let hex_lower = |value: &str, len: usize| {
+        value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let Ok(value) = serde_json::from_str::<Wrapper>(text) else {
+        return false;
+    };
+    if value.version != 3 {
+        return false;
+    }
+    // rowCount is a JavaScript-safe non-negative integer covering at least
+    // the indexed rows.
+    if let Some(count) = value.row_count {
+        if count > 9007199254740991 || count < value.index.len() as u64 {
+            return false;
+        }
+    }
+    let mut previous: Option<&str> = None;
+    for entry in &value.index {
+        if !hex_lower(&entry.id_hash, 32) || !hex_lower(&entry.proof_hash, 64) {
+            return false;
+        }
+        if let Some(before) = previous {
+            if entry.id_hash.as_str() <= before {
+                return false;
+            }
+        }
+        previous = Some(&entry.id_hash);
+    }
+    if !valid_envelope_v1(&value.envelope) {
+        return false;
+    }
+    serde_json::to_string(&value).is_ok_and(|canonical| canonical == text)
+}
+
+/// One payload inside a v2 transition container: either a raw canonical v1
+/// envelope or a canonical v3 wrapper — never another container.
+fn valid_payload(text: &str) -> bool {
+    valid_envelope_v1(text) || valid_wrapper_v3(text)
+}
+
+fn valid_container_v2(text: &str) -> bool {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Container {
+        version: u8,
+        current: String,
+        previous: String,
+    }
+    let Ok(value) = serde_json::from_str::<Container>(text) else {
+        return false;
+    };
+    value.version == 2
+        && value.current != value.previous
+        && valid_payload(&value.current)
+        && valid_payload(&value.previous)
+        && serde_json::to_string(&value).is_ok_and(|canonical| canonical == text)
+}
+
+fn valid_snapshot(text: &str) -> bool {
+    valid_envelope_v1(text) || valid_wrapper_v3(text) || valid_container_v2(text)
 }
 
 #[tauri::command]
@@ -363,6 +448,115 @@ mod tests {
             &good.replace("{", "{\"title\":\"example\",")
         ));
         assert!(!valid_snapshot(&good.replace("{", "{\"version\":1,")));
+    }
+    fn v1_envelope() -> String {
+        r#"{"version":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":"AQEBAQEBAQEBAQEBAQEBAQ=="}"#.to_owned()
+    }
+    fn v3_wrapper() -> String {
+        format!(
+            r#"{{"version":3,"rowCount":4,"index":[{{"idHash":"{}","proofHash":"{}"}},{{"idHash":"{}","proofHash":"{}"}}],"envelope":{}}}"#,
+            "0".repeat(32),
+            "a".repeat(64),
+            "1".repeat(32),
+            "b".repeat(64),
+            serde_json::to_string(&v1_envelope()).unwrap(),
+        )
+    }
+    fn v3_wrapper_without_count() -> String {
+        format!(
+            r#"{{"version":3,"index":[{{"idHash":"{}","proofHash":"{}"}}],"envelope":{}}}"#,
+            "0".repeat(32),
+            "a".repeat(64),
+            serde_json::to_string(&v1_envelope()).unwrap(),
+        )
+    }
+    fn v2_container() -> String {
+        let current = v3_wrapper();
+        let previous = v1_envelope();
+        format!(
+            r#"{{"version":2,"current":{},"previous":{}}}"#,
+            serde_json::to_string(&current).unwrap(),
+            serde_json::to_string(&previous).unwrap(),
+        )
+    }
+    #[test]
+    fn canonical_v3_wrappers_and_v2_containers_pass_the_snapshot_gate() {
+        assert!(valid_snapshot(&v1_envelope()));
+        assert!(valid_snapshot(&v3_wrapper()));
+        assert!(valid_snapshot(&v3_wrapper_without_count()));
+        assert!(valid_snapshot(&v2_container()));
+    }
+    #[test]
+    fn noncanonical_or_corrupt_wrappers_and_containers_are_refused() {
+        let wrapper = v3_wrapper();
+        // Key order is part of the canonical form.
+        assert!(!valid_snapshot(&wrapper.replace(
+            &format!(r#"{{"idHash":"{}","proofHash":"{}"}}"#, "0".repeat(32), "a".repeat(64)),
+            &format!(r#"{{"proofHash":"{}","idHash":"{}"}}"#, "a".repeat(64), "0".repeat(32)),
+        )));
+        // Extra keys are refused, at the wrapper and the entry level.
+        assert!(!valid_snapshot(&wrapper.replacen(r#"{"version":3,"#, r#"{"version":3,"extra":0,"#, 1)));
+        assert!(!valid_snapshot(&wrapper.replacen(
+            &format!(r#"{{"idHash":"{}","proofHash":"{}"}}"#, "0".repeat(32), "a".repeat(64)),
+            &format!(r#"{{"idHash":"{}","proofHash":"{}","title":"x"}}"#, "0".repeat(32), "a".repeat(64)),
+            1,
+        )));
+        // rowCount must cover the index.
+        assert!(!valid_snapshot(&wrapper.replace(r#""rowCount":4"#, r#""rowCount":1"#)));
+        // Unsorted and duplicate indexes are refused.
+        let unsorted = v3_wrapper().replacen(&format!(r#"{}"#, "0".repeat(32)), &format!(r#"{}"#, "2".repeat(32)), 1);
+        assert!(!valid_snapshot(&unsorted));
+        let duplicate = v3_wrapper().replacen(&format!(r#"{}"#, "1".repeat(32)), &format!(r#"{}"#, "0".repeat(32)), 1);
+        assert!(!valid_snapshot(&duplicate));
+        // Bad hash shapes are refused.
+        assert!(!valid_snapshot(&wrapper.replace(&"0".repeat(32), &"0".repeat(31))));
+        assert!(!valid_snapshot(&wrapper.replace(&"a".repeat(64), &"a".repeat(63))));
+        assert!(!valid_snapshot(&wrapper.replace(&"0".repeat(32), &"A".repeat(32))));
+        // The envelope must itself be a canonical v1 envelope.
+        assert!(!valid_snapshot(&wrapper.replace(
+            &serde_json::to_string(&v1_envelope()).unwrap(),
+            &serde_json::to_string(r#"{"version":1,"nonce":"AAAA","ciphertext":"AAAA"}"#).unwrap(),
+        )));
+        assert!(!valid_snapshot(&wrapper.replace(
+            &serde_json::to_string(&v1_envelope()).unwrap(),
+            &serde_json::to_string("not json").unwrap(),
+        )));
+        // Whitespace anywhere breaks the byte-exact canonical form.
+        assert!(!valid_snapshot(&wrapper.replacen(r#"{"version":3,"#, r#"{ "version":3,"#, 1)));
+    }
+    #[test]
+    fn corrupt_v2_containers_are_refused() {
+        let container = v2_container();
+        // version must be exactly 2.
+        assert!(!valid_snapshot(&container.replacen(r#"{"version":2,"#, r#"{"version":3,"#, 1)));
+        // current and previous must differ.
+        let same = format!(
+            r#"{{"version":2,"current":{},"previous":{}}}"#,
+            serde_json::to_string(&v1_envelope()).unwrap(),
+            serde_json::to_string(&v1_envelope()).unwrap(),
+        );
+        assert!(!valid_snapshot(&same));
+        // Neither payload may nest another v2 container.
+        let nested = format!(
+            r#"{{"version":2,"current":{},"previous":{}}}"#,
+            serde_json::to_string(&v2_container()).unwrap(),
+            serde_json::to_string(&v1_envelope()).unwrap(),
+        );
+        assert!(!valid_snapshot(&nested));
+        // Payloads must be valid v1 or v3 forms, not arbitrary strings.
+        let garbage = format!(
+            r#"{{"version":2,"current":{},"previous":{}}}"#,
+            serde_json::to_string("garbage").unwrap(),
+            serde_json::to_string(&v1_envelope()).unwrap(),
+        );
+        assert!(!valid_snapshot(&garbage));
+        // Key order and extra keys are part of the canonical form.
+        let reordered = container.replacen(r#"{"version":2,"current"#, r#"{"current"#, 1);
+        assert!(!valid_snapshot(&reordered));
+        assert!(!valid_snapshot(&container.replacen(r#"{"version":2,"#, r#"{"version":2,"extra":1,"#, 1)));
+        // Outright garbage is refused.
+        assert!(!valid_snapshot("plaintext"));
+        assert!(!valid_snapshot(r#"{"version":2,"current":1,"previous":2}"#));
     }
     #[test]
     fn isolated_directories_do_not_mix_config_and_provenance() {

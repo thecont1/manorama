@@ -85,6 +85,112 @@ enum VaultMigration {
 ///
 /// - the renderer never supplies a path that is not inside a root the user
 ///   picked, and
+/// The write gate for `offline-library.json`. Accepts exactly the canonical
+/// shapes the desktop writer emits — a raw canonical v1 AES-GCM envelope, a
+/// v3 wrapper carrying the authenticated non-title index, or a v2 transition
+/// container pairing two payloads — and nothing else. Every shape is proven
+/// by reconstructing the canonical string byte for byte: key order, the
+/// absence of extra keys and the lack of decorative whitespace are all part
+/// of the form, so a parse-and-reserialize comparison is the validation,
+/// not a convenience. Mirrors `desktop/lib/offline-snapshot.ts` and the
+/// Tauri lane's `valid_snapshot`.
+enum OfflineSnapshotValidator {
+    /// The one escaping the embedded payload strings can ever need: the
+    /// canonical payloads are ASCII JSON without control characters, so a
+    /// writer-produced document never exercises more than quote and
+    /// backslash. Anything else fails closed.
+    private static func jsonEscaped(_ value: String) -> String {
+        var out = ""
+        for scalar in value.unicodeScalars {
+            if scalar == "\"" { out += "\\\"" }
+            else if scalar == "\\" { out += "\\\\" }
+            else { out.unicodeScalars.append(scalar) }
+        }
+        return out
+    }
+
+    private static func object(_ text: String) -> [String: Any]? {
+        guard let parsed = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
+              let object = parsed as? [String: Any] else { return nil }
+        return object
+    }
+
+    /// An integer-valued, non-boolean NSNumber — JSONSerialization bridges
+    /// both `3` and `true` to NSNumber, and only the first is a row count.
+    private static func plainInteger(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let double = number.doubleValue
+        guard double == double.rounded(), double >= 0, double <= 9007199254740991 else { return nil }
+        return number.intValue
+    }
+
+    private static func isLowerHex(_ value: String, count: Int) -> Bool {
+        value.count == count && value.allSatisfy { ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") }
+    }
+
+    static func validEnvelopeV1(_ text: String) -> Bool {
+        struct Envelope: Decodable { let version: Int; let nonce, ciphertext: String }
+        guard let value = try? JSONDecoder().decode(Envelope.self, from: Data(text.utf8)),
+              value.version == 1, let iv = Data(base64Encoded: value.nonce), iv.count == 12,
+              let bytes = Data(base64Encoded: value.ciphertext), bytes.count >= 16,
+              text == "{\"version\":1,\"nonce\":\"\(iv.base64EncodedString())\",\"ciphertext\":\"\(bytes.base64EncodedString())\"}" else {
+            return false
+        }
+        return true
+    }
+
+    static func validWrapperV3(_ text: String) -> Bool {
+        guard let wrapper = object(text),
+              Set(wrapper.keys).isSubset(of: ["version", "rowCount", "index", "envelope"]),
+              plainInteger(wrapper["version"]) == 3,
+              let index = wrapper["index"] as? [[String: Any]],
+              let envelope = wrapper["envelope"] as? String else { return false }
+        let hasCount = wrapper.keys.contains("rowCount")
+        var rowCount: Int? = nil
+        if hasCount {
+            guard let count = plainInteger(wrapper["rowCount"]), count >= index.count else { return false }
+            rowCount = count
+        }
+        var previous = ""
+        var canonicalEntries: [String] = []
+        for entry in index {
+            guard Set(entry.keys) == ["idHash", "proofHash"],
+                  let idHash = entry["idHash"] as? String, isLowerHex(idHash, count: 32),
+                  let proofHash = entry["proofHash"] as? String, isLowerHex(proofHash, count: 64),
+                  idHash > previous else { return false }
+            previous = idHash
+            canonicalEntries.append("{\"idHash\":\"\(idHash)\",\"proofHash\":\"\(proofHash)\"}")
+        }
+        guard validEnvelopeV1(envelope) else { return false }
+        var canonical = "{\"version\":3,"
+        if let rowCount { canonical += "\"rowCount\":\(rowCount)," }
+        canonical += "\"index\":[\(canonicalEntries.joined(separator: ","))],\"envelope\":\"\(jsonEscaped(envelope))\"}"
+        return canonical == text
+    }
+
+    /// One payload inside a v2 transition container: a raw canonical v1
+    /// envelope or a canonical v3 wrapper — never another container.
+    private static func validPayload(_ text: String) -> Bool {
+        validEnvelopeV1(text) || validWrapperV3(text)
+    }
+
+    static func validContainerV2(_ text: String) -> Bool {
+        guard let container = object(text),
+              Set(container.keys) == ["version", "current", "previous"],
+              plainInteger(container["version"]) == 2,
+              let current = container["current"] as? String,
+              let previous = container["previous"] as? String,
+              current != previous,
+              validPayload(current), validPayload(previous) else { return false }
+        let canonical = "{\"version\":2,\"current\":\"\(jsonEscaped(current))\",\"previous\":\"\(jsonEscaped(previous))\"}"
+        return canonical == text
+    }
+
+    static func valid(_ text: String) -> Bool {
+        validEnvelopeV1(text) || validWrapperV3(text) || validContainerV2(text)
+    }
+}
+
 /// - the private files are a fixed allowlist, not a general write primitive.
 ///
 /// The vault's storage and its keys live here rather than in JavaScript:
@@ -913,6 +1019,13 @@ final class NativeBridge {
             }
             switch try (readSlot("device-mac"), readSlot("active"), readSlot("pending")) {
             case (nil, nil, nil): return "absent"
+            // A minted key with neither a record pointer nor a pending
+            // transaction is the remnant of an enrollment that failed before
+            // its intent write — a state enrollment itself accepts,
+            // distinguished here from genuine corruption so the app can offer
+            // setup rather than only repair. Byte-compatible with the Tauri
+            // lane's inventory answer.
+            case (_?, nil, nil): return "key-only"
             case let (key?, pointer?, nil):
                 guard pointer.count == 137, let slot = String(data: pointer, encoding: .utf8),
                       slot.range(of: "^account-[0-9a-f]{64}-[0-9a-f]{64}$", options: .regularExpression) != nil,
@@ -1220,11 +1333,7 @@ final class NativeBridge {
 
     private func writePrivateFile(_ name: String, contents: String) throws {
         if name == "offline-library.json" {
-            struct Envelope: Decodable { let version: Int; let nonce, ciphertext: String }
-            guard let value = try? JSONDecoder().decode(Envelope.self, from: Data(contents.utf8)),
-                  value.version == 1, let iv = Data(base64Encoded: value.nonce), iv.count == 12,
-                  let bytes = Data(base64Encoded: value.ciphertext), bytes.count >= 16,
-                  contents == "{\"version\":1,\"nonce\":\"\(iv.base64EncodedString())\",\"ciphertext\":\"\(bytes.base64EncodedString())\"}" else {
+            guard OfflineSnapshotValidator.valid(contents) else {
                 throw BridgeError.failed("Invalid Library snapshot envelope")
             }
         }
