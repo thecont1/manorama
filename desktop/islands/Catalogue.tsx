@@ -1587,6 +1587,22 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     await blockDesktopOfflineGallery(typeof id === 'string' ? id : '')
   }
 
+  /** Protect exactly the mirrors a device deletion is about to sweep. The
+   *  rendered `deviceRows` cache is empty until its first read lands and can
+   *  be stale after a failed refresh, so it must never decide that there is
+   *  nothing to block. The collection read itself is unpaginated; if it or
+   *  any block fails, the caller stops before the destructive DELETE. The
+   *  encrypted snapshot does not carry remote devices at all — its mirror
+   *  rows are exact server mirrors of this device's catalogue — so a fresh
+   *  authoritative collection read is also the complete superset of any
+   *  held mirror id the deletion can affect. */
+  const protectDeviceMirrorsBeforeForget = async (token: string, deviceId: string) => {
+    const rows = await fetchDeviceGalleries(base, token)
+    for (const row of rows.filter((row) => row.deviceId === deviceId)) {
+      await protectGalleryMutation(row.id)
+    }
+  }
+
   // Hidden galleries are an ACCOUNT-WIDE display choice, unlike the pin's
   // per-device one: cloud galleries PATCH hidden_at on the row, device
   // mirrors PATCH hidden on the synced row, and locals write hiddenAt into
@@ -2034,8 +2050,13 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               const setter = kind === 'account' ? setAccountGalleryHidden : setDeviceGalleryHidden
               try {
                 await setter(base, verifiedSession.token, id, true)
-              } catch {
-                remaining.push(key)
+              } catch (error) {
+                // A cloud-gallery 404 is not a transient migration failure:
+                // the row the parked key named is already gone, so there is
+                // nothing left to hide and retrying the key would park it
+                // forever. Device mirrors are different — a 404 can still be
+                // a not-yet-resynced ghost — so those keys stay retryable.
+                if (kind !== 'account' || !(error instanceof AccountApiError) || error.status !== 404) remaining.push(key)
               }
             }
           }
@@ -2906,9 +2927,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       // The server delete sweeps every mirror the device published, so the
       // same mutation protection the mirror-menu path applies must land
       // first, in the same order: a failed block stops the send entirely.
-      for (const row of deviceRows.filter((row) => row.deviceId === device.id)) {
-        await protectGalleryMutation(row.id)
-      }
+      await protectDeviceMirrorsBeforeForget(session.token, device.id)
       await forgetDevice(base, session.token, device.id)
       setDevices((current) => current.filter((row) => row.id !== device.id))
       setDeviceRows((current) => current.filter((row) => row.deviceId !== device.id))
@@ -2947,9 +2966,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     if (!session) return
     setBusy(true)
     try {
-      for (const row of deviceRows.filter((row) => row.deviceId === gallery.deviceId)) {
-        await protectGalleryMutation(row.id)
-      }
+      await protectDeviceMirrorsBeforeForget(session.token, gallery.deviceId)
       await forgetDevice(base, session.token, gallery.deviceId)
       setDevices((current) => current.filter((row) => row.id !== gallery.deviceId))
       setDeviceRows((current) => current.filter((row) => row.deviceId !== gallery.deviceId))

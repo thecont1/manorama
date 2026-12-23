@@ -11,7 +11,7 @@ import { coverSourceIdentity } from '../../native/lib/library-media'
 import { desktopOfflineStore } from '../lib/offline-gallery'
 import { sealSnapshot } from '../lib/offline-unlock'
 import { snapshotPayload } from '../lib/offline-ownership'
-import type { LibraryLockMaterial } from '../lib/library-lock-ipc'
+import { libraryLockBlockedIdHash, type LibraryLockMaterial } from '../lib/library-lock-ipc'
 import { storeSession } from '../lib/session'
 import Catalogue from './Catalogue'
 
@@ -3926,6 +3926,34 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
+  test('hidden migration treats a missing account gallery as settled', async () => {
+    const defaultFetch = globals.fetch
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      })
+      if (init?.method === 'PATCH' && path.endsWith('/api/galleries/gone/hide')) return json({ error: 'not found' }, 404)
+      if (path.endsWith('/api/account')) return json({ ownerSlug: 'thecontrarian', tier: 'pro' })
+      if (path.endsWith('/api/galleries')) return json({ galleries: [] })
+      if (path.endsWith('/api/device-galleries')) return json({ galleries: [] })
+      if (path.endsWith('/api/devices')) return json({ devices: [selfDevice] })
+      return json({})
+    }) as unknown as typeof fetch
+    try {
+      await mount(true, undefined, 'pro', {
+        'library-prefs.json': JSON.stringify({ version: 1, hidden: ['account:gone'] }),
+      })
+      await settle()
+      // The missing row cannot become hidden, so the migration is complete:
+      // the parked key is cleaned out rather than retried forever.
+      expect(JSON.parse(files['library-prefs.json'])).toMatchObject({ hidden: [] })
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
   test('a password gate on Hidden galleries asks before the section opens', async () => {
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string) => {
@@ -4439,7 +4467,7 @@ const remoteRow = {
  *  the gallery feed — the four reads the Library makes. */
 const accountFetch = (options: {
   devices?: unknown[]
-  mirrors?: unknown[]
+  mirrors?: unknown[] | (() => unknown[])
   onPut?: (url: string, body: string) => void
   onDelete?: (url: string) => void
 } = {}) => (async (url: string, init?: RequestInit) => {
@@ -4457,7 +4485,10 @@ const accountFetch = (options: {
     return json({ ok: true })
   }
   if (path.endsWith('/api/devices')) return json({ devices: options.devices ?? [selfDevice] })
-  if (path.endsWith('/api/device-galleries')) return json({ galleries: options.mirrors ?? [] })
+  if (path.endsWith('/api/device-galleries')) {
+    const mirrors = typeof options.mirrors === 'function' ? options.mirrors() : options.mirrors
+    return json({ galleries: mirrors ?? [] })
+  }
   if (path.endsWith('/api/account')) return json({ ownerSlug: 'thecontrarian', tier: 'pro' })
   if (path.endsWith('/api/galleries')) return json({ galleries: [] })
   return json({})
@@ -4529,7 +4560,42 @@ describe('desktop device legend', () => {
       // The mutation protection for the device's one published row landed
       // before the DELETE reached the network.
       expect(blocksAtDelete).toBe(1)
-      expect(lockMaterial?.blocked).toHaveLength(1)
+      // The protected identity is the mirror row's stable gallery id, not
+      // the device id the DELETE names.
+      expect(lockMaterial?.blocked).toEqual([await libraryLockBlockedIdHash(remoteRow.id)])
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('legend Forget re-reads the mirror list instead of trusting an empty render cache', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    lockInventory = 'absent'
+    let mirrorPublished = false
+    let blocksAtDelete = -1
+    let deleteSeen = false
+    const defaultFetch = globals.fetch
+    globals.fetch = accountFetch({
+      devices: [selfDevice, otherDevice],
+      // The feed the card grid rendered was genuinely empty. The row reaches
+      // the account before Forget is pressed; the mutation must not use the
+      // stale rendered cache as proof that there is nothing to protect.
+      mirrors: () => mirrorPublished ? [remoteRow] : [],
+      onDelete: () => {
+        deleteSeen = true
+        blocksAtDelete = invokeCalls.filter((call) => call.command === 'library_lock_block').length
+      },
+    })
+    try {
+      const container = await mount(true)
+      mirrorPublished = true
+      invokeCalls = []
+      container.querySelector<HTMLButtonElement>('.lib-devices-legend-forget')!.click()
+      await settle()
+      expect(deleteSeen).toBe(true)
+      expect(blocksAtDelete).toBe(1)
+      expect(lockMaterial?.blocked).toEqual([await libraryLockBlockedIdHash(remoteRow.id)])
     } finally {
       globals.fetch = defaultFetch
     }
