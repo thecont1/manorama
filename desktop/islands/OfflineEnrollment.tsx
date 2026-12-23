@@ -121,6 +121,10 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   const workingRef = useRef(false)
   const submitActiveRef = useRef(false)
   const cancelRequestedRef = useRef(false)
+  // Set the moment the sheet is closed by any path — including the pre-busy
+  // legacy-password check, which has no abort controller of its own. A late
+  // resolution of that check must never start the enrollment it gated.
+  const sheetClosedRef = useRef(false)
   const commitStartedRef = useRef(false)
   const operationsRef = useRef(operations)
   operationsRef.current = operations
@@ -213,6 +217,7 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
       return
     }
     if (busy && (!cancellable || commitStartedRef.current)) return
+    sheetClosedRef.current = true
     if (busy) {
       cancelRequestedRef.current = true
       abortRef.current?.abort()
@@ -441,6 +446,11 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
           return
         }
       }
+      // The check above is awaited with no busy state and no abort
+      // controller: the owner can close the sheet while it is in flight.
+      // A close during that window must not be followed by an enrollment
+      // the owner already walked away from.
+      if (sheetClosedRef.current) return
       await runEnrollment()
     } finally {
       submitActiveRef.current = false

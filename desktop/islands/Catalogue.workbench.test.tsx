@@ -158,6 +158,8 @@ let sessionToken: string
 let lockMaterial: LibraryLockMaterial | null
 let lockInventory: 'absent' | 'protected' | 'repair' | null
 let lockRevokeGate: Gate | null
+let lockRevokeFailure: boolean
+let lockBlockFailure: boolean
 let lockVerifier: string | null
 let lockMaterialError: string | null
 let lockRecoverEffect: (() => void) | null
@@ -376,6 +378,7 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
         return { slot: lockMaterial.slot, accepted: true }
       }
       if (command === 'library_lock_block') {
+        if (lockBlockFailure) throw Error('the native block write was refused')
         if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
         const idHash = String(params?.idHash ?? '')
         if (!/^[0-9a-f]{32}$/.test(idHash)) throw Error('library-lock-invalid')
@@ -395,6 +398,7 @@ const installTauri = (signedIn: boolean, providerTokens?: Record<string, unknown
       }
       if (command === 'library_lock_revoke') {
         if (lockRevokeGate) await lockRevokeGate.promise
+        if (lockRevokeFailure) throw Error('the native revocation write was refused')
         if (!lockMaterial || params?.expectedSlot !== lockMaterial.slot) throw Error('library-lock-stale')
         if (lockMaterial.state === 'active') {
           lockMaterial = {
@@ -768,6 +772,8 @@ beforeEach(() => {
   migrationFailureAt = -1
   lockRevokeGate?.reject(new Error('test teardown'))
   lockRevokeGate = null
+  lockRevokeFailure = false
+  lockBlockFailure = false
   lockRevision = 0
   readFileGate?.reject(new Error('test teardown'))
   readFileGate = null
@@ -2021,6 +2027,32 @@ describe('desktop catalogue workbench', () => {
       call.command === 'delete_private_file' && call.args?.name === 'session.json')
     expect(revokeIndex).toBeGreaterThanOrEqual(0)
     expect(clearIndex).toBeGreaterThan(revokeIndex)
+  })
+
+  test('a failed offline revocation keeps the session file — the grant may still be active', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    lockInventory = 'absent'
+    const container = await mount(true)
+    expect(invokeCalls.some((call) => call.command === 'library_lock_rebind')).toBe(true)
+
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+    invokeCalls = []
+    lockRevokeFailure = true
+    byText(container, 'Sign out')!.click()
+    await settle()
+
+    // The revocation write was refused, so the grant may still be active.
+    // Deleting the credential now would leave the Library unlockable offline
+    // after a sign-out the owner explicitly made — the file must survive.
+    expect(lockMaterial?.state).toBe('active')
+    expect(files['session.json']).toBeDefined()
+    expect(invokeCalls.some((call) => call.command === 'library_lock_revoke')).toBe(true)
+    expect(invokeCalls.some((call) =>
+      call.command === 'delete_private_file' && call.args?.name === 'session.json')).toBe(false)
+    // The online release is still attempted even when revocation fails.
+    expect(invokeCalls.some((call) => call.command === 'library_online')).toBe(true)
   })
 
   test('a slow sign-out cannot delete the next sign-in’s serialized session', async () => {
@@ -4468,6 +4500,63 @@ describe('desktop device legend', () => {
       const legend = container.querySelector<HTMLElement>('.lib-devices-legend')!
       expect(legend.textContent).not.toContain('Mac 2')
       expect(legend.textContent).toContain('this Mac')
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('legend Forget blocks the device’s mirrors before the network delete', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    lockInventory = 'absent'
+    let blocksAtDelete = -1
+    let deleteSeen = false
+    const defaultFetch = globals.fetch
+    globals.fetch = accountFetch({
+      devices: [selfDevice, otherDevice],
+      mirrors: [remoteRow],
+      onDelete: () => {
+        deleteSeen = true
+        blocksAtDelete = invokeCalls.filter((call) => call.command === 'library_lock_block').length
+      },
+    })
+    try {
+      const container = await mount(true)
+      invokeCalls = []
+      container.querySelector<HTMLButtonElement>('.lib-devices-legend-forget')!.click()
+      await settle()
+      expect(deleteSeen).toBe(true)
+      // The mutation protection for the device's one published row landed
+      // before the DELETE reached the network.
+      expect(blocksAtDelete).toBe(1)
+      expect(lockMaterial?.blocked).toHaveLength(1)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('legend Forget never reaches the network when a block fails', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    lockInventory = 'absent'
+    const deleted: string[] = []
+    const defaultFetch = globals.fetch
+    globals.fetch = accountFetch({
+      devices: [selfDevice, otherDevice],
+      mirrors: [remoteRow],
+      onDelete: (url) => deleted.push(url),
+    })
+    try {
+      const container = await mount(true)
+      lockBlockFailure = true
+      container.querySelector<HTMLButtonElement>('.lib-devices-legend-forget')!.click()
+      await settle()
+      expect(invokeCalls.some((call) => call.command === 'library_lock_block')).toBe(true)
+      expect(deleted).toEqual([])
+      // The device and its row stay on the list — nothing was forgotten.
+      const legend = container.querySelector<HTMLElement>('.lib-devices-legend')!
+      expect(legend.textContent).toContain('Mac 2')
+      expect(container.querySelector(`[data-gallery-card="device:${remoteRow.id}"]`)).not.toBeNull()
     } finally {
       globals.fetch = defaultFetch
     }

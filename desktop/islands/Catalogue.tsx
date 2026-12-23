@@ -1780,10 +1780,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // unlock/rebind and before a following sign-in's rebind; the online session
   // file is cleared only after this promise has run.
   const revokeOfflineAccess = useCallback(async (): Promise<void> => {
+    let revocationFailed = false
     let failed = false
     try {
       await revokeDesktopOfflineLibrary()
     } catch {
+      revocationFailed = true
       failed = true
     }
     try {
@@ -1792,6 +1794,10 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       failed = true
     }
     if (failed) setRepair(true)
+    // A failed native revocation must stop the session-file deletion: the
+    // grant may still be active, so deleting the credential would leave the
+    // Library unlockable offline after a sign-out the owner explicitly made.
+    if (revocationFailed) throw new Error('Offline revocation could not be confirmed')
   }, [])
 
   const verifyStoredSession = useCallback(async (candidate: DesktopSession, alive: () => boolean = () => true): Promise<boolean> => {
@@ -2897,6 +2903,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     if (!session) return
     setBusy(true)
     try {
+      // The server delete sweeps every mirror the device published, so the
+      // same mutation protection the mirror-menu path applies must land
+      // first, in the same order: a failed block stops the send entirely.
+      for (const row of deviceRows.filter((row) => row.deviceId === device.id)) {
+        await protectGalleryMutation(row.id)
+      }
       await forgetDevice(base, session.token, device.id)
       setDevices((current) => current.filter((row) => row.id !== device.id))
       setDeviceRows((current) => current.filter((row) => row.deviceId !== device.id))
@@ -5177,8 +5189,10 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                               ? offlineMaterial.state === 'revoked' ? 'Turned off' : 'Set up'
                               : offlineInspection?.kind === 'unenrolled' ? 'Not set up'
                               : offlineInspection?.kind === 'unavailable' ? 'Unavailable'
+                              : offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered ? 'Setup incomplete'
                               : offlineInspection ? 'Needs repair' : 'Checking…'}
-                            control={offlineInspection?.kind === 'unenrolled' ? (
+                            control={offlineInspection?.kind === 'unenrolled' ||
+                                     (offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered) ? (
                               <Button
                                 variant="quiet"
                                 onClick={() => void openOfflineEnrollment()}
@@ -5263,7 +5277,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                                 ? 'Offline viewing is turned off on this device. Saved photographs stay in the Vault, and hidden galleries stay protected.'
                                 : offlineInspection?.kind === 'unenrolled'
                                   ? 'Saved galleries can open without a network connection after setup. Offline access lasts 30 days from the last successful online check on this device, and verifying online again renews it.'
-                                  : 'Offline viewing stays locked while secure storage needs attention.'}
+                                  : offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered
+                                    ? 'An earlier setup did not finish before it could protect anything — nothing is enrolled yet. Setting up again starts clean.'
+                                    : 'Offline viewing stays locked while secure storage needs attention.'}
                           </p>
                           {offlineMaterial?.state === 'active' && offlineUpdateNotice &&
                            (offlineUpdateNotice.pendingKeeps > 0 || offlineUpdateNotice.activeBlocks > 0 || offlineUpdateNotice.updateNeeded) ? (

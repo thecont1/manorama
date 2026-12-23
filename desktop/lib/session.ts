@@ -424,6 +424,10 @@ type PendingLibraryReset = {
   timer: ReturnType<typeof setTimeout>
   signal: AbortSignal
   onAbort: () => void
+  /** A handoff has been claimed and its exchange is in flight — exactly
+   *  one exchange per ceremony, but the ceremony is not settled yet: the
+   *  abort listener and timer stay live until the exchange lands. */
+  claimed: boolean
   settled: boolean
 }
 let pendingLibraryReset: PendingLibraryReset | null = null
@@ -439,7 +443,17 @@ const finalizeLibraryReset = (pending: PendingLibraryReset): boolean => {
   return true
 }
 
+// Advanced by every cancellation — even one that finds nothing registered.
+// authenticateLibraryReset awaits the provider wipe and the PKCE round trip
+// before the ceremony exists, and a cancel landing in that window must
+// still kill it: the generation is captured before the first await and
+// re-checked before registration and again before the browser opens.
+let libraryResetGeneration = 0
+let libraryResetCancelReason: unknown = new DOMException('Aborted', 'AbortError')
+
 const cancelLibraryReset = (reason: unknown) => {
+  libraryResetGeneration += 1
+  libraryResetCancelReason = reason
   const pending = pendingLibraryReset
   if (pending && finalizeLibraryReset(pending)) pending.reject(reason)
 }
@@ -469,16 +483,23 @@ export const authenticateLibraryReset = async (
   // shells without the command simply reject it into the void — but the
   // round trip below must wait for it to land first.
   forgetProviderSession()
+  const generation = libraryResetGeneration
   if (providerSessionWipe) await providerSessionWipe
   const verifier = generateCodeVerifier()
   const challenge = await pkceChallenge(verifier)
+  // A cancel during the wipe or the PKCE await found nothing registered —
+  // the generation is the only evidence it ever happened. Reject through a
+  // settled-abort-shaped failure: no listener, no timer, no browser.
+  if (libraryResetGeneration !== generation || signal.aborted) {
+    throw libraryResetCancelReason instanceof DOMException ? libraryResetCancelReason : new DOMException('Aborted', 'AbortError')
+  }
   const completion = new Promise<DesktopSession>((resolve, reject) => {
     const timer = setTimeout(() => {
       cancelLibraryReset(new Error('The sign-in took too long. Please try again.'))
     }, LIBRARY_RESET_TIMEOUT_MS)
     const onAbort = () => cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
     signal.addEventListener('abort', onAbort)
-    pendingLibraryReset = { verifier, resolve, reject, timer, signal, onAbort, settled: false }
+    pendingLibraryReset = { verifier, resolve, reject, timer, signal, onAbort, claimed: false, settled: false }
   })
   // The abort can land in the gap before listener registration — never open
   // a browser round trip for a ceremony the caller already walked away from.
@@ -489,6 +510,14 @@ export const authenticateLibraryReset = async (
     return completion
   }
   const { openUrl } = await import('@tauri-apps/plugin-opener')
+  // The import itself is an await: a cancel landing here — or the abort
+  // listener's cancel resolving the ceremony already — must stop the
+  // browser round trip too.
+  if (libraryResetGeneration !== generation || signal.aborted) {
+    cancelLibraryReset(new DOMException('Aborted', 'AbortError'))
+    completion.catch(() => undefined)
+    throw new DOMException('Aborted', 'AbortError')
+  }
   try {
     await openUrl(buildDesktopAuthUrl(provider, apiBase, challenge))
   } catch {
@@ -512,10 +541,15 @@ const deliverLibraryResetHandoff = (url: string, apiBase: string): boolean => {
   if (!pending) return false
   const handoff = handoffFromDeepLink(url)
   if (!handoff) return false
-  if (!finalizeLibraryReset(pending)) return true
+  // Claim and settlement stay separate: the first handoff starts exactly
+  // one exchange, but the ceremony keeps its abort listener and timer
+  // until that exchange lands. A cancel mid-exchange still rejects, and
+  // the late result — success or failure — is discarded with the ceremony.
+  if (pending.claimed || pending.settled) return true
+  pending.claimed = true
   void exchangeDesktopHandoff(handoff, pending.verifier, apiBase).then(
-    (session) => pending.resolve(session),
-    (reason) => pending.reject(reason),
+    (session) => { if (finalizeLibraryReset(pending)) pending.resolve(session) },
+    (reason) => { if (finalizeLibraryReset(pending)) pending.reject(reason) },
   )
   return true
 }

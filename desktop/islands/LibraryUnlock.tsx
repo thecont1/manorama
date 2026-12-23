@@ -117,9 +117,19 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
       <section class="library-lock-panel" aria-labelledby="library-repair-title">
         <p class="library-lock-kicker">Offline Library</p>
         <h1 id="library-repair-title" ref={headingRef} tabIndex={-1}>Library protection needs repair.</h1>
-        <p>Offline access and Hidden galleries stay locked because this device cannot prove their protection is intact. Your files have not been replaced.</p>
+        <p>{inspection.markerRecovery
+          ? 'The protection on this device is intact, but the preferences file that marks it cannot be read. Restoring rewrites only that non-secret marker — your photographs and the protection itself are untouched.'
+          : inspection.enrollmentOffered
+            ? 'An earlier offline setup did not finish before it could protect anything — nothing is enrolled on this device yet. Sign in online and the Library settings can start setup clean.'
+            : 'Offline access and Hidden galleries stay locked because this device cannot prove their protection is intact. Your files have not been replaced.'}</p>
+        {message ? <p class="library-lock-error" role="alert">{message}</p> : null}
         <div class="library-lock-actions">
-          <button type="button" class="m-btn m-btn--primary library-lock-primary" onClick={onOnline}>{onlineLabel}</button>
+          {inspection.markerRecovery
+            ? <button type="button" ref={repairRef} class="m-btn m-btn--primary library-lock-primary" disabled={recovering} onClick={() => void recover()}>
+                {recovering ? 'Restoring…' : 'Restore offline access'}
+              </button>
+            : null}
+          <button type="button" class={inspection.markerRecovery ? 'm-btn m-btn--secondary library-lock-secondary' : 'm-btn m-btn--primary library-lock-primary'} onClick={onOnline}>{onlineLabel}</button>
         </div>
       </section>
     </main>

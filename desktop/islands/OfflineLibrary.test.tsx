@@ -329,6 +329,63 @@ describe('OfflineLibrary', () => {
     expect(container.querySelector('.viewer-stage')).not.toBeNull()
   })
 
+  test('dismissing the sheet during a pending verification never reveals hidden rows', async () => {
+    const { result, calls } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
+      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
+    })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const container = await mount(result, { verifyPassword: async () => { await gate } })
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+    await settle()
+    setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
+    await settle()
+    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
+    await settle()
+    // The check is still pending — dismiss the sheet through its scrim,
+    // then let the verification resolve. The dead attempt must not move
+    // the reveal flag or publish a single hidden title.
+    container.querySelector<HTMLElement>('.m-scrim')!.click()
+    await settle()
+    release()
+    await settle()
+    expect(calls.reveals).toBe(0)
+    expect(container.textContent).not.toContain('Hidden album')
+    expect(container.querySelector('.m-sheet')).toBeNull()
+    expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  test('dismissing the sheet while hidden rows list still unpublishes the attempt', async () => {
+    const { result, calls } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
+      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
+    })
+    // The password resolves at once; the listHidden await is where the
+    // dismissal lands. The reveal already happened — the late continuation
+    // must undo it rather than leave the scope exposed with the sheet gone.
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const scope = result.scope as unknown as { listHidden: () => Promise<{ id: string; title: string }[]> }
+    const originalListHidden = scope.listHidden.bind(scope)
+    scope.listHidden = async () => { await gate; return originalListHidden() }
+    const container = await mount(result, { verifyPassword: async () => undefined })
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+    await settle()
+    setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
+    await settle()
+    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
+    await settle()
+    container.querySelector<HTMLElement>('.m-scrim')!.click()
+    await settle()
+    release()
+    await settle()
+    expect(calls.reveals).toBe(1)
+    expect(calls.conceals).toBeGreaterThanOrEqual(1)
+    expect(container.textContent).not.toContain('Hidden album')
+    expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
   test('a truly empty Library points at online Settings → Update offline Library', async () => {
     const { result } = resultFor({ rows: [], hidden: [] })
     const container = await mount(result)

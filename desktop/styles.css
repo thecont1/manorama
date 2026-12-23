@@ -1278,7 +1278,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .offline-hidden-chevron--open { transform: rotate(90deg); }
 .offline-hidden-count { color: rgba(var(--ink), .55); }
 .offline-hidden-form { display: flex; flex-direction: column; gap: 12px; }
-.offline-hidden-note { color: rgb(209 84 84); margin: 0; font-size: 14px; }
+.offline-hidden-note { color: var(--m-negative); margin: 0; font-size: 14px; }
 @media (prefers-reduced-motion: reduce) {
   .offline-hidden-chevron { transition: none; }
 }

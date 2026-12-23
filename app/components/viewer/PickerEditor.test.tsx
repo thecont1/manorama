@@ -219,6 +219,37 @@ describe('the picker Edit mode', () => {
     }
   })
 
+  test('no PATCH fires while the mutation guard is pending; resolving it fires exactly one', async () => {
+    calls = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const root = mounted({ beforeGalleryMutation: () => gate })
+    flushSync(() => cells(root)[0].querySelector('.viewer-edit-mark')!.dispatchEvent(new dom.window.Event('click', { bubbles: true }) as unknown as Event))
+    flushSync(() => saveButton(root).click())
+    // The guard is still pending — the PATCH must not have started, however
+    // many microtasks the save's await chain has burned through.
+    await settle()
+    await settle()
+    expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(0)
+    release()
+    await settle()
+    await settle()
+    expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(1)
+  })
+
+  test('a rejected mutation guard blocks the PATCH and leaves a retryable error', async () => {
+    calls = []
+    const root = mounted({ beforeGalleryMutation: async () => { throw new Error('Library locked') } })
+    flushSync(() => cells(root)[0].querySelector('.viewer-edit-mark')!.dispatchEvent(new dom.window.Event('click', { bubbles: true }) as unknown as Event))
+    flushSync(() => saveButton(root).click())
+    await settle()
+    await settle()
+    expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(0)
+    expect(root.querySelector('.viewer-edit-alert')?.textContent).toContain('Library locked')
+    // The draft survives and the save is retryable — Saving… must not stick.
+    expect(saveButton(root).disabled).toBe(false)
+  })
+
   test('a save that keeps the on-stage photo visible returns to it with ?photo=', async () => {
     calls = []; replaced = []
     const root = mounted()

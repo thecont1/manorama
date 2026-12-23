@@ -617,6 +617,46 @@ describe('OfflineEnrollmentSheet', () => {
     expect(proofs).toBe(1)
   })
 
+  test('closing the sheet during the legacy check never starts enrollment when the check resolves', async () => {
+    let proofs = 0
+    let rows = 0
+    let enrollments = 0
+    let release: ((value: boolean) => void) | undefined
+    let closed = 0
+    const ops = operations({
+      proveSession: async () => { proofs += 1; return proof },
+      buildRows: async () => { rows += 1; return { rows: [readyRow], exclusions: [], confirmations: [] } },
+      enroll: async (input) => { enrollments += 1; return { slot: 'slot', rows: input.rows.length } },
+    })
+    const { container } = mount(ops, {
+      legacyPasswordRequired: true,
+      verifyLegacyPassword: () => new Promise<boolean>((resolve) => { release = resolve }),
+      onClose: () => { closed += 1 },
+    })
+    await settle()
+    const inputs = () => passwordInputs(container)
+    setInput(inputs()[0]!, 'old hidden password')
+    await settle()
+    setInput(inputs()[1]!, 'correct horse battery')
+    await settle()
+    setInput(inputs()[2]!, 'correct horse battery')
+    await settle()
+
+    submit(container)
+    await settle()
+    // The check is still in flight with no busy state: Cancel closes the sheet.
+    sheetButton(container, 'Cancel')!.click()
+    await settle()
+    expect(closed).toBe(1)
+
+    // The check resolves successfully only now — nothing may start.
+    release?.(true)
+    await settle()
+    expect(proofs).toBe(0)
+    expect(rows).toBe(0)
+    expect(enrollments).toBe(0)
+  })
+
   test('Back returns to the password step without carrying a confirmation selection forward', async () => {
     const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
     const candidate = { id, title: 'Trip', sourceKind: 'folder' as const, itemCount: 2, hidden: false, reason: 'mirror-absent' as const }

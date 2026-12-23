@@ -73,6 +73,11 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
   // effect. The scope remains authoritative — conceal also releases a held
   // hidden lease there.
   const hiddenRevealedRef = useRef(false)
+  // Currency of a pending password check. Dismissing the prompt — Escape,
+  // the scrim, Close, or a conceal — invalidates the in-flight attempt, so
+  // its late resolution can neither move the scope's reveal flag nor
+  // publish hidden rows behind the owner's back.
+  const hiddenAttemptRef = useRef(0)
   const refreshRows = useCallback(async () => {
     const listing = await result.scope.list()
     if (!aliveRef.current) return
@@ -87,13 +92,23 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
   }, [result.scope])
 
   const concealHidden = useCallback(() => {
+    hiddenAttemptRef.current += 1
     result.scope.conceal()
     hiddenRevealedRef.current = false
     setHiddenRows(null)
     setHiddenPrompt(false)
     setHiddenDraft('')
     setHiddenNote(null)
+    setHiddenBusy(false)
   }, [result.scope])
+
+  const dismissHiddenPrompt = useCallback(() => {
+    hiddenAttemptRef.current += 1
+    setHiddenPrompt(false)
+    setHiddenDraft('')
+    setHiddenNote(null)
+    setHiddenBusy(false)
+  }, [])
 
   const toggleHidden = useCallback(() => {
     if (hiddenRevealedRef.current) {
@@ -109,20 +124,31 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
     event.preventDefault()
     if (hiddenBusy) return
     const draft = hiddenDraft
+    const attempt = hiddenAttemptRef.current
     setHiddenBusy(true)
     setHiddenNote(null)
     try {
       await verifyPassword(draft)
     } catch (error) {
+      if (hiddenAttemptRef.current !== attempt) return
       setHiddenBusy(false)
       setHiddenNote(error instanceof Error ? error.message : 'The password could not be checked')
       return
     }
+    // A dismissal during the check invalidates the attempt: the reveal
+    // flag is the door to the rows and must not move for a sheet the owner
+    // already closed.
+    if (hiddenAttemptRef.current !== attempt) return
     // The password proof is the only way in: the scope flag moves after it,
     // never on the toggle alone.
     result.scope.reveal()
     const hidden = await result.scope.listHidden()
     if (!aliveRef.current) return
+    // listHidden awaited too — re-check currency before anything publishes.
+    if (hiddenAttemptRef.current !== attempt) {
+      result.scope.conceal()
+      return
+    }
     hiddenRevealedRef.current = true
     setHiddenRows(hidden)
     setHiddenBusy(false)
@@ -293,7 +319,7 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
     {hiddenPrompt ? (
       <Sheet
         open
-        onClose={() => { setHiddenPrompt(false); setHiddenDraft(''); setHiddenNote(null) }}
+        onClose={dismissHiddenPrompt}
         title="Hidden galleries"
         returnFocus={hiddenToggleRef.current}
       >

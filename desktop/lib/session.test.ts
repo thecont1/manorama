@@ -335,7 +335,7 @@ describe('authenticateLibraryReset', () => {
   /** A miniature of the shell's IPC surface: the real opener, deep-link and
    *  event plugin modules run against it, so the interception under test is
    *  the production wiring rather than a mock of itself. */
-  const installHarness = (exchangeResponse: () => Response): Harness => {
+  const installHarness = (exchangeResponse: () => Response | Promise<Response>): Harness => {
     const openedUrls: string[] = []
     const files = new Map<string, string>()
     const invokeLog: string[] = []
@@ -583,6 +583,81 @@ describe('authenticateLibraryReset', () => {
     await flush()
     expect(errors).toEqual([])
     await install()
+  })
+
+  test('a sign-out during the pre-registration window never opens the browser', async () => {
+    await install()
+    // The ceremony suspends at the provider-wipe await before anything is
+    // registered. clearSession cancels synchronously in the same macrotask,
+    // so this is deterministically the generation-only window: nothing
+    // registered, yet the cancel must still kill the ceremony.
+    const proof = authenticateLibraryReset('dropbox', base, new AbortController().signal)
+    const observed = proof.then(
+      () => { throw new Error('the ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+    void clearSession()
+    expect(((await observed) as Error).name).toBe('AbortError')
+    await flush()
+    expect(harness!.openedUrls).toHaveLength(0)
+    expect(harness!.exchangeCalls).toHaveLength(0)
+  })
+
+  test('an abort landing in the opener-import window never opens the browser', async () => {
+    await install()
+    // The signal's aborted reads map exactly onto the ceremony's checks:
+    // the start-of-ceremony refusal, the pre-registration generation check,
+    // the post-registration gap check — and the pre-openUrl check, where
+    // this abort finally becomes visible. No timer is involved, so the
+    // window is exercised deterministically.
+    let reads = 0
+    const listeners = new Set<() => void>()
+    const signal = {
+      get aborted() { reads += 1; return reads >= 4 },
+      addEventListener: (_type: string, fn: () => void) => { listeners.add(fn) },
+      removeEventListener: (_type: string, fn: () => void) => { listeners.delete(fn) },
+    } as unknown as AbortSignal
+    const proof = authenticateLibraryReset('dropbox', base, signal)
+    const observed = proof.then(
+      () => { throw new Error('the ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+    expect(((await observed) as Error).name).toBe('AbortError')
+    await flush()
+    expect(reads).toBeGreaterThanOrEqual(4)
+    expect(harness!.openedUrls).toHaveLength(0)
+    expect(harness!.exchangeCalls).toHaveLength(0)
+  })
+
+  test('an abort during the handoff exchange rejects the ceremony and discards the late result', async () => {
+    let releaseExchange!: (response: Response) => void
+    const exchangeGate = new Promise<Response>((resolve) => { releaseExchange = resolve })
+    harness = installHarness(() => exchangeGate)
+    signedIn = []
+    errors = []
+    uninstall = await installDesktopAuth(base, (session) => { signedIn.push(session) }, (message) => { errors.push(message) })
+    const control = new AbortController()
+    const proof = authenticateLibraryReset('dropbox', base, control.signal)
+    await flush()
+    expect(harness!.openedUrls).toHaveLength(1)
+    harness!.emit('manorama://deep-link', callbackUrl('ceremony-handoff'))
+    await flush()
+    // The exchange is in flight and unsettled — the abort must still reach
+    // the ceremony, exactly as one landing before the callback does.
+    expect(harness!.exchangeCalls).toHaveLength(1)
+    const observed = proof.then(
+      () => { throw new Error('the ceremony unexpectedly resolved') },
+      (error: unknown) => error,
+    )
+    control.abort()
+    expect(((await observed) as Error).name).toBe('AbortError')
+    // The exchange now answers successfully — far too late. Its result is
+    // discarded with the settled ceremony: no resolution, no stored session,
+    // no ordinary sign-in.
+    releaseExchange(new Response(JSON.stringify({ token: 'proof-token', ownerSlug: 'mahesh' }), { status: 200 }))
+    await flush()
+    expect(signedIn).toEqual([])
+    expect(harness!.files.has('session.json')).toBe(false)
   })
 
   test('an abort landing before listener registration never opens the browser', async () => {

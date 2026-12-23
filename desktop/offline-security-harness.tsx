@@ -34,7 +34,10 @@ const calls: {
   resets: unknown[]
   ceremonies: string[]
 } = { proofs: [], changes: [], resets: [], ceremonies: [] }
-Object.assign(window, { __offlineSecurityHarness: calls })
+// The two fixture tokens are exposed so acceptance can prove WHICH token a
+//  proof carried: they differ in payload (the ceremony's iat/exp are offset)
+//  and in signature, and they must never become interchangeable.
+Object.assign(window, { __offlineSecurityHarness: calls, __offlineSecurityTokens: { session: token, ceremony: ceremonyToken } })
 
 const operations: OfflineSecurityOperations = {
   proveSession: async (_apiBase, candidate) => {
