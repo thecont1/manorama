@@ -1,3 +1,4 @@
+import type { Child } from 'hono/jsx'
 import type { FoldVerticalBarEdge } from '../../../packages/core/fold'
 
 /** Temporary viewer chrome: horizontal bars ordinarily, or one physical side
@@ -21,6 +22,11 @@ export type ViewerChromeProps = {
   settingsRef?: (el: HTMLButtonElement | null) => void
   positionRef?: (el: HTMLButtonElement | null) => void
   verticalBarEdge?: FoldVerticalBarEdge
+  /** Horizontal-top-chrome accessory owned by the host. It inherits the
+   *  same temporary visibility, inert window and activity pause as the
+   *  viewer's own controls, so host actions can never become permanent
+   *  chrome over a photograph. Vertical system-bar layouts do not use it. */
+  topAccessory?: Child
   topStyle?: Record<string, string | undefined> | undefined
   bottomStyle?: Record<string, string | undefined> | undefined
   verticalStyle?: Record<string, string | undefined> | undefined
@@ -43,6 +49,7 @@ export default function ViewerChrome({
   settingsRef,
   positionRef,
   verticalBarEdge = 'unspecified',
+  topAccessory,
   topStyle,
   bottomStyle,
   verticalStyle,
@@ -109,6 +116,7 @@ export default function ViewerChrome({
             {...activity}
           >
             {library}
+            {topAccessory}
           </header>
           <nav
             class={`m-chrome m-chrome--bottom ${visible ? 'is-visible' : ''}`}

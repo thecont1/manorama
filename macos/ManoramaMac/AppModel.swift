@@ -304,9 +304,9 @@ final class AppModel {
 
     /// Configure the host window's canvas. Unlike Tauri's `tauri.conf.json`
     /// (which overlaid a hidden titlebar via `.fullSizeContentView`), the
-    /// unified toolbar keeps the traffic lights in real chrome above the
-    /// webview — the page's top-left corner belongs to the page, which the
-    /// `macos-shell` marker class lets the CSS know.
+    /// hiddenTitleBar scene style extends the webview beneath the traffic
+    /// lights — the page uses the shared `data-macos-shell` inset to keep
+    /// its temporary chrome below them.
     ///
     /// The guard is per window, not per app lifetime: closing the Library
     /// and reopening it can hand the scene a different NSWindow, and that

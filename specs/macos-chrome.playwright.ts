@@ -426,6 +426,11 @@ for (const engine of ['chromium', 'webkit'] as const) {
       await curtain.click()
       await expect(curtain).toBeHidden()
       await expect(page.locator('[data-chrome-bottom]')).toBeAttached()
+      // The macOS shell marks the document at document-start; its top chrome
+      // uses the shared hidden-titlebar inset rather than the Tauri overlay
+      // titlebar geometry. The 40px computed top is the 8px chrome margin
+      // after the shell's 32px traffic-light strip.
+      await expect.poll(() => page.locator('[data-chrome-top]').evaluate((element) => getComputedStyle(element).top)).toBe('40px')
       await page.evaluate(() => window.__manoramaChrome!.focusStage())
       await page.keyboard.press('Tab')
       const focusedControl = () => page.evaluate(() => {

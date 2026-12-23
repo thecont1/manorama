@@ -417,17 +417,12 @@ html.light body.manorama-desktop .desktop-share { background: rgba(0, 0, 0, .04)
    theme — the catalogue's top-bar mark is covered by the shared sheet's
    `.admin-page` rule. */
 html.light .desktop-welcome .landing-brand-mark { filter: brightness(0); }
-/* Keep the Library pill clear of the traffic-light buttons. */
-body.manorama-desktop .m-chrome--top {
+/* Keep the Library pill clear of the traffic-light buttons in the Tauri
+   shell's overlay titlebar. The SwiftUI shell stamps data-macos-shell and
+   uses the shared --shell-top-inset geometry instead. */
+:root:not([data-macos-shell]) body.manorama-desktop .m-chrome--top {
   top: calc(var(--desktop-safe-top, 28px) + 8px);
   padding-left: calc(var(--desktop-safe-top, 28px) + 80px);
-}
-/* The SwiftUI shell keeps the traffic lights in a real toolbar above the
-   webview — the overlay-titlebar inset above is Tauri geometry. Here the
-   pill rides the curtain's letter column like the web does. */
-html.macos-shell body.manorama-desktop .m-chrome--top {
-  top: 8px;
-  padding-left: calc(28px + var(--m-logo-w, 140px) * .092);
 }
 /* Keep the copyright notice visible below the sponsored slot. The media
    cap stays at the shared min(60vh,560px) — a tighter cap letterboxed the
@@ -1176,35 +1171,13 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   text-transform: uppercase;
 }
 .offline-viewer-actions {
-  position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 8px + var(--shell-top-inset, 0px));
-  right: var(--m-pad, 20px);
-  z-index: 31;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: var(--m-pill);
-  background: rgba(10, 10, 10, .62);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  gap: 10px;
+  pointer-events: auto;
 }
-@supports not (backdrop-filter: blur(12px)) {
-  .offline-viewer-actions { background: rgba(10, 10, 10, .88); }
-}
-.offline-viewer-actions .offline-status { padding-inline: 10px 6px; }
-.offline-viewer-actions .m-btn {
-  min-height: 44px;
-  padding: 8px 12px;
-  font-size: 14px;
-}
-.offline-viewer-actions .m-btn--secondary {
-  background: transparent;
-  color: var(--m-ink);
-}
-.offline-viewer-actions .m-btn--secondary:hover {
-  background: var(--m-raised);
-}
+.m-chrome:not(.is-visible) .offline-viewer-actions { opacity: 0; }
+.offline-viewer-actions .offline-status--viewer { cursor: default; }
 .offline-library-list {
   display: grid;
   gap: 4px;
@@ -1291,9 +1264,9 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 }
 
 @media (max-width: 680px) {
-  .offline-viewer-actions { right: 10px; }
+  .offline-viewer-actions { gap: 6px; }
   .offline-viewer-actions .offline-status { display: none; }
-  .offline-viewer-actions .m-btn { padding-inline: 10px; font-size: 13px; }
+  .offline-viewer-actions .m-chrome-pill { padding-inline: 12px; font-size: 14px; }
 }
 
 @media (max-width: 560px) {

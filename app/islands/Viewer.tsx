@@ -105,6 +105,10 @@ type Props = {
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
   onChromeFocus?: (control: ViewerChromeControl) => void
+  /** Host-owned actions admitted into the horizontal top chrome. They are
+   *  temporary viewer chrome too — hidden, inert and timer-controlled with
+   *  the bar rather than permanent overlays on the photograph. */
+  chromeTopAccessory?: Child
   /** An inert, self-running showcase uses the real stage without owning the
    *  host page's history, storage, keyboard, or global pointer listeners. */
   embedded?: boolean
@@ -337,7 +341,7 @@ const writeViewPrefs = (slug: string, patch: Partial<ViewPrefs>) => {
  *  preserve their aspect ratio, fit height-first in strip mode, width-first in
  *  vertical mode (portraits contain both axes instead, so they cannot run
  *  past the fold), and within both axes in single mode without upscaling. */
-export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
+export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
   const [settings, setSettings] = useState<GallerySettings>(initialSettings)
   const viewPrefs = useMemo(() => (embedded || typeof localStorage === 'undefined' ? {} : readViewPrefs(slug)), [slug, embedded])
   const [mode, setMode] = useState<Mode>(viewPrefs.mode ?? initialSettings.defaultMode)
@@ -4060,6 +4064,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           settingsRef={(el) => { displayButtonRef.current = el }}
           positionRef={(el) => { positionPillRef.current = el }}
           verticalBarEdge={verticalBarEdge}
+          topAccessory={chromeTopAccessory}
           topStyle={demoFoldTopStyle}
           bottomStyle={demoFoldBottomStyle}
           verticalStyle={verticalChromeStyle}
