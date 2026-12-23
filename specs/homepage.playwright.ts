@@ -328,7 +328,11 @@ test.describe('the marketing homepage', () => {
     await waitForScrollToSettle(page, heading)
     const box = await heading.boundingBox()
     const header = await page.locator('.home-header').boundingBox()
-    expect(box!.y).toBeGreaterThanOrEqual(header!.height - 1)
+    // The heading must actually reach the viewport at the sticky-header
+    // offset — visibility alone passes for a heading left offscreen.
+    const offset = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop))
+    expect(box!.y).toBeGreaterThanOrEqual(offset - 1)
+    expect(box!.y).toBeLessThan(header!.height + 120)
   })
 
   test('every menu link scrolls to the section it names', async ({ page }) => {

@@ -123,7 +123,16 @@ for (const engine of ['chromium', 'webkit'] as const) {
         expect(calls.resets.length).toBe(1)
         // The reset commit proves the ORIGINAL Library session token, never
         // the proof-only ceremony token — the ordering the plan requires.
+        const tokens = await page.evaluate(() => (window as unknown as {
+          __offlineSecurityTokens: { session: string; ceremony: string }
+        }).__offlineSecurityTokens)
+        expect(tokens.session).not.toBe(tokens.ceremony)
         expect(calls.proofs.length).toBeGreaterThan(0)
+        // The ceremony token may appear among the earlier proofs — the sheet
+        // verifies it once to bind the entitlement — but the commit proof,
+        // the last one, is the original session token and never it.
+        expect(calls.proofs[calls.proofs.length - 1]).toBe(tokens.session)
+        expect(calls.proofs[calls.proofs.length - 1]).not.toBe(tokens.ceremony)
         expect(external).toEqual([])
       })
     }

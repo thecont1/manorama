@@ -1,14 +1,11 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test as baseTest, type BrowserType, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
-const test = baseTest.extend<{ engine: 'chromium' | 'webkit' }>({
-  engine: ['chromium', { option: true }],
-  page: async ({ playwright, engine }, use) => {
-    const browser = await (playwright[engine] as BrowserType).launch()
-    const context = await browser.newContext({ viewport: { width: 1280, height: 840 } })
-    try { await use(await context.newPage()) } finally { await browser.close() }
-  },
-})
+// The engines run through the built-in browserName override — the same
+// pattern library-quiet.playwright.ts uses — so every launch keeps the
+// configured context and its trace/video/screenshot diagnostics instead of
+// a hand-rolled browser the harness knows nothing about.
+test.use({ viewport: { width: 1280, height: 840 } })
 
 const base = process.env.DESKTOP_URL ?? 'http://localhost:5175'
 const candidatesFirstId = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
@@ -45,11 +42,11 @@ const reachConfirmation = async (page: Page) => {
 }
 
 for (const engine of ['chromium', 'webkit'] as const) {
-  test.describe(engine, () => {
-    test.use({ engine })
+  const engineTest = test.extend({ browserName: engine })
+  engineTest.describe(engine, () => {
 
     for (const theme of ['dark', 'light'] as const) {
-      test(`password and explicit local-gallery confirmation are accessible (${theme})`, async ({ page }, testInfo) => {
+      engineTest(`password and explicit local-gallery confirmation are accessible (${theme})`, async ({ page }, testInfo) => {
         const external = await openHarness(page, theme)
         await expect(page.getByRole('heading', { name: 'Set up offline viewing', exact: true })).toBeFocused()
         const hiddenTitle = page.getByText('Hidden family album', { exact: true })
