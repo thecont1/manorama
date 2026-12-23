@@ -886,6 +886,12 @@ describe('EncryptedOfflineGalleryStore', () => {
     // re-downloads only what was stripped.
     expect((await store.readThumbnail(id, thumbnailEntryId('stable-two'), { readOnly: true }))).toEqual(secondBytes)
 
+    // A second failed refresh over the already-rolled-back copy reproduces
+    // the same honest incompleteness — the pin still refuses, and nothing
+    // of either attempt leaks into the committed state.
+    await expect(store.cache(ownedSelection, drifted)).rejects.toThrow('Offline image request failed')
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+
     // Recovery: the next successful refresh commits the new bytes wholesale
     // under a new pin — nothing of the mixed state survives into it.
     responses.set('https://provider.test/reuploaded-two.png', { bytes: new TextEncoder().encode('provider bytes two REPLACED'), type: 'image/png' })
@@ -897,6 +903,106 @@ describe('EncryptedOfflineGalleryStore', () => {
     const opened = await store.open(selection, { readOnly: true, expectedSourceDigest: recommitted.sourceDigest! })
     expect(opened).toBeDefined()
     opened?.dispose()
+  })
+
+  test('a genuine rollback removal failure leaves the old commit unrestored', async () => {
+    const responses = new Map<string, { bytes: Uint8Array; type: string }>([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+    ])
+    let failRollbackRemoval = false
+    const originalGet = responses.get.bind(responses)
+    responses.get = ((key: string) => {
+      if (key === 'https://provider.test/reuploaded-two.png') failRollbackRemoval = true
+      return originalGet(key)
+    }) as typeof responses.get
+    const { store, storage } = makeHarness(responses)
+    await store.cache(ownedSelection, gallery)
+    const committed = await store.inspectCopy(selection)
+    if (committed.status !== 'complete') throw Error('unreachable')
+    const pinnedDigest = committed.sourceDigest!
+    const originalRemove = storage.remove.bind(storage)
+    storage.remove = async (path: string) => {
+      if (failRollbackRemoval && path !== VAULT_INDEX_PATH && !path.endsWith('.tmp')) throw Error('removal refused')
+      return originalRemove(path)
+    }
+
+    const drifted: NativeGalleryResponse = {
+      manifest: {
+        ...gallery.manifest,
+        images: gallery.manifest.images.map((item, index) => ({
+          ...item,
+          src: index === 0 ? 'https://provider.test/reuploaded-one.jpg' : 'https://provider.test/reuploaded-two.png',
+        })),
+      },
+      settings: gallery.settings,
+    }
+    responses.set('https://provider.test/reuploaded-one.jpg', { bytes: new TextEncoder().encode('provider bytes one REPLACED'), type: 'image/jpeg' })
+    await expect(store.cache(ownedSelection, drifted)).rejects.toThrow('Offline image request failed')
+
+    // The original fill error is still the caller's failure, but the old
+    // commit must not be published again: its replacement entry could not be
+    // verifiably removed, so there is no honest metadata state to restore.
+    expect(failRollbackRemoval).toBe(true)
+    expect(await store.inspectCopy(selection)).toMatchObject({ status: 'missing' })
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+  })
+
+  test('same-gallery fills are serialized before rollback or byte writes can interleave', async () => {
+    const { vault } = makeHarness()
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const events: string[] = []
+    const store = new EncryptedOfflineGalleryStore({
+      vault,
+      fetchImage: async (url) => {
+        events.push(url)
+        if (url.endsWith('/a-one.jpg')) await firstGate
+        const type = url.endsWith('.png') ? 'image/png' : 'image/jpeg'
+        return new Response(new TextEncoder().encode(`bytes for ${url}`), { headers: { 'content-type': type } })
+      },
+    })
+    await store.cache(ownedSelection, gallery)
+    events.length = 0
+
+    const drifted = (prefix: string): NativeGalleryResponse => ({
+      manifest: {
+        ...gallery.manifest,
+        images: gallery.manifest.images.map((item, index) => ({
+          ...item,
+          src: `https://provider.test/${prefix}-${index === 0 ? 'one.jpg' : 'two.png'}`,
+        })),
+      },
+      settings: gallery.settings,
+    })
+    const pump = async (rounds = 8) => {
+      for (let round = 0; round < rounds; round++) await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    const first = store.cache(ownedSelection, drifted('a'))
+    for (let round = 0; round < 20 && !events.includes('https://provider.test/a-one.jpg'); round++) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    expect(events).toEqual(['https://provider.test/a-one.jpg'])
+
+    // The second caller has started, but its fill must not even reach the
+    // id-resolution/invalidation phase while the first fill is parked in
+    // its first download. Before serialization this gap let the older
+    // rollback believe it still owned the gallery.
+    const second = store.cache(ownedSelection, drifted('b'))
+    await pump()
+    expect(events).toEqual(['https://provider.test/a-one.jpg'])
+
+    releaseFirst()
+    expect(await first).toEqual({ status: 'complete', images: 2 })
+    expect(await second).toEqual({ status: 'complete', images: 2 })
+    expect(events).toEqual([
+      'https://provider.test/a-one.jpg',
+      'https://provider.test/a-two.png',
+      'https://provider.test/b-one.jpg',
+      'https://provider.test/b-two.png',
+    ])
+    expect(await store.inspectCopy(selection)).toMatchObject({ status: 'complete' })
   })
 
   test('a legacy encrypted manifest never starts a fill and never orphans a stored copy', async () => {
@@ -1244,11 +1350,25 @@ describe('EncryptedOfflineGalleryStore catalog and purge', () => {
     const galleryId = await offlineGalleryId(selection)
 
     const fill = gated.cache(selection, gallery)
+    // Queued behind the first fill before the purge: its epoch was captured
+    // at call time, so the purge that lands while it waits is fatal to it
+    // the moment its transaction opens.
+    const queued = gated.cache(selection, gallery)
+    // Observe both before the purge: either fill may reject inside the
+    // trigger itself, and a handler attached only afterwards is too late in
+    // bun's test runtime.
+    const fillOutcome = fill.then(() => null, (error: unknown) => error)
+    const queuedOutcome = queued.then(() => null, (error: unknown) => error)
     await Promise.resolve()
     await gated.purgeGallery(galleryId)
     releaseFetch()
 
-    await expect(fill).rejects.toThrow('cleared while this write was in flight')
+    const fillError = await fillOutcome
+    const queuedError = await queuedOutcome
+    expect(fillError).toBeInstanceOf(Error)
+    expect(queuedError).toBeInstanceOf(Error)
+    expect((fillError as Error).message).toContain('cleared while this write was in flight')
+    expect((queuedError as Error).message).toContain('cleared while this write was in flight')
     expect(await vault.listGalleryIds()).toEqual([])
     expect(await gated.inspect(selection)).toEqual({ status: 'missing', images: 0 })
   })

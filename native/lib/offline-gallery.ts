@@ -6,7 +6,7 @@ import type { VaultLoadPolicy } from './vault-settings'
 import { coverSourceEntryId, thumbnailEntryId, videoEntryId } from './thumbs'
 import { localComputeEntryId } from './local-compute'
 import type { EncryptedVault, VaultEpoch } from './vault'
-import { productionVault } from './vault'
+import { productionVault, VaultStaleWriteError } from './vault'
 import { EncryptedMediaResolver, type EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError, persistEncryptedSourceForSelection } from './encrypted-gallery'
 import { nativeGalleryKeyStore } from './gallery-key-store'
@@ -423,6 +423,11 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
    *  copy held by an open lease. */
   private readonly liveResolvers = new Map<string, Set<EncryptedMediaResolver>>()
   private readonly fillOwners = new Map<string, object>()
+  /** Same-gallery fills are strictly ordered. The vault serializes individual
+   *  operations, but a fill is a multi-step transaction: without this queue an
+   *  older fill's rollback could run in the gap before a newer fill has even
+   *  resolved the gallery id and claimed ownership. */
+  private readonly fillSerials = new Map<string, Promise<void>>()
   /** Cover fills join in flight and attempt once per entry per session — a
    *  dead remote or a full vault is answered by the preview, not retries. */
   private readonly coverFills = new Map<string, Promise<void>>()
@@ -504,11 +509,37 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
     }
   }
 
+  private async serialGalleryFill<T>(selection: GallerySelection, operation: () => Promise<T>): Promise<T> {
+    const key = `${selection.owner}\u0000${selection.slug}`
+    const previous = this.fillSerials.get(key) ?? Promise.resolve()
+    const run = previous.then(operation)
+    const tail = run.then(() => undefined, () => undefined)
+    this.fillSerials.set(key, tail)
+    try {
+      return await run
+    } finally {
+      if (this.fillSerials.get(key) === tail) this.fillSerials.delete(key)
+    }
+  }
+
   async cache(rawSelection: GallerySelection, gallery: NativeGalleryResponse, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, sharedSession?: EncryptedClientSession): Promise<OfflineCacheResult> {
+    const selection = requireSelection(rawSelection)
+    // The epoch is captured before the fill queues: a purge landing while
+    // this fill waits its turn must still be fatal to it — capturing inside
+    // the serialized boundary would adopt the post-purge epoch and let the
+    // fill repopulate a vault the purge already confirmed empty.
+    const since = this.vault.epoch()
+    return this.serialGalleryFill(selection, () => this.cacheFillTransaction(selection, gallery, since, signal, onProgress, onItemReady, sharedSession))
+  }
+
+  private async cacheFillTransaction(selection: GallerySelection, gallery: NativeGalleryResponse, since: VaultEpoch, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, sharedSession?: EncryptedClientSession): Promise<OfflineCacheResult> {
+    throwIfAborted(signal)
+    const current = this.vault.epoch()
+    if (since.clear !== current.clear || since.mutation !== current.mutation) throw new VaultStaleWriteError()
     let sessionPromise: Promise<EncryptedClientSession> | undefined
     const openSession = () => {
       if (sharedSession) return Promise.resolve(sharedSession)
-      sessionPromise ??= this.openEncryptedSession(rawSelection)
+      sessionPromise ??= this.openEncryptedSession(selection)
       return sessionPromise
     }
     // The fill invalidates the commit record before writing a byte; it
@@ -522,19 +553,21 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
     // registers inside the fill (after its own id resolution) so the
     // synchronous epoch capture below keeps happening at call time.
     const owner: { token: object; galleryId?: string } = { token: {} }
-    // Entries the fill overwrote while the prior commit still advertised
-    // them. The attestation pins the metadata, and the metadata names
-    // entries by stable id — so restored old metadata over replacement
-    // bytes would pass the digest pin while serving content the attested
-    // snapshot never covered. The rollback therefore strips every replaced
-    // entry before restoring the record: the copy degrades to honestly
-    // incomplete — open() refuses on the missing entries and inspectCopy
-    // reports the custody fact — rather than mixed. The next successful
-    // refresh re-downloads exactly those frames; every unreplaced entry is
-    // still reused through the restored record.
+    // Entries the fill wrote while the prior commit still advertised them.
+    // The attestation pins the metadata, and the metadata names entries by
+    // stable id — so restored old metadata over replacement bytes would pass
+    // the digest pin while serving content the attested snapshot never
+    // covered. Whether the old bytes were already absent makes no difference:
+    // the new write is still not the content that commit attested. The
+    // rollback therefore strips every written advertised entry before
+    // restoring the record: the copy degrades to honestly incomplete —
+    // open() refuses on the missing entries and inspectCopy reports the
+    // custody fact — rather than mixed. The next successful refresh
+    // re-downloads exactly those frames; every unreplaced entry is still
+    // reused through the restored record.
     const replaced: { entries: string[] } = { entries: [] }
     try {
-      const result = await this.cacheFill(rawSelection, gallery, openSession, signal, onProgress, onItemReady, (metadata, since) => { stashed.current = { metadata, since } }, owner, replaced)
+      const result = await this.cacheFill(selection, gallery, since, openSession, signal, onProgress, onItemReady, (metadata, since) => { stashed.current = { metadata, since } }, owner, replaced)
       stashed.current = null
       return result
     } catch (error) {
@@ -544,14 +577,23 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
       // so an authoritative removal can never be quietly resurrected; a
       // newer fill's uncommitted state is safe because it owns the vault.
       if (owner.galleryId && stashed.current && this.fillOwners.get(owner.galleryId) === owner.token) {
+        // Absence is success in the Vault contract — removing an already
+        // missing indexed entry resolves. A rejection is therefore a real
+        // removal failure, and restoring the old commit would pin metadata
+        // over replacement bytes that are still on disk. Try every entry so
+        // the partial state is as small as possible, but publish the old
+        // record only when every replacement is verifiably gone.
+        let removalFailed = false
         for (const entryId of replaced.entries) {
-          try { await this.vault.remove(owner.galleryId, entryId) } catch { /* already gone — absence is the goal */ }
+          try { await this.vault.remove(owner.galleryId, entryId) } catch { removalFailed = true }
         }
-        const priorBytes = encoder.encode(JSON.stringify(stashed.current.metadata))
-        try {
-          await this.vault.write(owner.galleryId, METADATA_ENTRY_ID, priorBytes, { since: stashed.current.since })
-        } catch { /* a purge or newer fill owns this vault now */ }
-        finally { priorBytes.fill(0) }
+        if (!removalFailed) {
+          const priorBytes = encoder.encode(JSON.stringify(stashed.current.metadata))
+          try {
+            await this.vault.write(owner.galleryId, METADATA_ENTRY_ID, priorBytes, { since: stashed.current.since })
+          } catch { /* a purge or newer fill owns this vault now */ }
+          finally { priorBytes.fill(0) }
+        }
       }
       throw error
     } finally {
@@ -619,13 +661,15 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
     return true
   }
 
-  private async cacheFill(rawSelection: GallerySelection, gallery: NativeGalleryResponse, openSession: () => Promise<EncryptedClientSession>, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, onInvalidated?: (prior: OfflineMetadata, since: VaultEpoch) => void, owner?: { token: object; galleryId?: string }, replaced?: { entries: string[] }): Promise<OfflineCacheResult> {
-    // Captured synchronously at call time, before the gallery ID resolves: a
-    // purge bumps the vault's mutation epoch inside its serialized boundary,
-    // and every write below hands back the epoch this fill started under. A
-    // confirmed purge can never be followed by a stale fill quietly
-    // repopulating the vault — the fill dies on its next write instead.
-    const guard = { since: this.vault.epoch() }
+  private async cacheFill(rawSelection: GallerySelection, gallery: NativeGalleryResponse, since: VaultEpoch, openSession: () => Promise<EncryptedClientSession>, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, onInvalidated?: (prior: OfflineMetadata, since: VaultEpoch) => void, owner?: { token: object; galleryId?: string }, replaced?: { entries: string[] }): Promise<OfflineCacheResult> {
+    // The epoch arrived from the cache() call itself, captured before this
+    // fill even queued: a purge bumps the vault's mutation epoch inside its
+    // serialized boundary, and every write below hands back the epoch this
+    // fill started under. A confirmed purge can never be followed by a stale
+    // fill quietly repopulating the vault — the fill dies on its next write
+    // instead, and a purge that landed while it queued already killed it at
+    // the transaction boundary.
+    const guard = { since }
     const selection = requireSelection(rawSelection)
     // The ownership association is a fact of the verified selection, fixed
     // for the whole fill: the unchanged-commit refresh and the full-fill
@@ -779,7 +823,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
         try {
           throwIfAborted(signal)
           if (posterBytes.length === 0) throw new Error('Offline image response was empty')
-          if (stillExisting !== undefined && priorCachedById.has(image.id)) replaced?.entries.push(entryId)
+          if (priorCachedById.has(image.id)) replaced?.entries.push(entryId)
           await this.vault.write(galleryId, entryId, posterBytes, guard)
           await this.vault.remove(galleryId, localComputeEntryId(image.id))
         } finally {
@@ -791,7 +835,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
         try {
           throwIfAborted(signal)
           if (videoBytes.length === 0) throw new Error('Offline video response was empty')
-          if (videoExisting !== undefined && priorCachedById.has(image.id)) replaced?.entries.push(videoEntry)
+          if (priorCachedById.has(image.id)) replaced?.entries.push(videoEntry)
           await this.vault.write(galleryId, videoEntry, videoBytes, guard)
         } finally {
           videoBytes.fill(0)
@@ -817,10 +861,10 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
       try {
         throwIfAborted(signal)
         if (bytes.length === 0) throw new Error('Offline image response was empty')
-        // An overwrite of bytes the prior commit advertises is the one
-        // write a rollback cannot undo: record it so the restore strips
-        // the entry rather than let old pinned metadata serve new bytes.
-        if (stillExisting !== undefined && priorCachedById.has(image.id)) replaced?.entries.push(entryId)
+        // Any write under an id the prior commit advertises is one a
+        // rollback cannot undo: record it so the restore strips the entry
+        // rather than let old pinned metadata serve new bytes.
+        if (priorCachedById.has(image.id)) replaced?.entries.push(entryId)
         await this.vault.write(galleryId, entryId, bytes, guard)
         // A stable thumbnail entry can now contain different bytes. Do not
         // let a version/image-ID-only feature record survive that replacement.
