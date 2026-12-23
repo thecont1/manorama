@@ -18,7 +18,7 @@ import { offlineSnapshotProofHash, selectOfflineSnapshot, type OfflineSnapshotIn
 
 const OFFLINE_LIBRARY_FILE = 'offline-library.json'
 
-export type OfflineReconciliationErrorKind = 'invalid-input' | 'needs-repair' | 'native-unavailable'
+export type OfflineReconciliationErrorKind = 'invalid-input' | 'needs-repair' | 'native-unavailable' | 'snapshot-inconsistent'
 
 export class OfflineReconciliationError extends Error {
   constructor(readonly kind: OfflineReconciliationErrorKind, message: string) {
@@ -165,8 +165,16 @@ export const reconcileOfflineLibrary = async (
   try {
     stored = await io.documents.read(OFFLINE_LIBRARY_FILE)
   } catch { repair() }
-  if (typeof stored !== 'string' || !stored) repair()
-  const selection = await selectOfflineSnapshot(stored as string, material.digest).catch(() => repair())
+  // A confirmed missing or unselected snapshot is a precise recoverable
+  // inconsistency, not native-record corruption: the authenticated reset
+  // path can rebuild it from current online custody, and the online Library
+  // must not be torn down merely because reconciliation noticed first.
+  if (typeof stored !== 'string' || !stored) {
+    throw new OfflineReconciliationError('snapshot-inconsistent', 'Offline Library snapshot is missing')
+  }
+  const selection = await selectOfflineSnapshot(stored as string, material.digest).catch(() => {
+    throw new OfflineReconciliationError('snapshot-inconsistent', 'Offline Library snapshot does not match its protection')
+  })
 
   const byHash = new Map(summaries.map((entry) => [entry.idHash, entry]))
   const blocked = new Set<string>()

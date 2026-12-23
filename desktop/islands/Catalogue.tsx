@@ -16,7 +16,7 @@ import OfflineLibrary from './OfflineLibrary'
 import { OfflineEnrollmentSheet } from './OfflineEnrollment'
 import { OfflineLibrarySecurity } from './OfflineLibrarySecurity'
 import { OfflineLifecycleError, reactivateDesktopOfflineLibrary, syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
-import { reconcileDesktopOfflineLibrary, type OfflineUpdateNotice } from '../lib/offline-reconciliation'
+import { reconcileDesktopOfflineLibrary, OfflineReconciliationError, type OfflineUpdateNotice } from '../lib/offline-reconciliation'
 import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
@@ -1517,6 +1517,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // the immutable account, the grant state and the real expiry the Settings
   // rows speak about. Presence is not activation — `state` decides that.
   const offlineMaterial = offlineInspection?.kind === 'enrolled' ? offlineInspection.material : null
+  const offlineSnapshotInconsistent = offlineInspection?.kind === 'enrolled' && offlineInspection.snapshot !== 'consistent'
 
   const refreshOfflineInspection = () => {
     void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
@@ -2202,6 +2203,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     const account = verifiedOfflineAccountRef.current
     if (!session || !token || !owner || !account || !accountGalleries) return
     if (!offlineMaterial || (offlineMaterial.state !== 'active' && offlineMaterial.state !== 'revoked')) return
+    if (offlineInspection?.kind !== 'enrolled' || offlineInspection.snapshot !== 'consistent') return
     if (offlineMaterial.account !== account) return
     const summaries = accountGalleries
     let live = true
@@ -2221,8 +2223,17 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         // like reset must read the current revision, not the launch-time one.
         void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
       }
-    }).catch(() => {
-      if (live && sessionRef.current?.token === token) setRepair(true)
+    }).catch((error) => {
+      if (!live || sessionRef.current?.token !== token) return
+      if (error instanceof OfflineReconciliationError && error.kind === 'snapshot-inconsistent') {
+        // The snapshot file alone is inconsistent; the native record and the
+        // verified online Library are not. Re-inspection surfaces the exact
+        // rebuild state in Settings instead of tearing the whole Library down.
+        setOfflineUpdateNotice(null)
+        refreshOfflineInspection()
+        return
+      }
+      setRepair(true)
     })
     return () => { live = false }
   }, [reconcileTick])
@@ -5203,7 +5214,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                           <ActionRow
                             label="Offline viewing"
                             value={offlineMaterial
-                              ? offlineMaterial.state === 'revoked' ? 'Turned off' : 'Set up'
+                              ? offlineSnapshotInconsistent ? 'Needs repair'
+                                : offlineMaterial.state === 'revoked' ? 'Turned off' : 'Set up'
                               : offlineInspection?.kind === 'unenrolled' ? 'Not set up'
                               : offlineInspection?.kind === 'unavailable' ? 'Unavailable'
                               : offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered ? 'Setup incomplete'
@@ -5217,36 +5229,66 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                                 Set up
                               </Button>
                             ) : offlineMaterial?.state === 'active' ? (
-                              <>
-                                <Button
-                                  variant="quiet"
-                                  disabled={offlineActionBusy}
-                                  onClick={() => void openOfflineEnrollment('refresh')}
-                                >
-                                  Update offline Library
-                                </Button>
-                                <Button
-                                  variant="quiet"
-                                  disabled={offlineActionBusy}
-                                  onClick={() => setOfflineDisableOpen(true)}
-                                >
-                                  Turn off…
-                                </Button>
-                              </>
+                              offlineSnapshotInconsistent ? (
+                                <>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => setOfflineSecurityOpen(true)}
+                                  >
+                                    Rebuild offline Library…
+                                  </Button>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => setOfflineDisableOpen(true)}
+                                  >
+                                    Turn off…
+                                  </Button>
+                                </>
+                              ) : (
+                                <>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => void openOfflineEnrollment('refresh')}
+                                  >
+                                    Update offline Library
+                                  </Button>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => setOfflineDisableOpen(true)}
+                                  >
+                                    Turn off…
+                                  </Button>
+                                </>
+                              )
                             ) : offlineMaterial?.state === 'revoked' ? (
-                              <Button
-                                variant="quiet"
-                                disabled={offlineActionBusy}
-                                onClick={() => void reactivateOfflineViewing()}
-                              >
-                                {offlineActionBusy ? 'Turning on…' : 'Turn on'}
-                              </Button>
+                              offlineSnapshotInconsistent ? (
+                                <Button
+                                  variant="quiet"
+                                  disabled={offlineActionBusy}
+                                  onClick={() => setOfflineSecurityOpen(true)}
+                                >
+                                  Rebuild offline Library…
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="quiet"
+                                  disabled={offlineActionBusy}
+                                  onClick={() => void reactivateOfflineViewing()}
+                                >
+                                  {offlineActionBusy ? 'Turning on…' : 'Turn on'}
+                                </Button>
+                              )
                             ) : undefined}
                           />
-                          {/* Password management rides on the enrolled record in
-                              either grant state: the same password gates Hidden
-                              galleries even while the expiring grant is off. */}
-                          {offlineMaterial ? (
+                          {/* Password change needs the pinned snapshot because it
+                              reseals the existing rows. When that file is inconsistent
+                              the offline row's reset-and-rebuild action is the only
+                              honest password-management route. */}
+                          {offlineMaterial && !offlineSnapshotInconsistent ? (
                             <ActionRow
                               label="Library password"
                               control={(
@@ -5286,7 +5328,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                             </>
                           ) : null}
                           <p class="m-note m-panel-note">
-                            {offlineMaterial?.state === 'active'
+                            {offlineMaterial && offlineSnapshotInconsistent
+                              ? `manorama cannot open the offline gallery list on this device. It may be missing or changed. Your online Library is unaffected. Rebuilding uses a new Library password and the galleries your account currently holds; Vault photographs and Hidden protection stay in place.${offlineMaterial.state === 'revoked' ? ' Rebuilding does not turn offline viewing on; choose Turn on afterwards.' : ''}`
+                              : offlineMaterial?.state === 'active'
                               ? `Saved galleries stay read-only offline. ${Date.now() / 1000 >= offlineMaterial.exp
                                 ? `Offline viewing ended on ${offlineEndDate(offlineMaterial.exp)} — sign in again to renew it.`
                                 : `Offline viewing ends on ${offlineEndDate(offlineMaterial.exp)}.`}`
@@ -5298,7 +5342,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                                     ? 'An earlier setup did not finish before it could protect anything — nothing is enrolled yet. Setting up again starts clean.'
                                     : 'Offline viewing stays locked while secure storage needs attention.'}
                           </p>
-                          {offlineMaterial?.state === 'active' && offlineUpdateNotice &&
+                          {offlineMaterial?.state === 'active' && !offlineSnapshotInconsistent && offlineUpdateNotice &&
                            (offlineUpdateNotice.pendingKeeps > 0 || offlineUpdateNotice.activeBlocks > 0 || offlineUpdateNotice.updateNeeded) ? (
                             <p class="m-note m-panel-note" role="status">
                               {typeof offlineUpdateNotice.rowCount === 'number'
@@ -5553,6 +5597,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           session={session}
           expectedAccount={offlineMaterial.account}
           expectedSlot={offlineMaterial.slot}
+          initialMode={offlineSnapshotInconsistent ? 'reset' : 'change'}
+          resetContext={offlineSnapshotInconsistent ? 'snapshot-repair' : 'forgotten'}
+          grantState={offlineMaterial.state}
           authorized={() => sessionRef.current?.token === session.token}
           onClose={() => setOfflineSecurityOpen(false)}
           onChanged={completeOfflineSecurityChange}

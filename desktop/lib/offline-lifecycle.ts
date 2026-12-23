@@ -132,6 +132,20 @@ const requireProof = (session: OfflineSessionProof, nowSeconds?: number): void =
   if (!validProof(session, nowSeconds ?? Math.floor(Date.now() / 1000))) invalid()
 }
 
+/** Activation may never resurrect a grant whose authenticated snapshot file
+ *  is gone or no longer selected by the native digest: reactivation would
+ *  otherwise advertise an offline Library whose first unlock necessarily
+ *  fails. Reset is the deliberate rebuild path and therefore does not call
+ *  this helper. */
+const requirePinnedSnapshot = async (documents: PrivateDocuments, digest: string): Promise<void> => {
+  let stored: string | null = null
+  try {
+    stored = await documents.read(OFFLINE_LIBRARY_FILE)
+  } catch { repair() }
+  if (typeof stored !== 'string' || !stored) repair()
+  await selectOfflineSnapshot(stored as string, digest).catch(() => repair())
+}
+
 const requireNewPassword = (password: string): void => {
   if (typeof password !== 'string' || Array.from(password.normalize('NFKC')).length < 4) invalid()
 }
@@ -251,13 +265,14 @@ export const rebindOfflineLibrary = async (
  *  reverses a sign-out or server rejection. */
 export const reactivateOfflineLibrary = async (
   input: { session: OfflineSessionProof; nowSeconds?: number },
-  io: Pick<OfflineLifecycleIO, 'readNativeMaterial' | 'reactivateNative'>,
+  io: Pick<OfflineLifecycleIO, 'documents' | 'readNativeMaterial' | 'reactivateNative'>,
 ): Promise<{ material: LibraryLockMaterial; revision: string }> => {
   requireProof(input.session, input.nowSeconds)
   const before = requireMatchingMaterial(await readMaterial(io), input.session)
   if (before.state !== 'revoked') {
     throw new OfflineLifecycleError('transition-refused', 'Offline Library access is not revoked')
   }
+  await requirePinnedSnapshot(io.documents, before.digest)
   const outcome = await io.reactivateNative(before.slot, sessionBinding(input.session))
     .catch((error: unknown) => transitionFailure(error))
   const after = verifySessionCommit(

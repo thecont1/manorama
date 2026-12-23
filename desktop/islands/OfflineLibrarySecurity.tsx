@@ -109,7 +109,7 @@ type ResetEntitlement = {
  *  token nor its expiry is ever replaced by the ceremony. Neither flow ever
  *  runs offline: the sheet only exists inside the verified online Library,
  *  and losing that authorization at any point cancels the work. */
-export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expectedSlot, authorized, initialMode = 'change', onClose, onChanged, operations = productionOperations }: {
+export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expectedSlot, authorized, initialMode = 'change', resetContext = 'forgotten', grantState = 'active', onClose, onChanged, operations = productionOperations }: {
   apiBase: string
   /** The live session. Rotating it proves nothing: only the interactive
    *  ceremony this sheet starts can entitle a reset, and the entitlement
@@ -119,6 +119,12 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
   expectedSlot?: string
   authorized: () => boolean
   initialMode?: Mode
+  /** Why the reset proof is being demanded: a forgotten password, or a
+   *  pinned snapshot file that can no longer be opened at all. */
+  resetContext?: 'forgotten' | 'snapshot-repair'
+  /** Reset deliberately preserves the grant state. Naming a still-revoked
+   *  outcome as active offline access would be a lie. */
+  grantState?: 'active' | 'revoked'
   onClose: () => void
   onChanged: (message: string) => void
   operations?: OfflineSecurityOperations
@@ -432,10 +438,11 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
       setPassword('')
       setRepeat('')
       const detail = offlineExclusionSummaryText(summarizeOfflineExclusions(ownership.exclusions))
-      const message = detail
-        ? `The Library password was reset. Offline viewing now covers ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}. ${detail}.`
-        : `The Library password was reset. Offline viewing now covers ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}.`
-      onChanged(message)
+      const coverage = result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`
+      const outcome = grantState === 'revoked'
+        ? `The Library password was reset. The offline Library was rebuilt with ${coverage}. Offline viewing is still turned off.`
+        : `The Library password was reset. Offline viewing now covers ${coverage}.`
+      onChanged(detail ? `${outcome} ${detail}.` : outcome)
     } catch (error) {
       const message = step === 'verify'
         ? 'Your sign-in could not be verified. Check your connection and try again.'
@@ -581,8 +588,9 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
     ) : resetStep === 'explain' ? (
       <div class="offline-enrollment-form">
         <p class="m-note">
-          Because the current password is unknown, resetting asks for the stronger proof:
-          sign in again with your provider — the same account this device is enrolled for.
+          {resetContext === 'snapshot-repair'
+            ? 'manorama cannot open the offline gallery list on this device. It may be missing or changed. Rebuilding it requires a new Library password. First, sign in again with your provider — the same account this device is enrolled for.'
+            : 'Because the current password is unknown, resetting asks for the stronger proof: sign in again with your provider — the same account this device is enrolled for.'}
         </p>
         <p class="m-note">
           manorama then rebuilds the offline gallery list from what your account currently holds.

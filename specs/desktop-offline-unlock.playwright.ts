@@ -7,6 +7,12 @@ const base = process.env.DESKTOP_URL ?? 'http://localhost:5175'
 const localOrigin = new URL(base).origin
 const encoded = (length: number, value: number) => Buffer.alloc(length, value).toString('base64')
 
+/** A raw legacy-envelope stand-in. The active-gate cases never reach payload
+ *  decryption because the native verifier rejects their wrong candidate first;
+ *  startup only needs the exact digest pin to prove the file is the current one. */
+const snapshotFixture = 'manorama offline snapshot fixture'
+const snapshotDigest = 'F8p733Wa52Eh4u/veaQNIeayD5at8w5iZE7COJN8mhc='
+
 const activeMaterial = (overrides: Partial<LibraryLockMaterial> = {}): LibraryLockMaterial => {
   const now = Math.floor(Date.now() / 1000) - 60
   return {
@@ -16,7 +22,7 @@ const activeMaterial = (overrides: Partial<LibraryLockMaterial> = {}): LibraryLo
     device: 'device',
     origin: 'https://manorama.xyz',
     state: 'active',
-    digest: encoded(32, 3),
+    digest: snapshotDigest,
     fingerprint: encoded(32, 4),
     iat: now,
     highestIat: now,
@@ -42,6 +48,7 @@ const activeMaterial = (overrides: Partial<LibraryLockMaterial> = {}): LibraryLo
 
 const enrolledFiles = {
   'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+  'offline-library.json': snapshotFixture,
 }
 
 const watchExternal = async (page: Page) => {
@@ -161,6 +168,40 @@ for (const surface of terminalGrantSurfaces) {
     await expect(heading).toBeVisible()
     await expect(heading).toBeFocused()
     await expect(page.locator('.library-lock-panel')).toContainText(surface.copy)
+    await expect(page.getByLabel('Library password')).toHaveCount(0)
+    expect((await new AxeBuilder({ page }).include('main').analyze()).violations).toEqual([])
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('button', { name: 'Open full Library online', exact: true })).toBeFocused()
+    expect(external).toEqual([])
+  })
+}
+
+for (const surface of [
+  {
+    name: 'missing snapshot',
+    files: { 'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }) },
+  },
+  {
+    name: 'changed snapshot',
+    files: { ...enrolledFiles, 'offline-library.json': 'bytes another generation wrote' },
+  },
+] as const) {
+  test(`snapshot inconsistency explains the bounded repair without a password gate: ${surface.name}`, async ({ page }) => {
+    const external = await watchExternal(page)
+    await page.addInitScript(installBridge, {
+      ...bridgePayload,
+      inventory: 'protected' as const,
+      lockMaterial: activeMaterial(),
+      files: surface.files,
+    })
+    await page.goto(base)
+
+    const heading = page.getByRole('heading', { name: 'Offline viewing needs repair.', exact: true })
+    await expect(heading).toBeVisible()
+    await expect(heading).toBeFocused()
+    await expect(page.locator('.library-lock-panel')).toContainText('cannot open the offline gallery list')
+    await expect(page.locator('.library-lock-panel')).toContainText('Your online Library is unaffected')
+    await expect(page.locator('.library-lock-panel')).toContainText('Rebuild offline Library…')
     await expect(page.getByLabel('Library password')).toHaveCount(0)
     expect((await new AxeBuilder({ page }).include('main').analyze()).violations).toEqual([])
     await page.keyboard.press('Tab')

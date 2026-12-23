@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { inspectOfflineLaunch, recoverOfflineLaunch, type OfflineLaunchIO } from './offline-startup'
 import type { LibraryLockMaterial } from './library-lock-ipc'
+import { digestSnapshotText } from './offline-unlock'
 
 const material = (over: Partial<LibraryLockMaterial> = {}): LibraryLockMaterial => ({
   slot: `account-${'a'.repeat(64)}-${'1'.repeat(64)}`,
@@ -35,8 +36,14 @@ const material = (over: Partial<LibraryLockMaterial> = {}): LibraryLockMaterial 
 const io = (over: Partial<OfflineLaunchIO>): OfflineLaunchIO => ({
   inventory: async () => 'absent',
   preferences: async () => null,
+  snapshot: async () => null,
   readMaterial: async () => null,
   ...over,
+})
+
+const pinnedSnapshot = async (record: LibraryLockMaterial, stored = 'pinned snapshot') => ({
+  stored,
+  record: { ...record, digest: await digestSnapshotText(stored) },
 })
 
 test('confirmed absence is unenrolled unless the migration marker expects a record', async () => {
@@ -47,12 +54,38 @@ test('confirmed absence is unenrolled unless the migration marker expects a reco
 })
 
 test('native protection is enrolled even when a downlevel writer dropped the marker', async () => {
+  const { record, stored } = await pinnedSnapshot(material())
+  await expect(inspectOfflineLaunch(io({
+    inventory: async () => 'protected',
+    readMaterial: async () => record,
+    snapshot: async () => stored,
+    preferences: async () => JSON.stringify({ version: 1, hidden: [] }),
+  }))).resolves.toEqual({ kind: 'enrolled', material: record, snapshot: 'consistent' })
+})
+
+test('a protected record with a missing or mismatched snapshot stays enrolled but not unlockable', async () => {
   const record = material()
   await expect(inspectOfflineLaunch(io({
     inventory: async () => 'protected',
     readMaterial: async () => record,
-    preferences: async () => JSON.stringify({ version: 1, hidden: [] }),
-  }))).resolves.toEqual({ kind: 'enrolled', material: record })
+    snapshot: async () => null,
+    preferences: async () => JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+  }))).resolves.toEqual({ kind: 'enrolled', material: record, snapshot: 'missing' })
+  await expect(inspectOfflineLaunch(io({
+    inventory: async () => 'protected',
+    readMaterial: async () => record,
+    snapshot: async () => 'bytes another generation wrote',
+    preferences: async () => JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+  }))).resolves.toEqual({ kind: 'enrolled', material: record, snapshot: 'mismatched' })
+})
+
+test('a snapshot read failure is ordinary repair, never proof that rebuild may overwrite it', async () => {
+  await expect(inspectOfflineLaunch(io({
+    inventory: async () => 'protected',
+    readMaterial: async () => material(),
+    snapshot: async () => { throw Error('read failed') },
+    preferences: async () => JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+  }))).resolves.toEqual({ kind: 'repair' })
 })
 
 test('a pending transaction is the distinct interrupted state; corruption is repair', async () => {
@@ -80,11 +113,12 @@ test('preference corruption and storage uncertainty stay distinct', async () => 
 })
 
 test('corrupt preferences with an intact native record offer the marker recovery — and recovery rewrites only the marker', async () => {
-  const record = material()
+  const { record, stored } = await pinnedSnapshot(material())
   const files: Record<string, string | null> = { 'library-prefs.json': '{"version":2,' }
   const harness = io({
     inventory: async () => 'protected',
     readMaterial: async () => record,
+    snapshot: async () => stored,
     preferences: async () => files['library-prefs.json'],
   })
   await expect(inspectOfflineLaunch(harness)).resolves.toEqual({ kind: 'repair', markerRecovery: true })
@@ -105,7 +139,7 @@ test('corrupt preferences with an intact native record offer the marker recovery
   expect('hiddenPassword' in written).toBe(false)
   expect(nativeRecoveries).toBe(0)
   // Re-inspection proceeds to the normal enrolled path.
-  expect(after).toEqual({ kind: 'enrolled', material: record })
+  expect(after).toEqual({ kind: 'enrolled', material: record, snapshot: 'consistent' })
 })
 
 test('corrupt preferences without a native record stay honest repair — nothing is rewritten', async () => {

@@ -279,14 +279,44 @@ test('session sync never reactivates revocation and account mismatch revokes cus
 })
 
 test('explicit reactivation uses fresh proof and preserves password evidence', async () => {
-  const { native, sealed } = await fixture('revoked')
+  const { native, sealed, docs } = await fixture('revoked')
   const proof = session({ fingerprint: b64(9), iat: 140 })
-  const result = await reactivateOfflineLibrary({ session: proof, nowSeconds: 150 }, native.io())
+  const result = await reactivateOfflineLibrary({ session: proof, nowSeconds: 150 }, { documents: docs, ...native.io() })
   expect(result.material.state).toBe('active')
   expect(result.material.digest).toBe(sealed.digest)
   expect(result.material.passwordGeneration).toBe(1)
   expect(result.material.failedAttempts).toBe(0)
   expect(native.calls).toEqual(['reactivate'])
+})
+
+test('reactivation refuses a missing or mismatched snapshot before any native activation', async () => {
+  for (const replacement of [null, 'bytes another generation wrote'] as const) {
+    const { native, docs } = await fixture('revoked')
+    if (replacement === null) docs.files.delete('offline-library.json')
+    else docs.files.set('offline-library.json', replacement)
+    await expect(reactivateOfflineLibrary({
+      session: session({ fingerprint: b64(9), iat: 140 }), nowSeconds: 150,
+    }, { documents: docs, ...native.io() })).rejects.toMatchObject({ kind: 'needs-repair' })
+    expect(native.calls).toEqual([])
+    expect(native.material.state).toBe('revoked')
+  }
+})
+
+test('password reset rebuilds the snapshot even when the pinned file is missing', async () => {
+  const { native, docs, rows } = await fixture('revoked')
+  docs.files.delete('offline-library.json')
+  const result = await resetOfflineLibraryPassword({
+    session: session({ fingerprint: b64(10), iat: 140 }),
+    newPassword: 'a replacement library password',
+    rows,
+    nowSeconds: 150,
+  }, { documents: docs, ...native.io() })
+  expect(result.rows).toBe(rows.length)
+  expect(native.material.state).toBe('revoked')
+  expect(docs.files.get('offline-library.json')).toBeTruthy()
+  const stored = docs.files.get('offline-library.json')!
+  const selection = await selectOfflineSnapshot(stored, native.material.digest)
+  expect(selection.payload).toBe(stored)
 })
 
 test('mutation protection survives session and rotation transitions and clears only on rebuilt reset', async () => {
@@ -318,7 +348,7 @@ test('mutation protection survives session and rotation transitions and clears o
   revoked.native.material.blocked = [hash]
   const reactivated = await reactivateOfflineLibrary({
     session: session({ fingerprint: b64(11), iat: 180 }), nowSeconds: 190,
-  }, revoked.native.io())
+  }, { documents: revoked.docs, ...revoked.native.io() })
   expect(reactivated.material.blocked).toEqual([hash])
 }, 30000)
 
@@ -430,7 +460,7 @@ test('older issuance, account mismatch and malformed rows fail before native wor
     { session: session({ iat: 99 }), nowSeconds: 150 }, native.io(),
   )).rejects.toMatchObject({ kind: 'stale-session' })
   await expect(reactivateOfflineLibrary(
-    { session: session({ account: 'account-2' }), nowSeconds: 150 }, native.io(),
+    { session: session({ account: 'account-2' }), nowSeconds: 150 }, { documents: docs, ...native.io() },
   )).rejects.toMatchObject({ kind: 'account-mismatch' })
   await expect(resetOfflineLibraryPassword({
     session: session(), newPassword: 'reset library password', rows: [row({ owner: 'someone-else' })], nowSeconds: 150,

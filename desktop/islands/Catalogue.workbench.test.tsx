@@ -197,6 +197,14 @@ const nextLockSlot = async (label: string): Promise<string> => {
   return `account-${await hexDigest(`account-${label}-${lockRevision}`)}-${await hexDigest(`record-${label}-${lockRevision}`)}`
 }
 
+const emptyLockSnapshot = () => sealSnapshot('correct library password', {
+  account: 'account',
+  device: DEVICE_ID,
+  origin: 'https://manorama.xyz',
+  passwordGeneration: 1,
+  snapshotGeneration: 1,
+}, snapshotPayload([]))
+
 const activeLockMaterial = async (overrides: Partial<LibraryLockMaterial> = {}): Promise<LibraryLockMaterial> => {
   const now = Math.floor(Date.now() / 1000)
   return {
@@ -1578,7 +1586,8 @@ describe('desktop catalogue workbench', () => {
 
   test('an enrolled launch keeps online verification behind an explicit choice', async () => {
     sessionToken = validSessionToken()
-    lockMaterial = await activeLockMaterial()
+    const sealed = await emptyLockSnapshot()
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
     const defaultFetch = globals.fetch
     const calls: string[] = []
     globals.fetch = (async (url: string, init?: RequestInit) => {
@@ -1587,7 +1596,7 @@ describe('desktop catalogue workbench', () => {
       return (defaultFetch as typeof fetch)(url, init)
     }) as unknown as typeof fetch
     try {
-      const container = await mount(true)
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
       expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
@@ -1638,7 +1647,8 @@ describe('desktop catalogue workbench', () => {
   test('an expired offline grant offers renewal online but no password form', async () => {
     sessionToken = validSessionToken()
     const now = Math.floor(Date.now() / 1000)
-    lockMaterial = await activeLockMaterial({ exp: now - 1 })
+    const sealed = await emptyLockSnapshot()
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec, exp: now - 1 })
     const defaultFetch = globals.fetch
     const calls: string[] = []
     globals.fetch = (async (url: string, init?: RequestInit) => {
@@ -1647,7 +1657,7 @@ describe('desktop catalogue workbench', () => {
       return (defaultFetch as typeof fetch)(url, init)
     }) as unknown as typeof fetch
     try {
-      const container = await mount(true)
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
       expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Offline viewing ended')
       expect(container.querySelector('#library-password')).toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
@@ -1674,7 +1684,16 @@ describe('desktop catalogue workbench', () => {
     ].join('.')
     const fingerprint = btoa(String.fromCharCode(...new Uint8Array(
       await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionToken)))))
-    lockMaterial = await activeLockMaterial({ fingerprint, iat, highestIat: iat, trustedAt: iat, exp: Math.min(iat + 2_592_000, 9_007_199_254_740_991) })
+    const sealed = await emptyLockSnapshot()
+    lockMaterial = await activeLockMaterial({
+      digest: sealed.digest,
+      kdf: sealed.spec,
+      fingerprint,
+      iat,
+      highestIat: iat,
+      trustedAt: iat,
+      exp: Math.min(iat + 2_592_000, 9_007_199_254_740_991),
+    })
     const defaultFetch = globals.fetch
     const calls: string[] = []
     globals.fetch = (async (url: string, init?: RequestInit) => {
@@ -1682,7 +1701,7 @@ describe('desktop catalogue workbench', () => {
       return (defaultFetch as typeof fetch)(url, init)
     }) as unknown as typeof fetch
     try {
-      const container = await mount(true)
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
       expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
 
       byText(container, 'Open full Library online')!.click()
@@ -1994,6 +2013,131 @@ describe('desktop catalogue workbench', () => {
     expect(invokeCalls.some((call) => call.command === 'library_lock_reactivate')).toBe(false)
     expect(invokeCalls.some((call) => call.command === 'library_lock_rebind')).toBe(false)
     expect(lockMaterial?.state).toBe('revoked')
+  })
+
+  test('a missing offline snapshot keeps the online Library usable and offers reset-and-rebuild', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial({ state: 'revoked' })
+    const container = await mount(true, undefined, 'pro', {
+      'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+    })
+
+    // The cold boot must not ask for a password that cannot possibly open a
+    // file which is absent. It explains the bounded repair state instead.
+    expect(container.querySelector('#library-password')).toBeNull()
+    expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Offline viewing needs repair')
+    expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Open the full Library online')
+
+    byText(container, 'Open full Library online')!.click()
+    await settle()
+
+    // Sign-in verification and the account reads complete; the missing
+    // encrypted snapshot does not escalate into the whole-Library repair surface.
+    expect(container.querySelector('.admin-page')).not.toBeNull()
+    expect(container.textContent).not.toContain('Library needs repair. Your files have not been replaced.')
+    expect(invokeCalls.some((call) => call.command === 'library_online')).toBe(true)
+    expect(invokeCalls.some((call) => call.command === 'library_lock_block')).toBe(false)
+
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+    const offlineRow = row(container, 'Offline viewing')
+    expect(offlineRow?.textContent).toContain('Needs repair')
+    expect(byText(offlineRow!, 'Turn on')).toBeUndefined()
+    expect(row(container, 'Library password')).toBeUndefined()
+    const rebuild = byText(offlineRow!, 'Rebuild offline Library…')
+    expect(rebuild).toBeDefined()
+
+    rebuild!.click()
+    await settle()
+    const sheet = container.querySelector('.m-sheet')
+    expect(sheet?.textContent).toContain('Reset Library password')
+    expect(sheet?.textContent).toContain('cannot open the offline gallery list')
+    expect(container.textContent).not.toContain('Library needs repair. Your files have not been replaced.')
+  })
+
+  test('an active missing snapshot blocks update without removing the explicit turn-off path', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial()
+    const container = await mount(true, undefined, 'pro', {
+      'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+    })
+    byText(container, 'Open full Library online')!.click()
+    expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+
+    container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click()
+    await settle()
+    const offlineRow = row(container, 'Offline viewing')
+    expect(offlineRow?.textContent).toContain('Needs repair')
+    expect(byText(offlineRow!, 'Update offline Library')).toBeUndefined()
+    expect(byText(offlineRow!, 'Rebuild offline Library…')).toBeDefined()
+    // Revocation does not depend on reading the missing snapshot, so the
+    // owner keeps a safe way to end the grant explicitly.
+    expect(byText(offlineRow!, 'Turn off…')).toBeDefined()
+    expect(row(container, 'Library password')).toBeUndefined()
+    expect(container.textContent).not.toContain('Library needs repair. Your files have not been replaced.')
+  })
+
+  test('reset-and-rebuild restores a missing snapshot, then explicit turn-on succeeds', async () => {
+    sessionToken = validSessionToken()
+    lockMaterial = await activeLockMaterial({ state: 'revoked' })
+    const emptyCatalogue = JSON.stringify({ version: 1, deviceId: DEVICE_ID, deviceLabel: 'This Mac', galleries: [] })
+    const container = await mount(true, undefined, 'pro', {
+      'catalogue.json': emptyCatalogue,
+      'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
+    })
+    byText(container, 'Open full Library online')!.click()
+    expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+
+    await openSettings(container)
+    const defaultFetch = globals.fetch
+    const ceremonyToken = validSessionToken()
+    globals.fetch = (async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/api/auth/desktop/exchange')) {
+        return new Response(JSON.stringify({ token: ceremonyToken, ownerSlug: 'thecontrarian' }), { status: 200 })
+      }
+      return (defaultFetch as typeof fetch)(url, init)
+    }) as unknown as typeof fetch
+    try {
+      byText(row(container, 'Offline viewing')!, 'Rebuild offline Library…')!.click()
+      await settle()
+      const sheet = () => container.querySelector('.m-sheet') as HTMLElement
+      expect(sheet()?.textContent).toContain('Reset Library password')
+      expect(sheet()?.textContent).toContain('cannot open the offline gallery list')
+      byText(sheet(), 'Continue with Dropbox')!.click()
+      await settle()
+      ;(dom as unknown as { __manoramaEmitEvent: (event: string, payload: unknown) => void })
+        .__manoramaEmitEvent('manorama://deep-link', 'in.thecontrarian.manorama.desktop://auth/callback?handoff=reset-proof')
+      await waitFor(() => sheet()?.textContent?.includes('Choose the new Library password'))
+
+      const inputs = () => [...container.querySelectorAll<HTMLInputElement>('.m-sheet input[type="password"]')]
+      setInput(inputs()[0], 'a rebuilt library password')
+      setInput(inputs()[1], 'a rebuilt library password')
+      await settle()
+      const generationBefore = lockMaterial!.passwordGeneration
+      expect(files['offline-library.json']).toBeUndefined()
+      await submitSheetForm(container)
+      await waitFor(() => lockMaterial!.passwordGeneration === generationBefore + 1)
+
+      // The rebuild is real, bounded and non-activating: a fresh pinned file
+      // exists, while the revoked grant still waits for the explicit turn-on.
+      expect(files['offline-library.json']).toBeTruthy()
+      expect(lockMaterial!.state).toBe('revoked')
+      await waitFor(() => container.querySelector('.m-sheet') === null)
+      expect(container.textContent).toContain('Offline viewing is still turned off')
+      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Turned off'))
+
+      const reactivationsBefore = invokeCalls.filter((call) => call.command === 'library_lock_reactivate').length
+      byText(row(container, 'Offline viewing')!, 'Turn on')!.click()
+      await settle()
+      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Set up'))
+      expect(invokeCalls.filter((call) => call.command === 'library_lock_reactivate')).toHaveLength(reactivationsBefore + 1)
+      expect(lockMaterial!.state).toBe('active')
+      expect(byText(row(container, 'Offline viewing')!, 'Update offline Library')).toBeDefined()
+      expect(row(container, 'Library password')).toBeDefined()
+    } finally {
+      globals.fetch = defaultFetch
+    }
   })
 
   test('a verified sign-in from another account revokes the existing offline grant', async () => {

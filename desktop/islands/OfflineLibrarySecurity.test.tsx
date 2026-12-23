@@ -398,6 +398,35 @@ describe('OfflineLibrarySecurity', () => {
     expect(changed[0]).toContain('reset')
   })
 
+  test('a successful reset on a revoked grant says offline viewing is still turned off', async () => {
+    const ops = operations({
+      buildRows: async () => ({ rows: [cloudRow], exclusions: [], confirmations: [] }),
+      resetPassword: async () => ({ revision: 'slot-3', rows: 1 }),
+    })
+    const { container, changed } = mount(ops, { grantState: 'revoked' })
+    await settle()
+    await beginReset(container)
+    await settle()
+    const inputs = passwordInputs(container)
+    setInput(inputs[0], 'a long enough new password')
+    setInput(inputs[1], 'a long enough new password')
+    await settle()
+    submitForm(container)
+    await settle()
+    expect(ops.calls.resets).toHaveLength(1)
+    expect(changed[0]).toContain('Offline viewing is still turned off')
+    expect(changed[0]).not.toContain('Offline viewing now covers')
+  })
+
+  test('snapshot repair explains why the reset proof is needed', async () => {
+    const ops = operations()
+    const { container } = mount(ops, { initialMode: 'reset', resetContext: 'snapshot-repair' })
+    await settle()
+    expect(container.textContent).toContain('cannot open the offline gallery list')
+    expect(container.textContent).toContain('It may be missing or changed')
+    expect(container.textContent).toContain('Rebuilding it requires a new Library password')
+  })
+
   test('a rotated session token invalidates the entitlement before submit', async () => {
     const gate = deferred<DesktopSession>()
     const ops = operations({ authenticate: () => gate.promise })

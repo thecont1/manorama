@@ -200,6 +200,19 @@ test('uncertain coverage still fails closed for currently hidden rows', async ()
   expect(f.blocked).toHaveLength(1)
 })
 
+test('a missing or mismatched snapshot is the precise rebuildable inconsistency', async () => {
+  const f = await fixture({})
+  await expect(reconcileOfflineLibrary(input([summary()]), {
+    ...f.io,
+    documents: { read: async () => null },
+  })).rejects.toMatchObject({ kind: 'snapshot-inconsistent' })
+  await expect(reconcileOfflineLibrary(input([summary()]), {
+    ...f.io,
+    documents: { read: async () => 'bytes another generation wrote' },
+  })).rejects.toMatchObject({ kind: 'snapshot-inconsistent' })
+  expect(f.blocked).toEqual([])
+})
+
 test('a malformed or incomplete summary list signals no deletion', async () => {
   const deleted = row({ id: 'gallery-deleted', slug: 'deleted', hidden: false })
   const f = await fixture({ rows: [deleted], summaries: [] })

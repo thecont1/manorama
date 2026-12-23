@@ -46,6 +46,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
   const onlineLabel = hasSession === false ? 'Sign in online' : 'Open full Library online'
   const focusState = !inspection ? 'checking'
     : inspection.kind !== 'enrolled' ? inspection.kind
+    : inspection.snapshot !== 'consistent' ? 'snapshot-inconsistent'
     : offlineState(inspection.material, Math.floor(Date.now() / 1000))
   useEffect(() => {
     if (focusState === 'checking') return
@@ -156,6 +157,21 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
         <p class="library-lock-kicker">Offline Library</p>
         <h1 id="library-unenrolled-title" ref={headingRef} tabIndex={-1}>Offline viewing is not set up.</h1>
         <p>Open the full Library online to look at your photographs.</p>
+        <div class="library-lock-actions">
+          <button type="button" class="m-btn m-btn--primary library-lock-primary" onClick={onOnline}>{onlineLabel}</button>
+        </div>
+      </section>
+    </main>
+  }
+
+  if (inspection.snapshot !== 'consistent') {
+    return <main class="desktop-shell library-lock-shell">
+      <div class="desktop-titlebar" data-tauri-drag-region />
+      <section class="library-lock-panel" aria-labelledby="library-snapshot-title">
+        <p class="library-lock-kicker">Offline Library</p>
+        <h1 id="library-snapshot-title" ref={headingRef} tabIndex={-1}>Offline viewing needs repair.</h1>
+        <p>manorama cannot open the offline gallery list on this device. It may be missing or changed. Your online Library is unaffected.</p>
+        <p>Open the full Library online, then choose Rebuild offline Library… in Settings.</p>
         <div class="library-lock-actions">
           <button type="button" class="m-btn m-btn--primary library-lock-primary" onClick={onOnline}>{onlineLabel}</button>
         </div>
