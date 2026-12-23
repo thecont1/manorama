@@ -227,18 +227,29 @@ enum VaultMigrationTestSuite {
             let counters = Counters()
             var store = SyntheticStore()
             store.legacyValues = [vaultKey: "secret-a"]
-            store.corruptReadback = true
             var shared: [String: String] = [:]
             var ops = store.operations(into: counters)
             ops.addShared = { name, value in
+                if shared[name] != nil { return false }
                 shared[name] = value
+                counters.inserts.append((name, value))
                 return true
             }
+            // The read-back must come from the same table the insert wrote
+            // — reading the store's own empty table would answer nil, and
+            // a missing read-back passing the test would say nothing about
+            // a non-nil mismatching one. The alteration is deliberate:
+            // exact bytes plus one, so a migration accepting ANY mismatching
+            // read-back fails this test.
+            ops.readShared = { name in shared[name].map { $0 + "!" } }
+            ops.sharedExists = { name in shared[name] != nil }
             do {
                 _ = try VaultMigration.migrateNext(ops: ops)
                 check("a read-back mismatch after insert refuses the migration", false, "unexpected success")
             } catch {
-                check("a read-back mismatch after insert refuses the migration", true, "")
+                check("a read-back mismatch after insert refuses the migration",
+                      counters.inserts.count == 1 && shared[vaultKey] == "secret-a",
+                      "inserts: \(counters.inserts)")
             }
         }
 

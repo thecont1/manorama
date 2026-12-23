@@ -12,6 +12,7 @@ bin=$(cargo test --locked --lib --no-run --message-format=json | node -e '
   console.log(found[0].executable)')
 export MANORAMA_TEST_BIN="$bin"
 profile=$(mktemp -d /tmp/manorama-keyring-XXXXXXXX)
+trap 'rm -rf "$profile"' EXIT
 export HOME="$profile" XDG_RUNTIME_DIR="$profile/run" XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config"
 mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
 unset GNOME_KEYRING_CONTROL DISPLAY DBUS_SESSION_BUS_ADDRESS

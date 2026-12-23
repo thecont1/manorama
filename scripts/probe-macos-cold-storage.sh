@@ -187,6 +187,11 @@ EOF
 fi
 
 probe() { "$PROBE_BIN" --keychain-cold-probe "$@" 2>/dev/null || true; }
+# The raw variant keeps the exit status: the probe binary's delete mode
+# fails unless the removal succeeded AND both stores answer a confirmed
+# errSecItemNotFound, and that failure is evidence — discarding it would
+# pass a surviving item off as absent.
+probe_raw() { "$PROBE_BIN" --keychain-cold-probe "$@" 2>/dev/null; }
 
 NONCE_STATE="$CACHE_DIR/reboot-nonce"
 if [ "$MODE" = "reboot-write" ]; then
@@ -207,14 +212,25 @@ if [ "$MODE" = "reboot-verify" ]; then
   READ_OUT="$(probe read)"
   echo "$READ_OUT" | sed 's/^/  read:  /'
   BRIDGE_READ="$(echo "$READ_OUT" | sed -n 's/^probe.read.bridge=//p')"
-  DELETE_OUT="$(probe delete)"
+  if DELETE_OUT="$(probe_raw delete)"; then DELETE_STATUS=0; else DELETE_STATUS=$?; fi
   echo "$DELETE_OUT" | sed 's/^/  delete:/'
   rm -f "$NONCE_STATE"
-  if [ "$BRIDGE_READ" = "$NONCE" ]; then
+  # PASS requires the whole chain: the nonce survived the restart AND the
+  # cleanup deleted it — verified per store, a refused query counting as
+  # unverified rather than absent. Half the chain is not evidence.
+  DELETE_VERIFIED=false
+  if [ "$DELETE_STATUS" -eq 0 ]     && echo "$DELETE_OUT" | grep -q 'probe.store.shared=absent'     && echo "$DELETE_OUT" | grep -q 'probe.store.legacy=absent'; then
+    DELETE_VERIFIED=true
+  fi
+  if [ "$BRIDGE_READ" = "$NONCE" ] && [ "$DELETE_VERIFIED" = true ]; then
     echo "REBOOT STORAGE PROBE: PASS — the exact nonce survived the restart"
     exit 0
   fi
-  echo "REBOOT STORAGE PROBE: FAIL — cold read answered '${BRIDGE_READ:0:12}…' instead of the stored nonce"
+  if [ "$BRIDGE_READ" != "$NONCE" ]; then
+    echo "REBOOT STORAGE PROBE: FAIL — cold read answered '${BRIDGE_READ:0:12}…' instead of the stored nonce"
+  else
+    echo "REBOOT STORAGE PROBE: FAIL — the nonce survived but its deletion is unverified (delete status $DELETE_STATUS)"
+  fi
   exit 1
 fi
 
@@ -230,7 +246,7 @@ echo "$READ_OUT" | sed 's/^/  read:  /'
 STRICT="$(echo "$READ_OUT" | sed -n 's/^probe.read.strict=//p')"
 BRIDGE_READ="$(echo "$READ_OUT" | sed -n 's/^probe.read.bridge=//p')"
 
-DELETE_OUT="$(probe delete)"
+if DELETE_OUT="$(probe_raw delete)"; then DELETE_STATUS=0; else DELETE_STATUS=$?; fi
 echo "$DELETE_OUT" | sed 's/^/  delete:/'
 GONE_OUT="$(probe inspect)"
 echo "$GONE_OUT" | sed 's/^/  after: /'
@@ -256,7 +272,11 @@ report() {
 # the store report above names which one the evidence covers.
 report "strict cold read answers the nonce or correctly refuses" "$([ "$STRICT" = "$NONCE" ] || [ "$STRICT" = "refused" ] && echo true || echo false)"
 report "cold process reads back the exact nonce (bridge)" "$([ "$BRIDGE_READ" = "$NONCE" ] && echo true || echo false)"
-report "delete leaves both stores absent" "$(echo "$GONE_OUT" | grep -q 'probe.store.legacy=absent' && echo true || echo false)"
+DELETE_VERIFIED=false
+if [ "$DELETE_STATUS" -eq 0 ]   && echo "$GONE_OUT" | grep -q 'probe.store.shared=absent'   && echo "$GONE_OUT" | grep -q 'probe.store.legacy=absent'; then
+  DELETE_VERIFIED=true
+fi
+report "delete leaves both stores confirmed absent" "$DELETE_VERIFIED"
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

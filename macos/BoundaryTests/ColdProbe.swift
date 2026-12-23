@@ -142,7 +142,14 @@ enum ColdProbe {
                 print(storeReport())
                 let shared = placement(sharedQuery(probeName))
                 let legacy = placement(legacyQuery(probeName))
-                exitCode = removed.ok && !shared.present && !legacy.present ? 0 : 1
+                // Absence is confirmed only by errSecItemNotFound. A refused
+                // or otherwise inaccessible query proves nothing about the
+                // item — that store is unverified, and an unverified store
+                // fails the probe rather than masquerading as absent.
+                let sharedGone = !shared.present && shared.status == errSecItemNotFound
+                let legacyGone = !legacy.present && legacy.status == errSecItemNotFound
+                print("probe.delete.verified=\(sharedGone && legacyGone)")
+                exitCode = removed.ok && sharedGone && legacyGone ? 0 : 1
 
             case "device":
                 let device = invoke("device_id")

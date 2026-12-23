@@ -1018,6 +1018,11 @@ final class BoundaryTests {
             try? FileManager.default.createDirectory(at: probeConfig, withIntermediateDirectories: true)
             try? Data([0x01]).write(to: probeRoot.appendingPathComponent("probe-zeta.jpg"))
             try? Data([0x02]).write(to: probeRoot.appendingPathComponent("probe-alpha.png"))
+            // The filename-validation probes below must fail on the name
+            // alone — both files exist, so a missing member can never be
+            // what the probe refuses.
+            try? Data([0x03]).write(to: probeRoot.appendingPathComponent("nested/probe-zeta.jpg"))
+            try? "notes".write(to: probeRoot.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
             try? FileManager.default.createSymbolicLink(
                 at: probeRoot.appendingPathComponent("probe-link.jpg"),
                 withDestinationURL: probeRoot.appendingPathComponent("probe-zeta.jpg"))
@@ -1271,6 +1276,19 @@ final class BoundaryTests {
                   "error=\(String(describing: refused))")
             check("offline snapshot file rejects plaintext",
                   invokeError("write_private_file", ["name": "offline-library.json", "contents": "{\"title\":\"synthetic\"}"]) != nil)
+            let gateV1 = "{\"version\":1,\"nonce\":\"AAAAAAAAAAAAAAAA\",\"ciphertext\":\"AQEBAQEBAQEBAQEBAQEBAQ==\"}"
+            let gateEmbeddedV1 = gateV1.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let gateEntry = "{\"idHash\":\"" + String(repeating: "0", count: 32) + "\",\"proofHash\":\"" + String(repeating: "a", count: 64) + "\"}"
+            let gateV3 = "{\"version\":3,\"index\":[\(gateEntry)],\"envelope\":\"\(gateEmbeddedV1)\"}"
+            let gateEmbeddedV3 = gateV3.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let gateV2 = "{\"version\":2,\"current\":\"\(gateEmbeddedV3)\",\"previous\":\"\(gateEmbeddedV1)\"}"
+            check("write_private_file stores a canonical v3 wrapper",
+                  invokeError("write_private_file", ["name": "offline-library.json", "contents": gateV3]) == nil)
+            check("write_private_file stores a canonical v2 container",
+                  invokeError("write_private_file", ["name": "offline-library.json", "contents": gateV2]) == nil)
+            check("write_private_file refuses a corrupt wrapper",
+                  invokeError("write_private_file", ["name": "offline-library.json", "contents": gateV3.replacingOccurrences(of: String(repeating: "a", count: 64), with: String(repeating: "a", count: 63))]) != nil)
+            _ = invoke("delete_private_file", ["name": "offline-library.json"])
             check("events-index.json is not a private file the page may read",
                   invokeError("read_private_file", ["name": "events-index.json"]) != nil)
             let realIndexNow = FileManager.default.fileExists(atPath: realIndex.path)
@@ -1294,6 +1312,46 @@ final class BoundaryTests {
             }
             _ = invoke("delete_private_file", ["name": "catalogue.json"])
         }
+
+        // --- Offline snapshot write-gate shapes --------------------------
+        // The writer emits three canonical shapes; the gate must accept
+        // exactly those and byte-match everything else away.
+        let v1Fixture = "{\"version\":1,\"nonce\":\"AAAAAAAAAAAAAAAA\",\"ciphertext\":\"AQEBAQEBAQEBAQEBAQEBAQ==\"}"
+        let entryZero = "{\"idHash\":\"" + String(repeating: "0", count: 32) + "\",\"proofHash\":\"" + String(repeating: "a", count: 64) + "\"}"
+        let entryOne = "{\"idHash\":\"" + String(repeating: "1", count: 32) + "\",\"proofHash\":\"" + String(repeating: "b", count: 64) + "\"}"
+        let embeddedV1 = v1Fixture.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let v3Fixture = "{\"version\":3,\"rowCount\":4,\"index\":[\(entryZero),\(entryOne)],\"envelope\":\"\(embeddedV1)\"}"
+        let v3NoCount = "{\"version\":3,\"index\":[\(entryZero)],\"envelope\":\"\(embeddedV1)\"}"
+        let embeddedV3 = v3Fixture.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let v2Fixture = "{\"version\":2,\"current\":\"\(embeddedV3)\",\"previous\":\"\(embeddedV1)\"}"
+        check("write gate accepts a canonical v3 wrapper", OfflineSnapshotValidator.valid(v3Fixture),
+              "")
+        check("write gate accepts a countless canonical v3 wrapper", OfflineSnapshotValidator.valid(v3NoCount),
+              "")
+        check("write gate accepts a canonical v2 transition container", OfflineSnapshotValidator.valid(v2Fixture),
+              "")
+        check("write gate still accepts a raw canonical v1 envelope", OfflineSnapshotValidator.valid(v1Fixture),
+              "")
+        check("write gate refuses a reordered v3 entry",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(
+                  of: entryZero,
+                  with: "{\"proofHash\":\"" + String(repeating: "a", count: 64) + "\",\"idHash\":\"" + String(repeating: "0", count: 32) + "\"}")), "")
+        check("write gate refuses an extra wrapper key",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(
+                  of: "{\"version\":3,", with: "{\"version\":3,\"extra\":0,")), "")
+        check("write gate refuses a rowCount short of the index",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(of: "\"rowCount\":4", with: "\"rowCount\":1")), "")
+        let unsorted = v3Fixture.replacingOccurrences(of: String(repeating: "0", count: 32), with: String(repeating: "2", count: 32))
+        check("write gate refuses an unsorted index", !OfflineSnapshotValidator.valid(unsorted), "")
+        let duplicate = v3Fixture.replacingOccurrences(of: String(repeating: "1", count: 32), with: String(repeating: "0", count: 32))
+        check("write gate refuses a duplicate index", !OfflineSnapshotValidator.valid(duplicate), "")
+        let nestedV2 = "{\"version\":2,\"current\":\"" + v2Fixture.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\",\"previous\":\"\(embeddedV1)\"}"
+        check("write gate refuses a nested v2 container", !OfflineSnapshotValidator.valid(nestedV2), "")
+        let identical = "{\"version\":2,\"current\":\"\(embeddedV1)\",\"previous\":\"\(embeddedV1)\"}"
+        check("write gate refuses identical v2 payloads", !OfflineSnapshotValidator.valid(identical), "")
+        check("write gate refuses whitespace in a wrapper",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(of: "{\"version\":3,", with: "{ \"version\":3,")), "")
+        check("write gate refuses garbage", !OfflineSnapshotValidator.valid("plaintext"), "")
 
         try? FileManager.default.removeItem(at: dumpRoot)
         try? FileManager.default.removeItem(at: dumpConfig)

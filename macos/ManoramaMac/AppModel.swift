@@ -232,6 +232,12 @@ final class AppModel {
     /// backfills bookmarks for any reachable picker-approved roots in
     /// `roots.json` (such as folders picked in the Tauri build).
     func refreshGrantedRoots() {
+        // This refresh is deferred through a Task, so one queued before a
+        // library_online(false) can execute after the offline transition
+        // already cleared the grants and stopped the raw-dump watcher —
+        // handing the access straight back. The state that matters is the
+        // Library's when the refresh runs, not when it was scheduled.
+        guard bridge.libraryOnline else { return }
         for root in bridge.savedGalleryRoots() {
             if folderStore.grantIfKnown(root) == nil {
                 var isDir: ObjCBool = false
