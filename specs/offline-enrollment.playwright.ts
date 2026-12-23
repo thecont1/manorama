@@ -29,14 +29,13 @@ const openHarness = async (page: Page, theme: 'dark' | 'light', extra = '') => {
   return external
 }
 
-const fillPasswords = async (page: Page, current: string) => {
-  await page.getByLabel('Current Hidden galleries password', { exact: true }).fill(current)
+const fillPasswords = async (page: Page) => {
   await page.getByLabel('Library password', { exact: true }).fill('correct horse battery')
   await page.getByLabel('Repeat Library password', { exact: true }).fill('correct horse battery')
 }
 
 const reachConfirmation = async (page: Page) => {
-  await fillPasswords(page, 'correct current password')
+  await fillPasswords(page)
   await page.getByRole('button', { name: 'Set up offline viewing', exact: true }).click()
   await expect(page.getByText('Choose local galleries to include', { exact: true })).toBeVisible()
 }
@@ -54,15 +53,11 @@ for (const engine of ['chromium', 'webkit'] as const) {
         expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
         await page.screenshot({ path: testInfo.outputPath(`enrollment-password-${theme}.png`), animations: 'disabled' })
 
-        await fillPasswords(page, 'wrong current password')
-        await page.getByRole('button', { name: 'Set up offline viewing', exact: true }).click()
-        const legacy = page.getByLabel('Current Hidden galleries password', { exact: true })
-        await expect(page.getByRole('alert')).toContainText('does not match')
-        await expect(legacy).toBeFocused()
-        await expect(legacy).toHaveAttribute('aria-invalid', 'true')
-        await expect(hiddenTitle).toHaveCount(0)
+        // No second gate stands between the owner and their own saved
+        // galleries: a Hidden galleries password field does not exist.
+        await expect(page.getByLabel('Current Hidden galleries password', { exact: true })).toHaveCount(0)
 
-        await fillPasswords(page, 'correct current password')
+        await fillPasswords(page)
         await page.getByRole('button', { name: 'Set up offline viewing', exact: true }).click()
         await expect(hiddenTitle).toBeVisible()
         await expect(page.getByText('/Users/', { exact: false })).toHaveCount(0)
@@ -99,7 +94,7 @@ for (const engine of ['chromium', 'webkit'] as const) {
 
 test('a zero outcome commits nothing and its completion is focused and actionable', async ({ page }) => {
   await openHarness(page, 'dark', '&outcome=zero')
-  await fillPasswords(page, 'correct current password')
+  await fillPasswords(page)
   await page.getByRole('button', { name: 'Set up offline viewing', exact: true }).click()
   await expect(page.getByText('No saved galleries are ready for offline viewing right now', { exact: false })).toBeVisible()
   await expect(page.getByText('Add or repair a saved copy', { exact: false })).toBeVisible()
@@ -117,7 +112,7 @@ test('a zero outcome commits nothing and its completion is focused and actionabl
 
 test('a partial outcome names every exclusion reason in human terms before Done', async ({ page }) => {
   await openHarness(page, 'light', '&outcome=partial')
-  await fillPasswords(page, 'correct current password')
+  await fillPasswords(page)
   await page.getByRole('button', { name: 'Set up offline viewing', exact: true }).click()
   const status = page.locator('[role="status"][aria-live="polite"]')
   // The summary is one joined sentence per reason inside a single status

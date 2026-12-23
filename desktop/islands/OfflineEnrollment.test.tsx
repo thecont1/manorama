@@ -77,8 +77,6 @@ const mount = (ops: OfflineEnrollmentOperations, over: Partial<Parameters<typeof
     apiBase="https://manorama.xyz"
     session={{ token: 'token', ownerSlug: 'owner', tier: 'pro' }}
     deviceKind="mac"
-    legacyPasswordRequired={false}
-    verifyLegacyPassword={async () => true}
     authorized={() => true}
     onClose={() => undefined}
     onEnrolled={(result) => enrolled.push(result)}
@@ -190,22 +188,7 @@ describe('OfflineEnrollmentSheet', () => {
     expect(rows).toBe(0)
   })
 
-  test('editing the legacy password clears its validation error', async () => {
-    const ops = operations()
-    const { container } = mount(ops, { legacyPasswordRequired: true })
-    await settle()
-    submit(container)
-    await settle()
-    expect(container.querySelector('.m-error')?.textContent).toContain('current Hidden galleries password')
-    const legacy = passwordInputs(container)[0]!
-    expect(legacy.getAttribute('aria-invalid')).toBe('true')
-    setInput(legacy, 'old hidden password')
-    await settle()
-    expect(container.querySelector('.m-error')).toBeNull()
-    expect(passwordInputs(container)[0]!.getAttribute('aria-invalid')).toBeNull()
-  })
-
-  test('success passes fresh proof, ownership rows, legacy verification input and authorization through one commit', async () => {
+  test('success passes fresh proof, ownership rows and authorization through one commit', async () => {
     const enrollments: EnrollmentCall[] = []
     const row = {
       kind: 'cloud' as const,
@@ -221,14 +204,13 @@ describe('OfflineEnrollmentSheet', () => {
       buildRows: async () => ({ rows: [row], exclusions: [], confirmations: [] }),
       enroll: async (input) => { enrollments.push(input); return { slot: 'slot', rows: input.rows.length } },
     })
-    const { container, enrolled } = mount(ops, { legacyPasswordRequired: true })
+    const { container, enrolled } = mount(ops)
     await settle()
     const inputs = () => passwordInputs(container)
-    setInput(inputs()[0]!, 'old hidden password')
+    expect(inputs()).toHaveLength(2)
+    setInput(inputs()[0]!, 'correct horse battery')
     await settle()
     setInput(inputs()[1]!, 'correct horse battery')
-    await settle()
-    setInput(inputs()[2]!, 'correct horse battery')
     await settle()
     submit(container)
     await settle()
@@ -238,9 +220,9 @@ describe('OfflineEnrollmentSheet', () => {
     expect(enrollments[0]).toMatchObject({
       session: proof,
       password: 'correct horse battery',
-      legacyPassword: 'old hidden password',
       rows: [row],
     })
+    expect('legacyPassword' in enrollments[0]).toBe(false)
     expect(container.textContent).toContain('Offline viewing is set up for one saved gallery')
     expect(enrolled).toEqual([])
     sheetButton(container, 'Done')!.click()
@@ -270,21 +252,22 @@ describe('OfflineEnrollmentSheet', () => {
 
   test('each field’s eye reveals only its own entry without changing autofill semantics', async () => {
     const ops = operations()
-    const { container } = mount(ops, { legacyPasswordRequired: true })
+    const { container } = mount(ops)
     await settle()
+    expect(passwordInputs(container)).toHaveLength(2)
     expect(passwordInputs(container).every((input) => input.type === 'password')).toBe(true)
-    expect(passwordInputs(container)[0]!.getAttribute('autocomplete')).toBe('current-password')
+    expect(passwordInputs(container)[0]!.getAttribute('autocomplete')).toBe('new-password')
 
     const eye = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')]
       .find((button) => button.getAttribute('aria-label') === label)
     expect(eye('Show Library password')).toBeTruthy()
     expect(eye('Show repeated Library password')).toBeTruthy()
-    expect(eye('Show current Hidden galleries password')).toBeTruthy()
+    expect(eye('Show current Hidden galleries password')).toBeFalsy()
 
     eye('Show Library password')!.click()
     await settle()
     const allInputs = () => [...container.querySelectorAll<HTMLInputElement>('.m-sheet .m-passwordwrap input')]
-    const library = allInputs().find((input) => input.id.includes('password') && !input.id.includes('repeat') && !input.id.includes('legacy'))!
+    const library = allInputs().find((input) => input.id.includes('password') && !input.id.includes('repeat'))!
     expect(library.type).toBe('text')
     expect(allInputs().filter((input) => input.type === 'text')).toHaveLength(1)
     expect(library.getAttribute('autocomplete')).toBe('new-password')
@@ -556,107 +539,6 @@ describe('OfflineEnrollmentSheet', () => {
     expect(enrollments).toBe(0)
   })
 
-  test('a wrong legacy password stops before ownership evidence can disclose hidden folder titles', async () => {
-    let proofs = 0
-    let rows = 0
-    const ops = operations({
-      proveSession: async () => { proofs += 1; return proof },
-      buildRows: async () => { rows += 1; return { rows: [], exclusions: [], confirmations: [] } },
-    })
-    const { container } = mount(ops, {
-      legacyPasswordRequired: true,
-      verifyLegacyPassword: async (candidate) => candidate === 'old hidden password',
-    })
-    await settle()
-    const inputs = () => passwordInputs(container)
-    setInput(inputs()[0]!, 'wrong password')
-    await settle()
-    setInput(inputs()[1]!, 'correct horse battery')
-    await settle()
-    setInput(inputs()[2]!, 'correct horse battery')
-    await settle()
-    submit(container)
-    await settle()
-
-    expect(container.textContent).toContain('The current Hidden galleries password does not match')
-    expect(proofs).toBe(0)
-    expect(rows).toBe(0)
-    expect(container.textContent).not.toContain('Choose local galleries to include')
-  })
-
-  test('a slow legacy password check cannot be double submitted', async () => {
-    let checks = 0
-    let proofs = 0
-    let release: ((value: boolean) => void) | undefined
-    const ops = operations({
-      proveSession: async () => { proofs += 1; return proof },
-    })
-    const { container } = mount(ops, {
-      legacyPasswordRequired: true,
-      verifyLegacyPassword: () => {
-        checks += 1
-        return new Promise<boolean>((resolve) => { release = resolve })
-      },
-    })
-    await settle()
-    const inputs = () => passwordInputs(container)
-    setInput(inputs()[0]!, 'old hidden password')
-    await settle()
-    setInput(inputs()[1]!, 'correct horse battery')
-    await settle()
-    setInput(inputs()[2]!, 'correct horse battery')
-    await settle()
-
-    submit(container)
-    submit(container)
-    expect(checks).toBe(1)
-    release?.(true)
-    await settle()
-    await settle()
-
-    expect(proofs).toBe(1)
-  })
-
-  test('closing the sheet during the legacy check never starts enrollment when the check resolves', async () => {
-    let proofs = 0
-    let rows = 0
-    let enrollments = 0
-    let release: ((value: boolean) => void) | undefined
-    let closed = 0
-    const ops = operations({
-      proveSession: async () => { proofs += 1; return proof },
-      buildRows: async () => { rows += 1; return { rows: [readyRow], exclusions: [], confirmations: [] } },
-      enroll: async (input) => { enrollments += 1; return { slot: 'slot', rows: input.rows.length } },
-    })
-    const { container } = mount(ops, {
-      legacyPasswordRequired: true,
-      verifyLegacyPassword: () => new Promise<boolean>((resolve) => { release = resolve }),
-      onClose: () => { closed += 1 },
-    })
-    await settle()
-    const inputs = () => passwordInputs(container)
-    setInput(inputs()[0]!, 'old hidden password')
-    await settle()
-    setInput(inputs()[1]!, 'correct horse battery')
-    await settle()
-    setInput(inputs()[2]!, 'correct horse battery')
-    await settle()
-
-    submit(container)
-    await settle()
-    // The check is still in flight with no busy state: Cancel closes the sheet.
-    sheetButton(container, 'Cancel')!.click()
-    await settle()
-    expect(closed).toBe(1)
-
-    // The check resolves successfully only now — nothing may start.
-    release?.(true)
-    await settle()
-    expect(proofs).toBe(0)
-    expect(rows).toBe(0)
-    expect(enrollments).toBe(0)
-  })
-
   test('Back returns to the password step without carrying a confirmation selection forward', async () => {
     const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
     const candidate = { id, title: 'Trip', sourceKind: 'folder' as const, itemCount: 2, hidden: false, reason: 'mirror-absent' as const }
@@ -745,29 +627,25 @@ describe('OfflineEnrollmentSheet', () => {
   })
 
 
-  test('a native legacy-password rejection after confirmation returns to the existing field', async () => {
+  test('a native password rejection after confirmation returns to the password field', async () => {
     const id = '1c470ee2-4f31-4e1d-94c7-37f8d7cf70cc'
     const candidate = { id, title: 'Trip', sourceKind: 'folder' as const, itemCount: 2, hidden: false, reason: 'mirror-absent' as const }
     let builds = 0
     const ops = operations({
+      verifyPassword: async () => ({ revision: 'slot-before' }),
       buildRows: async () => {
         builds += 1
         return builds === 1
           ? { rows: [], exclusions: [], confirmations: [candidate] }
           : { rows: [readyRow], exclusions: [], confirmations: [] }
       },
-      enroll: async () => {
+      refresh: async () => {
         throw new OfflineEnrollmentError('incorrect-password', 'Incorrect Library password')
       },
     })
-    const { container } = mount(ops, { legacyPasswordRequired: true })
+    const { container } = mount(ops, { mode: 'refresh', expectedSlot: 'slot-before' })
     await settle()
-    const inputs = () => passwordInputs(container)
-    setInput(inputs()[0]!, 'old hidden password')
-    await settle()
-    setInput(inputs()[1]!, 'correct horse battery')
-    await settle()
-    setInput(inputs()[2]!, 'correct horse battery')
+    setInput(passwordInputs(container)[0]!, 'correct horse battery')
     await settle()
     submit(container)
     await settle()
@@ -779,9 +657,9 @@ describe('OfflineEnrollmentSheet', () => {
     await settle()
     await settle()
 
-    expect(container.textContent).toContain('The current Hidden galleries password does not match')
+    expect(container.textContent).toContain('The current Library password does not match')
     expect(container.textContent).not.toContain('Choose local galleries to include')
-    expect(passwordInputs(container)).toHaveLength(3)
+    expect(passwordInputs(container)).toHaveLength(1)
     expect(dom.document.activeElement).toBe(passwordInputs(container)[0])
     expect(passwordInputs(container)[0]!.getAttribute('aria-invalid')).toBe('true')
   })

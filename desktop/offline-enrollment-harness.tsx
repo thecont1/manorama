@@ -131,8 +131,6 @@ function Harness() {
     apiBase="https://manorama.xyz"
     session={{ token, ownerSlug: proof.ownerSlug, tier: 'pro' }}
     deviceKind="mac"
-    legacyPasswordRequired={params.get('legacy') !== '0'}
-    verifyLegacyPassword={async (candidate) => candidate === 'correct current password'}
     authorized={() => true}
     onClose={() => undefined}
     onEnrolled={(result) => setEnrolled({ rows: result.rows })}

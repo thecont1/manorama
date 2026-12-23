@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'hono/jsx'
 import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
 import { houseAdFrameFor } from '../../app/lib/adframe'
-import { Sheet } from '../../app/components/ui/Sheet'
 import { OfflineUnlockError, type OfflineUnlockResult } from '../lib/offline-access'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
 import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
@@ -39,24 +38,14 @@ function OfflineActions({ viewer = false, onGoOnline, onSignOut, onLock }: {
  *  by stable snapshot id through the scope itself, and the mounted Viewer
  *  gets no owner panel, edit store, bearer or API base — read-only is a
  *  property of the wiring, not merely of the visible chrome. */
-export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPassword }: {
+export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
   result: OfflineUnlockResult
   onGoOnline: () => void
   onSignOut: () => void
-  /** The native-verified Library-password check behind the Hidden re-prompt.
-   *  It rejects with OfflineUnlockError; the scope's own reveal flag only
-   *  moves after this succeeds, so rows are never exposed by the toggle
-   *  alone. */
-  verifyPassword: (password: string) => Promise<unknown>
 }) {
   const [rows, setRows] = useState<{ id: string; title: string }[] | null>(null)
   const [hiddenCount, setHiddenCount] = useState(0)
   const [hiddenRows, setHiddenRows] = useState<{ id: string; title: string }[] | null>(null)
-  const [hiddenPrompt, setHiddenPrompt] = useState(false)
-  const [hiddenDraft, setHiddenDraft] = useState('')
-  const [hiddenBusy, setHiddenBusy] = useState(false)
-  const [hiddenNote, setHiddenNote] = useState<string | null>(null)
-  const hiddenToggleRef = useRef<HTMLButtonElement | null>(null)
   const [openingId, setOpeningId] = useState<string | null>(null)
   const [openError, setOpenError] = useState<string | null>(null)
   const [viewer, setViewer] = useState<OpenViewer | null>(null)
@@ -73,11 +62,6 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
   // effect. The scope remains authoritative — conceal also releases a held
   // hidden lease there.
   const hiddenRevealedRef = useRef(false)
-  // Currency of a pending password check. Dismissing the prompt — Escape,
-  // the scrim, Close, or a conceal — invalidates the in-flight attempt, so
-  // its late resolution can neither move the scope's reveal flag nor
-  // publish hidden rows behind the owner's back.
-  const hiddenAttemptRef = useRef(0)
   const refreshRows = useCallback(async () => {
     const listing = await result.scope.list()
     if (!aliveRef.current) return
@@ -94,64 +78,30 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
   }, [result.scope])
 
   const concealHidden = useCallback(() => {
-    hiddenAttemptRef.current += 1
     result.scope.conceal()
     hiddenRevealedRef.current = false
     setHiddenRows(null)
-    setHiddenPrompt(false)
-    setHiddenDraft('')
-    setHiddenNote(null)
-    setHiddenBusy(false)
   }, [result.scope])
 
-  // Dismissal is concealment: the abandoned attempt may already have moved
-  // the scope's reveal flag while its list is still in flight, and undoing
-  // that exposure here means the stale continuation must not conceal later,
-  // because a newer attempt may have re-revealed in the meantime.
-  const dismissHiddenPrompt = concealHidden
-
+  // Collapsed-by-default is the section's whole privacy contract: the owner
+  // proved themselves at the unlock gate, so one deliberate expansion
+  // reveals and one collapse re-screens — there is no second proof to ask
+  // the Library's single user for. (Owner decision, 24 Dec 2026.)
   const toggleHidden = useCallback(() => {
     if (hiddenRevealedRef.current) {
       concealHidden()
       return
     }
-    setHiddenDraft('')
-    setHiddenNote(null)
-    setHiddenPrompt(true)
-  }, [concealHidden])
-
-  const submitHidden = useCallback(async (event: Event) => {
-    event.preventDefault()
-    if (hiddenBusy) return
-    const draft = hiddenDraft
-    const attempt = hiddenAttemptRef.current
-    setHiddenBusy(true)
-    setHiddenNote(null)
-    try {
-      await verifyPassword(draft)
-    } catch (error) {
-      if (hiddenAttemptRef.current !== attempt) return
-      setHiddenBusy(false)
-      setHiddenNote(error instanceof Error ? error.message : 'The password could not be checked')
-      return
-    }
-    // A dismissal during the check invalidates the attempt: the reveal
-    // flag is the door to the rows and must not move for a sheet the owner
-    // already closed.
-    if (hiddenAttemptRef.current !== attempt) return
-    // The password proof is the only way in: the scope flag moves after it,
-    // never on the toggle alone.
     result.scope.reveal()
-    const hidden = await result.scope.listHidden()
-    if (!aliveRef.current) return
-    // listHidden awaited too — re-check currency before anything publishes.
-    if (hiddenAttemptRef.current !== attempt) return
     hiddenRevealedRef.current = true
-    setHiddenRows(hidden)
-    setHiddenBusy(false)
-    setHiddenPrompt(false)
-    setHiddenDraft('')
-  }, [hiddenBusy, hiddenDraft, result.scope, verifyPassword])
+    void (async () => {
+      const hidden = await result.scope.listHidden()
+      // A collapse during the await owns the section: the rows fetched for
+      // the abandoned expansion must not publish behind it.
+      if (!aliveRef.current || !hiddenRevealedRef.current) return
+      setHiddenRows(hidden)
+    })()
+  }, [concealHidden, result.scope])
 
   useEffect(() => {
     aliveRef.current = true
@@ -295,7 +245,6 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
         <button
           type="button"
           id="offline-hidden-title"
-          ref={hiddenToggleRef}
           class="offline-hidden-toggle"
           aria-expanded={hiddenRows !== null ? 'true' : 'false'}
           onClick={toggleHidden}
@@ -312,31 +261,6 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
           ) : <p class="desktop-notice">These galleries are no longer available offline.</p>
         ) : null}
       </section>
-    ) : null}
-    {hiddenPrompt ? (
-      <Sheet
-        open
-        onClose={dismissHiddenPrompt}
-        title="Hidden galleries"
-        returnFocus={hiddenToggleRef.current}
-      >
-        <form class="offline-hidden-form" onSubmit={(event) => void submitHidden(event as unknown as Event)}>
-          <p class="m-note">Enter the Library password to reveal hidden galleries on this device.</p>
-          <input
-            type="password"
-            class="lib-menu-input"
-            value={hiddenDraft}
-            aria-label="Library password"
-            autoComplete="current-password"
-            disabled={hiddenBusy}
-            onInput={(event: Event) => setHiddenDraft((event.target as HTMLInputElement).value)}
-          />
-          {hiddenNote ? <p class="offline-hidden-note" role="alert">{hiddenNote}</p> : null}
-          <button type="submit" class="m-btn m-btn--primary" disabled={hiddenBusy || hiddenDraft.length === 0}>
-            {hiddenBusy ? 'Checking…' : 'Reveal'}
-          </button>
-        </form>
-      </Sheet>
     ) : null}
   </main>
 }

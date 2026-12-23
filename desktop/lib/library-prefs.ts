@@ -86,7 +86,5 @@ export const hashPassword = async (password: string, saltHex: string): Promise<s
   return toHex(await crypto.subtle.digest('SHA-256', data))
 }
 
-export const newPasswordSalt = (): string => toHex(crypto.getRandomValues(new Uint8Array(16)).buffer)
-
 export const verifyPassword = async (password: string, stored: HiddenPassword): Promise<boolean> =>
   password.length > 0 && (await hashPassword(password, stored.salt)) === stored.hash

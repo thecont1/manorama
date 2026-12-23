@@ -9,7 +9,7 @@ import {
   type LibraryLockEnrollmentProof,
   type LibraryLockMaterial,
 } from './library-lock-ipc'
-import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from './library-prefs'
+import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, type LibraryPrefs } from './library-prefs'
 import { buildCloudOwnershipSnapshot, snapshotPayload, type BuildCloudOwnershipSnapshotInput, type CloudOnlineGalleryLoader, type CloudOwnershipExclusion } from './offline-ownership'
 import { desktopOfflineStore } from './offline-gallery'
 import { sealOfflineSnapshot } from './offline-snapshot'
@@ -88,10 +88,8 @@ export type EnrollOfflineLibraryInput = {
    *  authenticates the online proof; the native record derives the separate
    *  thirty-day offline grant from its trusted native verification time. */
   session: OfflineSessionProof
-  /** The new single Library password. If a legacy Hidden-galleries password
-   *  exists, `legacyPassword` must verify against it before migration. */
+  /** The new single Library password. */
   password: string
-  legacyPassword?: string
   /** Ownership rows already constructed from current online state and
    *  complete Vault custody. They are sealed as canonical plaintext. */
   rows: readonly SavedRow[]
@@ -211,11 +209,10 @@ export const enrollOfflineLibrary = async (
     prefs = requireLibraryPrefs(before)
   } catch { repair() }
   if (prefs.version !== 1 || prefs.lockRequired) repair()
-  if (prefs.hiddenPassword) {
-    if (!input.legacyPassword || !await verifyPassword(input.legacyPassword, prefs.hiddenPassword)) {
-      throw new OfflineEnrollmentError('incorrect-password', 'Incorrect Library password')
-    }
-  }
+  // A legacy Hidden-galleries password no longer verifies anything: the
+  // section it protected keeps only its collapse now (owner decision,
+  // 24 Dec 2026), so there is no credential left to migrate — the v2
+  // preferences write simply strips the inert hash.
 
   const account = input.session.account
   let plaintext = ''

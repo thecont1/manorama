@@ -11,13 +11,12 @@ import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/
 import { LibraryUnlock } from './LibraryUnlock'
 import { blockDesktopOfflineGallery, revokeDesktopOfflineLibrary, unlockDesktopOfflineLibrary, type OfflineUnlockResult } from '../lib/offline-access'
 import { inspectDesktopOfflineLaunch, type OfflineLaunchInspection } from '../lib/offline-startup'
-import { OfflineUnlockError, verifyDesktopOfflineLibraryPassword } from '../lib/offline-access'
 import OfflineLibrary from './OfflineLibrary'
 import { OfflineEnrollmentSheet } from './OfflineEnrollment'
 import { OfflineLibrarySecurity } from './OfflineLibrarySecurity'
 import { OfflineLifecycleError, reactivateDesktopOfflineLibrary, syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
 import { reconcileDesktopOfflineLibrary, OfflineReconciliationError, type OfflineUpdateNotice } from '../lib/offline-reconciliation'
-import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, requireLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
+import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
 import {
@@ -719,7 +718,6 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       result={offlineResult}
       onGoOnline={chooseOnline}
       onSignOut={signOutOffline}
-      verifyPassword={(password) => verifyDesktopOfflineLibraryPassword({ password })}
     />
   }
   if (!onlineChosen) {
@@ -1004,11 +1002,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // photographs remain. Session-level — a launch always opens with the
   // words on.
   const [quiet, setQuiet] = useState(false)
-  const [hiddenUnlocked, setHiddenUnlocked] = useState(false)
-  const [passwordPrompt, setPasswordPrompt] = useState<'unlock' | 'set' | 'disable' | null>(null)
-  const [passwordDraft, setPasswordDraft] = useState('')
-  const [passwordDraft2, setPasswordDraft2] = useState('')
-  const [passwordNote, setPasswordNote] = useState<string | null>(null)
   // The card menu's own confirmations and sub-surfaces — the web keeps
   // the same range: pin, share, settings, reorder, source, rescan, remove.
   const [menuRemove, setMenuRemove] = useState(false)
@@ -1451,7 +1444,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     [],
   )
 
-  const hiddenPasswordSet = Boolean(prefs.hiddenPassword)
   const nativeLibraryLock = prefs.lockRequired === true
 
   const openOfflineEnrollment = async (mode: 'enroll' | 'refresh' = 'enroll') => {
@@ -1484,7 +1476,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       })
     }
     setHiddenOpen(false)
-    setHiddenUnlocked(false)
     void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
     // A completed refresh rewrote the rows from current custody — reconciling
     // it against the pre-refresh summary list would re-block the very rows
@@ -1673,80 +1664,13 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     }
   }
 
-  // The Hidden section opens only after the password clears when one is
-  // set; collapsing re-locks it so a screen left open stays screened.
+  // Collapsed-by-default is the section's whole privacy contract: the
+  // Library's single user already crossed the gate — sign-in online, the
+  // Library password offline — so expanding simply reveals and collapsing
+  // re-screens. (Owner decision, 24 Dec 2026; the web and phone Libraries
+  // always worked this way.)
   const toggleHiddenSection = () => {
-    if (restricted) { setNotice('Secure storage unavailable'); return }
-    if (hiddenOpen) {
-      setHiddenOpen(false)
-      setHiddenUnlocked(false)
-      return
-    }
-    // Enrolled devices gate the section with the Library password through
-    // the native verifier; legacy passwords verify against the preferences
-    // hash. Both are screen privacy over an already open Library.
-    if ((nativeLibraryLock || hiddenPasswordSet) && !hiddenUnlocked) {
-      setPasswordPrompt('unlock')
-      setPasswordDraft('')
-      setPasswordNote(null)
-      return
-    }
-    setHiddenOpen(true)
-  }
-
-  const submitPasswordPrompt = async () => {
-    if (restricted) { setNotice('Secure storage unavailable'); return }
-    const draft = passwordDraft
-    if (passwordPrompt === 'set') {
-      if (draft.length < 4) { setPasswordNote('At least 4 characters'); return }
-      if (draft !== passwordDraft2) { setPasswordNote('The two entries do not match'); return }
-      const salt = newPasswordSalt()
-      try {
-        await persistPrefs({ ...prefs, hiddenPassword: { salt, hash: await hashPassword(draft, salt) } })
-      } catch {
-        setPasswordNote('The password could not be saved')
-        return
-      }
-      // The gate exists now — a section opened while there was no
-      // password must close and relock rather than stay revealed behind
-      // the Settings sheet.
-      setHiddenOpen(false)
-      setHiddenUnlocked(false)
-      setPasswordPrompt(null)
-      setPasswordDraft(''); setPasswordDraft2('')
-      return
-    }
-    if (passwordPrompt === 'unlock' && nativeLibraryLock) {
-      try {
-        await verifyDesktopOfflineLibraryPassword({ password: draft })
-      } catch (error) {
-        setPasswordNote(error instanceof OfflineUnlockError && error.kind === 'incorrect-password'
-          ? 'That password does not match'
-          : error instanceof Error ? error.message : 'The password could not be checked')
-        return
-      }
-      setHiddenUnlocked(true)
-      setHiddenOpen(true)
-      setPasswordPrompt(null)
-      setPasswordDraft(''); setPasswordDraft2('')
-      return
-    }
-    if (!prefs.hiddenPassword) { setPasswordPrompt(null); return }
-    if (!(await verifyPassword(draft, prefs.hiddenPassword))) {
-      setPasswordNote('That password does not match')
-      return
-    }
-    if (passwordPrompt === 'unlock') { setHiddenUnlocked(true); setHiddenOpen(true) }
-    else {
-      try {
-        await persistPrefs({ ...prefs, hiddenPassword: null })
-      } catch {
-        setPasswordNote('The password could not be removed')
-        return
-      }
-    }
-    setPasswordPrompt(null)
-    setPasswordDraft(''); setPasswordNote(null)
+    setHiddenOpen(!hiddenOpen)
   }
 
   const runSync = useCallback(
@@ -3424,10 +3348,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     sessionRef.current = null
     inbox.queued.length = 0
     setHiddenOpen(false)
-    setHiddenUnlocked(false)
-    setPasswordPrompt(null)
-    setPasswordDraft('')
-    setPasswordDraft2('')
     setViewerState(null)
     setAccountViewer(null)
     setCameraRollOpen(false)
@@ -5360,26 +5280,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                             </p>
                           ) : null}
                         </div>
-                        <ActionRow
-                          label="Hidden galleries"
-                          value={nativeLibraryLock || hiddenPasswordSet ? 'Password protected' : 'Open to anyone'}
-                          control={nativeLibraryLock ? undefined : (
-                            <Button
-                              variant="quiet"
-                              onClick={() => {
-                                if (restricted) { setNotice('Secure storage unavailable'); return }
-                                setPasswordPrompt(hiddenPasswordSet ? 'disable' : 'set')
-                                setPasswordDraft(''); setPasswordDraft2(''); setPasswordNote(null)
-                              }}
-                            >
-                              {hiddenPasswordSet ? 'Remove password' : 'Set a password'}
-                            </Button>
-                          )}
-                        />
                         <p class="m-note m-panel-note">
-                          {nativeLibraryLock
-                            ? 'Any gallery\'s ··· menu can hide it out of the Library. The Library password gates opening that section — a screen-privacy barrier, not encryption.'
-                            : 'Any gallery\'s ··· menu can hide it out of the Library. The password gates opening that section — a screen-privacy barrier, not encryption.'}
+                          Any gallery's ··· menu can hide it out of the Library. Hidden galleries gather in a collapsed section at its foot — the collapse is the screen privacy, and the Library's single user is never asked for a second proof.
                         </p>
                       </>
                     ) : null}
@@ -5581,10 +5483,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           apiBase={base}
           session={session}
           deviceKind={deviceKind}
-          legacyPasswordRequired={Boolean(prefs.hiddenPassword)}
-          verifyLegacyPassword={prefs.hiddenPassword
-            ? (candidate) => verifyPassword(candidate, prefs.hiddenPassword!)
-            : undefined}
           authorized={() => sessionRef.current?.token === session.token}
           onClose={() => setOfflineEnrollmentOpen(false)}
           onEnrolled={completeOfflineEnrollment}
@@ -5627,50 +5525,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 Cancel
               </Button>
             </div>
-          </div>
-        </Sheet>
-      ) : null}
-      {passwordPrompt ? (
-        <Sheet
-          open
-          onClose={() => { setPasswordPrompt(null); setPasswordDraft(''); setPasswordDraft2(''); setPasswordNote(null) }}
-          title={passwordPrompt === 'set' ? 'Protect hidden galleries' : passwordPrompt === 'disable' ? 'Remove password' : 'Hidden galleries'}
-        >
-          <div class="lib-menu">
-            <p>
-              {passwordPrompt === 'set'
-                ? 'Choose a password. Opening the Hidden galleries section will ask for it.'
-                : passwordPrompt === 'disable'
-                  ? 'Enter the current password to remove protection.'
-                  : nativeLibraryLock
-                  ? 'Enter the Library password to open this section.'
-                  : 'Enter the hidden-galleries password to open this section.'}
-            </p>
-            <input
-              type="password"
-              class="lib-menu-input"
-              value={passwordDraft}
-              placeholder={passwordPrompt === 'set' ? 'New password' : 'Password'}
-              aria-label={passwordPrompt === 'set' ? 'New password' : 'Password'}
-              onInput={(event: Event) => setPasswordDraft((event.target as HTMLInputElement).value)}
-              onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && passwordPrompt !== 'set') void submitPasswordPrompt() }}
-            />
-            {passwordPrompt === 'set' ? (
-              <input
-                type="password"
-                class="lib-menu-input"
-                value={passwordDraft2}
-                placeholder="Repeat password"
-                aria-label="Repeat password"
-                onInput={(event: Event) => setPasswordDraft2((event.target as HTMLInputElement).value)}
-                onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter') void submitPasswordPrompt() }}
-              />
-            ) : null}
-            {passwordNote ? <p class="m-note" role="alert">{passwordNote}</p> : null}
-            <button type="button" onClick={() => void submitPasswordPrompt()}>
-              {passwordPrompt === 'set' ? 'Set password' : passwordPrompt === 'disable' ? 'Remove password' : 'Open'}
-            </button>
-            <button type="button" onClick={() => { setPasswordPrompt(null); setPasswordDraft(''); setPasswordDraft2(''); setPasswordNote(null) }}>Cancel</button>
           </div>
         </Sheet>
       ) : null}

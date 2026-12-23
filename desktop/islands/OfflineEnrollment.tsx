@@ -58,7 +58,7 @@ export const offlineBackendForDevice = (kind: DeviceKind): OfflineCredentialBack
 
 const passwordLength = (password: string) => Array.from(password.normalize('NFKC')).length
 
-type ErrorField = 'legacy' | 'password' | 'repeat'
+type ErrorField = 'password' | 'repeat'
 
 const enrollmentErrorMessage = (error: unknown, step: 'verify' | 'rows' | 'enroll'): string => {
   if (error instanceof OfflineEnrollmentError) {
@@ -82,15 +82,10 @@ const enrollmentErrorMessage = (error: unknown, step: 'verify' | 'rows' | 'enrol
  *  networked preparation can be cancelled; once the local commit starts it
  *  stays non-dismissible so the cross-store transaction cannot be raced by
  *  the chrome around it. */
-export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPasswordRequired, verifyLegacyPassword, authorized, onClose, onEnrolled, operations = productionOperations, mode = 'enroll', expectedSlot, migrationPending = null }: {
+export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, authorized, onClose, onEnrolled, operations = productionOperations, mode = 'enroll', expectedSlot, migrationPending = null }: {
   apiBase: string
   session: DesktopSession
   deviceKind: DeviceKind
-  legacyPasswordRequired: boolean
-  /** Early local check for the legacy gate, before any hidden gallery title
-   *  is allowed onto the confirmation screen. The native enrollment commit
-   *  still verifies it again; this check is about disclosure, not access. */
-  verifyLegacyPassword?: (password: string) => Promise<boolean>
   authorized: () => boolean
   onClose: () => void
   onEnrolled: (result: OfflineEnrollmentCompletion) => void
@@ -104,7 +99,6 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   migrationPending?: number | null
 }) {
   const [storage, setStorage] = useState<'checking' | 'ready' | 'blocked'>('checking')
-  const [legacyPassword, setLegacyPassword] = useState('')
   const [password, setPassword] = useState('')
   const [repeat, setRepeat] = useState('')
   const [busy, setBusy] = useState(false)
@@ -121,14 +115,12 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   const workingRef = useRef(false)
   const submitActiveRef = useRef(false)
   const cancelRequestedRef = useRef(false)
-  // Set the moment the sheet is closed by any path — including the pre-busy
-  // legacy-password check, which has no abort controller of its own. A late
-  // resolution of that check must never start the enrollment it gated.
+  // Set the moment the sheet is closed by any path. A late resolution of
+  // in-flight work must never start the enrollment the owner walked away from.
   const sheetClosedRef = useRef(false)
   const commitStartedRef = useRef(false)
   const operationsRef = useRef(operations)
   operationsRef.current = operations
-  const legacyRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
   const repeatRef = useRef<HTMLInputElement>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
@@ -138,10 +130,8 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
   const completionRef = useRef<HTMLDivElement>(null)
 
   const uid = useId()
-  const legacyId = `${uid}-legacy`
   const passwordId = `${uid}-password`
   const repeatId = `${uid}-repeat`
-  const legacyHintId = `${uid}-legacy-hint`
   const passwordHintId = `${uid}-password-hint`
   const repeatHintId = `${uid}-repeat-hint`
   const errorId = `${uid}-error`
@@ -191,7 +181,7 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
     setInvalidField(null)
   }
   const refFor = (field: ErrorField) =>
-    field === 'legacy' ? legacyRef : field === 'password' ? passwordRef : repeatRef
+    field === 'password' ? passwordRef : repeatRef
   const focusField = (field: ErrorField) => {
     requestAnimationFrame(() => refFor(field).current?.focus())
   }
@@ -353,7 +343,6 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         const result = await operationsRef.current.enroll({
           session: proof,
           password,
-          ...(legacyPasswordRequired ? { legacyPassword } : {}),
           rows: ownership.rows,
           authorized,
         })
@@ -369,7 +358,6 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
       }
       setPassword('')
       setRepeat('')
-      setLegacyPassword('')
     } catch (error) {
       setStage(null)
       if (cancelRequestedRef.current) return
@@ -380,16 +368,14 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
       setNote(message)
       if (kind === 'incorrect-password') {
         // Native verification is authoritative. If it disagrees after a
-        // confirmation pass — for example because the legacy preferences
-        // changed between the early privacy check and the commit — the
-        // only honest recovery is the password form, where the field the
-        // error names actually exists. Selections do not carry backward.
+        // confirmation pass, the only honest recovery is the password
+        // form, where the field the error names actually exists.
+        // Selections do not carry backward.
         setConfirming(false)
         setConfirmations([])
         setConfirmedIds([])
-        const field = mode === 'refresh' ? 'password' : 'legacy'
-        setInvalidField(field)
-        focusField(field)
+        setInvalidField('password')
+        focusField('password')
       }
     } finally {
       workingRef.current = false
@@ -417,10 +403,6 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
           return
         }
       } else {
-        if (legacyPasswordRequired && !legacyPassword) {
-          failValidation('legacy', 'Enter the current Hidden galleries password.')
-          return
-        }
         if (passwordLength(password) < 4) {
           failValidation('password', 'Use at least 4 characters.')
           return
@@ -430,25 +412,7 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
           return
         }
       }
-      if (mode !== 'refresh' && legacyPasswordRequired) {
-        if (typeof verifyLegacyPassword !== 'function') {
-          setNote('The current Hidden galleries password could not be checked. Close this sheet and try again.')
-          return
-        }
-        let verified = false
-        try {
-          verified = await verifyLegacyPassword(legacyPassword)
-        } catch {
-          verified = false
-        }
-        if (!verified) {
-          failValidation('legacy', 'The current Hidden galleries password does not match.')
-          return
-        }
-      }
-      // The check above is awaited with no busy state and no abort
-      // controller: the owner can close the sheet while it is in flight.
-      // A close during that window must not be followed by an enrollment
+      // A close before the commit must not be followed by an enrollment
       // the owner already walked away from.
       if (sheetClosedRef.current) return
       await runEnrollment()
@@ -519,30 +483,12 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, legacyPas
         <p class="m-note">
           {mode === 'refresh'
             ? 'Update the offline Library from your currently saved galleries. Enter the current Library password; it stays unchanged.'
-            : 'Offline viewing lets your saved galleries open on this device without a network connection. Use one Library password for offline viewing and Hidden galleries.'}
+            : 'Offline viewing lets your saved galleries open on this device without a network connection. Choose the Library password that protects it.'}
         </p>
         <p class="m-note">
           Saved galleries stay read-only offline. Offline viewing ends 30 days after the last successful online check on this device. To use it again after that, connect and verify your sign-in. If you forget the Library password you can choose a new one online — your galleries always stay yours in the cloud — but whatever it protects on this device stays locked until then.
         </p>
         <p class="m-note">All fields are required.</p>
-        {mode !== 'refresh' && legacyPasswordRequired ? (
-          <div class="m-field">
-            <label for={legacyId}>Current Hidden galleries password</label>
-            <PasswordInput
-              id={legacyId}
-              inputRef={legacyRef}
-              autoComplete="current-password"
-              describedBy={describedBy(legacyHintId, 'legacy')}
-              invalid={invalidField === 'legacy'}
-              value={legacyPassword}
-              disabled={busy}
-              required
-              eyeLabel="current Hidden galleries password"
-              onInput={(value) => { setLegacyPassword(value); clearError() }}
-            />
-            <small id={legacyHintId}>Your new Library password will replace it.</small>
-          </div>
-        ) : null}
         <div class="offline-password-pair">
           <div class="m-field">
             <label for={passwordId}>{mode === 'refresh' ? 'Current Library password' : 'Library password'}</label>

@@ -150,7 +150,7 @@ test('an authorization already lost before enrollment writes nothing', async () 
 test('fresh enrollment orders envelope, native commit and preferences activation exactly', async () => {
   const before = await legacyPrefs()
   const f = fixture({ prefs: before })
-  const result = await enrollOfflineLibrary({ ...f.input, legacyPassword: 'old hidden password' }, f.io)
+  const result = await enrollOfflineLibrary(f.input, f.io)
   expect(result).toEqual({ slot, rows: 1 })
   expect(f.events).toEqual([
     'read:native',
@@ -206,20 +206,6 @@ test('fresh enrollment accepts mirror and confirmed-local rows without cloud loc
   const result = await enrollOfflineLibrary({ ...f.input, rows: [row(), ...folderRows] }, f.io)
   expect(result).toEqual({ slot, rows: 3 })
   expect(f.enrolledProof()?.digest).toBeTruthy()
-})
-
-test('a wrong legacy password is verified before any snapshot or native write', async () => {
-  const f = fixture({ prefs: await legacyPrefs() })
-  const failure = await enrollOfflineLibrary({ ...f.input, legacyPassword: 'wrong password' }, f.io).catch(error => error)
-  expect(failure).toBeInstanceOf(OfflineEnrollmentError)
-  expect(failure.kind).toBe('incorrect-password')
-  expect(f.events).toEqual(['read:native', 'read:library-prefs.json'])
-  expect(f.files.has('offline-library.json')).toBe(false)
-})
-
-test('enrollment without a legacy gate does not require the old password', async () => {
-  const f = fixture({ prefs: serializeLibraryPrefs({ version: 1, hidden: [] }) })
-  await expect(enrollOfflineLibrary(f.input, f.io)).resolves.toEqual({ slot, rows: 1 })
 })
 
 test('expired, wrongly scoped or otherwise invalid input writes nothing', async () => {

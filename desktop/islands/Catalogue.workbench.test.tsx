@@ -1340,7 +1340,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a hidden row stays concealed until the Library password clears the native re-prompt', async () => {
+  test('a hidden row reveals on expansion inside the unlocked offline Library', async () => {
     sessionToken = validSessionToken()
     installTauri(true)
     const owner = 'thecontrarian'
@@ -1415,43 +1415,26 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('[data-offline-row="visible-stable-id"]'))).not.toBeNull()
 
-      // The hidden title never renders before the re-prompt, but the section
-      // header promises exactly the evidence-proven count.
+      // The hidden title never renders while the section is collapsed, but
+      // the header promises exactly the evidence-proven count. The owner
+      // already proved themselves at the unlock gate — one deliberate
+      // expansion reveals the rows directly, with no second password proof.
       expect(container.querySelector('[data-offline-row="hidden-stable-id"]')).toBeNull()
       expect(container.textContent).not.toContain('Hidden Album')
       const toggle = container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!
       expect(toggle.textContent).toContain('(1)')
 
-      // A wrong answer consumes a persistent native failure and reveals nothing.
       toggle.click()
-      await settle()
-      setInput(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'a wrong guess here')
-      await settle()
-      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
-      expect(await waitFor(() => container.textContent?.includes('Incorrect Library password'))).toBe(true)
-      expect(container.querySelector('[data-offline-row="hidden-stable-id"]')).toBeNull()
-      expect(lockMaterial?.failedAttempts).toBe(1)
-      expect(calls).toEqual([])
-
-      // The correct answer reveals through the same native verification,
-      // resets the counter and never touches the network.
-      setInput(container.querySelector<HTMLInputElement>('input[type="password"]')!, password)
-      await settle()
-      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
       expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]'))).not.toBeNull()
-      expect(lockMaterial?.failedAttempts).toBe(0)
+      expect(container.querySelector('input[type="password"]')).toBeNull()
       expect(calls).toEqual([])
 
-      // Collapsing relocks the section; opening a revealed row uses the same
-      // scoped vault viewer as any other row.
+      // Collapsing conceals the section again; re-expanding reveals it, and
+      // opening a revealed row uses the same scoped vault viewer as any row.
       container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
       expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]') === null)).toBe(true)
 
       container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
-      await settle()
-      setInput(container.querySelector<HTMLInputElement>('input[type="password"]')!, password)
-      await settle()
-      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
       expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]'))).not.toBeNull()
       container.querySelector<HTMLButtonElement>('[data-offline-row="hidden-stable-id"]')!.click()
       expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
@@ -4098,7 +4081,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a password gate on Hidden galleries asks before the section opens', async () => {
+  test('a legacy Hidden galleries password preference no longer gates the section', async () => {
     const defaultFetch = globals.fetch
     globals.fetch = (async (url: string) => {
       if (String(url).endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
@@ -4113,35 +4096,28 @@ describe('desktop catalogue workbench', () => {
         }),
       })
       const toggle = () => container.querySelector<HTMLButtonElement>('.lib-hidden-toggle')!
+      // Collapsed by default for screen privacy — but the signed-in owner is
+      // the only user, so one deliberate expansion reveals directly. The
+      // legacy hash still sitting in the preferences is inert.
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
       toggle().click()
-      await settle()
-      // The section stays shut until the password clears.
-      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
-      const passwordField = () => container.querySelector<HTMLInputElement>('.m-sheet input[type="password"]')!
-      expect(passwordField()).not.toBeNull()
-      setInput(passwordField(), 'nope')
-      await settle()
-      sheetButton(container, 'Open')!.click()
-      await settle()
-      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
-      // The sheet re-renders on the failed attempt — re-query the field.
-      setInput(passwordField(), 'word')
-      await settle()
-      sheetButton(container, 'Open')!.click()
       await settle()
       expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
-      // Collapsing re-locks — the next open asks again.
+      expect(container.querySelector('.m-sheet input[type="password"]')).toBeNull()
+      // Collapsing conceals again; re-expanding reveals without asking.
       toggle().click()
       await settle()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
       toggle().click()
       await settle()
-      expect(container.querySelector('.m-sheet input[type="password"]')).not.toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
+      expect(container.querySelector('.m-sheet input[type="password"]')).toBeNull()
     } finally {
       globals.fetch = defaultFetch
     }
   })
 
-  test('an enrolled device opens Hidden galleries online with the Library password', async () => {
+  test('an enrolled device opens Hidden galleries online without a second proof', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -4171,30 +4147,23 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
       const toggle = () => container.querySelector<HTMLButtonElement>('.lib-hidden-toggle')!
       await waitFor(() => toggle())
+      // Collapsed by default — expansion reveals directly, consuming no
+      // native verification attempt because there is nothing left to verify.
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
+      toggle().click()
+      await settle()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
+      expect(container.querySelector('.m-sheet input[type="password"]')).toBeNull()
+      expect(lockMaterial?.failedAttempts ?? 0).toBe(0)
+
+      // Collapsing conceals again; re-expanding never asks.
       toggle().click()
       await settle()
       expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
-      expect(container.textContent).toContain('Enter the Library password to open this section.')
-      const passwordField = () => container.querySelector<HTMLInputElement>('.m-sheet input[type="password"]')!
-      setInput(passwordField(), 'a wrong guess here')
-      await settle()
-      sheetButton(container, 'Open')!.click()
-      expect(await waitFor(() => container.textContent?.includes('That password does not match'))).toBe(true)
-      expect(lockMaterial?.failedAttempts).toBe(1)
-      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).toBeNull()
-
-      setInput(passwordField(), password)
-      await settle()
-      sheetButton(container, 'Open')!.click()
-      expect(await waitFor(() => container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`))).not.toBeNull()
-      expect(lockMaterial?.failedAttempts).toBe(0)
-
-      // Collapsing relocks — the next open asks again.
       toggle().click()
       await settle()
-      toggle().click()
-      await settle()
-      expect(container.querySelector('.m-sheet input[type="password"]')).not.toBeNull()
+      expect(container.querySelector(`[data-gallery-card="${GALLERY_ID}"]`)).not.toBeNull()
+      expect(container.querySelector('.m-sheet input[type="password"]')).toBeNull()
     } finally {
       globals.fetch = defaultFetch
     }

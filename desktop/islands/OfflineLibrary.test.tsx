@@ -3,7 +3,6 @@ import { Window } from 'happy-dom'
 import { flushSync } from 'hono/jsx/dom'
 import { unmountTracker } from '../../test/unmount'
 import OfflineLibrary from './OfflineLibrary'
-import { OfflineUnlockError } from '../lib/offline-access'
 import type { OfflineUnlockResult } from '../lib/offline-access'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
 import { defaultGallerySettings } from '../../app/lib/gallery-settings'
@@ -107,7 +106,7 @@ const resultFor = (behavior: ScopeBehavior, spies: {
 const mount = async (result: OfflineUnlockResult, props: Partial<Parameters<typeof OfflineLibrary>[0]> = {}) => {
   const container = dom.document.createElement('div')
   dom.document.body.appendChild(container)
-  mounts.mount(<OfflineLibrary result={result} onGoOnline={() => {}} onSignOut={() => {}} verifyPassword={async () => undefined} {...props} />, container as unknown as HTMLElement)
+  mounts.mount(<OfflineLibrary result={result} onGoOnline={() => {}} onSignOut={() => {}} {...props} />, container as unknown as HTMLElement)
   await settle()
   return container as unknown as HTMLElement
 }
@@ -115,12 +114,6 @@ const mount = async (result: OfflineUnlockResult, props: Partial<Parameters<type
 const buttonByText = (root: HTMLElement, text: string) =>
   [...root.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === text)
 
-const setNativeValue = (input: HTMLInputElement, value: string) => {
-  const setter = Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, 'value')?.set
-    ?? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set
-  setter?.call(input, value)
-  input.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event)
-}
 const rowButton = (root: HTMLElement, id = 'row-1') => root.querySelector<HTMLButtonElement>(`[data-offline-row="${id}"]`)
 
 beforeAll(() => {
@@ -254,7 +247,7 @@ describe('OfflineLibrary', () => {
     expect(container.querySelector('.offline-hidden-toggle')).toBeNull()
   })
 
-  test('the hidden section toggle asks for the Library password instead of listing titles', async () => {
+  test('the hidden section keeps its titles collapsed until one deliberate expansion', async () => {
     const { result, calls } = resultFor({
       rows: [{ id: 'row-1', title: 'Kashmir offline' }],
       hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
@@ -266,54 +259,25 @@ describe('OfflineLibrary', () => {
     expect(toggle?.textContent).toContain('(1)')
     expect(container.textContent).not.toContain('Hidden album')
 
+    // The owner proved themselves at the unlock gate — expansion reveals
+    // directly, with no second proof and no password field anywhere.
     toggle!.click()
     await settle()
-    expect(container.querySelector('.m-sheet')).not.toBeNull()
-    expect(container.querySelector<HTMLInputElement>('input[type="password"]')).not.toBeNull()
-    expect(container.textContent).not.toContain('Hidden album')
-    expect(calls.reveals).toBe(0)
-  })
-
-  test('a wrong password keeps the section concealed and reports the failure', async () => {
-    const { result, calls } = resultFor({
-      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
-      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
-    })
-    const container = await mount(result, {
-      verifyPassword: async () => { throw new OfflineUnlockError('incorrect-password', 'Incorrect Library password') },
-    })
-    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
-    await settle()
-    const input = container.querySelector<HTMLInputElement>('input[type="password"]')!
-    setNativeValue(input, 'wrong password')
-    await settle()
-    container.querySelector<HTMLButtonElement>('form.offline-hidden-form button[type="submit"], .m-sheet button[type="submit"]')!.click()
-    await settle()
-    expect(calls.reveals).toBe(0)
-    expect(container.textContent).not.toContain('Hidden album')
-    expect(container.querySelector('.m-sheet [role="alert"], .m-sheet .offline-hidden-note')?.textContent).toContain('Incorrect Library password')
-  })
-
-  test('the correct password reveals hidden rows and collapsing conceals them again', async () => {
-    const { result, calls } = resultFor({
-      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
-      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
-    })
-    const verified: string[] = []
-    const container = await mount(result, {
-      verifyPassword: async (password: string) => { verified.push(password) },
-    })
-    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
-    await settle()
-    const input = container.querySelector<HTMLInputElement>('input[type="password"]')!
-    setNativeValue(input, 'correct library password')
-    await settle()
-    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
-    await settle()
-
-    expect(verified).toEqual(['correct library password'])
+    expect(container.querySelector('input[type="password"]')).toBeNull()
     expect(calls.reveals).toBe(1)
-    expect(container.querySelector('.m-sheet')).toBeNull()
+    expect(container.textContent).toContain('Hidden album')
+  })
+
+  test('expanding reveals hidden rows and collapsing conceals them again', async () => {
+    const { result, calls } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
+      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
+    })
+    const container = await mount(result)
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+    await settle()
+
+    expect(calls.reveals).toBe(1)
     expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('true')
     const hiddenRow = container.querySelector<HTMLButtonElement>('[data-offline-row="hidden-1"]')
     expect(hiddenRow).not.toBeNull()
@@ -332,10 +296,6 @@ describe('OfflineLibrary', () => {
     })
     const container = await mount(result)
     container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
-    await settle()
-    setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
-    await settle()
-    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
     await settle()
 
     container.querySelector<HTMLButtonElement>('[data-offline-row="hidden-1"]')!.click()
@@ -360,12 +320,8 @@ describe('OfflineLibrary', () => {
       if (hiddenLists === 2) await refreshGate
       return hidden
     }
-    const container = await mount(result, { verifyPassword: async () => undefined })
+    const container = await mount(result)
     container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
-    await settle()
-    setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
-    await settle()
-    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
     await settle()
     expect(container.querySelector('[data-offline-row="hidden-1"]')).not.toBeNull()
 
@@ -386,103 +342,44 @@ describe('OfflineLibrary', () => {
     expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
   })
 
-  test('dismissing the sheet during a pending verification never reveals hidden rows', async () => {
-    const { result, calls } = resultFor({
+  test('a collapse during the pending reveal never publishes hidden rows', async () => {
+    const { result } = resultFor({
       rows: [{ id: 'row-1', title: 'Kashmir offline' }],
       hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
     })
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    const container = await mount(result, { verifyPassword: async () => { await gate } })
-    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
-    await settle()
-    setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
-    await settle()
-    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
-    await settle()
-    // The check is still pending — dismiss the sheet through its scrim,
-    // then let the verification resolve. The dead attempt must not move
-    // the reveal flag or publish a single hidden title.
-    container.querySelector<HTMLElement>('.m-scrim')!.click()
-    await settle()
-    release()
-    await settle()
-    expect(calls.reveals).toBe(0)
-    expect(container.textContent).not.toContain('Hidden album')
-    expect(container.querySelector('.m-sheet')).toBeNull()
-    expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
-  })
-
-  test('dismissing the sheet while hidden rows list conceals the abandoned reveal at once', async () => {
-    const { result, calls } = resultFor({
-      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
-      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
-    })
-    // The password resolves at once; the listHidden await is where the
-    // dismissal lands. The reveal already happened, so dismissal itself —
-    // not the dead continuation — is what undoes it.
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
     const scope = result.scope as unknown as { listHidden: () => Promise<{ id: string; title: string }[]> }
     const originalListHidden = scope.listHidden.bind(scope)
     scope.listHidden = async () => { await gate; return originalListHidden() }
-    const container = await mount(result, { verifyPassword: async () => undefined })
+    const container = await mount(result)
     container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
     await settle()
-    setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
+    // The list is still in flight — collapse before it answers. The rows
+    // fetched for the abandoned expansion must never publish behind it.
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
     await settle()
-    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
-    await settle()
-    container.querySelector<HTMLElement>('.m-scrim')!.click()
-    await settle()
-    expect(calls.reveals).toBe(1)
-    expect(calls.conceals).toBe(1)
     release()
     await settle()
-    expect(calls.conceals).toBe(1)
     expect(container.textContent).not.toContain('Hidden album')
+    expect(container.querySelector('[data-offline-row="hidden-1"]')).toBeNull()
     expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
   })
 
-  test('a stale first attempt never conceals a newer hidden reveal', async () => {
+  test('a re-expansion after collapse still publishes the current rows once', async () => {
     const { result, calls } = resultFor({
       rows: [{ id: 'row-1', title: 'Kashmir offline' }],
       hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
     })
-    let releaseFirst!: () => void
-    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
-    const scope = result.scope as unknown as { listHidden: () => Promise<{ id: string; title: string }[]> }
-    const originalListHidden = scope.listHidden.bind(scope)
-    let lists = 0
-    scope.listHidden = async () => {
-      lists += 1
-      if (lists === 1) await firstGate
-      return originalListHidden()
-    }
-    const container = await mount(result, { verifyPassword: async () => undefined })
-    const submit = async () => {
-      container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
-      await settle()
-      setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
-      await settle()
-      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
-      await settle()
-    }
-
-    await submit()
-    container.querySelector<HTMLElement>('.m-scrim')!.click()
+    const container = await mount(result)
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
     await settle()
-    expect(calls.conceals).toBe(1)
-
-    // The owner immediately proves the password again. That newer reveal is
-    // visible before the first attempt's listHidden continuation returns.
-    await submit()
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+    await settle()
+    expect(container.querySelector('[data-offline-row="hidden-1"]')).toBeNull()
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+    await settle()
     expect(calls.reveals).toBe(2)
-    expect(container.querySelector('[data-offline-row="hidden-1"]')).not.toBeNull()
-
-    releaseFirst()
-    await settle()
-    expect(calls.conceals).toBe(1)
     expect(container.querySelector('[data-offline-row="hidden-1"]')).not.toBeNull()
     expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('true')
   })
