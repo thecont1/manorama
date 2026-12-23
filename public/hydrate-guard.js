@@ -136,6 +136,15 @@
       when: Date.now(),
     })
     if (pending.length > 32) pending.shift()
+    // The island's listeners bind at render() but data-hono-live waits one
+    // frame — inside that frame this capture listener still sees a cold
+    // island while the real handler is already live. Without suppression
+    // the intent fires once now and once again at replay. Everything the
+    // buffer accepts is natively dead (anchors, form controls and native-
+    // effect pointer/wheel input are excluded above), so swallowing the
+    // original delivery loses nothing: the replay becomes the single one.
+    event.preventDefault()
+    event.stopImmediatePropagation()
   }
   var types = ['click', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel']
   for (var t = 0; t < types.length; t++) {
