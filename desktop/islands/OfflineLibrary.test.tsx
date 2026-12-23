@@ -329,6 +329,48 @@ describe('OfflineLibrary', () => {
     expect(container.querySelector('.viewer-stage')).not.toBeNull()
   })
 
+  test('a refresh that crosses concealment never republishes hidden rows', async () => {
+    const { result } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
+      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
+    })
+    let releaseRefresh!: () => void
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    const scope = result.scope as unknown as { listHidden: () => Promise<{ id: string; title: string }[]> }
+    const originalListHidden = scope.listHidden.bind(scope)
+    let hiddenLists = 0
+    scope.listHidden = async () => {
+      hiddenLists += 1
+      const hidden = await originalListHidden()
+      if (hiddenLists === 2) await refreshGate
+      return hidden
+    }
+    const container = await mount(result, { verifyPassword: async () => undefined })
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+    await settle()
+    setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
+    await settle()
+    container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
+    await settle()
+    expect(container.querySelector('[data-offline-row="hidden-1"]')).not.toBeNull()
+
+    // Closing any viewer refreshes the Library in place. Park that refresh
+    // inside its second listHidden call, conceal the section, then let the
+    // older fetch answer: its rows belong to the abandoned reveal state.
+    rowButton(container, 'row-1')!.click()
+    await settle()
+    container.querySelector<HTMLElement>('[data-veil-chrome] [data-chrome-library]')!.click()
+    await settle()
+    expect(hiddenLists).toBe(2)
+    container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+    await settle()
+    expect(container.querySelector('[data-offline-row="hidden-1"]')).toBeNull()
+    releaseRefresh()
+    await settle()
+    expect(container.querySelector('[data-offline-row="hidden-1"]')).toBeNull()
+    expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
   test('dismissing the sheet during a pending verification never reveals hidden rows', async () => {
     const { result, calls } = resultFor({
       rows: [{ id: 'row-1', title: 'Kashmir offline' }],
@@ -356,14 +398,14 @@ describe('OfflineLibrary', () => {
     expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
   })
 
-  test('dismissing the sheet while hidden rows list still unpublishes the attempt', async () => {
+  test('dismissing the sheet while hidden rows list conceals the abandoned reveal at once', async () => {
     const { result, calls } = resultFor({
       rows: [{ id: 'row-1', title: 'Kashmir offline' }],
       hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
     })
     // The password resolves at once; the listHidden await is where the
-    // dismissal lands. The reveal already happened — the late continuation
-    // must undo it rather than leave the scope exposed with the sheet gone.
+    // dismissal lands. The reveal already happened, so dismissal itself —
+    // not the dead continuation — is what undoes it.
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
     const scope = result.scope as unknown as { listHidden: () => Promise<{ id: string; title: string }[]> }
@@ -378,12 +420,56 @@ describe('OfflineLibrary', () => {
     await settle()
     container.querySelector<HTMLElement>('.m-scrim')!.click()
     await settle()
+    expect(calls.reveals).toBe(1)
+    expect(calls.conceals).toBe(1)
     release()
     await settle()
-    expect(calls.reveals).toBe(1)
-    expect(calls.conceals).toBeGreaterThanOrEqual(1)
+    expect(calls.conceals).toBe(1)
     expect(container.textContent).not.toContain('Hidden album')
     expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  test('a stale first attempt never conceals a newer hidden reveal', async () => {
+    const { result, calls } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
+      hidden: [{ id: 'hidden-1', title: 'Hidden album' }],
+    })
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const scope = result.scope as unknown as { listHidden: () => Promise<{ id: string; title: string }[]> }
+    const originalListHidden = scope.listHidden.bind(scope)
+    let lists = 0
+    scope.listHidden = async () => {
+      lists += 1
+      if (lists === 1) await firstGate
+      return originalListHidden()
+    }
+    const container = await mount(result, { verifyPassword: async () => undefined })
+    const submit = async () => {
+      container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')!.click()
+      await settle()
+      setNativeValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'correct library password')
+      await settle()
+      container.querySelector<HTMLButtonElement>('.m-sheet button[type="submit"]')!.click()
+      await settle()
+    }
+
+    await submit()
+    container.querySelector<HTMLElement>('.m-scrim')!.click()
+    await settle()
+    expect(calls.conceals).toBe(1)
+
+    // The owner immediately proves the password again. That newer reveal is
+    // visible before the first attempt's listHidden continuation returns.
+    await submit()
+    expect(calls.reveals).toBe(2)
+    expect(container.querySelector('[data-offline-row="hidden-1"]')).not.toBeNull()
+
+    releaseFirst()
+    await settle()
+    expect(calls.conceals).toBe(1)
+    expect(container.querySelector('[data-offline-row="hidden-1"]')).not.toBeNull()
+    expect(container.querySelector<HTMLButtonElement>('.offline-hidden-toggle')?.getAttribute('aria-expanded')).toBe('true')
   })
 
   test('a truly empty Library points at online Settings → Update offline Library', async () => {

@@ -87,7 +87,9 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
     // out of eligibility must remove it here, not only at the next toggle.
     if (hiddenRevealedRef.current) {
       const hidden = await result.scope.listHidden()
-      if (aliveRef.current) setHiddenRows(hidden)
+      // Concealment during the await owns the section now: publishing the
+      // rows this in-flight refresh already fetched would re-expose them.
+      if (aliveRef.current && hiddenRevealedRef.current) setHiddenRows(hidden)
     }
   }, [result.scope])
 
@@ -102,13 +104,11 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
     setHiddenBusy(false)
   }, [result.scope])
 
-  const dismissHiddenPrompt = useCallback(() => {
-    hiddenAttemptRef.current += 1
-    setHiddenPrompt(false)
-    setHiddenDraft('')
-    setHiddenNote(null)
-    setHiddenBusy(false)
-  }, [])
+  // Dismissal is concealment: the abandoned attempt may already have moved
+  // the scope's reveal flag while its list is still in flight, and undoing
+  // that exposure here means the stale continuation must not conceal later,
+  // because a newer attempt may have re-revealed in the meantime.
+  const dismissHiddenPrompt = concealHidden
 
   const toggleHidden = useCallback(() => {
     if (hiddenRevealedRef.current) {
@@ -145,10 +145,7 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut, verifyPa
     const hidden = await result.scope.listHidden()
     if (!aliveRef.current) return
     // listHidden awaited too — re-check currency before anything publishes.
-    if (hiddenAttemptRef.current !== attempt) {
-      result.scope.conceal()
-      return
-    }
+    if (hiddenAttemptRef.current !== attempt) return
     hiddenRevealedRef.current = true
     setHiddenRows(hidden)
     setHiddenBusy(false)
