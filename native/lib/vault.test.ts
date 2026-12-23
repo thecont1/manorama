@@ -92,6 +92,21 @@ const makeVault = (maxBytes = 256 * 1024 * 1024) => {
   return { vault, storage, keys }
 }
 
+describe('Capacitor vault read adapter', () => {
+  const reader = (readFile: () => Promise<never>) => ({ readFile }) as never
+
+  test('native and web absence answers are null', async () => {
+    const nativeAbsent = Object.assign(new Error("'readFile' failed because file does not exist."), { code: 'OS-PLUG-FILE-0008' })
+    await expect(__private__.capacitorVaultRead(reader(async () => { throw nativeAbsent }), 'missing.bin')).resolves.toBeNull()
+    await expect(__private__.capacitorVaultRead(reader(async () => { throw Error('File does not exist.') }), 'missing.bin')).resolves.toBeNull()
+  })
+
+  test('a genuine read failure propagates instead of reading as absence', async () => {
+    const failure = Object.assign(new Error('permission denied'), { code: 'OS-PLUG-FILE-0013' })
+    await expect(__private__.capacitorVaultRead(reader(async () => { throw failure }), 'damaged.bin')).rejects.toBe(failure)
+  })
+})
+
 describe('EncryptedVault', () => {
   test('read-only never repairs corrupt records, invalid keys or absent files', async () => {
     const { vault, storage, keys } = makeVault()

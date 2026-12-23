@@ -187,10 +187,29 @@ const fileExists = async (path: string): Promise<boolean> => {
   try { await Filesystem.stat({ path, directory: VAULT_DIRECTORY }); return true } catch { return false }
 }
 
+/** Capacitor reports a genuinely absent file with OS-PLUG-FILE-0008 on the
+ *  native platforms; its web fallback throws the older exact message. Every
+ *  other read failure is vault damage or IO uncertainty and must propagate:
+ *  `null` is the empty-index signal, never a generic error shape. */
+const capacitorFileAbsent = (error: unknown): boolean => {
+  const code = (error as { code?: unknown })?.code
+  return code === 'OS-PLUG-FILE-0008' || (code == null && describeError(error).trim() === 'File does not exist.')
+}
+
+type CapacitorFileReader = Pick<typeof Filesystem, 'readFile'>
+
+const capacitorVaultRead = async (filesystem: CapacitorFileReader, path: string): Promise<Uint8Array | null> => {
+  try {
+    const result = await filesystem.readFile({ path, directory: VAULT_DIRECTORY })
+    return typeof result.data === 'string' ? fromBase64(result.data) : new Uint8Array(await result.data.arrayBuffer())
+  } catch (error) {
+    if (capacitorFileAbsent(error)) return null
+    throw error
+  }
+}
+
 const nativeStorage: VaultStorageProvider = {
-  async read(path) {
-    try { const result = await Filesystem.readFile({ path, directory: VAULT_DIRECTORY }); return typeof result.data === 'string' ? fromBase64(result.data) : new Uint8Array(await result.data.arrayBuffer()) } catch { return null }
-  },
+  read: (path) => capacitorVaultRead(Filesystem, path),
   async write(path, bytes) { await Filesystem.writeFile({ path, data: toBase64(bytes), directory: VAULT_DIRECTORY, recursive: true }) },
   async move(from, to) { await Filesystem.rename({ from, to, directory: VAULT_DIRECTORY }) },
   async remove(path) {
@@ -675,5 +694,5 @@ const indexedPathsOf = (index: Index): string[] => Object.values(index.entries).
 
 export const createProductionVault = (options: Omit<VaultOptions, 'storage' | 'keys' | 'crypto'> = {}): EncryptedVault => new EncryptedVault(options)
 export const productionVault = createProductionVault()
-export const __private__ = { pack, unpack, entryPath, galleryKey, encodeId, decodeId, HEADER_BYTES, NONCE_BYTES, TAG_BYTES }
+export const __private__ = { pack, unpack, entryPath, galleryKey, encodeId, decodeId, capacitorVaultRead, HEADER_BYTES, NONCE_BYTES, TAG_BYTES }
 export type { Entry, Index }

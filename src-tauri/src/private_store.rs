@@ -550,8 +550,14 @@ mod tests {
             serde_json::to_string(&v1_envelope()).unwrap(),
         );
         assert!(!valid_snapshot(&garbage));
-        // Key order and extra keys are part of the canonical form.
-        let reordered = container.replacen(r#"{"version":2,"current"#, r#"{"current"#, 1);
+        // Key order and extra keys are part of the canonical form. This
+        // container keeps version/current/previous and both payloads intact —
+        // only their object-key order is noncanonical.
+        let reordered = format!(
+            r#"{{"current":{},"version":2,"previous":{}}}"#,
+            serde_json::to_string(&v3_wrapper()).unwrap(),
+            serde_json::to_string(&v1_envelope()).unwrap(),
+        );
         assert!(!valid_snapshot(&reordered));
         assert!(!valid_snapshot(&container.replacen(r#"{"version":2,"#, r#"{"version":2,"extra":1,"#, 1)));
         // Outright garbage is refused.

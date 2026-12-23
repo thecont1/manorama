@@ -963,7 +963,7 @@ final class NativeBridge {
 
         case "vault_read":
             let path = try vaultPath(args["path"] as? String ?? "")
-            let data = try await offMain { try? Data(contentsOf: path) }
+            let data = try await offMain { try Self.readVaultFileData(at: path) }
             guard let data else { return NSNull() }
             return ["__bytes": data.base64EncodedString()]
         case "vault_write":
@@ -2523,6 +2523,14 @@ final class NativeBridge {
             throw BridgeError.failed("that vault path escapes the vault")
         }
         return candidate
+    }
+
+    /// `nil` is exactly absence, matching the Tauri lane's NotFound empty
+    /// answer. Permission, IO and format failures remain errors so a damaged
+    /// vault never masquerades as an empty one.
+    nonisolated static func readVaultFileData(at url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
     nonisolated private func writeVaultFile(_ url: URL, bytes: Data) throws {

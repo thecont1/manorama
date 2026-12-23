@@ -150,6 +150,19 @@ final class BoundaryTests {
         }
         check("fixture has real images", made >= 1, "made=\(made)")
 
+        do {
+            let missing = try NativeBridge.readVaultFileData(at: fixture.appendingPathComponent("missing-vault-record.bin"))
+            check("vault read maps absence to nil", missing == nil)
+        } catch {
+            check("vault read maps absence to nil", false, error.localizedDescription)
+        }
+        do {
+            _ = try NativeBridge.readVaultFileData(at: fixture)
+            check("vault read propagates a non-absence failure", false, "directory read unexpectedly succeeded")
+        } catch {
+            check("vault read propagates a non-absence failure", true)
+        }
+
         // --- 1. Bookmark round-trip -------------------------------------
         let bookmark: Data
         do {
@@ -1349,6 +1362,8 @@ final class BoundaryTests {
         check("write gate refuses a nested v2 container", !OfflineSnapshotValidator.valid(nestedV2), "")
         let identical = "{\"version\":2,\"current\":\"\(embeddedV1)\",\"previous\":\"\(embeddedV1)\"}"
         check("write gate refuses identical v2 payloads", !OfflineSnapshotValidator.valid(identical), "")
+        let reorderedV2 = "{\"current\":\"\(embeddedV3)\",\"version\":2,\"previous\":\"\(embeddedV1)\"}"
+        check("write gate refuses noncanonical v2 key order", !OfflineSnapshotValidator.valid(reorderedV2), "")
         check("write gate refuses whitespace in a wrapper",
               !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(of: "{\"version\":3,", with: "{ \"version\":3,")), "")
         check("write gate refuses garbage", !OfflineSnapshotValidator.valid("plaintext"), "")
