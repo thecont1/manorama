@@ -328,10 +328,11 @@ test.describe('the marketing homepage', () => {
     await waitForScrollToSettle(page, heading)
     const box = await heading.boundingBox()
     const header = await page.locator('.home-header').boundingBox()
-    // The heading must actually reach the viewport at the sticky-header
-    // offset — visibility alone passes for a heading left offscreen.
-    const offset = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop))
-    expect(box!.y).toBeGreaterThanOrEqual(offset - 1)
+    // The heading must actually clear the sticky header's own bottom edge —
+    // visibility alone passes for a heading left offscreen, and padding
+    // arithmetic alone proves nothing if that padding is reduced or unset.
+    const clearance = header!.y + header!.height
+    expect(box!.y).toBeGreaterThanOrEqual(clearance - 1)
     expect(box!.y).toBeLessThan(header!.height + 120)
   })
 
@@ -355,9 +356,9 @@ test.describe('the marketing homepage', () => {
       await waitForScrollToSettle(page, target)
       const header = await page.locator('.home-header').boundingBox()
       const section = await target.boundingBox()
-      // The section lands at the document's configured sticky-header offset.
-      const offset = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop))
-      expect(section!.y, `${label} → ${href}`).toBeGreaterThanOrEqual(offset - 1)
+      // The section lands clear of the sticky header's measured bottom edge.
+      const clearance = header!.y + header!.height
+      expect(section!.y, `${label} → ${href}`).toBeGreaterThanOrEqual(clearance - 1)
       expect(section!.y, `${label} → ${href}`).toBeLessThan(header!.height + 120)
     }
   })

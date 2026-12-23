@@ -327,13 +327,13 @@ describe('buildLocalOwnershipSnapshot', () => {
     }
     const first = record({ ...base, hidden: ['zeta.jpg', 'alpha.png'] })
     const second = record({ ...base, hidden: ['alpha.png', 'zeta.jpg'] })
-    const build = async (current: LocalGalleryRecord) => {
+    const build = async (current: LocalGalleryRecord, probeReply = replyFor(current)) => {
       const result = await buildLocalOwnershipSnapshot({
         account: ACCOUNT,
         catalogue: catalogue([current]),
         nativeDeviceId: DEVICE,
         mirrors: [mirror({ itemCount: 3 })],
-        probe: probeReturning(new Map([[ROOT, replyFor(current)]])),
+        probe: probeReturning(new Map([[ROOT, probeReply]])),
       })
       expect(result.rows).toHaveLength(1)
       return result.rows[0].sourceDigest
@@ -341,7 +341,12 @@ describe('buildLocalOwnershipSnapshot', () => {
     const digest = await build(first)
     expect(digest).toBe(await build(second))
     const reversed = record({ ...base, hidden: first.hidden, items: [...base.items].reverse() })
-    expect(digest).not.toBe(await build(reversed))
+    // Reversing the probe rows must reverse the same id/inode pairs. Deriving
+    // a fresh positional reply would silently re-pair every id with a
+    // different inode and prove identity drift rather than order sensitivity.
+    const originalReply = replyFor(first)
+    const reversedReply = { ...originalReply, items: [...originalReply.items].reverse() }
+    expect(digest).not.toBe(await build(reversed, reversedReply))
   })
 
   test('caps the mirrored count at the scanner limit without admitting extra scanned items', async () => {
