@@ -425,6 +425,12 @@ export const buildLocalOwnershipSnapshot = async (
     hidden: boolean
     reason: UnprovenLocalConfirmationReason
   }>()
+  // Ids admitted as exact mirror rows this pass. A confirmation carried
+  // over from an earlier pass — when the mirror was still absent or
+  // mismatched — stays valid once the account's sync catches up and the
+  // row binds on its own; only ids the owner could never have confirmed
+  // are rejected.
+  const mirroredExactly = new Set<string>()
 
   if (catalogue.deviceId !== input.nativeDeviceId) {
     return {
@@ -471,6 +477,7 @@ export const buildLocalOwnershipSnapshot = async (
     const exact = candidates.length === 1 && candidates[0].deviceId === catalogue.deviceId &&
       mirrorProjectionMatches(record, catalogue.deviceId, candidates[0])
     if (exact) {
+      mirroredExactly.add(record.id)
       rows.push({ account, hidden, id: record.id, kind: 'mirror', sourceDigest: digest, title })
       continue
     }
@@ -485,7 +492,7 @@ export const buildLocalOwnershipSnapshot = async (
 
   const confirmed = new Set(confirmation.confirmedIds)
   for (const id of confirmed) {
-    if (!unproven.has(id)) invalidInput()
+    if (!unproven.has(id) && !mirroredExactly.has(id)) invalidInput()
   }
 
   for (const [id, candidate] of unproven) {

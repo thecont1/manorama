@@ -111,6 +111,32 @@ describe('EncryptedVault', () => {
     expect(await vault.read('g', 'i', options)).toBeUndefined()
     expect(storage.files.get(VAULT_INDEX_PATH)).toBe(index)
   })
+  test('a read-only touch propagates a listing failure instead of reporting everything missing', async () => {
+    const { vault, storage } = makeVault()
+    await vault.write('g', 'i', bytes('fixture'))
+    storage.listAvailable = false
+    await expect(vault.touch('g', ['i'], { readOnly: true })).rejects.toThrow('Enumeration unavailable')
+    // The writable fallback is untouched: a listing failure falls back to
+    // index membership exactly as before.
+    await expect(vault.touch('g', ['i'])).resolves.toEqual([])
+  })
+
+  test('a read-only touch on storage without enumeration is usage-unavailable, not mass-missing', async () => {
+    const { vault, storage, keys } = makeVault()
+    await vault.write('g', 'i', bytes('fixture'))
+    // A provider without the `list` capability at all, over the same bytes.
+    const noList: VaultStorageProvider = {
+      read: (path) => storage.read(path),
+      write: (path, data) => storage.write(path, data),
+      remove: (path) => storage.remove(path),
+      move: (from, to) => storage.move(from, to),
+    }
+    const readOnlyVault = new EncryptedVault({ storage: noList, keys, crypto: deterministicCrypto })
+    await expect(readOnlyVault.touch('g', ['i'], { readOnly: true })).rejects.toMatchObject({ name: 'VaultUsageUnavailableError' })
+    // Non-read-only keeps the index-only fallback.
+    await expect(readOnlyVault.touch('g', ['i'])).resolves.toEqual([])
+  })
+
   test('round-trips encrypted gallery entries without storing plaintext', async () => {
     const { vault, storage, keys } = makeVault()
     await vault.write('gallery-a', 'frame-1', bytes('private photograph'))

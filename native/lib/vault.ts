@@ -491,11 +491,19 @@ export class EncryptedVault {
     return this.serial(async () => {
       const index = await this.loadIndex()
       let onDisk: Set<string> | null = null
+      // In read-only mode there is no index-only fallback that could heal a
+      // wrong answer: reporting every entry as missing off a transient
+      // listing failure converts it into durable blocks downstream, so the
+      // failure itself is the honest result. A storage that cannot enumerate
+      // at all is the same unavailability, not a mass absence.
+      if (options.readOnly && !this.storage.list) throw new VaultUsageUnavailableError()
       try {
         const files = await this.listFilesIfAvailable()
         if (files) onDisk = new Set(files.map((file) => file.path))
-      } catch { onDisk = null }
-      if (options.readOnly && !onDisk) return [...entryIds]
+      } catch (error) {
+        if (options.readOnly) throw error
+        onDisk = null
+      }
       const missing: string[] = []
       const present: Entry[] = []
       for (const entryId of entryIds) {

@@ -184,10 +184,14 @@ test('a wrong password reaches the persistent native attempt and is not a local 
   expect(f.events.some(event => event === 'read:offline-library.json')).toBe(false)
 })
 
-test('even a too-short wrong password derives a candidate and consumes a native attempt', async () => {
+test('even a sub-minimum wrong password derives a candidate and consumes a native attempt', async () => {
+  // '123' is below the four-character enrollment floor: if the minimum ever
+  // leaked into verification, this attempt would die before the native
+  // counter — a local verifier bypass. Verification deliberately disables
+  // enforcement so every plausible wrong answer stays a durable failure.
   const f = await makeIO()
   const failure = await unlockOfflineLibrary({
-    password: '1234',
+    password: '123',
     environment: environment(),
     nowSeconds: 150,
   }, f.io).catch(error => error)
@@ -478,6 +482,20 @@ test('hidden verification counts a wrong password without exposing which check f
     .catch(error => error)
   expect(failure).toBeInstanceOf(OfflineUnlockError)
   expect(failure.kind).toBe('incorrect-password')
+  expect(f.current()?.failedAttempts).toBe(1)
+}, 30000)
+
+test('hidden verification derives a candidate for a sub-minimum wrong password too', async () => {
+  // Same door, same rule: '123' never enrolled anywhere, but the Hidden
+  // re-prompt shares the unlock's persistent counter, so the attempt must
+  // reach it. verifyOfflineLibraryPassword independently disables the
+  // enrollment floor — intended, since both prompts guard one password.
+  const f = await makeVerifyIO()
+  const failure = await verifyOfflineLibraryPassword({ password: '123', nowSeconds: 150 }, f.io)
+    .catch(error => error)
+  expect(failure).toBeInstanceOf(OfflineUnlockError)
+  expect(failure.kind).toBe('incorrect-password')
+  expect(f.attempts).toHaveLength(1)
   expect(f.current()?.failedAttempts).toBe(1)
 }, 30000)
 

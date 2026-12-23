@@ -751,8 +751,23 @@ test('openSavedSnapshot refuses before decryption while unauthorized', async () 
   const { sealed, key } = await fixture
   const h = harness()
   const { store } = makeStore()
+  // The envelope is tampered and the digest mismatched: any decryption
+  // attempt throws. A clean undefined is therefore proof the refusal ran
+  // before the decrypt, not after it.
   const scope = await openSavedSnapshot(makeSnapshotInput({ authorized: () => false }).input,
-    binding, key, sealed.envelope, sealed.digest, store, h.env)
+    binding, key, tamper(sealed.envelope, 20), tamper(sealed.digest, 0), store, h.env)
+  expect(scope).toBeUndefined()
+}, 30000)
+
+test('openSavedSnapshot refuses before decryption when the grant clock is already invalid', async () => {
+  const { sealed, key } = await fixture
+  const h = harness()
+  const { store } = makeStore()
+  // Same proof through the clock gate: the grant expired long ago, and the
+  // tampered inputs throw if decryption is so much as attempted.
+  const scope = await openSavedSnapshot(makeSnapshotInput().input,
+    binding, key, tamper(sealed.envelope, 20), tamper(sealed.digest, 0), store,
+    { ...h.env, wall: () => 999_999_000 })
   expect(scope).toBeUndefined()
 }, 30000)
 

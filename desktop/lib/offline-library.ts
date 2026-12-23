@@ -508,6 +508,19 @@ export async function openSavedSnapshot(
   // scope proves must be the one this open was asked under.
   const boundInput = { ...input, grant: { ...input.grant } }
   const boundBinding = { ...binding }
+  // The documented pre-decryption gate: nothing is decrypted while the
+  // caller is unauthorized or the grant clock is already invalid. The same
+  // wall/elapsed pair openSavedSnapshotPlaintext rechecks with after the
+  // decrypt — a grant can still expire mid-decryption, so the post-check
+  // there stays.
+  const wall = environment.wall ?? (() => Date.now())
+  const elapsed = environment.elapsed ?? (() => performance.now())
+  const guard = clockGuard(wall, elapsed)
+  try {
+    if (boundInput.authorized() !== true || !guard(boundInput.grant)) return undefined
+  } catch {
+    return undefined
+  }
   const plaintext = await decryptSnapshot(key, boundBinding, envelope, expectedDigest)
   return openSavedSnapshotPlaintext(boundInput, boundBinding.account, plaintext, store, environment)
 }

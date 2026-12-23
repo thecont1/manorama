@@ -170,6 +170,49 @@ describe('buildLocalOwnershipSnapshot', () => {
     expect(second.rows[0].sourceDigest).toBe(await digestFixture(current, replyFor(current)))
   })
 
+  test('a confirmation from an earlier pass survives the mirror catching up exactly', async () => {
+    const current = record()
+    const probe = probeReturning(new Map([[ROOT, replyFor(current)]]))
+    // Pass one: the mirror is absent, so the folder asks for confirmation.
+    const first = await buildLocalOwnershipSnapshot({
+      account: ACCOUNT,
+      catalogue: catalogue([current]),
+      nativeDeviceId: DEVICE,
+      mirrors: [],
+      probe,
+    })
+    expect(first.rows).toEqual([])
+    expect(first.confirmations).toHaveLength(1)
+    expect(first.confirmations[0].reason).toBe('mirror-absent')
+    // Pass two: the account's sync has since written the exact mirror, and
+    // the owner's confirmation arrives in the same build. The row already
+    // binds as a mirror on its own evidence — the carried confirmation must
+    // neither invalidate the build nor downgrade the row to kind 'local'.
+    const second = await buildLocalOwnershipSnapshot({
+      account: ACCOUNT,
+      catalogue: catalogue([current]),
+      nativeDeviceId: DEVICE,
+      mirrors: [mirror()],
+      probe,
+      confirmation: { confirmedIds: [RECORD_ID], complete: true },
+    })
+    expect(second.exclusions).toEqual([])
+    expect(second.confirmations).toEqual([])
+    expect(second.rows).toHaveLength(1)
+    expect(second.rows[0].kind).toBe('mirror')
+  })
+
+  test('a confirmation naming an unknown id still invalidates the build', async () => {
+    await expect(buildLocalOwnershipSnapshot({
+      account: ACCOUNT,
+      catalogue: catalogue([record()]),
+      nativeDeviceId: DEVICE,
+      mirrors: [mirror()],
+      probe: probeReturning(new Map([[ROOT, replyFor(record())]])),
+      confirmation: { confirmedIds: [SECOND_RECORD_ID], complete: true },
+    })).rejects.toThrow()
+  })
+
   test('does not bind an unmirrored folder merely because its id was preselected before confirmation completed', async () => {
     const result = await buildLocalOwnershipSnapshot({
       account: ACCOUNT,
@@ -274,13 +317,31 @@ describe('buildLocalOwnershipSnapshot', () => {
     expect(result.rows[0].sourceDigest).toBe(await digestFixture({ ...current, rootPath: ROOT }, probe))
   })
 
-  test('sorting hidden ids does not change the digest, while persisted item order does', async () => {
-    const first = record({ hidden: ['zeta.jpg', 'alpha.png'] })
-    const second = record({ hidden: ['alpha.png', 'zeta.jpg'] })
-    const probe = replyFor(first)
-    const reversed = record({ items: [...first.items].reverse() })
-    expect(await digestFixture(first, probe)).toBe(await digestFixture(second, probe))
-    expect(await digestFixture(first, probe)).not.toBe(await digestFixture(reversed, { ...probe, items: [...probe.items].reverse() }))
+  test('sorting hidden ids does not change the built digest, while persisted item order does', async () => {
+    // Three items with two hidden, so the rows are neither all-concealed nor
+    // order-trivial — and the comparison runs through the builder itself,
+    // so the normalization being pinned is the production one.
+    const base = {
+      itemCount: 3,
+      items: [item('zeta.jpg', 0), item('alpha.png', 1), item('beta.jpg', 2)],
+    }
+    const first = record({ ...base, hidden: ['zeta.jpg', 'alpha.png'] })
+    const second = record({ ...base, hidden: ['alpha.png', 'zeta.jpg'] })
+    const build = async (current: LocalGalleryRecord) => {
+      const result = await buildLocalOwnershipSnapshot({
+        account: ACCOUNT,
+        catalogue: catalogue([current]),
+        nativeDeviceId: DEVICE,
+        mirrors: [mirror({ itemCount: 3 })],
+        probe: probeReturning(new Map([[ROOT, replyFor(current)]])),
+      })
+      expect(result.rows).toHaveLength(1)
+      return result.rows[0].sourceDigest
+    }
+    const digest = await build(first)
+    expect(digest).toBe(await build(second))
+    const reversed = record({ ...base, hidden: first.hidden, items: [...base.items].reverse() })
+    expect(digest).not.toBe(await build(reversed))
   })
 
   test('caps the mirrored count at the scanner limit without admitting extra scanned items', async () => {

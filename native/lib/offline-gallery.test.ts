@@ -846,6 +846,59 @@ describe('EncryptedOfflineGalleryStore', () => {
     opened?.dispose()
   })
 
+  test('a refresh failing after replacing an entry never lets the old pin serve the new bytes', async () => {
+    const replacedBytes = new TextEncoder().encode('provider bytes one REPLACED')
+    const responses = new Map<string, { bytes: Uint8Array; type: string }>([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+    ])
+    const { store } = makeHarness(responses)
+    await store.cache(ownedSelection, gallery)
+    const committed = await store.inspectCopy(selection)
+    if (committed.status !== 'complete') throw Error('unreachable')
+    const pinnedDigest = committed.sourceDigest!
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeDefined()
+
+    // Both photographs are re-uploaded under the same image ids: the fill
+    // replaces the first entry's bytes, then the second fetch fails.
+    const drifted: NativeGalleryResponse = {
+      manifest: {
+        ...gallery.manifest,
+        images: gallery.manifest.images.map((item, index) => ({
+          ...item,
+          src: index === 0 ? 'https://provider.test/reuploaded-one.jpg' : 'https://provider.test/reuploaded-two.png',
+        })),
+      },
+      settings: gallery.settings,
+    }
+    responses.set('https://provider.test/reuploaded-one.jpg', { bytes: replacedBytes, type: 'image/jpeg' })
+    await expect(store.cache(ownedSelection, drifted)).rejects.toThrow('Offline image request failed')
+
+    // The rollback restored the pinned metadata, but the entry it replaced
+    // is stripped rather than left serving bytes the attestation never
+    // covered: the copy is honestly incomplete — the pinned open refuses,
+    // and custody inspection says exactly that.
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+    expect(await store.inspectCopy(selection)).toMatchObject({ status: 'incomplete' })
+    const id = await offlineGalleryId(ownedSelection)
+    expect((await store.readThumbnail(id, thumbnailEntryId('stable-one'), { readOnly: true }))).toBeUndefined()
+    // The unreplaced frame survives the rollback — a refresh reuses it and
+    // re-downloads only what was stripped.
+    expect((await store.readThumbnail(id, thumbnailEntryId('stable-two'), { readOnly: true }))).toEqual(secondBytes)
+
+    // Recovery: the next successful refresh commits the new bytes wholesale
+    // under a new pin — nothing of the mixed state survives into it.
+    responses.set('https://provider.test/reuploaded-two.png', { bytes: new TextEncoder().encode('provider bytes two REPLACED'), type: 'image/png' })
+    expect(await store.cache(ownedSelection, drifted)).toEqual({ status: 'complete', images: 2 })
+    const recommitted = await store.inspectCopy(selection)
+    if (recommitted.status !== 'complete') throw Error('unreachable')
+    expect(recommitted.sourceDigest).not.toBe(pinnedDigest)
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+    const opened = await store.open(selection, { readOnly: true, expectedSourceDigest: recommitted.sourceDigest! })
+    expect(opened).toBeDefined()
+    opened?.dispose()
+  })
+
   test('a legacy encrypted manifest never starts a fill and never orphans a stored copy', async () => {
     const { store, requested } = makeHarness()
     await store.cache(selection, gallery)

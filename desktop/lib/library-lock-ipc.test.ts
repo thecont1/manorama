@@ -9,6 +9,7 @@ import {
   readLibraryLockMaterial,
   rebindLibraryLock,
   reactivateLibraryLock,
+  refreshLibraryLock,
   recoverLibraryLock,
   resetLibraryLockPassword,
   revokeLibraryLock,
@@ -55,6 +56,7 @@ const rotation = () => ({
   kdf: { alg: 'PBKDF2', dkLen: 32, hash: 'SHA-256', iterations: 600000, normalization: 'NFKC', salt, version: 1 } as const,
   verifier: b64(5), digest: b64(6),
 })
+const refresh = () => ({ session: session(), candidate: b64(4), digest: b64(6) })
 const reset = () => ({
   session: session(),
   kdf: { alg: 'PBKDF2', dkLen: 32, hash: 'SHA-256', iterations: 600000, normalization: 'NFKC', salt, version: 1 } as const,
@@ -118,6 +120,7 @@ test('commands use narrow names and validate their structured answers', async ()
   expect(await rebindLibraryLock(slot, session(), invoke)).toEqual({ slot, accepted: true })
   expect(await reactivateLibraryLock(slot, session(), invoke)).toEqual({ slot, accepted: true })
   expect(await rotateLibraryLockPassword(slot, rotation(), invoke)).toEqual({ slot, accepted: true })
+  expect(await refreshLibraryLock(slot, refresh(), invoke)).toEqual({ slot, accepted: true })
   expect(await resetLibraryLockPassword(slot, reset(), invoke)).toEqual({ slot, accepted: true })
   expect(await blockLibraryLockGallery(slot, '0'.repeat(32), invoke)).toEqual({ slot, accepted: true })
   expect(await revokeLibraryLock(slot, invoke)).toEqual({ slot, accepted: true })
@@ -129,6 +132,7 @@ test('commands use narrow names and validate their structured answers', async ()
     { command: 'library_lock_rebind', args: { expectedSlot: slot, session: session() } },
     { command: 'library_lock_reactivate', args: { expectedSlot: slot, session: session() } },
     { command: 'library_lock_rotate_password', args: { expectedSlot: slot, rotation: rotation() } },
+    { command: 'library_lock_refresh', args: { expectedSlot: slot, refresh: refresh() } },
     { command: 'library_lock_reset_password', args: { expectedSlot: slot, reset: reset() } },
     { command: 'library_lock_block', args: { expectedSlot: slot, idHash: '0'.repeat(32) } },
     { command: 'library_lock_revoke', args: { expectedSlot: slot } },
@@ -145,6 +149,7 @@ test('command inputs and malformed outcomes fail before or after IPC exactly onc
   await expect(rebindLibraryLock(slot, { fingerprint: b64(2), iat: 100, exp: 200 } as never, invoke)).rejects.toThrow('Invalid offline session rebinding')
   await expect(blockLibraryLockGallery(slot, 'not-hex', invoke)).rejects.toThrow('Invalid offline gallery protection')
   await expect(rotateLibraryLockPassword(slot, { ...rotation(), candidate: 'x' }, invoke)).rejects.toThrow('Invalid Library password rotation')
+  await expect(refreshLibraryLock(slot, { ...refresh(), extra: true } as never, invoke)).rejects.toThrow('Invalid offline Library refresh')
   await expect(resetLibraryLockPassword(slot, { ...reset(), extra: true } as never, invoke)).rejects.toThrow('Invalid Library password reset')
   expect(count).toBe(0)
   await expect(attemptLibraryLock(slot, b64(4), invoke)).rejects.toThrow('Secure storage unavailable')
