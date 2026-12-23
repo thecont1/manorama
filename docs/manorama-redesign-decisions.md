@@ -150,3 +150,21 @@ Playwright labels that change: `Manorama-fy it!` → `Add gallery`; the dialog `
 ## Sample content in the prototype
 
 The photographs are your own frames, cut from the iPhone screenshots supplied with the brief, so they are low resolution. These are sample values to replace: the gallery `night-market`, both captions, the dates, the 61.4 MB and 22.8 MB sizes, the Dropbox and iCloud link fragments, the Apple sign-in email, the `shillong-december` sample link, and "1 file skipped: notes.pdf". The Visionary sheet deliberately shows no price. The two sponsored slots are placeholders with no image.
+
+---
+
+## Owner decisions, 24 Dec 2026 — covers, Hidden, and the unified Library
+
+Three decisions settling the desktop Library's cover custody, the Hidden section's gate, and the direction of the offline/online surfaces.
+
+### Local gallery covers live in the Vault
+
+A local gallery's cover is derived once — while its source is attached — encrypted into the vault exactly like a cloud cover, and painted from then on whether or not the source is in reach. The purpose: a gallery on a disconnected external drive must never collapse into a hole in the Library — a real and not-so-rare situation. This extends the existing cloud cover bargain (`ca4da032`, `ba08899d`) to local records; nothing about it slipped out — the local half had simply never been built. Boundaries, unchanged from the cloud contract: a cover is display cache, never the gallery; it is excluded from completeness accounting; the store's headroom gate keeps it from ever evicting a kept gallery's bytes; derivation never upscales (invariant 13). One honest limit, accepted: a file edited in place under the same name does not re-derive, because no scan metadata exists to cheaply prove content identity — the cover is a recognition aid, not a byte-fidelity promise. This applies to the desktop and mobile apps only, never the web view.
+
+### The Hidden section keeps no password
+
+Hidden galleries stay collapsed by default — that collapse is the screen privacy. Beyond it, nothing: the Library has a single user, and once they have crossed the gate (sign-in online, the Library password offline) there is no second proof to ask for. The re-prompt is retired on every desktop surface — the online Library's native-lock and legacy-password gates, the offline Library's re-prompt — and the Settings "Set a password" control for Hidden galleries is retired with them. The web Library and the phone Library already worked exactly this way; this makes the desktop consistent rather than introducing a new behavior. Concealment itself is untouched: hidden galleries never list in the pinned or compact sections, never open by accident, and collapsing the section re-screens it. Legacy `hiddenPassword` preferences become inert — no verification anywhere — and are still stripped on enrollment as before. The native password-verification primitive survives in the password-management flows (change, reset), which are real gates.
+
+### One Library — connectivity is a condition, not a mode
+
+The direction for the native apps is a single Library surface: same cover-grid anatomy online and offline, where each gallery tile honestly reports whether it can be reached from here, and one quiet status line carries the connectivity truth. There is no "mode" to wonder about — there is a library, and each gallery says whether it opens. The offline text-only list was never a design; it is the first surface to converge. The phased path: first the scoped offline surface adopts the grid anatomy honestly framed as the photographs saved on this device; the fuller unification — the Library password becoming the key to the device's encrypted local catalogue cache, dissolving the cold-boot fork — is the stated direction, not yet committed scope.
