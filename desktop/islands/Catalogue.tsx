@@ -98,6 +98,7 @@ import type { PickerEditItem } from '../../app/components/viewer/PickerEditor'
 import { HeicImg } from '../../app/components/ui/HeicImg'
 import { useMasonry } from '../../app/components/library/useMasonry'
 import { CompactCoverImg } from '../../app/components/library/CompactCoverImg'
+import { LocalCoverImg } from './LocalCoverImg'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { configureEncryptedDisplayKeyStore } from '../../app/lib/encrypted-display'
 import { desktopKeyStore } from '../lib/key-store'
@@ -4662,10 +4663,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         aria-disabled={unavailable ? true : undefined}
       >
         {cover ? (
-          <CompactCoverImg
-            src={assetUrl(isReferencedRecord(record) ? referencedLocalPath(record, cover) : cover.path)}
-            storedWidth={cover.width}
-            storedHeight={cover.height}
+          <LocalCoverImg
+            record={record}
+            cover={cover}
+            path={isReferencedRecord(record) ? referencedLocalPath(record, cover) : cover.path}
+            unavailable={unavailable}
             onNaturalSize={(width, height) => recordDims(cover.id, width, height)}
           />
         ) : null}
