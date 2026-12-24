@@ -1173,61 +1173,72 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .offline-viewer-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 0;
   pointer-events: auto;
+  transition: gap 200ms var(--m-ease, ease);
 }
+/* The viewer actions rest as one blob, exactly like the bottom cluster's
+   picker, Settings and Info: the identically-filled pills sit flush so the
+   bar reads as a single mass, separating into its parts only under the
+   pointer or keyboard focus. The junction corners square at rest so the
+   union silhouette is one stadium; the same 200ms ease that opens the gap
+   rounds the corners back into separate capsules. */
+.offline-viewer-actions:is(:hover, :focus-within) { gap: 10px; }
+.offline-viewer-actions .m-chrome-pill { border-radius: 0; transition: border-radius 200ms var(--m-ease, ease); }
+.offline-viewer-actions .m-chrome-pill:first-child { border-top-left-radius: var(--m-pill, 999px); border-bottom-left-radius: var(--m-pill, 999px); }
+.offline-viewer-actions .m-chrome-pill:last-child { border-top-right-radius: var(--m-pill, 999px); border-bottom-right-radius: var(--m-pill, 999px); }
+.offline-viewer-actions:is(:hover, :focus-within) .m-chrome-pill { border-radius: var(--m-pill, 999px); }
 .m-chrome:not(.is-visible) .offline-viewer-actions { opacity: 0; }
 .offline-viewer-actions .offline-status--viewer { cursor: default; }
-.offline-library-list {
-  display: grid;
-  gap: 4px;
-  max-width: 44rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.offline-library-list li {
-  color: var(--m-ink);
-  font-size: 17px;
-}
-.offline-library-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
+.offline-library-grid { margin-top: 8px; }
+/* The whole card is the one control — open is the only verb a read-only
+   surface has, so the cover and its title share a single tab stop. */
+.offline-library-card {
+  display: block;
   box-sizing: border-box;
   width: 100%;
-  min-height: 56px;
-  padding: 12px 0;
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-bottom: 1px solid var(--m-rule);
+  border-radius: 12px;
   background: transparent;
-  color: inherit;
+  color: rgb(var(--ink));
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.offline-library-row:disabled { cursor: default; opacity: .58; }
-.offline-library-row:focus-visible {
+.offline-library-card:disabled { cursor: default; opacity: .58; }
+.offline-library-card:focus-visible {
   outline: 2px solid var(--m-focus);
-  outline-offset: 4px;
+  outline-offset: 3px;
 }
-.offline-library-row-title {
+.offline-library-card-cover { width: 100%; }
+/* The honest unpainted tile: present in the grid's rhythm while a probe
+   is in flight, and permanently when no cover was ever vaulted — never a
+   hole, never a broken image, never a kept original decoded for a list. */
+.offline-cover-empty {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 10px;
+  background: rgba(var(--ink), .07);
+}
+.offline-library-card-body { display: block; padding: 8px 2px 0; }
+.offline-library-card-title {
+  display: block;
   min-width: 0;
   overflow-wrap: anywhere;
   font-weight: 560;
+  font-size: 15px;
 }
-.offline-library-row-action {
-  flex: none;
+.offline-library-card-status {
+  display: block;
+  margin-top: 2px;
   color: var(--m-meta);
   font-family: 'DM Mono', ui-monospace, monospace;
   font-size: 11px;
   letter-spacing: .1em;
   text-transform: uppercase;
-}
-.offline-library-row:hover:not(:disabled) .offline-library-row-action,
-.offline-library-row:focus-visible .offline-library-row-action {
-  color: var(--m-data);
 }
 .offline-hidden-section { margin-top: 26px; }
 .offline-hidden-toggle {
@@ -1264,9 +1275,14 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 }
 
 @media (max-width: 680px) {
-  .offline-viewer-actions { gap: 6px; }
+  .offline-viewer-actions:is(:hover, :focus-within) { gap: 6px; }
   .offline-viewer-actions .offline-status { display: none; }
   .offline-viewer-actions .m-chrome-pill { padding-inline: 12px; font-size: 14px; }
+  /* The hidden status no longer caps the fused bar's left end — the first
+     visible button takes the rounding over, and the split still rounds
+     everything fully under the pointer. */
+  .offline-viewer-actions .offline-status + .m-chrome-pill { border-top-left-radius: var(--m-pill, 999px); border-bottom-left-radius: var(--m-pill, 999px); }
+  .offline-viewer-actions:is(:hover, :focus-within) .m-chrome-pill { border-radius: var(--m-pill, 999px); }
 }
 
 @media (max-width: 560px) {
