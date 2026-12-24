@@ -93,6 +93,17 @@ if [ -x "$PROBE_CACHED" ]; then
     if [ "$source" -nt "$PROBE_CACHED" ]; then NEEDS_BUILD=true; break; fi
   done
 fi
+# reboot-verify is the one mode freshness must never act on: its whole
+# point is the exact bytes that ran before the restart, because the login
+# keychain binds item ACLs to the accessing binary's cdhash. A rebuild
+# here would test a foreign binary and call the failure the keychain's.
+if [ "$MODE" = "reboot-verify" ]; then
+  if [ ! -x "$PROBE_CACHED" ]; then
+    echo "FATAL: no cached probe binary — run the pre-reboot probe phase first" >&2
+    exit 1
+  fi
+  NEEDS_BUILD=false
+fi
 if $NEEDS_BUILD; then
   echo "==> compiling the probe binary (production bridge sources)"
   "$SWIFTC" -O \

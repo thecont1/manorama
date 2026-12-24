@@ -86,7 +86,9 @@ fn valid_blocked(blocked: &Option<Vec<String>>) -> bool {
             && value
                 .bytes()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
-        let ordered = previous.is_none_or(|before| before < value.as_str());
+        // `map_or` rather than `is_none_or` — the crate's declared minimum is
+        // Rust 1.77.2, and the shorter spelling only stabilised in 1.82.
+        let ordered = previous.map_or(true, |before| before < value.as_str());
         previous = Some(value.as_str());
         valid && ordered
     })
