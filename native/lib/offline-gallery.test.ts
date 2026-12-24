@@ -184,6 +184,62 @@ const storageContains = (storage: MemoryStorage, needle: Uint8Array): boolean =>
   })
 
 describe('EncryptedOfflineGalleryStore', () => {
+  test('a cached manifest carrying a hidden image never opens read-only', async () => {
+    // The scoped lease is the visible presentation by definition — a
+    // committed copy whose manifest conceals anything has nothing to lease.
+    const hidden: GalleryImage = {
+      ...manifest.images[0] as GalleryImage,
+      hidden: true,
+    }
+    const concealed: NativeGalleryResponse = {
+      manifest: { ...manifest, images: [hidden, ...manifest.images.slice(1)] },
+      settings: gallery.settings,
+    }
+    const { store } = makeHarness()
+    await store.cache(selection, concealed)
+    expect(await store.open(selection, { readOnly: true })).toBeUndefined()
+  })
+
+  test('a read-only video lease strips sources and captions outright', async () => {
+    const video: VideoItem = {
+      type: 'video',
+      id: 'video-one',
+      filename: 'video.mp4',
+      src: 'https://provider.test/video.mp4',
+      mimeType: 'video/mp4',
+      width: 1920,
+      height: 1080,
+      poster: { src: 'https://provider.test/poster.jpg', width: 640, height: 360 },
+      alt: 'A video',
+      c2pa: false,
+      placeholder: 'data:image/svg+xml,video',
+      variants: [{ width: 640, src: 'https://provider.test/poster.jpg', format: 'jpeg' }],
+      sources: [{ src: 'https://provider.test/video.webm', mimeType: 'video/webm' }],
+      captions: [{ src: 'https://provider.test/captions.vtt', label: 'English', srclang: 'en' }],
+    }
+    const mixed: NativeGalleryResponse = {
+      manifest: { ...manifest, images: [...manifest.images, video] },
+      settings: defaultGallerySettings({ ...manifest, images: [...manifest.images, video] }),
+    }
+    const { store } = makeHarness(new Map([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+      ['https://provider.test/poster.jpg', { bytes: new TextEncoder().encode('poster'), type: 'image/jpeg' }],
+      ['https://provider.test/video.mp4', { bytes: new TextEncoder().encode('mp4'), type: 'video/mp4' }],
+    ]))
+    await store.cache(selection, mixed)
+    const opened = await store.open(selection, { readOnly: true })
+    const videoOut = opened?.manifest.images[2]
+    expect(videoOut && isVideoItem(videoOut)).toBe(true)
+    if (videoOut && isVideoItem(videoOut)) {
+      // Alternate renditions and caption tracks are remote references the
+      // scoped lease cannot honour — they are absent, never dangling.
+      expect(videoOut.sources).toBeUndefined()
+      expect(videoOut.captions).toBeUndefined()
+    }
+    opened?.dispose()
+  })
+
   test('read-only metadata, presence, lazy bytes and thumbnails never write or fetch', async () => {
     const { store, storage, keys, requested, vault } = makeHarness()
     await store.cache(selection, gallery)
@@ -1707,6 +1763,53 @@ describe('vault gallery covers', () => {
     } finally {
       unsubscribe()
     }
+  })
+
+  test('an identity reverted after an intervening change rewrites the entry (alpha → omega → alpha)', async () => {
+    // The session attempt memory must not strand the revert: alpha writes,
+    // omega overwrites, and alpha's return — already attempted once this
+    // session — still lands, because what the entry holds is omega.
+    const { store } = makeHarness()
+    const galleryId = await offlineGalleryId(selection)
+    const alpha = new Uint8Array([1, 1, 1])
+    const omega = new Uint8Array([9, 9, 9])
+    const write = (bytes: Uint8Array, identity: string) => store.ensureCoverBytes({
+      galleryId,
+      entryId: 'cover:sequence',
+      mimeType: 'image/jpeg',
+      identity,
+      load: async () => bytes.slice(),
+    })
+    await write(alpha, 'item:alpha.jpg')
+    await write(omega, 'item:omega.jpg')
+    await write(alpha, 'item:alpha.jpg')
+    const stored = await store.readThumbnail(galleryId, 'cover:sequence')
+    expect(stored).toEqual(alpha)
+    stored?.fill(0)
+  })
+
+  test('a detail payload reverting 24 → 25 → 24 rewrites the entry', async () => {
+    // The card-detail sequence the attempt-key fix exists for: counts move
+    // forward and back, and the entry must end at the reverted payload —
+    // not the intervening one the session memory once wrote.
+    const { store } = makeHarness()
+    const galleryId = await offlineGalleryId(selection)
+    const payload = (stills: number) => new TextEncoder().encode(JSON.stringify({
+      coverItemId: null, device: null, hidden: 0, source: 'Dropbox', stills, videos: 0,
+    }))
+    const write = (stills: number) => store.ensureCoverBytes({
+      galleryId,
+      entryId: 'detail:card',
+      mimeType: 'application/json',
+      identity: JSON.stringify({ stills }),
+      load: async () => payload(stills).slice(),
+    })
+    await write(24)
+    await write(25)
+    await write(24)
+    const stored = await store.readThumbnail(galleryId, 'detail:card')
+    expect(stored).toEqual(payload(24))
+    stored?.fill(0)
   })
 
   test('a cover vaulted from resolved bytes answers the next session without a fetch', async () => {

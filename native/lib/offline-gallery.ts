@@ -431,7 +431,15 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
   /** Cover fills join in flight and attempt once per entry per session — a
    *  dead remote or a full vault is answered by the preview, not retries. */
   private readonly coverFills = new Map<string, Promise<void>>()
-  private readonly coverAttempts = new Set<string>()
+  /** One attempt per session per entry-and-identity — but keyed so a NEW
+   *  identity is always a new attempt, and an identity reverted after an
+   *  intervening change is one too. A plain set of composite keys strands
+   *  the revert: first content writes, a change overwrites it, and the
+   *  reverted write — whose key the set already holds — never runs, so
+   *  the entry serves the intervening content for the rest of the
+   *  session. The map remembers only the latest identity attempted per
+   *  entry; anything different from exactly that proceeds. */
+  private readonly coverAttempts = new Map<string, string>()
   /** Bytes reserved by in-flight cover writes — priced into every later
    *  cap check so concurrent fills cannot overdraw the vault together. */
   private coverReservedBytes = 0
@@ -741,6 +749,15 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
         }
         // No progress emit here: nothing downloaded, so a foreground meter
         // would flash a fake "N of N" — the result itself reports complete.
+        // Positional srcIdentity equality is exactly the proof that this
+        // copy is byte-for-byte the committed one — so a fill selection
+        // carrying only the stable id retains the committed association:
+        // it still describes the copy truthfully. Any drift falls to the
+        // full-fill path, where the evidence chain is re-established by a
+        // source-carrying selection or the copy is honestly
+        // under-associated — never a stale source claim pinned to a
+        // changed manifest.
+        const retained = association ?? (prior.status === 'ready' ? prior.value.association : undefined)
         const metadataBytes = encoder.encode(JSON.stringify({
           version: METADATA_VERSION,
           owner: selection.owner,
@@ -748,7 +765,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
           manifest: gallery.manifest,
           settings: gallery.settings,
           images: priorImages,
-          ...(association ? { association } : {}),
+          ...(retained ? { association: retained } : {}),
         } satisfies OfflineMetadata))
         try {
           // The commit record still refreshes: title or settings edits land
@@ -1173,11 +1190,12 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
 
   /** One fill in flight and one attempt per session per entry id — shared by
    *  remote-fetched and already-decrypted cover writes. */
-  private runCoverFill(key: string, options: { galleryId: string; entryId: string; mimeType: string; itemId?: string; signal?: AbortSignal }, load: () => Promise<Uint8Array | null>): Promise<void> {
+  private runCoverFill(key: string, options: { galleryId: string; entryId: string; mimeType: string; itemId?: string; identity?: string; signal?: AbortSignal }, load: () => Promise<Uint8Array | null>): Promise<void> {
     const prior = this.coverFills.get(key)
     if (prior) return prior
-    if (this.coverAttempts.has(key)) return Promise.resolve()
-    this.coverAttempts.add(key)
+    const attemptKey = `${options.galleryId} ${options.entryId}`
+    if (this.coverAttempts.get(attemptKey) === (options.identity ?? '')) return Promise.resolve()
+    this.coverAttempts.set(attemptKey, options.identity ?? '')
     const task = this.ensureCoverInner(options, load).catch(() => {})
     this.coverFills.set(key, task)
     return task.finally(() => { this.coverFills.delete(key) })
