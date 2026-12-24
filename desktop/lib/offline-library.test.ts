@@ -47,8 +47,6 @@ function harness() {
   let now = 100_000
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = []
   const win = listeners()
-  const docListeners = listeners()
-  const doc = { visibilityState: 'visible', ...docListeners }
   const env = {
     wall: () => now,
     elapsed: () => 0,
@@ -59,24 +57,29 @@ function harness() {
     },
     clearTimeout: (handle: unknown) => { (handle as { cleared: boolean }).cleared = true },
     window: win,
-    document: doc,
   }
   return {
-    env, timers, win, doc,
+    env, timers, win,
     setNow: (ms: number) => { now = ms },
     fireTimers: () => { for (const t of timers.filter(t => !t.cleared)) t.fn() },
   }
 }
 
-function makeStore(handler?: (locator: { owner: string; slug: string }, options: { readOnly?: boolean; expectedSourceDigest?: string }) => Promise<OfflineGalleryLease | undefined>) {
+function makeStore(handler?: (locator: { owner: string; slug: string }, options: { readOnly?: boolean; expectedSourceDigest?: string }) => Promise<OfflineGalleryLease | undefined>,
+  thumbnail?: (galleryId: string, entryId: string) => Promise<Uint8Array | undefined>) {
   const calls: { locator: { owner: string; slug: string }; options: { readOnly?: boolean; expectedSourceDigest?: string } | undefined }[] = []
-  const store: Pick<OfflineGalleryStore, 'open'> = {
+  const thumbnailCalls: string[] = []
+  const store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'> = {
     open: (locator, options) => {
       calls.push({ locator: { owner: locator.owner, slug: locator.slug }, options })
       return (handler ?? (async () => asLease(lease())))(locator, options ?? {})
     },
+    readThumbnail: (galleryId, entryId) => {
+      thumbnailCalls.push(`${galleryId}/${entryId}`)
+      return thumbnail ? thumbnail(galleryId, entryId) : Promise.resolve(undefined)
+    },
   }
-  return { store, calls }
+  return { store, calls, thumbnailCalls }
 }
 
 type Input = Parameters<typeof createSavedScope>[0]
@@ -94,7 +97,7 @@ function makeInput(rows: SavedRow[], over: Partial<Input> = {}) {
   return { input, locks }
 }
 
-const create = (input: Input, store: Pick<OfflineGalleryStore, 'open'>, h: ReturnType<typeof harness>) =>
+const create = (input: Input, store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'>, h: ReturnType<typeof harness>) =>
   createSavedScope(input, store, h.env)
 
 test('list exposes only eligible visible rows across the whole snapshot', async () => {
@@ -396,14 +399,12 @@ test('lock is terminal, idempotent and side-effect-free', async () => {
   const scope = create(input, store, h)
   expect(await scope.open('stable')).toBeDefined()
   expect(h.win.map.get('pagehide')?.size).toBe(1)
-  expect(h.doc.map.get('visibilitychange')?.size).toBe(1)
   scope.lock()
   scope.lock()
   expect(locks).toEqual(['lock'])
   expect(current.disposed).toBe(1)
   expect(h.timers[0].cleared).toBe(true)
   expect(h.win.map.get('pagehide')?.size ?? 0).toBe(0)
-  expect(h.doc.map.get('visibilitychange')?.size ?? 0).toBe(0)
   expect((await scope.list()).rows).toEqual([])
   expect(await scope.open('stable')).toBeUndefined()
   const before = calls.length
@@ -459,7 +460,11 @@ test('observing wall-clock expiry closes the scope even before the timer fires',
   expect(locks).toEqual(['lock'])
 })
 
-test('pagehide and a hidden document lock immediately; visible does not', async () => {
+test('pagehide locks immediately; visibility is not terminal', async () => {
+  // pagehide is genuine navigation teardown — the plaintext must not
+  // survive the page. Display sleep, screen lock, minimization and
+  // occlusion are everyday events in a single-user library and deliberately
+  // do not end the session. (Owner decision, 24 Dec 2026.)
   const first = makeInput([row()])
   const h1 = harness()
   const scope1 = create(first.input, makeStore().store, h1)
@@ -469,25 +474,22 @@ test('pagehide and a hidden document lock immediately; visible does not', async 
 
   const second = makeInput([row()])
   const h2 = harness()
-  const scope2 = create(second.input, makeStore().store, h2)
-  h2.doc.fire('visibilitychange')
+  const { store: store2 } = makeStore()
+  const scope2 = create(second.input, store2, h2)
   expect(second.locks).toEqual([])
-  h2.doc.visibilityState = 'hidden'
-  h2.doc.fire('visibilitychange')
-  expect(second.locks).toEqual(['lock'])
-  expect((await scope2.list()).rows).toEqual([])
+  expect((await scope2.list()).rows).not.toEqual([])
+  expect(second.locks).toEqual([])
 })
 
-test('a scope constructed on an already hidden document is born locked', async () => {
+test('a scope constructed while the screen is dark opens normally', async () => {
+  // The scope never consults document visibility: a cold boot on a dimmed or
+  // locked screen is not a privacy event — the gate itself is the privacy.
   const { input, locks } = makeInput([row()])
   const h = harness()
-  h.doc.visibilityState = 'hidden'
-  const { store, calls } = makeStore()
+  const { store } = makeStore()
   const scope = create(input, store, h)
-  expect(locks).toEqual(['lock'])
-  expect((await scope.list()).rows).toEqual([])
-  expect(await scope.open('stable')).toBeUndefined()
-  expect(calls).toEqual([])
+  expect(locks).toEqual([])
+  expect((await scope.list()).rows).not.toEqual([])
 })
 
 test('missing, throwing or malformed evidence is terminal, not a soft refusal', async () => {
@@ -830,3 +832,69 @@ test('openSavedSnapshot rejects non-canonical or foreign payloads', async () => 
   await expect(attempt(foreign)).rejects.toThrow('Invalid snapshot')
   await expect(attempt(alien)).rejects.toThrow('Invalid snapshot')
 }, 30000)
+
+test('a concealed hidden row cover never reaches the vault, and reveal restores it', async () => {
+  const visible = row()
+  const hidden = row({ id: 'hidden-row', hidden: true, title: 'Hidden', slug: 'hidden-trip' })
+  const { input } = makeInput([visible, hidden])
+  const h = harness()
+  const { store, thumbnailCalls } = makeStore(undefined, async () => new Uint8Array([1, 2]))
+  const scope = create(input, store, h)
+
+  // The hidden row's cover is content the concealed section does not
+  // disclose — the store is never even asked.
+  expect(await scope.cover('hidden-row')).toBeUndefined()
+  expect(thumbnailCalls).toEqual([])
+
+  scope.reveal()
+  // The read reaches the vault now; the cover entry itself is absent in
+  // this fixture, but the metadata probe proves the path opened.
+  await scope.cover('hidden-row')
+  expect(thumbnailCalls.length).toBeGreaterThan(0)
+
+  scope.conceal()
+  const before = thumbnailCalls.length
+  expect(await scope.cover('hidden-row')).toBeUndefined()
+  expect(thumbnailCalls.length).toBe(before)
+})
+
+test('an unknown or locked-out row never resolves a cover', async () => {
+  const visible = row()
+  const { input, locks } = makeInput([visible])
+  const h = harness()
+  const { store, thumbnailCalls } = makeStore(undefined, async () => new Uint8Array([1]))
+  const scope = create(input, store, h)
+
+  expect(await scope.cover('not-a-row')).toBeUndefined()
+  expect(thumbnailCalls).toEqual([])
+
+  scope.lock()
+  expect(locks).toEqual(['lock'])
+  expect(await scope.cover('stable')).toBeUndefined()
+  expect(thumbnailCalls).toEqual([])
+})
+
+test('cover bytes are zeroed when the read outlives the scope', async () => {
+  const visible = row()
+  const { input } = makeInput([visible])
+  const metadata = new TextEncoder().encode(JSON.stringify({
+    manifest: { images: [{ id: 'frame-1' }] },
+    images: [{ id: 'frame-1', entryId: 'thumb:frame-1', mimeType: 'image/jpeg' }],
+  }))
+  const gate = deferred<Uint8Array | undefined>()
+  const slowStore: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'> = {
+    open: async () => asLease(lease()),
+    readThumbnail: (_galleryId, entryId) =>
+      entryId === 'offline-gallery:metadata:v1' ? Promise.resolve(metadata.slice()) : gate.promise,
+  }
+  const scope = create(input, slowStore, harness())
+  const pending = scope.cover('stable')
+  await tick()
+  // The metadata answered; the cover entry read is still in flight when
+  // the scope locks. Its late bytes must be zeroed, never published.
+  scope.lock()
+  const coverBytes = new Uint8Array([7, 7, 7])
+  gate.resolve(coverBytes)
+  expect(await pending).toBeUndefined()
+  expect([...coverBytes].every(byte => byte === 0)).toBe(true)
+})

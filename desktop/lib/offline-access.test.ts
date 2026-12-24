@@ -88,7 +88,6 @@ const environment = () => ({
   setTimeout: (fn: () => void) => ({ fn }),
   clearTimeout: () => undefined,
   window: listeners(),
-  document: { visibilityState: 'visible', ...listeners() },
 })
 
 const lease = (id: string) => {
@@ -117,11 +116,12 @@ const makeIO = async (over: {
       return over.envelope === undefined ? sealed.envelope : over.envelope
     },
   }
-  const store: Pick<OfflineGalleryStore, 'open'> = {
+  const store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'> = {
     async open() {
       events.push('store:open')
       return lease(row.id)
     },
+    readThumbnail: async () => undefined,
   }
   const io: OfflineUnlockIO = {
     documents: documents as OfflineUnlockIO['documents'],

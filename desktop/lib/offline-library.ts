@@ -1,5 +1,6 @@
 import { clockGuard, decryptSnapshot, type GrantClock, type SnapshotBinding } from './offline-unlock'
 import type { OfflineGalleryLease, OfflineGalleryStore } from '../../native/lib/offline-gallery'
+import { resolveOfflineCover, type OfflineCover } from './offline-covers'
 import { UUID_PATTERN } from './catalogue'
 
 // Source attestations must come from protected ownership metadata, not
@@ -114,11 +115,6 @@ export type SavedScopeEnvironment = {
     addEventListener(type: string, listener: () => void): void
     removeEventListener(type: string, listener: () => void): void
   }
-  document?: {
-    visibilityState: string
-    addEventListener(type: string, listener: () => void): void
-    removeEventListener(type: string, listener: () => void): void
-  }
 }
 
 const invalid = () => { throw Error('Invalid snapshot') }
@@ -155,8 +151,13 @@ const wellformedAttestation = (entry: unknown): entry is Attestation =>
  *  open the only one that can win, and a lease is kept only when current
  *  eligibility and the manifest's own id both match.
  *
- *  The scope expires with the grant and relocks immediately on pagehide or
- *  a hidden document. No token, no blanket vault listing, no network — the
+ *  The scope expires with the grant and relocks immediately on pagehide —
+ *  genuine navigation teardown, so the plaintext never survives the page.
+ *  Visibility is deliberately not terminal: display sleep, screen lock,
+ *  minimization or occlusion are everyday events in a single-user library,
+ *  and the operating system's screen lock is the walk-away boundary.
+ *  (Owner decision, 24 Dec 2026.) No token, no blanket vault listing, no
+ *  network — the
  *  store is only ever asked to `open` one scoped, read-only, digest-pinned
  *  copy. The only production caller is the authenticated-snapshot unlock
  *  path below. */
@@ -173,7 +174,7 @@ export function createSavedScope(
     authorized: () => boolean
     onLock: () => void
   },
-  store: Pick<OfflineGalleryStore, 'open'>,
+  store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'>,
   environment: SavedScopeEnvironment = {},
 ) {
   if (typeof input.account !== 'string' || !input.account.trim()) invalid()
@@ -197,7 +198,6 @@ export function createSavedScope(
   const setTimer = environment.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms))
   const clearTimer = environment.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as number))
   const win = environment.window ?? (typeof window !== 'undefined' ? window : undefined)
-  const doc = environment.document ?? (typeof document !== 'undefined' ? document : undefined)
 
   const guard = clockGuard(wall, elapsed)
   let locked = false
@@ -225,7 +225,6 @@ export function createSavedScope(
       timerHandle = undefined
     }
     win?.removeEventListener('pagehide', onPageHide)
-    doc?.removeEventListener('visibilitychange', onVisibilityChange)
     const current = lease
     lease = undefined
     leaseRow = undefined
@@ -258,11 +257,7 @@ export function createSavedScope(
   const eligibleRows = (evidence: readonly Attestation[]) => eligible(account, rows, evidence, revealed)
 
   const onPageHide = () => lock()
-  const onVisibilityChange = () => {
-    if (doc?.visibilityState === 'hidden') lock()
-  }
   win?.addEventListener('pagehide', onPageHide)
-  doc?.addEventListener('visibilitychange', onVisibilityChange)
 
   // Browser timers use signed 32-bit millisecond delays, shorter than the
   // thirty-day grant. Chain a capped timer and re-read the wall clock at
@@ -436,11 +431,34 @@ export function createSavedScope(
     if (leaseRow?.hidden) releaseLease()
   }
 
-  // A scope born on a hidden document is born locked — no change event is
-  // coming to deliver the privacy lock the document already requires.
-  if (doc?.visibilityState === 'hidden') lock()
+  /** One small vaulted cover for a listed row — the grid's only paint
+   *  source. The check is deliberately lighter than open's: list() and
+   *  listHidden() already ran the full evidence proof before publishing
+   *  the row, and a byte read is its own proof — a purged copy's cover
+   *  read simply misses. What must still hold here is local and cheap:
+   *  the scope is alive, the row belongs to the snapshot, and a hidden
+   *  row's cover is content the concealed section does not disclose. */
+  const cover = async (id: string): Promise<OfflineCover | undefined> => {
+    if (!prove()) return undefined
+    const row = rows.find(entry => entry.id === id)
+    if (!row || (row.hidden && !revealed)) return undefined
+    let result: OfflineCover | undefined
+    try {
+      result = await resolveOfflineCover(store, row)
+    } catch {
+      // A failed read is no cover — but the wait may have outlived the
+      // authorization or the clock, and observing that stays terminal.
+      prove()
+      return undefined
+    }
+    if (!prove()) {
+      result?.bytes.fill(0)
+      return undefined
+    }
+    return result
+  }
 
-  return { list, listHidden, open, close, lock, reveal, conceal }
+  return { list, listHidden, open, close, lock, reveal, conceal, cover }
 }
 
 /** Open an authenticated snapshot envelope into a scoped read-only viewer.
@@ -458,7 +476,7 @@ export async function openSavedSnapshotPlaintext(
   input: Omit<Parameters<typeof createSavedScope>[0], 'rows' | 'account'>,
   account: string,
   plaintext: string,
-  store: Pick<OfflineGalleryStore, 'open'>,
+  store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'>,
   environment: SavedScopeEnvironment = {},
 ): Promise<ReturnType<typeof createSavedScope> | undefined> {
   const wall = environment.wall ?? (() => Date.now())
@@ -500,7 +518,7 @@ export async function openSavedSnapshot(
   key: CryptoKey,
   envelope: string,
   expectedDigest: string,
-  store: Pick<OfflineGalleryStore, 'open'>,
+  store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'>,
   environment: SavedScopeEnvironment = {},
 ): Promise<ReturnType<typeof createSavedScope> | undefined> {
   // Both inputs are copied before the first await: the caller's objects may
