@@ -1332,7 +1332,12 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
       expect(container.querySelector('.gallery-shell')).not.toBeNull()
       expect(container.querySelector('[data-settings-role]')).toBeNull()
-      expect(container.textContent).toContain('Offline')
+      // The scoped viewer carries no session chrome — Go online, Sign out,
+      // Lock and the Offline chip are Library-level surfaces only.
+      expect(container.textContent).not.toContain('Offline')
+      for (const label of ['Go online', 'Sign out']) {
+        expect(container.textContent).not.toContain(label)
+      }
       expect(calls).toEqual([])
     } finally {
       globals.fetch = defaultFetch
