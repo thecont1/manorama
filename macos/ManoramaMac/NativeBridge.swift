@@ -771,12 +771,17 @@ final class NativeBridge {
     private func run(_ cmd: String, args: [String: Any], headers: [String: String]) async throws -> Any? {
         switch cmd {
         case "library_online":
+            let wasOffline = !libraryOnline
             libraryOnline = args["online"] as? Bool == true
             if !libraryOnline {
                 releaseAllPendingDrops()
                 rawDumpWatcher.stop()
                 if let source = folderStore.rawDumpEntry { eventAssetRegistry.revokeSource(source.id) }
                 grantedRoots.replace([])
+            } else if wasOffline, seededDropPaths?.isEmpty == false {
+                // The seeded drop waited out the locked surface — now that
+                // verification landed it replays through the real pipeline.
+                receiveSeededDrop()
             }
             return nil
         case "device_label":
@@ -1500,6 +1505,11 @@ final class NativeBridge {
     /// every step except the AppKit drag callbacks is the real one.
     func receiveSeededDrop() {
         guard let paths = seededDropPaths, !paths.isEmpty else { return }
+        // A seed racing the signed-out surface is not a discard: the paths
+        // stay pending and dispatch when verification lands. Ordinary drops
+        // keep their own locked-out guard inside receiveDrop — this only
+        // governs the seed the launch arguments asked for.
+        guard libraryOnline else { return }
         seededDropPaths = nil
         receiveDrop(urls: paths.map { URL(fileURLWithPath: $0) }, files: 0)
     }
@@ -2121,6 +2131,10 @@ final class NativeBridge {
     /// not there costs nothing, and it is how the page hears the drive come
     /// back without the user reopening anything.
     private func startRawDumpWatch(source: EventAssetSource) {
+        // Signed out means no watcher at all — checked before anything
+        // about the source, so neither a scan completion nor a roots sync
+        // can restart a stream against the locked surface.
+        guard libraryOnline else { return }
         let sourceID = source.entry.id
         let root = source.root
         guard let current = folderStore.rawDumpEntry,
@@ -2946,6 +2960,12 @@ final class NativeBridge {
                 var item: CFTypeRef?
                 let status = SecItemCopyMatching(query as CFDictionary, &item)
                 if status == errSecItemNotFound { return nil }
+                // The owner's own Cancel is a decline, not a fault — the
+                // migration loop stops as refused rather than failed, and
+                // the distinction is exactly this status in so many words.
+                if status == errSecUserCanceled {
+                    throw BridgeError.failed("the owner declined the keychain prompt")
+                }
                 guard status == errSecSuccess, let data = item as? Data,
                       let value = String(data: data, encoding: .utf8) else {
                     throw BridgeError.failed("the legacy copy could not be read")

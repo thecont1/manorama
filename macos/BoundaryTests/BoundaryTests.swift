@@ -980,6 +980,19 @@ final class BoundaryTests {
                 let reply = page.replies[id]
                 return reply?["ok"] as? Bool == false ? (reply?["error"] as? String) : nil
             }
+            // invokeError cannot prove success: its nil means the write
+            // stored OR the reply never arrived. Success evidence is a
+            // present reply whose ok is exactly true — nothing less.
+            @MainActor func invokeOk(_ cmd: String, _ args: [String: Any] = [:]) -> Bool {
+                commandID += 1
+                let id = commandID
+                bridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while page.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return page.replies[id]?["ok"] as? Bool == true
+            }
             _ = invoke("library_online", ["online": true])
             _ = invoke("plugin:event|listen", ["event": NativeBridge.rawDumpChangedEvent, "handler": 7])
             let pick = invoke("pick_raw_dump_root") as? [String: Any]
@@ -1182,6 +1195,12 @@ final class BoundaryTests {
             check("bridged integers zero and one parse as integers",
                   integerVersionError != nil && integerVersionError?.contains("must be an integer") == false,
                   "error=\(String(describing: integerVersionError))")
+            // Not merely "some other error": the fixture's iat/exp pair is
+            // long expired, so a correctly parsed integer version reaches
+            // exactly the session-window validation failure downstream.
+            check("the integer input reaches the expired-window validation failure",
+                  integerVersionError?.contains("library-lock-invalid") == true,
+                  "error=\(String(describing: integerVersionError))")
             check("a bridged boolean is still refused as an integer",
                   invokeError("library_lock_enroll", ["proof": enrollmentProofDict(NSNumber(value: true))])?
                       .contains("must be an integer") == true)
@@ -1296,9 +1315,9 @@ final class BoundaryTests {
             let gateEmbeddedV3 = gateV3.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
             let gateV2 = "{\"version\":2,\"current\":\"\(gateEmbeddedV3)\",\"previous\":\"\(gateEmbeddedV1)\"}"
             check("write_private_file stores a canonical v3 wrapper",
-                  invokeError("write_private_file", ["name": "offline-library.json", "contents": gateV3]) == nil)
+                  invokeOk("write_private_file", ["name": "offline-library.json", "contents": gateV3]))
             check("write_private_file stores a canonical v2 container",
-                  invokeError("write_private_file", ["name": "offline-library.json", "contents": gateV2]) == nil)
+                  invokeOk("write_private_file", ["name": "offline-library.json", "contents": gateV2]))
             check("write_private_file refuses a corrupt wrapper",
                   invokeError("write_private_file", ["name": "offline-library.json", "contents": gateV3.replacingOccurrences(of: String(repeating: "a", count: 64), with: String(repeating: "a", count: 63))]) != nil)
             _ = invoke("delete_private_file", ["name": "offline-library.json"])

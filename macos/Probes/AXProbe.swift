@@ -477,12 +477,12 @@ case "clicklabel":
     }
     scan(window, 0)
     guard let target = interactive ?? anyText else {
-        print("clicklabel: nothing matches \"(needle)\"")
+        print("clicklabel: nothing matches \"\(needle)\"")
         exit(3)
     }
     if let pos = axPoint(target, kAXPositionAttribute), let size = axSize(target, kAXSizeAttribute) {
         click(at: CGPoint(x: pos.x + size.width / 2, y: pos.y + size.height / 2))
-        print("clicked \"(needle)\" as \(role(target)) at frame centre")
+        print("clicked \"\(needle)\" as \(role(target)) at frame centre")
         exit(0)
     }
     print("clicklabel: match has no frame")
