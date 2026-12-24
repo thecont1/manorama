@@ -66,6 +66,7 @@ import { applyCatalogueSync, removeDeviceGallery, syncDeviceGalleries } from '..
 import { copyText } from '../../app/lib/gallery-share'
 import { requireCreationAccess, type AccountProfile, AccountApiError, createAccountGallery, deleteAccount, deleteDeviceGalleryRecord, fetchAccountGalleries, fetchAccountGallery, fetchAccountIdentities, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, forgetDevice, mintLinkHandoff, patchAccountOwnerSlug, probeAccountGallery, refreshAccountGallery, registerDevice, scanGalleryLink, setAccountGalleryHidden, setAccountGalleryPin, setAccountGalleryPositions, setDeviceGalleryHidden, standaloneDeviceGalleries, unlinkAccountIdentity } from '../lib/account'
 import { previewSrcFor, sourceLabelFor, LibraryMediaLoader, mimeTypeForItem, coverSourceIdentity } from '../../native/lib/library-media'
+import { vaultOfflineCardDetail } from '../lib/offline-card-details'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { AccountCellImg } from './LibraryCoverCell'
 import UpgradeLink from './UpgradeLink'
@@ -1241,6 +1242,62 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     })().catch(() => {})
     return () => { active = false }
   }, [session, ownerSlug, accountGalleries])
+
+  // Every card the online Library paints also warms the offline grid's
+  // detail line — the count and provenance the snapshot deliberately does
+  // not carry, vaulted as display cache keyed exactly where the offline
+  // reader looks. The facts are the card's own, so the line offline is
+  // the line online; an unchanged payload never rewrites (the store's
+  // identity stamp dedupes), and a row that never enters the snapshot
+  // simply never reads what was warmed. Fire-and-forget throughout: a
+  // detail is recognition, not evidence, and no failure is surfaced.
+  useEffect(() => {
+    if (!session) return
+    const owner = ownerSlug ?? session.ownerSlug
+    if (accountGalleries) {
+      for (const gallery of accountGalleries) {
+        if (!owner) break
+        const count = summaryMediaCount(gallery)
+        void vaultOfflineCardDetail({
+          store: desktopOfflineStore,
+          row: { kind: 'cloud', owner, slug: gallery.slug },
+          detail: {
+            stills: count.stills,
+            videos: count.videos,
+            hidden: count.hidden,
+            source: sourceLabelFor(gallery.sourceUrl),
+          },
+        })
+      }
+    }
+    const selfDevice = findDevice(devices, catalogue?.deviceId)
+    const selfPill = selfDevice
+      ? { label: deviceShortName(selfDevice, devices), colour: selfDevice.colour }
+      : { label: `This ${DEVICE_KIND_NAME[deviceKind]}`, colour: null }
+    for (const record of catalogue?.galleries ?? []) {
+      void vaultOfflineCardDetail({
+        store: desktopOfflineStore,
+        row: { kind: 'local', id: record.id },
+        detail: { stills: record.itemCount, videos: 0, hidden: 0, device: selfPill },
+      })
+    }
+    for (const gallery of deviceRows) {
+      if (gallery.deviceId === catalogue?.deviceId) continue
+      const device = findDevice(devices, gallery.deviceId)
+      void vaultOfflineCardDetail({
+        store: desktopOfflineStore,
+        row: { kind: 'mirror', id: gallery.id },
+        detail: {
+          stills: gallery.itemCount,
+          videos: 0,
+          hidden: 0,
+          device: device
+            ? { label: deviceShortName(device, devices), colour: device.colour }
+            : { label: UNKNOWN_DEVICE_LABEL, colour: null },
+        },
+      })
+    }
+  }, [session, ownerSlug, accountGalleries, catalogue, deviceRows, devices, deviceKind])
 
   // The vault's persisted preferences and saved index load once; the cap
   // re-applies on every tier change because Free and Visionary resolve

@@ -1,6 +1,7 @@
 import { clockGuard, decryptSnapshot, type GrantClock, type SnapshotBinding } from './offline-unlock'
 import type { OfflineGalleryLease, OfflineGalleryStore } from '../../native/lib/offline-gallery'
 import { resolveOfflineCover, type OfflineCover } from './offline-covers'
+import { readOfflineCardDetail, type OfflineCardDetail } from './offline-card-details'
 import { UUID_PATTERN } from './catalogue'
 
 // Source attestations must come from protected ownership metadata, not
@@ -458,7 +459,27 @@ export function createSavedScope(
     return result
   }
 
-  return { list, listHidden, open, close, lock, reveal, conceal, cover }
+  /** The vaulted count-and-provenance line for one listed row — display
+   *  cache under exactly the cover's bargain: the row must belong to the
+   *  snapshot, a hidden row's detail stays undisclosed while concealed,
+   *  and every failure is simply no detail line. Details carry no bytes
+   *  worth zeroing — they are counts and labels, never media. */
+  const detail = async (id: string): Promise<OfflineCardDetail | undefined> => {
+    if (!prove()) return undefined
+    const row = rows.find(entry => entry.id === id)
+    if (!row || (row.hidden && !revealed)) return undefined
+    let result: OfflineCardDetail | undefined
+    try {
+      result = await readOfflineCardDetail(store, row)
+    } catch {
+      prove()
+      return undefined
+    }
+    if (!prove()) return undefined
+    return result
+  }
+
+  return { list, listHidden, open, close, lock, reveal, conceal, cover, detail }
 }
 
 /** Open an authenticated snapshot envelope into a scoped read-only viewer.

@@ -5,6 +5,7 @@ import { unmountTracker } from '../../test/unmount'
 import OfflineLibrary from './OfflineLibrary'
 import type { OfflineUnlockResult } from '../lib/offline-access'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
+import type { OfflineCardDetail } from '../lib/offline-card-details'
 import { defaultGallerySettings } from '../../app/lib/gallery-settings'
 import type { GalleryManifest, GalleryMediaItem } from '../../app/lib/imagesource'
 
@@ -63,6 +64,7 @@ type ScopeBehavior = {
   hidden?: { id: string; title: string }[]
   open?: (id: string) => Promise<OfflineGalleryLease | undefined>
   cover?: (id: string) => Promise<{ bytes: Uint8Array; mimeType: string } | undefined>
+  detail?: (id: string) => Promise<OfflineCardDetail | undefined>
 }
 
 const resultFor = (behavior: ScopeBehavior, spies: {
@@ -71,7 +73,7 @@ const resultFor = (behavior: ScopeBehavior, spies: {
 } = {}) => {
   const rows = behavior.rows ?? [{ id: 'row-1', title: 'Kashmir offline' }]
   const hiddenRows = behavior.hidden ?? []
-  const calls = { opened: [] as string[], closes: 0, locks: 0, reveals: 0, conceals: 0, covers: [] as string[] }
+  const calls = { opened: [] as string[], closes: 0, locks: 0, reveals: 0, conceals: 0, covers: [] as string[], details: [] as string[] }
   let revealed = false
   const result = {
     scope: {
@@ -95,6 +97,11 @@ const resultFor = (behavior: ScopeBehavior, spies: {
         calls.covers.push(id)
         if (hiddenRows.some((entry) => entry.id === id) && !revealed) return undefined
         return behavior.cover ? behavior.cover(id) : undefined
+      },
+      detail: async (id: string) => {
+        calls.details.push(id)
+        if (hiddenRows.some((entry) => entry.id === id) && !revealed) return undefined
+        return behavior.detail ? behavior.detail(id) : undefined
       },
       reveal: () => {
         calls.reveals += 1
@@ -224,6 +231,40 @@ describe('OfflineLibrary', () => {
     expect(img).not.toBeNull()
     expect(img?.src.startsWith('blob:')).toBe(true)
     expect(container.querySelector('.offline-cover-empty')).toBeNull()
+  })
+
+  test('a warmed cloud detail renders the online count-and-source line', async () => {
+    const { result, calls } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
+      detail: async () => ({ stills: 24, videos: 1, hidden: 2, source: 'Dropbox' }),
+    })
+    const container = await mount(result)
+    await settle()
+    expect(calls.details).toEqual(['row-1'])
+    const sub = container.querySelector('.offline-library-card-sub')
+    expect(sub?.textContent).toBe('24 photographs · 1 video · 2 hidden · from Dropbox')
+  })
+
+  test('a warmed folder detail renders the count and the coloured device pill', async () => {
+    const { result } = resultFor({
+      rows: [{ id: 'row-1', title: 'Uganda' }],
+      detail: async () => ({ stills: 41, videos: 0, hidden: 0, device: { label: 'Mac 1', colour: 3 } }),
+    })
+    const container = await mount(result)
+    await settle()
+    const sub = container.querySelector('.offline-library-card-sub')
+    expect(sub?.textContent).toContain('41 photographs')
+    const pill = sub?.querySelector('.device-pill')
+    expect(pill?.textContent).toBe('Mac 1')
+    expect(pill?.getAttribute('data-colour')).toBe('3')
+  })
+
+  test('an unwarmed row simply carries no detail line', async () => {
+    const { result, calls } = resultFor({ rows: [{ id: 'row-1', title: 'Kashmir offline' }] })
+    const container = await mount(result)
+    await settle()
+    expect(calls.details).toEqual(['row-1'])
+    expect(container.querySelector('.offline-library-card-sub')).toBeNull()
   })
 
   test('opening a row mounts the scoped read-only viewer with no session actions floating over it', async () => {

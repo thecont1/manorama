@@ -1217,6 +1217,10 @@ body:has(.offline-library-shell) { overflow: auto; overflow-x: clip; }
   font-weight: 560;
   font-size: 15px;
 }
+/* The detail line is the online card's .lib-card-sub verbatim — a span
+ *  here because the whole card is one button — so it needs the block
+ *  the paragraph got for free. */
+.offline-library-card-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .offline-library-card-status {
   display: block;
   margin-top: 2px;

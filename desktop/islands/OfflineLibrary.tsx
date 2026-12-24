@@ -3,6 +3,8 @@ import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
 import { houseAdFrameFor } from '../../app/lib/adframe'
 import { OfflineUnlockError, type OfflineUnlockResult } from '../lib/offline-access'
+import type { OfflineCardDetail } from '../lib/offline-card-details'
+import { cardCountSource, formatMediaCount } from '../../packages/core/imagesource'
 import { CompactCoverImg } from '../../app/components/library/CompactCoverImg'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
 import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
@@ -58,6 +60,44 @@ function OfflineCoverImg({ coverFor, rowId }: {
   // unpainted, never a hole and never a broken image.
   if (!url) return <span class="offline-cover-empty" aria-hidden="true" />
   return <CompactCoverImg src={url} />
+}
+
+/** One card's count-and-provenance line, probed through the scope exactly
+ *  as the cover is. The markup is the online Library's own sub-line: a
+ *  cloud row reads "24 photographs from Dropbox", a folder row carries
+ *  its count and the device pill with the palette colour the online
+ *  legend assigned. A miss — nothing warmed yet, an evicted entry — is
+ *  simply no line: the card is never worse than the title alone. */
+function OfflineCardDetailLine({ detailFor, rowId }: {
+  detailFor: (id: string) => Promise<OfflineCardDetail | undefined>
+  rowId: string
+}) {
+  const [detail, setDetail] = useState<OfflineCardDetail | undefined>(undefined)
+  const generation = useRef(0)
+  useEffect(() => {
+    generation.current += 1
+    const mine = generation.current
+    setDetail(undefined)
+    void (async () => {
+      const result = await detailFor(rowId).catch(() => undefined)
+      if (generation.current !== mine || !result) return
+      setDetail(result)
+    })()
+  }, [detailFor, rowId])
+  if (!detail) return null
+  const count = formatMediaCount({ stills: detail.stills, videos: detail.videos, hidden: detail.hidden })
+  if (detail.source) {
+    return <span class="lib-card-sub offline-library-card-sub">{cardCountSource(count, detail.source)}</span>
+  }
+  if (detail.device) {
+    return (
+      <span class="lib-card-sub offline-library-card-sub">
+        {count}{' · '}
+        <span class="device-pill" data-colour={detail.device.colour === null ? 'none' : String(detail.device.colour)}>{detail.device.label}</span>
+      </span>
+    )
+  }
+  return <span class="lib-card-sub offline-library-card-sub">{count}</span>
 }
 
 function OfflineActions({ onGoOnline, onSignOut, onLock }: {
@@ -246,6 +286,7 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
   // library. What differs is the wiring, not the face: the whole card is
   // the single control, open is the only verb, and no owner actions exist.
   const coverFor = useCallback((id: string) => result.scope.cover(id), [result.scope])
+  const detailFor = useCallback((id: string) => result.scope.detail(id), [result.scope])
   const renderRow = (row: { id: string; title: string }) => (
     <li key={row.id} class="lib-compact-card">
       <button
@@ -260,6 +301,7 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
         </span>
         <span class="lib-compact-body offline-library-card-body">
           <span class="lib-card-title offline-library-card-title">{row.title}</span>
+          <OfflineCardDetailLine detailFor={detailFor} rowId={row.id} />
           {openingId === row.id ? <span class="offline-library-card-status">Opening…</span> : null}
         </span>
       </button>

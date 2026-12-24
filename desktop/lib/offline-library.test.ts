@@ -874,6 +874,55 @@ test('an unknown or locked-out row never resolves a cover', async () => {
   expect(thumbnailCalls).toEqual([])
 })
 
+test('a visible row detail round-trips through the vault read-only path', async () => {
+  const visible = row()
+  const { input } = makeInput([visible])
+  const payload = new TextEncoder().encode(JSON.stringify({
+    device: null, hidden: 2, source: 'Dropbox', stills: 24, videos: 1,
+  }))
+  const { store, thumbnailCalls } = makeStore(undefined, async (_galleryId, entryId) =>
+    entryId === 'detail:card' ? payload.slice() : undefined)
+  const scope = create(input, store, harness())
+  const detail = await scope.detail('stable')
+  expect(detail).toEqual({ stills: 24, videos: 1, hidden: 2, source: 'Dropbox' })
+  expect(thumbnailCalls.some(key => key.endsWith('/detail:card'))).toBe(true)
+})
+
+test('a concealed hidden row detail never reaches the vault, and reveal restores it', async () => {
+  const visible = row()
+  const hidden = row({ id: 'hidden-row', hidden: true, title: 'Hidden', slug: 'hidden-trip' })
+  const { input } = makeInput([visible, hidden])
+  const { store, thumbnailCalls } = makeStore(undefined, async () => new Uint8Array([1]))
+  const scope = create(input, store, harness())
+
+  expect(await scope.detail('hidden-row')).toBeUndefined()
+  expect(thumbnailCalls).toEqual([])
+
+  scope.reveal()
+  await scope.detail('hidden-row')
+  expect(thumbnailCalls.length).toBeGreaterThan(0)
+
+  scope.conceal()
+  const before = thumbnailCalls.length
+  expect(await scope.detail('hidden-row')).toBeUndefined()
+  expect(thumbnailCalls.length).toBe(before)
+})
+
+test('an unknown or locked-out row never resolves a detail', async () => {
+  const visible = row()
+  const { input, locks } = makeInput([visible])
+  const { store, thumbnailCalls } = makeStore(undefined, async () => new Uint8Array([1]))
+  const scope = create(input, store, harness())
+
+  expect(await scope.detail('not-a-row')).toBeUndefined()
+  expect(thumbnailCalls).toEqual([])
+
+  scope.lock()
+  expect(locks).toEqual(['lock'])
+  expect(await scope.detail('stable')).toBeUndefined()
+  expect(thumbnailCalls).toEqual([])
+})
+
 test('cover bytes are zeroed when the read outlives the scope', async () => {
   const visible = row()
   const { input } = makeInput([visible])
