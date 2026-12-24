@@ -60,17 +60,16 @@ function OfflineCoverImg({ coverFor, rowId }: {
   return <CompactCoverImg src={url} />
 }
 
-function OfflineActions({ viewer = false, onGoOnline, onSignOut, onLock }: {
-  viewer?: boolean
+function OfflineActions({ onGoOnline, onSignOut, onLock }: {
   onGoOnline: () => void
   onSignOut: () => void
   onLock: () => void
 }) {
-  return <div class={viewer ? 'm-dark offline-viewer-actions' : 'offline-library-actions'} data-offline-actions>
-    <span class={viewer ? 'm-chrome-pill offline-status offline-status--viewer' : 'offline-status'}>Offline</span>
-    <button type="button" class={viewer ? 'm-chrome-pill' : 'm-btn m-btn--primary'} onClick={onGoOnline}>Go online</button>
-    <button type="button" class={viewer ? 'm-chrome-pill' : 'm-btn m-btn--secondary'} onClick={onSignOut}>Sign out</button>
-    <button type="button" class={viewer ? 'm-chrome-pill' : 'm-btn m-btn--secondary'} onClick={onLock}>Lock</button>
+  return <div class="offline-library-actions" data-offline-actions>
+    <span class="offline-status">Offline</span>
+    <button type="button" class="m-btn m-btn--primary" onClick={onGoOnline}>Go online</button>
+    <button type="button" class="m-btn m-btn--secondary" onClick={onSignOut}>Sign out</button>
+    <button type="button" class="m-btn m-btn--secondary" onClick={onLock}>Lock</button>
   </div>
 }
 
@@ -232,7 +231,6 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
             galleryId={viewer.rowId}
             allowFullscreen={false}
             navigationRef={navigationRef}
-            chromeTopAccessory={<OfflineActions viewer onGoOnline={onGoOnline} onSignOut={onSignOut} onLock={() => result.scope.lock()} />}
             persistPreferences={false}
             {...chromeProps}
             onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: lease.manifest.images.length })}

@@ -226,7 +226,7 @@ describe('OfflineLibrary', () => {
     expect(container.querySelector('.offline-cover-empty')).toBeNull()
   })
 
-  test('opening a row mounts the scoped read-only viewer and keeps offline actions available', async () => {
+  test('opening a row mounts the scoped read-only viewer with no session actions floating over it', async () => {
     const { result, calls } = resultFor({ rows: [{ id: 'row-1', title: 'Kashmir offline' }] })
     const container = await mount(result)
     rowButton(container)!.click()
@@ -235,26 +235,19 @@ describe('OfflineLibrary', () => {
     expect(calls.opened).toEqual(['row-1'])
     expect(container.querySelector('.gallery-shell')).not.toBeNull()
     expect(container.querySelector('.viewer-stage')).not.toBeNull()
-    const offlineActions = container.querySelector('.offline-viewer-actions')
-    expect(offlineActions).not.toBeNull()
-    const topChrome = offlineActions?.closest('[data-chrome-top]')
+    // Session verbs are Library-level (owner decision, 24 Dec 2026): the
+    // viewer's temporary chrome answers only what can be done with the
+    // photograph, so no accessory rides the top bar — the Library capsule
+    // is the only pill up there, and Go online, Sign out, Lock and the
+    // Offline chip wait one click away on the Library screen.
+    expect(container.querySelector('[data-offline-actions]')).toBeNull()
+    const topChrome = container.querySelector('[data-chrome-top]')
     expect(topChrome).not.toBeNull()
-    expect(topChrome?.hasAttribute('inert')).toBe(true)
-    expect(topChrome?.getAttribute('aria-hidden')).toBe('true')
-    dom.document.body.classList.add('gallery-entered')
-    container.querySelector<HTMLButtonElement>('.m-chrome-skip')!.click()
-    await settle()
-    const revealedChrome = container.querySelector('.offline-viewer-actions')?.closest('[data-chrome-top]')
-    expect(revealedChrome?.classList.contains('is-visible')).toBe(true)
-    expect(revealedChrome?.hasAttribute('inert')).toBe(false)
-    expect(revealedChrome?.hasAttribute('aria-hidden')).toBe(false)
-    expect(container.textContent).toContain('Offline')
+    expect(topChrome?.querySelectorAll('.m-chrome-pill:not([data-chrome-library])').length).toBe(0)
     for (const label of ['Go online', 'Sign out', 'Lock']) {
-      const action = buttonByText(container, label)
-      expect(action).not.toBeNull()
-      expect(action?.classList.contains('m-chrome-pill')).toBe(true)
-      expect(action?.classList.contains('m-btn')).toBe(false)
+      expect(topChrome?.textContent ?? '').not.toContain(label)
     }
+    expect(topChrome?.textContent ?? '').not.toContain('Offline')
     expect(container.querySelector('[data-settings-role]')).toBeNull()
     expect(container.textContent).not.toContain('More Settings')
     expect(container.textContent).not.toContain('Reorder')

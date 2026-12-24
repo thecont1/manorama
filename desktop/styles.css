@@ -1170,26 +1170,6 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   letter-spacing: .1em;
   text-transform: uppercase;
 }
-.offline-viewer-actions {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  pointer-events: auto;
-  transition: gap 200ms var(--m-ease, ease);
-}
-/* The viewer actions rest as one blob, exactly like the bottom cluster's
-   picker, Settings and Info: the identically-filled pills sit flush so the
-   bar reads as a single mass, separating into its parts only under the
-   pointer or keyboard focus. The junction corners square at rest so the
-   union silhouette is one stadium; the same 200ms ease that opens the gap
-   rounds the corners back into separate capsules. */
-.offline-viewer-actions:is(:hover, :focus-within) { gap: 10px; }
-.offline-viewer-actions .m-chrome-pill { border-radius: 0; transition: border-radius 200ms var(--m-ease, ease); }
-.offline-viewer-actions .m-chrome-pill:first-child { border-top-left-radius: var(--m-pill, 999px); border-bottom-left-radius: var(--m-pill, 999px); }
-.offline-viewer-actions .m-chrome-pill:last-child { border-top-right-radius: var(--m-pill, 999px); border-bottom-right-radius: var(--m-pill, 999px); }
-.offline-viewer-actions:is(:hover, :focus-within) .m-chrome-pill { border-radius: var(--m-pill, 999px); }
-.m-chrome:not(.is-visible) .offline-viewer-actions { opacity: 0; }
-.offline-viewer-actions .offline-status--viewer { cursor: default; }
 .offline-library-grid { margin-top: 8px; }
 /* The whole card is the one control — open is the only verb a read-only
    surface has, so the cover and its title share a single tab stop. */
@@ -1272,17 +1252,6 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   color: var(--m-negative);
   font-size: 14px;
   line-height: 1.45;
-}
-
-@media (max-width: 680px) {
-  .offline-viewer-actions:is(:hover, :focus-within) { gap: 6px; }
-  .offline-viewer-actions .offline-status { display: none; }
-  .offline-viewer-actions .m-chrome-pill { padding-inline: 12px; font-size: 14px; }
-  /* The hidden status no longer caps the fused bar's left end — the first
-     visible button takes the rounding over, and the split still rounds
-     everything fully under the pointer. */
-  .offline-viewer-actions .offline-status + .m-chrome-pill { border-top-left-radius: var(--m-pill, 999px); border-bottom-left-radius: var(--m-pill, 999px); }
-  .offline-viewer-actions:is(:hover, :focus-within) .m-chrome-pill { border-radius: var(--m-pill, 999px); }
 }
 
 @media (max-width: 560px) {
