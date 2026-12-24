@@ -1142,6 +1142,12 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .offline-library-shell {
   min-height: 100svh;
 }
+/* The body opts out of the viewer's global overflow:hidden for exactly as
+   long as the library surface is mounted — the same escape the online
+   catalogue gets through body:has(.admin-page). When a gallery opens the
+   shell unmounts rather than stacking beneath the viewer, so the viewer's
+   own scroll lock never has to win a specificity tie. */
+body:has(.offline-library-shell) { overflow: auto; overflow-x: clip; }
 .offline-library-header {
   display: flex;
   align-items: end;
