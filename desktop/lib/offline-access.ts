@@ -66,7 +66,7 @@ export type OfflineUnlockIO = {
    *  identity. It is optional for cloud-only test embeddings; production
    *  supplies it for mirror and explicitly confirmed local rows. */
   openLocal?(row: SavedMirrorRow | SavedLocalRow, device: string): Promise<OfflineGalleryLease | undefined>
-  store: Pick<OfflineGalleryStore, 'open'>
+  store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'>
 }
 
 export type UnlockOfflineLibraryInput = {
@@ -133,7 +133,8 @@ export const unlockOfflineLibrary = async (
       !io || !io.documents || typeof io.readNativeMaterial !== 'function' ||
       typeof io.attemptNative !== 'function' || typeof io.evidence !== 'function' ||
       (io.openLocal !== undefined && typeof io.openLocal !== 'function') ||
-      !io.store || typeof io.store.open !== 'function') invalid()
+      !io.store || typeof io.store.open !== 'function' ||
+      typeof io.store.readThumbnail !== 'function') invalid()
   const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000)
   if (!Number.isSafeInteger(nowSeconds)) invalid()
 

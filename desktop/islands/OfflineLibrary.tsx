@@ -3,6 +3,7 @@ import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
 import { houseAdFrameFor } from '../../app/lib/adframe'
 import { OfflineUnlockError, type OfflineUnlockResult } from '../lib/offline-access'
+import { CompactCoverImg } from '../../app/components/library/CompactCoverImg'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
 import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
 
@@ -17,6 +18,46 @@ const focusRow = (id: string) => {
       }
     }
   })
+}
+
+/** One tile's vaulted cover, probed through the scope's read-only path.
+ *  The paint is a hit or an honest blank — never a hole in the grid, never
+ *  a kept original decoded for a list, and never a stale frame: the bytes
+ *  are zeroed as soon as the blob holds them, and the object URL dies with
+ *  the tile. */
+function OfflineCoverImg({ coverFor, rowId }: {
+  coverFor: (id: string) => Promise<{ bytes: Uint8Array; mimeType: string } | undefined>
+  rowId: string
+}) {
+  const [url, setUrl] = useState<string | null>(null)
+  const generation = useRef(0)
+  useEffect(() => {
+    generation.current += 1
+    const mine = generation.current
+    let objectUrl: string | null = null
+    setUrl(null)
+    void (async () => {
+      const cover = await coverFor(rowId).catch(() => undefined)
+      if (generation.current !== mine) { cover?.bytes.fill(0); return }
+      if (!cover) return
+      try {
+        objectUrl = URL.createObjectURL(new Blob([cover.bytes.slice().buffer], { type: cover.mimeType }))
+      } finally {
+        cover.bytes.fill(0)
+      }
+      if (generation.current !== mine) { URL.revokeObjectURL(objectUrl); return }
+      setUrl(objectUrl)
+    })()
+    return () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [coverFor, rowId])
+  // No stored dims exist offline — the decoded frame reports its own.
+  // While the probe is in flight, and forever on a miss, the tile is a
+  // quiet fixed-ratio surface: present in the grid's rhythm, honestly
+  // unpainted, never a hole and never a broken image.
+  if (!url) return <span class="offline-cover-empty" aria-hidden="true" />
+  return <CompactCoverImg src={url} />
 }
 
 function OfflineActions({ viewer = false, onGoOnline, onSignOut, onLock }: {
@@ -202,17 +243,27 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
     )
   }
 
+  // The offline list wears the online Library's compact-grid anatomy —
+  // cover tile, title, one quiet status — because there is no mode, only a
+  // library. What differs is the wiring, not the face: the whole card is
+  // the single control, open is the only verb, and no owner actions exist.
+  const coverFor = useCallback((id: string) => result.scope.cover(id), [result.scope])
   const renderRow = (row: { id: string; title: string }) => (
-    <li key={row.id}>
+    <li key={row.id} class="lib-compact-card">
       <button
         type="button"
-        class="offline-library-row"
+        class="offline-library-card"
         data-offline-row={row.id}
         disabled={openingId !== null}
         onClick={() => void openRow(row)}
       >
-        <span class="offline-library-row-title">{row.title}</span>
-        <span class="offline-library-row-action">{openingId === row.id ? 'Opening…' : 'Open'}</span>
+        <span class="lib-compact-cover offline-library-card-cover">
+          <OfflineCoverImg coverFor={coverFor} rowId={row.id} />
+        </span>
+        <span class="lib-compact-body offline-library-card-body">
+          <span class="lib-card-title offline-library-card-title">{row.title}</span>
+          {openingId === row.id ? <span class="offline-library-card-status">Opening…</span> : null}
+        </span>
       </button>
     </li>
   )
@@ -229,7 +280,7 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
     {openError ? <p class="offline-library-error" role="alert">{openError}</p> : null}
     {rows === null ? <p role="status" class="desktop-notice">Opening saved galleries…</p> :
       rows.length ? (
-        <ul class="offline-library-list" aria-label="Saved galleries available offline" aria-busy={openingId !== null}>
+        <ul class="lib-compact-grid offline-library-grid" aria-label="Saved galleries available offline" aria-busy={openingId !== null}>
           {rows.map(renderRow)}
         </ul>
       ) : hiddenCount > 0 ? (
@@ -255,7 +306,7 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
         </button>
         {hiddenRows !== null ? (
           hiddenRows.length ? (
-            <ul class="offline-library-list" aria-label="Hidden galleries" aria-busy={openingId !== null}>
+            <ul class="lib-compact-grid offline-library-grid" aria-label="Hidden galleries" aria-busy={openingId !== null}>
               {hiddenRows.map(renderRow)}
             </ul>
           ) : <p class="desktop-notice">These galleries are no longer available offline.</p>

@@ -727,11 +727,12 @@ const lease = (id: string) => {
 
 function makeStore() {
   const calls: { locator: { owner: string; slug: string }; options: { readOnly?: boolean; expectedSourceDigest?: string } | undefined }[] = []
-  const store: Pick<OfflineGalleryStore, 'open'> = {
+  const store: Pick<OfflineGalleryStore, 'open' | 'readThumbnail'> = {
     open: async (locator, options) => {
       calls.push({ locator: { owner: locator.owner, slug: locator.slug }, options })
       return lease(locator.slug === 'beta' ? 'id-beta' : 'id-alpha')
     },
+    readThumbnail: async () => undefined,
   }
   return { store, calls }
 }

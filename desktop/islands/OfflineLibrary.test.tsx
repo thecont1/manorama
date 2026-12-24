@@ -62,6 +62,7 @@ type ScopeBehavior = {
   rows?: { id: string; title: string }[]
   hidden?: { id: string; title: string }[]
   open?: (id: string) => Promise<OfflineGalleryLease | undefined>
+  cover?: (id: string) => Promise<{ bytes: Uint8Array; mimeType: string } | undefined>
 }
 
 const resultFor = (behavior: ScopeBehavior, spies: {
@@ -70,7 +71,7 @@ const resultFor = (behavior: ScopeBehavior, spies: {
 } = {}) => {
   const rows = behavior.rows ?? [{ id: 'row-1', title: 'Kashmir offline' }]
   const hiddenRows = behavior.hidden ?? []
-  const calls = { opened: [] as string[], closes: 0, locks: 0, reveals: 0, conceals: 0 }
+  const calls = { opened: [] as string[], closes: 0, locks: 0, reveals: 0, conceals: 0, covers: [] as string[] }
   let revealed = false
   const result = {
     scope: {
@@ -89,6 +90,11 @@ const resultFor = (behavior: ScopeBehavior, spies: {
       lock: () => {
         calls.locks += 1
         spies.locks?.()
+      },
+      cover: async (id: string) => {
+        calls.covers.push(id)
+        if (hiddenRows.some((entry) => entry.id === id) && !revealed) return undefined
+        return behavior.cover ? behavior.cover(id) : undefined
       },
       reveal: () => {
         calls.reveals += 1
@@ -173,10 +179,51 @@ describe('OfflineLibrary', () => {
     const row = rowButton(container)
     expect(row).not.toBeNull()
     expect(row?.getAttribute('type')).toBe('button')
-    expect(container.querySelector('.offline-library-list')).not.toBeNull()
+    expect(container.querySelector('.lib-compact-grid')).not.toBeNull()
     expect(buttonByText(container, 'Go online')).not.toBeNull()
     expect(buttonByText(container, 'Sign out')).not.toBeNull()
     expect(buttonByText(container, 'Lock')).not.toBeNull()
+  })
+
+  test('rows wear the compact-grid anatomy and probe one scoped cover each', async () => {
+    const { result, calls } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }, { id: 'row-2', title: 'Second' }],
+    })
+    const container = await mount(result)
+    const grid = container.querySelector('.lib-compact-grid')
+    expect(grid).not.toBeNull()
+    const cards = [...container.querySelectorAll('.lib-compact-card')]
+    expect(cards).toHaveLength(2)
+    // Every card is the single control — one tab stop per gallery, with
+    // the cover slot and the title inside it.
+    for (const card of cards) {
+      const control = card.querySelector('button[data-offline-row]')
+      expect(control).not.toBeNull()
+      expect(control?.querySelector('.lib-compact-cover')).not.toBeNull()
+      expect(control?.querySelector('.lib-card-title')).not.toBeNull()
+    }
+    expect(calls.covers.sort()).toEqual(['row-1', 'row-2'])
+    // The fixture vaults nothing — every tile is the honest unpainted
+    // surface rather than a hole or a broken image.
+    expect(container.querySelectorAll('.offline-cover-empty')).toHaveLength(2)
+    expect(container.querySelector('.lib-compact-cover img')).toBeNull()
+  })
+
+  test('a vaulted cover paints through an object URL and its bytes are zeroed at the blob', async () => {
+    const bytes = new Uint8Array([255, 216, 255, 224])
+    const { result } = resultFor({
+      rows: [{ id: 'row-1', title: 'Kashmir offline' }],
+      cover: async () => ({ bytes, mimeType: 'image/jpeg' }),
+    })
+    const container = await mount(result)
+    await settle()
+    // The bytes handed to the blob are zeroed in place — the vault copy
+    // never lingers in the renderer once the object URL exists.
+    expect([...bytes].every(byte => byte === 0)).toBe(true)
+    const img = container.querySelector<HTMLImageElement>('.lib-compact-cover img')
+    expect(img).not.toBeNull()
+    expect(img?.src.startsWith('blob:')).toBe(true)
+    expect(container.querySelector('.offline-cover-empty')).toBeNull()
   })
 
   test('opening a row mounts the scoped read-only viewer and keeps offline actions available', async () => {

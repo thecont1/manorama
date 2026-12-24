@@ -15,7 +15,7 @@ import { cacheFillRegistry } from './cache-fill'
 import { isEncryptedSourceUrl, keylessSourceUrl, manifestIsEncryptedSource, type MediaReference } from '../../packages/core/encrypted-source'
 
 const METADATA_VERSION = 1
-const METADATA_ENTRY_ID = 'offline-gallery:metadata:v1'
+export const METADATA_ENTRY_ID = 'offline-gallery:metadata:v1'
 /** Marks a vault scope that holds Library covers but no committed gallery —
  *  its presence distinguishes a cover cache from a corrupt kept gallery. */
 const COVER_ENTRY_ID = 'offline-gallery:cover:v1'
