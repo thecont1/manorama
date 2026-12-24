@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test'
 import { resolveOfflineCover } from './offline-covers'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { METADATA_ENTRY_ID, offlineGalleryId } from '../../native/lib/offline-gallery'
-import { LOCAL_COVER_ENTRY_ID, localCoverGalleryId } from './local-covers'
+import { LOCAL_COVER_ENTRY_ID, localCoverGalleryId, localCoverIdentity } from './local-covers'
+import { CARD_DETAIL_ENTRY_ID } from './offline-card-details'
+import { coverSourceEntryId } from '../../native/lib/thumbs'
 import type { SavedRow } from './offline-library'
 
 const cloudRow = (over: Partial<SavedRow & { kind: 'cloud' }> = {}): SavedRow => ({
@@ -103,13 +105,22 @@ test('an all-concealed manifest yields no cover image id', async () => {
   expect(await resolveOfflineCover(store, cloudRow())).toBeUndefined()
 })
 
+/** The trio a paintable folder cover needs: cover bytes, the stamp naming
+ *  the item they were derived from, and the detail entry — warmed by the
+ *  same online visit — confirming that item is still the first visible
+ *  one. */
+const folderCoverEntries = (scope: string, itemId: string, bytes: number[]): Record<string, Uint8Array> => ({
+  [`${scope}/${LOCAL_COVER_ENTRY_ID}`]: new Uint8Array(bytes),
+  [`${scope}/${coverSourceEntryId(LOCAL_COVER_ENTRY_ID)}`]: new TextEncoder().encode(localCoverIdentity(itemId)),
+  [`${scope}/${CARD_DETAIL_ENTRY_ID}`]: new TextEncoder().encode(JSON.stringify({
+    coverItemId: itemId, device: null, hidden: 0, source: null, stills: 3, videos: 0,
+  })),
+})
+
 test('a local row resolves the derived cover from its per-record scope', async () => {
   const row = localRow()
   const scope = localCoverGalleryId(row.id)
-  const entries: Record<string, Uint8Array> = {
-    [`${scope}/${LOCAL_COVER_ENTRY_ID}`]: new Uint8Array([5, 6, 7]),
-  }
-  const { store } = storeFor(entries)
+  const { store } = storeFor(folderCoverEntries(scope, 'item-one', [5, 6, 7]))
   const cover = await resolveOfflineCover(store, row)
   expect(cover).not.toBeUndefined()
   expect([...(cover?.bytes ?? [])]).toEqual([5, 6, 7])
@@ -118,8 +129,32 @@ test('a local row resolves the derived cover from its per-record scope', async (
 test('a mirror row uses the same per-record cover scope as a local row', async () => {
   const row = localRow({ kind: 'mirror' } as Partial<SavedRow>)
   const scope = localCoverGalleryId(row.id)
-  const { store } = storeFor({ [`${scope}/${LOCAL_COVER_ENTRY_ID}`]: new Uint8Array([1]) })
+  const { store } = storeFor(folderCoverEntries(scope, 'item-one', [1]))
   expect(await resolveOfflineCover(store, row)).not.toBeUndefined()
+})
+
+test('a folder cover whose stamp names another item never paints — the concealed-photo case', async () => {
+  const row = localRow()
+  const scope = localCoverGalleryId(row.id)
+  // The detail says the first visible item moved on — reordered away, or
+  // the cover item itself concealed. The bytes are not a cover anymore.
+  const entries: Record<string, Uint8Array> = {
+    [`${scope}/${LOCAL_COVER_ENTRY_ID}`]: new Uint8Array([5, 6, 7]),
+    [`${scope}/${coverSourceEntryId(LOCAL_COVER_ENTRY_ID)}`]: new TextEncoder().encode(localCoverIdentity('concealed-item')),
+    [`${scope}/${CARD_DETAIL_ENTRY_ID}`]: new TextEncoder().encode(JSON.stringify({
+      coverItemId: 'item-one', device: null, hidden: 1, source: null, stills: 3, videos: 0,
+    })),
+  }
+  const { store } = storeFor(entries)
+  expect(await resolveOfflineCover(store, row)).toBeUndefined()
+})
+
+test('a folder cover without a stamp or detail confirmation never paints', async () => {
+  const row = localRow()
+  const scope = localCoverGalleryId(row.id)
+  // Bytes alone prove nothing — the pre-validation cache shape.
+  const { store } = storeFor({ [`${scope}/${LOCAL_COVER_ENTRY_ID}`]: new Uint8Array([5, 6, 7]) })
+  expect(await resolveOfflineCover(store, row)).toBeUndefined()
 })
 
 test('a local row without a derived cover resolves to no cover', async () => {

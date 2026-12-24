@@ -1278,7 +1278,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       void vaultOfflineCardDetail({
         store: desktopOfflineStore,
         row: { kind: 'local', id: record.id },
-        detail: { stills: record.itemCount, videos: 0, hidden: 0, device: selfPill },
+        detail: {
+          stills: record.itemCount,
+          videos: 0,
+          hidden: 0,
+          device: selfPill,
+          // The first visible item is the cover's only valid source — the
+          // offline resolver refuses any cover whose stamp names another,
+          // so a concealment can never keep its photograph painting.
+          ...(coverItemFor(record) ? { coverItemId: coverItemFor(record)!.id } : {}),
+        },
       })
     }
     for (const gallery of deviceRows) {
@@ -1594,12 +1603,20 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       // Reactivation is explicit user intent, but it still proves the current
       // sign-in against the server first — the verified online Library around
       // these settings was checked at launch, not necessarily moments ago.
-      const proof = await proveOfflineSession(base, sessionRef.current.token)
+      // The session is captured before the first await: the reactivation
+      // commit must not land for a sign-in the owner has since left, and
+      // the transition checks exactly this capture immediately before its
+      // native commit — never a stale closure over a later render.
+      const signing = sessionRef.current
+      const proof = await proveOfflineSession(base, signing.token)
       if (!proof) {
         setNotice('Your sign-in could not be verified. Check your connection and try again.')
         return
       }
-      await reactivateDesktopOfflineLibrary({ session: proof })
+      await reactivateDesktopOfflineLibrary({
+        session: proof,
+        authorized: () => sessionRef.current === signing,
+      })
       refreshOfflineInspection()
       setNotice('Offline viewing is on again.')
     } catch (error) {
@@ -1971,7 +1988,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       const stored = await getSession()
       if (!active || sessionVerificationRun.current !== initialRun) return
       if (stored) await verifyStoredSession(stored, () => active)
-      else setSessionVerification('signed-out')
+      else {
+        setSessionVerification('signed-out')
+        // No bearer exists to evaluate, so nothing was verified or rejected
+        // — the exact shape of unreachable for the suspended offline scope:
+        // it stays alive, and the signed-out screen offers the way back.
+        // Without the report the transition waits on a checking state that
+        // never resolves and the owner re-enters the password for no reason.
+        onSessionVerification('unreachable')
+      }
       if (active) setSessionResolved(true)
     })()
     return () => {
@@ -4316,11 +4341,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 <button type="button" class="desktop-verify-retry" onClick={retrySessionVerification} disabled={sessionVerification === 'checking'}>
                   {sessionVerification === 'checking' ? 'Checking…' : 'Try again'}
                 </button>
-                {offlineResume ? (
-                  <button type="button" class="desktop-verify-retry" onClick={offlineResume.onReturn}>
-                    Return to offline Library
-                  </button>
-                ) : null}
+              </div>
+            ) : null}
+            {offlineResume ? (
+              // The way back must not depend on a stored session existing:
+              // the no-session signed-out screen is exactly where resuming
+              // the unlocked scope without a password re-entry matters.
+              <div class="desktop-verify-actions">
+                <button type="button" class="desktop-verify-retry" onClick={offlineResume.onReturn}>
+                  Return to offline Library
+                </button>
               </div>
             ) : null}
             {offlineReturnAvailable && !unverifiedSession ? (

@@ -138,6 +138,38 @@ describe('vaultLocalCover', () => {
     expect(harness.writes.has(LOCAL_COVER_ENTRY_ID)).toBe(false)
   })
 
+  test('the read–derive–wipe of concurrent misses never overlaps', async () => {
+    // Separate records bypass the per-entry dedupe — what remains is the
+    // queue: the original's bytes, often tens of megabytes, may never be in
+    // flight for two tiles at once, read through derivation.
+    let active = 0
+    let peak = 0
+    const track = async <T>(job: () => Promise<T>): Promise<T> => {
+      active += 1
+      peak = Math.max(peak, active)
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return await job()
+      } finally {
+        active -= 1
+      }
+    }
+    const runs = Array.from({ length: 4 }, (_, index) => {
+      const harness = makeStore()
+      return vaultLocalCover({
+        store: harness.store,
+        recordId: `${RECORD_ID}-${index}`,
+        item,
+        path: `/photos/trip/${index}.jpg`,
+        assetUrl: 'asset://x',
+        readBytes: () => track(async () => new Uint8Array([index + 1])),
+        derive: ({ bytes }) => track(async () => ({ bytes: bytes ?? new Uint8Array([0]), width: 1, height: 1 })),
+      })
+    })
+    await Promise.all(runs)
+    expect(peak).toBe(1)
+  })
+
   test('HEIC items skip the byte read and derive through the asset URL', async () => {
     const harness = makeStore()
     let reads = 0

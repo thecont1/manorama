@@ -878,7 +878,7 @@ test('a visible row detail round-trips through the vault read-only path', async 
   const visible = row()
   const { input } = makeInput([visible])
   const payload = new TextEncoder().encode(JSON.stringify({
-    device: null, hidden: 2, source: 'Dropbox', stills: 24, videos: 1,
+    coverItemId: null, device: null, hidden: 2, source: 'Dropbox', stills: 24, videos: 1,
   }))
   const { store, thumbnailCalls } = makeStore(undefined, async (_galleryId, entryId) =>
     entryId === 'detail:card' ? payload.slice() : undefined)

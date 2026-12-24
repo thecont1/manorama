@@ -72,6 +72,10 @@ export function LocalCoverImg({
       setProbed(true)
     })()
     return () => {
+      // Stale every in-flight read first: an unmount or a deps change must
+      // not let a late read paint — it discards its bytes before ever
+      // creating a URL, and only a COMPLETED read's URL is revoked here.
+      generation.current += 1
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [record.id, cover.id, path, unavailable])

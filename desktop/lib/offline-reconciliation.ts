@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
+import { summaryMediaCount } from '../../packages/core/imagesource'
 import {
   offlineSourceAssociation,
   offlineSourceDigest,
@@ -65,6 +66,12 @@ export type OfflineReconciliationIO = {
   readNativeMaterial(): Promise<LibraryLockMaterial | null>
   inspector: OfflineCopyInspector
   blockHash(idHash: string): Promise<void>
+  /** Purge one gallery's vaulted copy. Present wherever the store can
+   *  invalidate — the leak-direction concealment cure, because a copy
+   *  that exposes newly hidden photographs must not survive, while the
+   *  row itself is no more guilty than any other stale copy: the next
+   *  online view re-caches from live and offline service resumes. */
+  invalidateCopy?(selection: { owner: string; slug: string }): Promise<void>
 }
 
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
@@ -77,18 +84,29 @@ type SummaryEvidence = {
   source: { id: string; sourceUrl: string }
 }
 
-const summaryEvidence = async (summaries: readonly GallerySummary[]): Promise<SummaryEvidence[] | null> => {
+const summaryEvidence = async (summaries: readonly GallerySummary[]): Promise<{ rows: SummaryEvidence[]; presentHashes: Set<string> } | null> => {
   if (!Array.isArray(summaries)) return null
   const rows: SummaryEvidence[] = []
   const ids = new Set<string>()
+  const presentHashes = new Set<string>()
   for (const summary of summaries) {
     if (!summary || typeof summary.slug !== 'string' || typeof summary.title !== 'string') return null
     if (summary.hiddenAt !== undefined && summary.hiddenAt !== null && typeof summary.hiddenAt !== 'string') return null
-    if (typeof summary.id !== 'string' || !nonempty(summary.id) || typeof summary.sourceUrl !== 'string') continue
+    if (typeof summary.id !== 'string' || !nonempty(summary.id) || typeof summary.sourceUrl !== 'string') {
+      // A gallery the list does carry — with an id but without verifiable
+      // source shape — is present yet unverifiable: never deletion evidence
+      // (the gallery plainly exists), never a verified row either. Presence
+      // and source verification are separate facts.
+      if (typeof summary?.id === 'string' && nonempty(summary.id)) {
+        presentHashes.add(await libraryLockBlockedIdHash(summary.id.trim()))
+      }
+      continue
+    }
     const id = summary.id.trim()
     const source = offlineSourceAssociation(id, summary.sourceUrl)
     if (!source || ids.has(id)) return null
     ids.add(id)
+    presentHashes.add(await libraryLockBlockedIdHash(id))
     rows.push({
       summary,
       id,
@@ -97,14 +115,14 @@ const summaryEvidence = async (summaries: readonly GallerySummary[]): Promise<Su
       source,
     })
   }
-  return rows
+  return { rows, presentHashes }
 }
 
 const copyDigestFor = async (
   inspector: OfflineCopyInspector,
   owner: string,
   evidence: SummaryEvidence,
-): Promise<{ digest: string } | { block: true } | { unavailable: true }> => {
+): Promise<{ digest: string } | { block: true } | { stale: true } | { unavailable: true }> => {
   let copy
   try {
     copy = await inspector.inspectCopy({ owner, slug: evidence.summary.slug })
@@ -120,6 +138,21 @@ const copyDigestFor = async (
   try {
     const digest = await offlineSourceDigest(copy.manifest, copy.association)
     if (!digest || digest !== copy.sourceDigest) return { unavailable: true }
+    // The digest proves the copy is internally consistent — it says nothing
+    // about concealment since the copy was made. A photograph hidden on any
+    // device after the copy was cached would otherwise keep painting
+    // offline: the copy's own manifest still carries it as visible. The
+    // live summary's hidden count is the only concealment evidence sync
+    // already holds. The asymmetry is deliberate and matches the visible/
+    // hidden split everywhere else in reconciliation: a copy hiding FEWER
+    // items than the live gallery leaks concealment and fails closed — a
+    // block — while a copy hiding MORE is merely conservative and stays
+    // exactly as it is.
+    const liveHidden = summaryMediaCount(evidence.summary).hidden
+    const copyHidden = Array.isArray(copy.manifest.images)
+      ? copy.manifest.images.filter((image) => image && typeof image === 'object' && (image as { hidden?: unknown }).hidden === true).length
+      : 0
+    if (copyHidden < liveHidden) return { stale: true }
     return { digest }
   } catch {
     return { unavailable: true }
@@ -158,8 +191,9 @@ export const reconcileOfflineLibrary = async (
     throw new OfflineReconciliationError('native-unavailable', 'Secure storage is unavailable')
   })
   if (!material || material.account !== input.account) return { status: 'skipped' }
-  const summaries = await summaryEvidence(input.summaries)
-  if (!summaries) return { status: 'unavailable' }
+  const evidenceSet = await summaryEvidence(input.summaries)
+  if (!evidenceSet) return { status: 'unavailable' }
+  const summaries = evidenceSet.rows
 
   let stored: string | null = null
   try {
@@ -201,8 +235,11 @@ export const reconcileOfflineLibrary = async (
       const evidence = byHash.get(entry.idHash)
       if (!evidence) {
         // A previously indexed stable id absent from a complete fresh account
-        // list was deleted or replaced. This evidence is independent of the
-        // copy inspector: it lands even when another row cannot be inspected.
+        // list was deleted or replaced — but only when the list proves the
+        // absence. A summary carrying the id without a verifiable source
+        // shape is present-yet-incomplete evidence: never a deletion, never
+        // a verified row either.
+        if (evidenceSet.presentHashes.has(entry.idHash)) continue
         blocked.add(entry.idHash)
         continue
       }
@@ -212,6 +249,16 @@ export const reconcileOfflineLibrary = async (
         // sensitive ones and fail closed; visible rows are left exactly as
         // they are rather than speculatively blocked.
         if (evidence.hidden) blocked.add(entry.idHash)
+        continue
+      }
+      if ('stale' in copy) {
+        // The copy exposes concealment the owner has since tightened. The
+        // native block list is additive-only — a reversible owner action
+        // must never land there — so the cure is the copy itself: purged
+        // now, re-cached from live the next time the gallery opens online.
+        // Until then the row simply has no copy to open offline.
+        updateNeeded = true
+        if (io.invalidateCopy) await io.invalidateCopy({ owner: input.owner, slug: evidence.summary.slug }).catch(() => undefined)
         continue
       }
       if ('block' in copy) {
@@ -230,6 +277,11 @@ export const reconcileOfflineLibrary = async (
     for (const evidence of summaries) {
       if (indexed.has(evidence.idHash)) continue
       const copy = await copyDigestFor(io.inspector, input.owner, evidence)
+      if ('stale' in copy) {
+        updateNeeded = true
+        if (io.invalidateCopy) await io.invalidateCopy({ owner: input.owner, slug: evidence.summary.slug }).catch(() => undefined)
+        continue
+      }
       if ('digest' in copy) pendingKeeps += 1
     }
   }
@@ -284,6 +336,7 @@ export const reconcileDesktopOfflineLibrary = (
     documents: desktopPrivateDocuments,
     readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
     inspector: desktopOfflineStore,
+    invalidateCopy: (selection) => desktopOfflineStore.invalidate(selection),
     blockHash: (idHash) => blockOfflineGalleryHash(idHash, {
       readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
       blockNative: (expectedSlot, hash) => nativeInvoke('library_lock_block', { expectedSlot, idHash: hash }),

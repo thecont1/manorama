@@ -289,6 +289,47 @@ test('explicit reactivation uses fresh proof and preserves password evidence', a
   expect(native.calls).toEqual(['reactivate'])
 })
 
+test('reactivation never activates for an authorization lost after the proof was captured', async () => {
+  // The proof is captured, the serialized work starts, the owner signs out
+  // mid-wait — the commit-edge check is the only thing standing between
+  // that sequence and a grant reactivated for a session that no longer is.
+  for (const authorized of [() => false, undefined] as const) {
+    const { native, docs } = await fixture('revoked')
+    if (!authorized) continue
+    await expect(reactivateOfflineLibrary({
+      session: session({ fingerprint: b64(9), iat: 140 }), nowSeconds: 150, authorized,
+    }, { documents: docs, ...native.io() })).rejects.toMatchObject({ kind: 'authorization-lost' })
+    expect(native.calls).toEqual([])
+    expect(native.material.state).toBe('revoked')
+  }
+  // And the live check passing reaches the commit as before.
+  const { native, docs } = await fixture('revoked')
+  const result = await reactivateOfflineLibrary({
+    session: session({ fingerprint: b64(9), iat: 140 }), nowSeconds: 150, authorized: () => true,
+  }, { documents: docs, ...native.io() })
+  expect(result.material.state).toBe('active')
+})
+
+test('password change and reset never commit for an authorization lost mid-ceremony', async () => {
+  const active = await fixture()
+  await expect(changeOfflineLibraryPassword({
+    session: session({ fingerprint: b64(9), iat: 140 }),
+    currentPassword: active.password,
+    newPassword: 'a replacement library password',
+    authorized: () => false,
+    nowSeconds: 150,
+  }, { documents: active.docs, ...active.native.io() })).rejects.toMatchObject({ kind: 'authorization-lost' })
+
+  const fresh = await fixture()
+  await expect(resetOfflineLibraryPassword({
+    session: session({ fingerprint: b64(9), iat: 140 }),
+    newPassword: 'a replacement library password',
+    rows: fresh.rows,
+    authorized: () => false,
+    nowSeconds: 150,
+  }, { documents: fresh.docs, ...fresh.native.io() })).rejects.toMatchObject({ kind: 'authorization-lost' })
+})
+
 test('reactivation refuses a missing or mismatched snapshot before any native activation', async () => {
   for (const replacement of [null, 'bytes another generation wrote'] as const) {
     const { native, docs } = await fixture('revoked')

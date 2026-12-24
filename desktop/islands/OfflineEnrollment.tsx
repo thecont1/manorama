@@ -168,7 +168,9 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, authorize
       requestAnimationFrame(() => firstConfirmationRef.current?.focus())
     } else if (returnFocusPendingRef.current) {
       returnFocusPendingRef.current = false
-      requestAnimationFrame(() => repeatRef.current?.focus())
+      // Refresh mode renders no repeat field — focus returns to the one
+      // password input the form actually has.
+      requestAnimationFrame(() => (mode === 'refresh' ? passwordRef : repeatRef).current?.focus())
     }
   }, [confirming])
 

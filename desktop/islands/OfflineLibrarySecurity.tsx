@@ -38,12 +38,14 @@ export type OfflineSecurityOperations = {
     session: OfflineSessionProof
     currentPassword: string
     newPassword: string
+    authorized?: () => boolean
   }): Promise<{ revision: string }>
   resetPassword(input: {
     session: OfflineSessionProof
     newPassword: string
     rows: readonly SavedRow[]
     expectedSlot?: string
+    authorized?: () => boolean
   }): Promise<{ revision: string; rows: number }>
   authenticate: typeof authenticateLibraryReset
   /** Fresh authenticated revision captured at the start of preparation —
@@ -285,10 +287,22 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
         session: proof,
         currentPassword: current,
         newPassword: password,
+        // The commit-edge check inside the transition evaluates THIS — the
+        // live session through the parent's own source, never a closure
+        // over the render-time one. A sign-out mid-ceremony stops the
+        // commit even after every proof has passed.
+        authorized: () => authorizedRef.current(),
       })
-      setCurrent('')
-      setPassword('')
-      setRepeat('')
+      // The write has COMMITTED — an unmounted sheet discards its field
+      // resets, but the outcome reaches the owner either way: a password
+      // that changed must never report as nothing happening, sheet or no
+      // sheet. onChanged only drives parent chrome, never this unmounted
+      // form's state.
+      if (alive(false)) {
+        setCurrent('')
+        setPassword('')
+        setRepeat('')
+      }
       onChanged('The Library password was changed.')
     } catch (error) {
       const message = step === 'verify'
@@ -420,7 +434,10 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
       }
 
       step = 'reset'
-      if (Date.now() >= entitlement.expiresAt) {
+      if (Date.now() >= entitlement.expiresAt || !authorizedRef.current()) {
+        // The entitlement binds the sign-in it was minted under — when the
+        // live session no longer is that sign-in, the ceremony starts over
+        // rather than resetting through a dead proof.
         entitlementRef.current = null
         setNote('The sign-in proof expired. Sign in again to reset the password.')
         setResetStep('explain')
@@ -433,10 +450,13 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
         newPassword: password,
         rows: ownership.rows,
         ...(preparationSlot ? { expectedSlot: preparationSlot } : expectedSlot ? { expectedSlot } : {}),
+        authorized: () => authorizedRef.current(),
       })
-      setCurrent('')
-      setPassword('')
-      setRepeat('')
+      if (alive(false)) {
+        setCurrent('')
+        setPassword('')
+        setRepeat('')
+      }
       const detail = offlineExclusionSummaryText(summarizeOfflineExclusions(ownership.exclusions))
       const coverage = result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`
       const outcome = grantState === 'revoked'

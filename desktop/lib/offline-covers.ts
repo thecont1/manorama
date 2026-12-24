@@ -1,6 +1,7 @@
-import { coverEntryId } from '../../native/lib/thumbs'
+import { coverEntryId, coverSourceEntryId } from '../../native/lib/thumbs'
 import { METADATA_ENTRY_ID, offlineGalleryId, type OfflineGalleryStore } from '../../native/lib/offline-gallery'
-import { LOCAL_COVER_ENTRY_ID, localCoverGalleryId } from './local-covers'
+import { LOCAL_COVER_ENTRY_ID, localCoverGalleryId, localCoverIdentity } from './local-covers'
+import { readOfflineCardDetail } from './offline-card-details'
 import type { SavedRow } from './offline-library'
 
 /**
@@ -76,6 +77,30 @@ export const resolveOfflineCover = async (
     const bytes = await store.readThumbnail(galleryId, coverEntryId(imageId), { readOnly: true })
     return bytes ? { bytes, mimeType: COVER_MIME_TYPE } : undefined
   }
-  const bytes = await store.readThumbnail(localCoverGalleryId(row.id), LOCAL_COVER_ENTRY_ID, { readOnly: true })
-  return bytes ? { bytes, mimeType: COVER_MIME_TYPE } : undefined
+  // A folder cover paints only when its stamp names the row's CURRENT
+  // first visible item — the same validation the online probe applies.
+  // Offline there is no scan to compare against, but there is something
+  // better than nothing: the detail entry, warmed by the same online
+  // visits that derive covers, carries the item the online grid itself
+  // selected. A cover whose stamp disagrees is stale — reordered away or,
+  // the case that must never paint, concealing the very photograph the
+  // cover shows. Missing pieces degrade to the honest unpainted tile.
+  const scope = localCoverGalleryId(row.id)
+  const [bytes, stamp, detail] = await Promise.all([
+    store.readThumbnail(scope, LOCAL_COVER_ENTRY_ID, { readOnly: true }),
+    store.readThumbnail(scope, coverSourceEntryId(LOCAL_COVER_ENTRY_ID), { readOnly: true }),
+    readOfflineCardDetail(store, row).catch(() => undefined),
+  ])
+  if (!bytes || !stamp || !detail?.coverItemId) {
+    bytes?.fill(0)
+    stamp?.fill(0)
+    return undefined
+  }
+  const stamped = new TextDecoder().decode(stamp)
+  stamp.fill(0)
+  if (stamped !== localCoverIdentity(detail.coverItemId)) {
+    bytes.fill(0)
+    return undefined
+  }
+  return { bytes, mimeType: COVER_MIME_TYPE }
 }

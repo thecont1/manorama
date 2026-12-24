@@ -32,6 +32,13 @@ export type OfflineCardDetail = {
    *  short name and the palette slot, captured together so the pill
    *  offline is the pill online, colour included. */
   device?: { label: string; colour: number | null }
+  /** Folder rows: the record's current first VISIBLE item — the cover
+   *  item the online grid derives from. This is the offline resolver's
+   *  only honest knowledge of what the cover should be: a cover whose
+   *  stamp names another item is stale — reordered away, or worse,
+   *  concealing the photograph the cover shows — and the tile stays
+   *  unpainted rather than leaking it. */
+  coverItemId?: string
 }
 
 export const CARD_DETAIL_ENTRY_ID = 'detail:card'
@@ -55,6 +62,7 @@ const detailScope = async (row: OfflineCardDetailRowRef): Promise<string> =>
     : localCoverGalleryId(row.id)
 
 const encodeDetail = (detail: OfflineCardDetail): string => JSON.stringify({
+  coverItemId: detail.coverItemId ?? null,
   device: detail.device ?? null,
   hidden: detail.hidden,
   source: detail.source ?? null,
@@ -72,11 +80,12 @@ const decodeDetail = (bytes: Uint8Array): OfflineCardDetail | undefined => {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
   const record = parsed as Record<string, unknown>
   const keys = Object.keys(record)
-  if (keys.length !== 5 || !keys.every((key) => ['device', 'hidden', 'source', 'stills', 'videos'].includes(key))) return undefined
-  const { device, hidden, source, stills, videos } = record
+  if (keys.length !== 6 || !keys.every((key) => ['coverItemId', 'device', 'hidden', 'source', 'stills', 'videos'].includes(key))) return undefined
+  const { coverItemId, device, hidden, source, stills, videos } = record
   if (typeof stills !== 'number' || stills < 0 || typeof videos !== 'number' || videos < 0 ||
       typeof hidden !== 'number' || hidden < 0) return undefined
   if (source !== null && typeof source !== 'string') return undefined
+  if (coverItemId !== null && typeof coverItemId !== 'string') return undefined
   if (device !== null) {
     if (!device || typeof device !== 'object' || Array.isArray(device)) return undefined
     const pill = device as Record<string, unknown>
@@ -91,6 +100,7 @@ const decodeDetail = (bytes: Uint8Array): OfflineCardDetail | undefined => {
     ...(device && typeof device === 'object'
       ? { device: { label: (device as { label: string }).label, colour: (device as { colour: number | null }).colour } }
       : {}),
+    ...(typeof coverItemId === 'string' && coverItemId ? { coverItemId } : {}),
   }
 }
 

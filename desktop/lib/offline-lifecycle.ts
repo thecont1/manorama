@@ -264,7 +264,7 @@ export const rebindOfflineLibrary = async (
  *  from ordinary session synchronization so sign-in alone never silently
  *  reverses a sign-out or server rejection. */
 export const reactivateOfflineLibrary = async (
-  input: { session: OfflineSessionProof; nowSeconds?: number },
+  input: { session: OfflineSessionProof; nowSeconds?: number; authorized?: () => boolean },
   io: Pick<OfflineLifecycleIO, 'documents' | 'readNativeMaterial' | 'reactivateNative'>,
 ): Promise<{ material: LibraryLockMaterial; revision: string }> => {
   requireProof(input.session, input.nowSeconds)
@@ -273,6 +273,14 @@ export const reactivateOfflineLibrary = async (
     throw new OfflineLifecycleError('transition-refused', 'Offline Library access is not revoked')
   }
   await requirePinnedSnapshot(io.documents, before.digest)
+  // The proof was verified before this work was enqueued; the commit itself
+  // must not land for a sign-in the owner has already left. The same check
+  // the refresh transition runs immediately before its native commit —
+  // the slot compare-and-swap remains the safeguard against a revocation
+  // serialized after it.
+  if (input.authorized && input.authorized() !== true) {
+    throw new OfflineLifecycleError('authorization-lost', 'Offline Library authorization was lost')
+  }
   const outcome = await io.reactivateNative(before.slot, sessionBinding(input.session))
     .catch((error: unknown) => transitionFailure(error))
   const after = verifySessionCommit(
@@ -354,6 +362,7 @@ export const changeOfflineLibraryPassword = async (
     session: OfflineSessionProof
     currentPassword: string
     newPassword: string
+    authorized?: () => boolean
     nowSeconds?: number
   },
   io: Pick<OfflineLifecycleIO,
@@ -393,6 +402,13 @@ export const changeOfflineLibraryPassword = async (
   const sealed = await sealOfflineSnapshot(input.newPassword, binding, plaintext,
     priorIndex ? { index: priorIndex, ...(priorRowCount === undefined ? {} : { rowCount: priorRowCount }) } : {})
     .catch((error: unknown) => invalid(error instanceof Error ? error.message : 'Invalid Library password'))
+  // The password was proven and the snapshot resealed for a sign-in the
+  // commit must still belong to — the ceremony's proof predates the
+  // serialized work, so authorization is rechecked at the commit edge,
+  // exactly as in the refresh transition.
+  if (input.authorized && input.authorized() !== true) {
+    throw new OfflineLifecycleError('authorization-lost', 'Offline Library authorization was lost')
+  }
   const outcome = await io.rotateNative(before.slot, {
     session: sessionBinding(input.session),
     candidate: currentKeys.verifier,
@@ -419,6 +435,7 @@ export const resetOfflineLibraryPassword = async (
     newPassword: string
     rows: readonly SavedRow[]
     expectedSlot?: string
+    authorized?: () => boolean
     nowSeconds?: number
   },
   io: Pick<OfflineLifecycleIO, 'documents' | 'readNativeMaterial' | 'resetNative'>,
@@ -439,6 +456,9 @@ export const resetOfflineLibraryPassword = async (
   const binding = nextBindingFor(before)
   const sealed = await sealOfflineSnapshot(input.newPassword, binding, plaintext, { rows: input.rows })
     .catch((error: unknown) => invalid(error instanceof Error ? error.message : 'Invalid Library password'))
+  if (input.authorized && input.authorized() !== true) {
+    throw new OfflineLifecycleError('authorization-lost', 'Offline Library authorization was lost')
+  }
   const outcome = await io.resetNative(before.slot, {
     session: sessionBinding(input.session),
     kdf: sealed.spec,
@@ -600,7 +620,7 @@ export const syncDesktopOfflineLibrarySession = (
 ) => enqueueOfflineLibraryWork(() => syncOfflineLibrarySession(input, desktopLifecycleIO))
 
 export const reactivateDesktopOfflineLibrary = (
-  input: { session: OfflineSessionProof; nowSeconds?: number },
+  input: { session: OfflineSessionProof; nowSeconds?: number; authorized?: () => boolean },
 ) => enqueueOfflineLibraryWork(() => reactivateOfflineLibrary(input, desktopLifecycleIO))
 
 export const changeDesktopOfflineLibraryPassword = (
@@ -608,6 +628,7 @@ export const changeDesktopOfflineLibraryPassword = (
     session: OfflineSessionProof
     currentPassword: string
     newPassword: string
+    authorized?: () => boolean
     nowSeconds?: number
   },
 ) => enqueueOfflineLibraryWork(() => changeOfflineLibraryPassword(input, desktopLifecycleIO))
@@ -618,6 +639,7 @@ export const resetDesktopOfflineLibraryPassword = (
     newPassword: string
     rows: readonly SavedRow[]
     expectedSlot?: string
+    authorized?: () => boolean
     nowSeconds?: number
   },
 ) => enqueueOfflineLibraryWork(() => resetOfflineLibraryPassword(input, desktopLifecycleIO))

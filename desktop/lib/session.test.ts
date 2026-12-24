@@ -582,6 +582,11 @@ describe('authenticateLibraryReset', () => {
       .rejects.toThrow('The browser could not open. Please try again.')
     await flush()
     expect(errors).toEqual([])
+    // Restore the first harness BEFORE installing over the reference: a
+    // second install captures the first harness's fake window as its own
+    // "previous", and afterEach restoring only the latest would leak the
+    // fake globals into every file that runs after this one.
+    harness?.restore()
     await install()
   })
 

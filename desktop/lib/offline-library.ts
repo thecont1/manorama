@@ -452,7 +452,11 @@ export function createSavedScope(
       prove()
       return undefined
     }
-    if (!prove()) {
+    // The recheck is the full publication condition, not only the scope's
+    // health: a concealed-while-pending read returns nothing — the Hidden
+    // section closing mid-wait must never complete a disclosure it would
+    // no longer start.
+    if (!prove() || (row.hidden && !revealed)) {
       result?.bytes.fill(0)
       return undefined
     }
@@ -475,7 +479,7 @@ export function createSavedScope(
       prove()
       return undefined
     }
-    if (!prove()) return undefined
+    if (!prove() || (row.hidden && !revealed)) return undefined
     return result
   }
 

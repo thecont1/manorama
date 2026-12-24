@@ -174,13 +174,20 @@ const deriveFromHeic = async (
   }
 }
 
+/** The unsynchronized core. Callers composing derivation into a larger
+ *  serialized operation (the vault write's read–derive–wipe) use this so
+ *  the queue is acquired exactly once — a job that re-enqueued onto the
+ *  chain it already holds could never run. */
+const deriveLocalCoverCore: LocalCoverDeriver = ({ bytes, assetUrl, name, maxEdge = LOCAL_COVER_MAX_EDGE_PX }) => {
+  if (isHeicFilename(name)) return deriveFromHeic(assetUrl, maxEdge)
+  if (!bytes || bytes.length === 0) return Promise.resolve(null)
+  return deriveFromDecodable(bytes, mimeTypeForName(name), maxEdge)
+}
+
 /** The production deriver. `bytes` is required for browser-decodable
  *  originals and unread for HEIC, which decodes through the asset URL. */
-export const deriveLocalCover: LocalCoverDeriver = ({ bytes, assetUrl, name, maxEdge = LOCAL_COVER_MAX_EDGE_PX }) => {
-  if (isHeicFilename(name)) return serialized(() => deriveFromHeic(assetUrl, maxEdge))
-  if (!bytes || bytes.length === 0) return Promise.resolve(null)
-  return serialized(() => deriveFromDecodable(bytes, mimeTypeForName(name), maxEdge))
-}
+export const deriveLocalCover: LocalCoverDeriver = (input) =>
+  serialized(() => deriveLocalCoverCore(input))
 
 export type LocalCoverStore = {
   ensureCoverBytes?(options: {
@@ -213,14 +220,19 @@ export const vaultLocalCover = async (options: {
   const { store, recordId, item, path, assetUrl } = options
   if (!store.ensureCoverBytes || !recordId || !item.id) return
   const readBytes = options.readBytes
-  const derive = options.derive ?? deriveLocalCover
+  const derive = options.derive ?? deriveLocalCoverCore
   await store.ensureCoverBytes({
     galleryId: localCoverGalleryId(recordId),
     entryId: LOCAL_COVER_ENTRY_ID,
     itemId: item.id,
     identity: localCoverIdentity(item.id),
     mimeType: 'image/jpeg',
-    load: async () => {
+    load: () => serialized(async () => {
+      // The queue covers the COMPLETE read–derive–wipe: the original's own
+      // bytes are the memory cost the serialization exists to bound, so a
+      // read outside it would admit exactly the concurrent 50 MB decodes
+      // the chain forbids. Derivation uses the unsynchronized core — the
+      // job already holds the queue.
       const heic = isHeicFilename(item.name)
       let sourceBytes: Uint8Array | undefined
       try {
@@ -235,7 +247,7 @@ export const vaultLocalCover = async (options: {
       } finally {
         sourceBytes?.fill(0)
       }
-    },
+    }),
   })
 }
 

@@ -151,6 +151,53 @@ test('a copy whose association no longer matches the current source is blocked',
   expect(f.blocked).toEqual([])
 })
 
+test('a copy exposing concealment tightened elsewhere is invalidated, never blocked', async () => {
+  // The photograph was hidden on another device after this copy cached it:
+  // the copy's own manifest still paints it visible. The additive-only
+  // native block is the wrong cure for something a refresh can fix — the
+  // copy dies and re-caches from live on the next online open instead.
+  const source = row()
+  const f = await fixture({ rows: [source], summaries: [summary()] })
+  const invalidated: string[] = []
+  const io = {
+    ...f.io,
+    invalidateCopy: async (selection: { owner: string; slug: string }) => { invalidated.push(selection.slug) },
+  }
+  const concealed = summary({ id: source.id, slug: source.slug, mediaCount: { stills: 0, videos: 0, hidden: 1 } } as never)
+  const result = await reconcileOfflineLibrary(input([concealed]), io)
+  expect(result.status).toBe('reconciled')
+  expect(invalidated).toEqual([source.slug])
+  expect(f.blocked).toEqual([])
+  expect(result.status === 'reconciled' && result.notice.updateNeeded).toBe(true)
+})
+
+test('a copy hiding MORE than the live gallery is conservative, never condemned', async () => {
+  const source = row()
+  const baseManifest = manifestFor(source.slug) as { slug: string; title: string; caption: string; date: string; images: { id: string; hidden?: boolean }[] }
+  const hiddenCopy = {
+    status: 'complete' as const, owner: 'owner', slug: source.slug, galleryId: source.id,
+    manifest: { ...baseManifest, images: [{ ...baseManifest.images[0], hidden: true }] },
+    settings, sourceDigest: '', association: { id: source.id, sourceUrl: 'https://source.example/one' },
+  }
+  hiddenCopy.sourceDigest = await offlineSourceDigest(hiddenCopy.manifest as never, hiddenCopy.association) as string
+  const copies = { [source.slug]: hiddenCopy as unknown as OfflineCopyInspection }
+  const f = await fixture({ rows: [source], summaries: [summary()], copies })
+  const result = await reconcileOfflineLibrary(input([summary()]), f.io)
+  expect(result.status).toBe('reconciled')
+  expect(f.blocked).toEqual([])
+})
+
+test('a summary carrying the id without a sourceUrl is presence, never deletion evidence', async () => {
+  const source = row()
+  const f = await fixture({ rows: [source], summaries: [summary()] })
+  const sourceless = { ...summary(), sourceUrl: undefined } as unknown as GallerySummary
+  const result = await reconcileOfflineLibrary(input([sourceless]), f.io)
+  // The gallery plainly exists — an incomplete evidence shape must not read
+  // as "absent from the account" and condemn the row.
+  expect(f.blocked).toEqual([])
+  expect(result.status).not.toBe('unavailable')
+})
+
 test('complete new Keeps count as pending additions without blocking them', async () => {
   const existing = row({ id: 'gallery-existing', slug: 'existing' })
   const freshSummary = summary({ id: 'gallery-new', slug: 'new', sourceUrl: 'https://source.example/new' })
