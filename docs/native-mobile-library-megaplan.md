@@ -135,7 +135,36 @@ same section heading does not guarantee the same tile implementation.
 
 **Exit:** a route inventory, decision amendment and reproducible baseline.
 
+#### Comparison record, 25 December 2026
+
+At `4180860b` (the application tree before the release-only version bump),
+the following four fixture tests passed. Retain the twelve local screenshots
+from the compact-cover test: Library and footer at 320×568, 382×580,
+678×466 and in flat, book and laptop poses at 951×669. Copy the originals
+out of `test-results` before running another suite.
+
+```sh
+scripts/test-playwright.sh --fixture-only --workers=1 \
+  specs/duo-spread.playwright.ts specs/admin-fold.playwright.ts \
+  -g 'Library uses honest compact covers|Library and an open add draft|account controls stay off'
+```
+
+The old tests positively assert sponsorship and variable masonry. Replace
+those phone assertions with absence and equal-slot checks when the relevant
+change lands. Retain web, hinge, draft, honest-pixel, strip and navigation
+assertions. The homepage band is not a native wall fixture. These browser
+captures do not establish physical-device timings, missing-media recovery,
+VoiceOver or TalkBack behaviour. The device comparisons above remain open.
+
 ### 1. P1 /distill - remove competition
+
+The current `phoneLibraryPane` chooses **where** to place the slot, not
+whether a device is a phone. It excludes divided layouts and can be false
+before the first measurement. Do not use its inverse as a tablet check.
+The `accountAdLoader` effect runs separately from the markup, and
+`Welcome` also receives `accountAdAside`. Scope retirement to the phone
+Library, account for late resolutions on navigation, and preserve the
+signed-out screen and shared viewer visibility checks.
 
 - [ ] Trace `renderAccountAdAside`, `accountAdAside`, `cloudAdBreaks`,
   `native/lib/library-ad-breaks.ts` and `native/styles/account-ad.css`.
