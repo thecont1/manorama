@@ -81,7 +81,9 @@ exactly as before.
 5. **Tier changes go through `setUserTier` (owner amendment, 2026-12-25, 0.7.0).**
    Apply billing events idempotently and in order. Change capability entitlements
    only, never gallery state. A lapse does not restrict existing work or purge
-   Vault contents. The Free Vault allowance governs additional caching.
+   Vault contents. Vault storage is not an entitlement (owner amendment,
+   2026-12-25): both plans have the same device settings, including unlimited.
+   Never change a storage preference or evict a copy because of a plan change.
 6. **No ambient surfaces.** No screensaver, widget, Lock Screen, StandBy, Apple TV, or
    Vision Pro work. manorama is a place people come to with the intent to look at
    photographs. Permanently out of scope unless the owner says otherwise.
