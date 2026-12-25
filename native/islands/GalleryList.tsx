@@ -358,6 +358,14 @@ const openExternal = (url: string) => {
 }
 
 type Selection = { owner: string; slug: string; galleryId?: string; sourceUrl?: string }
+// A pending deep link changes selection before it replaces the displayed
+// manifest. Publish the preference identity and the media in one update.
+export const loadedGallery = (manifest: GalleryManifest, identity: { owner: string } | { localId: string }) => ({
+  manifest,
+  scope: 'localId' in identity
+    ? JSON.stringify(['local', identity.localId])
+    : JSON.stringify(['published', identity.owner, manifest.slug]),
+})
 type GalleryStatus = 'idle' | 'loading' | 'online' | 'offline' | 'error'
 
 const selectionFromLocation = (): Selection => {
@@ -429,7 +437,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [cloudOpen, setCloudOpen] = useState(true)
   const [localOpen, setLocalOpen] = useState(true)
   const [hiddenOpen, setHiddenOpen] = useState(false)
-  const [manifest, setManifest] = useState<GalleryManifest | null>(null)
+  const [loaded, setLoaded] = useState<ReturnType<typeof loadedGallery> | null>(null)
+  const manifest = loaded?.manifest ?? null
   const [referencedRecord, setReferencedRecord] = useState<LocalGalleryRecord | null>(null)
   const [settings, setSettings] = useState<GallerySettings | null>(null)
   const [plate, setPlate] = useState<Awaited<ReturnType<typeof adFrameFor>>>(null)
@@ -783,7 +792,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       leaseRef.current = gallery
       currentManifest = gallery.manifest
       currentStatus = gallery.source
-      setManifest(gallery.manifest)
+      setLoaded(loadedGallery(gallery.manifest, selection))
       setSettings(gallery.settings)
       setStatus(gallery.source)
       setError(null)
@@ -869,7 +878,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             disposeLease()
             currentManifest = null
             currentStatus = 'error'
-            setManifest(null)
+            setLoaded(null)
             setSettings(null)
             setStatus('error')
             setError(reason instanceof Error ? reason.message : 'This gallery is no longer available.')
@@ -889,7 +898,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           }
           currentManifest = null
           currentStatus = 'error'
-          setManifest(null)
+          setLoaded(null)
           setSettings(null)
           setStatus('error')
           setError(
@@ -1522,7 +1531,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     setCameraRollOpen(false)
     dispatchNav({ type: 'open-library' })
     positionRef.current = null
-    setManifest(null)
+    setLoaded(null)
     setReferencedRecord(null)
     setSettings(null)
     setSelection({ owner: '', slug: '' })
@@ -1551,7 +1560,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       positionRef.current = null
       setSelection({ owner: '', slug: '' })
       setVaultProgress(null)
-      setManifest(null)
+      setLoaded(null)
       setReferencedRecord(record)
       setStatus('idle')
       setError(null)
@@ -1570,7 +1579,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     setSelection({ owner: '', slug: '' })
     setVaultProgress(null)
     setReferencedRecord(null)
-    setManifest(built)
+    setLoaded(loadedGallery(built, { localId: record.id }))
     setSettings(loadGallerySettings(record.id, built))
     setStatus('idle')
     setError(null)
@@ -1827,7 +1836,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     const currentIndex = positionRef.current?.index ?? 0
     const matched = currentId ? next.manifest.images.findIndex((image) => image.id === currentId) : -1
     const nextIndex = matched >= 0 ? matched : Math.min(currentIndex, Math.max(0, next.manifest.images.length - 1))
-    setManifest(next.manifest)
+    setLoaded(loadedGallery(next.manifest, opening))
     setSettings(next.settings)
     // Remount only to re-seed the changed manifest. The body remains entered,
     // so Back from Details never produces another curtain.
@@ -2237,9 +2246,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           <Viewer
             key={`${manifest.slug}:${frameKick.nonce}`}
             slug={manifest.slug}
-            bookPreferenceScope={nav.viewer?.gallery.kind === 'local'
-              ? JSON.stringify(['local', nav.viewer.gallery.galleryId])
-              : JSON.stringify(['published', selection.owner, manifest.slug])}
+            bookPreferenceScope={loaded?.scope}
             galleryTitle={manifest.title}
             images={source.list()}
             encryptedResolver={leaseRef.current?.encryptedResolver ?? null}

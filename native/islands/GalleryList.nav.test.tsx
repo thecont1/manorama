@@ -3,7 +3,7 @@ import { Window } from 'happy-dom'
 import { unmountTracker } from '../../test/unmount'
 import { App } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
-import GalleryList from './GalleryList'
+import GalleryList, { loadedGallery } from './GalleryList'
 
 /** The hardware-back chain registers only on Android, so getPlatform is
  *  patched on the plain singleton; the App plugin proxy itself is left real
@@ -20,6 +20,17 @@ import GalleryList from './GalleryList'
 
 const globals = globalThis as Record<string, unknown>
 const mounts = unmountTracker()
+
+test('a pending selection cannot relabel the loaded gallery preference', () => {
+  const manifest = { slug: 'one', title: 'One', caption: '', date: '', images: [] }
+  const selection = { owner: 'first', slug: 'one' }
+  const displayed = loadedGallery(manifest, selection)
+  Object.assign(selection, { owner: 'second', slug: 'two' })
+  expect(displayed.manifest).toBe(manifest)
+  expect(displayed.scope).toBe(JSON.stringify(['published', 'first', 'one']))
+  expect(loadedGallery(manifest, { owner: 'second' }).scope).not.toBe(displayed.scope)
+  expect(loadedGallery(manifest, { localId: 'one' }).scope).toBe(JSON.stringify(['local', 'one']))
+})
 let dom: Window
 let prev: Record<string, unknown>
 
