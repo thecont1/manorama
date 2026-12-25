@@ -4025,7 +4025,8 @@ describe('desktop catalogue workbench', () => {
       accountSection.querySelector<HTMLButtonElement>(`[aria-label="kashmir, in winter actions"]`)!.click()
       await settle()
       menuItem(container, 'Hide this gallery')!.click()
-      await settle()
+      // The native block and refetch can outlive a fixed number of frames.
+      await waitFor(() => kashmirHidden && container.querySelector('.lib-hidden-section'))
 
       // The PATCH went to the server; the refetch landed the flag and the
       // card moved to Hidden galleries.
