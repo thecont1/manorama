@@ -6,10 +6,10 @@ const device = {
   firstSeenAt: '2026-10-01T00:00:00.000Z', lastSeenAt: '2026-10-02T00:00:00.000Z',
 }
 
-async function openWall(page: Page, count: number, tier: 'free' | 'pro', encrypted = false) {
+async function openWall(page: Page, count: number, tier: 'free' | 'pro', encrypted = false, pinned = false) {
   const galleries = Array.from({ length: count }, (_, index) => ({
     slug: 'study-' + index, title: index === 1 ? 'Unbroken'.repeat(12) : 'Study ' + index,
-    imageCount: 1, caption: '', date: '', pinnedAt: null, readOnly: false,
+    imageCount: 1, caption: '', date: '', pinnedAt: pinned ? '2026-12-25T12:00:00Z' : null, readOnly: false,
     // The manifest describes the original. Only the decoded rendition can
     // tell us the pixel ceiling, and every slot must exist before it arrives.
     images: index === 3 ? [] : [{
@@ -18,10 +18,18 @@ async function openWall(page: Page, count: number, tier: 'free' | 'pro', encrypt
       ...(encrypted ? { media: { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'fixture', nodeId: 'photo' } } : {}),
     }],
   }))
+  if (pinned) {
+    for (const gallery of galleries) {
+      gallery.images.push({ ...gallery.images[0], id: 'second', src: origin + '/wall-fixture/second' })
+      gallery.imageCount = 2
+    }
+  }
   await page.addInitScript(plan => {
     Object.assign(window, { __demoBilling: { tier: plan, isPro: plan === 'pro' } })
-    localStorage.setItem('capacitor-storage_manorama.session-token', JSON.stringify('wall-fixture'))
-    localStorage.setItem('capacitor-storage_manorama.owner-slug', JSON.stringify('fixture'))
+    // SecureStorage.getItem reads raw strings. JSON quoting changes the
+    // owner and therefore the encrypted gallery's Vault address.
+    localStorage.setItem('capacitor-storage_manorama.session-token', 'wall-fixture')
+    localStorage.setItem('capacitor-storage_manorama.owner-slug', 'fixture')
   }, tier)
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
@@ -43,6 +51,62 @@ async function openWall(page: Page, count: number, tier: 'free' | 'pro', encrypt
 test.describe('phone Library wall', () => {
   test.skip(!origin, 'Requires the native fixture')
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })
+
+  test('both pins have online strips; only the complete Vault copy has an offline strip', async ({ page }) => {
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    await page.route('**/wall-fixture/**', route => route.fulfill({ contentType: 'image/png', body: pixel }))
+    const tiles = await openWall(page, 2, 'free', false, true)
+    const strips = page.locator('#native-pinned-list .lib-rail')
+    await expect(strips).toHaveCount(2)
+    await expect.poll(() => page.evaluate(async () => {
+      const load = (path: string) => import(path)
+      const { productionVault } = await load('/lib/vault.ts')
+      const { restoreCards } = await load('/lib/library-index.ts')
+      const { libraryVisit } = await load('/lib/session.ts')
+      return (await restoreCards(productionVault, 'fixture', await libraryVisit())).length
+    })).toBe(2)
+    await page.evaluate(async () => {
+      const load = (path: string) => import(path)
+      const { productionOfflineGalleryStore } = await load('/lib/offline-gallery.ts')
+      const { galleries } = await (await fetch('/api/galleries')).json()
+      const row = galleries[0]
+      const manifest = { ...row, images: row.images.map((item: { id: string }) => ({ ...item, filename: item.id + '.png' })) }
+      const settings = { title: row.title, caption: '', date: '', curtainKicker: '', curtainPrompt: '',
+        defaultMode: 'strip', defaultShowArrows: false, defaultShowCaptions: false, imageCaptions: {}, imageAlts: {} }
+      await productionOfflineGalleryStore.cache({ owner: 'fixture', slug: row.slug }, { manifest, settings })
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+      window.dispatchEvent(new Event('offline'))
+    })
+    await expect(page.locator('#offline-cloud-title')).toBeVisible()
+    await expect(tiles).toHaveCount(2)
+    await expect(strips).toHaveCount(1)
+    await expect(page.locator('#native-pinned-list [data-lib-card]')).toHaveAttribute('data-lib-card', 'study-0')
+    await expect(strips.locator('img[src^="blob:"]')).toHaveCount(2)
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
+      window.dispatchEvent(new Event('online'))
+    })
+    await expect(strips).toHaveCount(2)
+  })
+
+  test('the usable pane gains columns as it widens and returns to two in portrait', async ({ page }) => {
+    const tiles = await openWall(page, 9, 'free', true)
+    const grid = page.locator('#native-cloud-list')
+    for (const width of [390, 900, 1150, 1440, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 768 })
+      await expect.poll(() => grid.evaluate(node => {
+        const pane = node.closest('.native-list-card')!
+        const css = getComputedStyle(pane)
+        const available = pane.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+        const expected = available < 760 ? 2 : Math.floor((node.clientWidth + 16) / 256)
+        return getComputedStyle(node).gridTemplateColumns.split(' ').length === expected
+      })).toBe(true)
+      const columns = await grid.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length)
+      if (width === 390) expect(columns).toBe(2)
+      if (width === 1440) expect(columns).toBeGreaterThan(3)
+      await expect(tiles).toHaveCount(9)
+    }
+  })
 
   test('locked galleries centre smaller drawings on coloured squares without a broken image or label', async ({ page }) => {
     const tiles = await openWall(page, 3, 'free', true)

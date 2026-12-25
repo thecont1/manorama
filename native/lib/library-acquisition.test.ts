@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
 import { acquirePreview, iCloudCoverCandidates, libraryIdentityFor } from './library-acquisition'
-import { libraryCards } from './library-index'
+import { libraryCards, savedStrips } from './library-index'
+import { defaultGallerySettings } from '../../packages/core/gallery-settings'
 import { LibraryMediaLoader } from './library-media'
 
 const base = { id: 'one', src: '/api/dropbox/file?filename=a', filename: 'a.jpg',
@@ -85,6 +86,30 @@ describe('Library discovery and acquisition', () => {
     expect(cards[0].image.id).toBe('one')
     expect(cards[0].image.src).toBe('')
     expect(cards[0].image.libraryOnly).toBe(libraryIdentityFor(image))
+  })
+  test('offline pins preserve strip order and home cards, but never project missing, stale or concealed frames', async () => {
+    const photos = [image, { ...image, id: 'two', contentVersion: 'new' }]
+    const slugs = ['first', 'last', 'partial', 'concealed', 'changed', 'removed', 'ordinary']
+    const rows = slugs.map((slug, position) => ({
+      slug, id: slug, title: slug, images: photos, position: slugs.length - position,
+      pinnedAt: slug === 'ordinary' ? null : '2026-12-25',
+    })) as unknown as GallerySummary[]
+    const cards = libraryCards(rows, Object.fromEntries(slugs.map(slug => [slug, slug])))
+    const pins = await savedStrips(JSON.parse(JSON.stringify(cards)), 'owner', {
+      async inspectCopy({ slug }) {
+        if (slug === 'partial') return { status: 'incomplete' }
+        if (slug === 'removed') return { status: 'missing' }
+        const images = slug === 'changed' ? photos.slice().reverse()
+          : slug === 'concealed' ? [image, { ...photos[1], hidden: true }] : photos
+        const manifest = { slug, title: slug, caption: '', date: '',
+          images: images.map(item => ({ ...item, c2pa: false, caption: '' })) }
+        return { status: 'complete', owner: 'owner', slug, galleryId: slug, manifest, settings: defaultGallerySettings(manifest) }
+      },
+    }, signal)
+    expect(cards).toHaveLength(slugs.length)
+    expect(pins.map(pin => pin.card.slug)).toEqual(['last', 'first'])
+    expect(pins[0].images.map(item => item.id)).toEqual(['one', 'two'])
+    expect(pins[0].images.every(item => item.savedFrame && !item.src)).toBe(true)
   })
   test('an arriving cover replaces a pooled thumbnail without revoking its active lease', async () => {
     let current = false

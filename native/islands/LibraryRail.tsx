@@ -55,6 +55,7 @@ function DoodleCover({ id }: { id: string }) {
 }
 
 export type RailImage = {
+  savedFrame?: boolean
   libraryOnly?: string
   encryptedCover?: boolean
   id: string
@@ -151,14 +152,14 @@ const RailCell = ({
   const cell: LibraryMediaCell = {
     galleryId,
     entryId: thumbnailEntryId(image.id),
-    coverId: coverEntryId(image.id, compact ? 'grid' : undefined),
+    coverId: image.savedFrame ? undefined : coverEntryId(image.id, compact ? 'grid' : undefined),
     mimeType: mimeTypeForItem(image),
     // An encrypted item's rendition is a dead URL — it cannot paint in an
     // <img> and a plain fetch of it can never succeed, so handing it to the
     // loader would only burn the per-session cover attempt the decrypted
     // byte write (ensureCoverBytes) shares. The identity keeps the rendition
     // stamp regardless: it is a version marker, not a fetchable address.
-    remote: encryptedCell || image.libraryOnly ? undefined : rendition,
+    remote: encryptedCell || image.libraryOnly || image.savedFrame ? undefined : rendition,
     identity: railCoverIdentityFor(image, rendition),
     libraryIdentity: image.libraryOnly ?? (compact ? libraryIdentityFor(image) : undefined),
     libraryOnly: Boolean(image.libraryOnly),

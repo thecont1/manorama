@@ -1443,7 +1443,7 @@ export const openGalleryNetworkFirst = async (options: OpenOptions): Promise<Net
   }
 }
 
-export const productionOfflineGalleryStore: OfflineGalleryStore = new EncryptedOfflineGalleryStore({
+export const productionOfflineGalleryStore: OfflineGalleryStore & OfflineCopyInspector = new EncryptedOfflineGalleryStore({
   vault: productionVault,
 })
 

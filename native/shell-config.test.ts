@@ -69,6 +69,7 @@ describe('native platform adaptations', () => {
     const phoneStart = css.indexOf('@container native-galleries (max-width: 560px)')
     expect(twoUp).toBeGreaterThan(-1)
     expect(threeUp).toBeGreaterThan(-1)
+    expect(css.slice(threeUp, phoneStart)).toContain('repeat(auto-fill, minmax(240px, 1fr))')
     expect(phoneStart).toBeGreaterThan(twoUp)
     expect(phoneStart).toBeGreaterThan(threeUp)
     const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)

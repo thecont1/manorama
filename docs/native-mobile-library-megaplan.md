@@ -216,6 +216,11 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   gallery gutters. Keep headings and touch controls inside safe insets.
   Measure the usable pane, not `100vw`. Check the existing 560px boundary,
   compact folded landscape exception and divided layouts separately.
+  At 760 CSS px of usable pane width and above, fit as many columns as
+  240px tiles with 16px gaps allow. Never count the hinge or an adjacent pane.
+- [ ] A pin adds a photostrip above the grid when online, or offline only
+  for a complete matching Vault copy. A cover alone never creates a strip.
+  Keep the grid square, pin order and tapped frame position in either case.
 - [ ] Start with a square cover viewport plus a shared two-line title band
   at least 44 CSS px high. For usable width `W`, gap `g` and column count `n`,
   `side = (W - (n - 1) * g) / n`; tile height is `side + band`. At 390px

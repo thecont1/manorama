@@ -65,7 +65,7 @@ import { libraryLayout } from '../../packages/core/library-layout'
 import { canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { libraryScope, productionVault } from '../lib/vault'
 import { libraryVisit } from '../lib/session'
-import { libraryCards, restoreCards, saveCards, type LibraryCards } from '../lib/library-index'
+import { libraryCards, restoreCards, saveCards, savedStrips, type LibraryCards } from '../lib/library-index'
 import { readLibraryRecord } from '../lib/library-record'
 import { reconcileLibrary } from '../lib/library-acquisition'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
@@ -484,6 +484,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [accountGalleries, setAccountGalleries] = useState<GallerySummary[] | null>(null)
   const [accountListFailed, setAccountListFailed] = useState(false)
   const [offlineCards, setOfflineCards] = useState<LibraryCards>([])
+  const [offlinePins, setOfflinePins] = useState<Awaited<ReturnType<typeof savedStrips>>>([])
   // The account-record tier. Web purchases and support grants live only
   // here — RevenueCat never hears about them, so a store read alone would
   // call a paying owner a Free User. `null` is unanswered, not free.
@@ -942,6 +943,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       setOwnerSlugDraft(slug ?? '')
       setSignedIn(Boolean(token))
       if (!token) {
+        setOfflineCards([])
         answeredTierRef.current = null
         setAccountProfile(null)
         setAccountTier(null)
@@ -956,7 +958,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         setAccountListFailed(true)
         return
       }
-      setOfflineCards([])
       // Register this phone before reading the list, so the response already
       // carries its own pill. Only a device token can register, so a web
       // sign-in never records a device.
@@ -989,6 +990,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           if (active && reconciled) setLocalCatalogue(reconciled)
         }))
       })().catch(() => {})
+      setOfflineCards([])
       setAccountGalleries(account.status === 'fulfilled' ? account.value : null)
       setAccountListFailed(account.status === 'rejected')
       setDeviceGalleries(device.status === 'fulfilled' ? device.value : null)
@@ -1127,11 +1129,24 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return () => { active = false }
   }, [signedIn, ownerSlug, accountGalleries, galleryIds, offlineStore])
   useEffect(() => {
-    if (!accountListFailed || !signedIn) return
+    if (!signedIn) return
     const retry = () => setAccountRevision(revision => revision + 1)
     window.addEventListener('online', retry)
-    return () => window.removeEventListener('online', retry)
-  }, [accountListFailed, signedIn])
+    window.addEventListener('offline', retry)
+    return () => {
+      window.removeEventListener('online', retry)
+      window.removeEventListener('offline', retry)
+    }
+  }, [signedIn])
+  useEffect(() => {
+    setOfflinePins([])
+    if (!signedIn || !ownerSlug || !offlineCards.length || offlineStore !== productionOfflineGalleryStore) return
+    const controller = new AbortController()
+    void savedStrips(offlineCards, ownerSlug, productionOfflineGalleryStore, controller.signal).then(pins => {
+      if (!controller.signal.aborted) setOfflinePins(pins)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [signedIn, ownerSlug, offlineCards, offlineStore])
 
   const galleryOpen = Boolean(manifest && settings)
 
@@ -2723,6 +2738,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const cloudGridItems = accountLayout.compact.map((slug) => (
     <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>
   ))
+  const pinnedRows = offlineCards.length && ownerSlug
+    ? offlinePins.filter(({ card }) => offlineCards.includes(card)).map(({ card, images }) => (
+      <li key={card.galleryId}>
+        <article class="lib-card" data-lib-card={card.slug}>
+          <LibraryRail galleryId={card.galleryId} images={images} loader={libraryLoader} title={card.title}
+            onOpen={index => openSelectionAt(ownerSlug, card.slug, index)} />
+          <div class="lib-card-head">
+            <button type="button" class="lib-card-title" onClick={() => openSelectionAt(ownerSlug, card.slug, 0)}>
+              <span class="lib-card-title-text">{card.title}</span>
+            </button>
+          </div>
+        </article>
+      </li>
+    ))
+    : accountLayout.strips.map(slug => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)
 
   // Settings takes over the list column — the topbar stays mounted and the
   // gear becomes the way back.
@@ -2955,6 +2985,26 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {status === 'loading' && !manifest ? <p class="native-account-note" role="status">{galleryStatusMessage('loading')}</p> : null}
         {signedIn ? (
           <div class="native-account" data-account>
+            {pinnedRows.length > 0 ? <section aria-labelledby="native-pinned-title">
+              <h2 class="lib-section-heading"><button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} aria-controls="native-pinned-list" onClick={() => setPinnedOpen((open) => !open)}>
+                <SectionChevron open={pinnedOpen} />
+                Pinned galleries <span class="lib-hidden-count">({pinnedRows.length})</span>
+              </button></h2>
+              {pinnedOpen ? <>
+                <ul id="native-pinned-list" class="native-gallery-list native-pinned-list" data-show-all={showAllPinned ? 'true' : undefined}>
+                  {pinnedRows}
+                </ul>
+                {pinnedRows.length > 3 ? (
+                  <button
+                    type="button"
+                    class="native-pinned-show-all"
+                    aria-expanded={showAllPinned ? 'true' : 'false'}
+                    aria-controls="native-pinned-list"
+                    onClick={() => setShowAllPinned((show) => !show)}
+                  >{showAllPinned ? 'Show fewer pinned' : `Show all ${pinnedRows.length} pinned`}</button>
+                ) : null}
+              </> : null}
+            </section> : null}
             {offlineCards.length && ownerSlug ? (
               <section aria-labelledby="offline-cloud-title">
                 <h2 class="lib-section-heading" id="offline-cloud-title">Cloud galleries</h2>
@@ -2976,26 +3026,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
               </p>
             ) : null}
             {visibleAccountGalleries.length > 0 ? (<>
-              {accountLayout.strips.length > 0 ? <section aria-labelledby="native-pinned-title">
-                <h2 class="lib-section-heading"><button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} aria-controls="native-pinned-list" onClick={() => setPinnedOpen((open) => !open)}>
-                  <SectionChevron open={pinnedOpen} />
-                  Pinned galleries <span class="lib-hidden-count">({accountLayout.strips.length})</span>
-                </button></h2>
-                {pinnedOpen ? <>
-                  <ul id="native-pinned-list" class="native-gallery-list native-pinned-list" data-show-all={showAllPinned ? 'true' : undefined}>
-                    {accountLayout.strips.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)}
-                  </ul>
-                  {accountLayout.strips.length > 3 ? (
-                    <button
-                      type="button"
-                      class="native-pinned-show-all"
-                      aria-expanded={showAllPinned ? 'true' : 'false'}
-                      aria-controls="native-pinned-list"
-                      onClick={() => setShowAllPinned((show) => !show)}
-                    >{showAllPinned ? 'Show fewer pinned' : `Show all ${accountLayout.strips.length} pinned`}</button>
-                  ) : null}
-                </> : null}
-              </section> : null}
               {accountLayout.compact.length > 0 ? <section aria-labelledby="native-cloud-title">
                 <h2 class="lib-section-heading"><button type="button" id="native-cloud-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={cloudOpen ? 'true' : 'false'} aria-controls="native-cloud-list" onClick={() => setCloudOpen((open) => !open)}>
                   <SectionChevron open={cloudOpen} />
