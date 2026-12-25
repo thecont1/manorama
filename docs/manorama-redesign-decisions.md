@@ -18,6 +18,42 @@ manorama turns a folder you already share into a quiet, full-screen gallery at y
 
 ## Answers to the brief's questions
 
+### No advertising anywhere (25 December 2026)
+
+**Settled owner decision for 0.8.0:** manorama carries no advertising.
+This applies to Free and Visionary alike, signed in or out, on the web
+and in every app. No Library placements, no ads embedded in galleries,
+no sponsored photographs, house promotions, paid banners or reserved
+slots. A visitor opening a public link sees the same uninterrupted work
+as the photographer. No sponsorship exception or future inventory.
+
+This supersedes items 11 through 11c, earlier placement and cadence
+instructions, and the former phone-only exception. Historical descriptions
+below are not implementation requirements. Account and billing controls
+remain functional; do not turn a removed placement into an upgrade pitch.
+Record the corresponding standalone amendment to AGENTS invariant 3
+before changing runtime behaviour. The decision is settled, not a feature
+flag or a claim that already-distributed clients have changed.
+
+### 0.8.0 phone Library exception (25 December 2026)
+
+For the iPhone and Android phone Library, the following decisions supersede
+items 2 and 8 below. The original brief remains a record
+of the prototype, not a second set of requirements.
+
+- **2.** The home entry is an equal-size tile, newest first within its
+  section. Read across rows. Centre the whole cover at its true proportions
+  without upscaling. Reserve the same title band for every tile. Pinned
+  strips remain additional views, never replacements for home entries.
+- **8.** Retain the 0.7.0 account status, position and actions. Give them
+  less visual prominence than photographs. Counts are informational, never
+  allowances. Access to existing galleries survives a change of plan.
+
+See the [mobile Library execution plan](native-mobile-library-megaplan.md).
+These are design decisions, not a claim that the UI has shipped.
+
+### Original brief
+
 1. **Viewer, manager or publisher?** A viewer with publishing attached. Every other screen exists to get someone to the viewer, or to keep a gallery ready for it.
 2. **Default screen after sign-in:** the Library. Galleries newest first, each one shown as a strip of its first photographs at their true proportions.
 3. **Before any galleries exist:** the Library keeps its title and its Add button, and an empty panel with one sentence and the same Add action. No illustration, no feature tour.
