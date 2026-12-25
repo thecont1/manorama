@@ -27,9 +27,15 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
       const box = async (selector: string) => (await card.locator(selector).first().boundingBox())!
       const cover = await box('.native-library-cover-slot')
       const head = await box('.lib-card-head')
-      const sub = await box('.lib-card-sub')
+      const sub = await card.locator('.lib-card-sub').boundingBox()
       expect(cover.y + cover.height, `card ${index} keeps its cover above the title`).toBeLessThanOrEqual(head.y + 4)
-      expect(head.y + head.height, `card ${index} keeps its metadata under the title`).toBeLessThanOrEqual(sub.y + 4)
+      if (viewport.width === 375) {
+        expect(sub).toBeNull()
+        expect(cover.width).toBeCloseTo(cover.height, 0)
+      } else {
+        expect(sub).not.toBeNull()
+        expect(head.y + head.height, `card ${index} keeps its metadata under the title`).toBeLessThanOrEqual(sub!.y + 4)
+      }
       // The compact card's cover fills the card's own width. It is a column
       // of the Library grid now, not a strip that runs to the screen's edge.
       const cardBox = (await card.boundingBox())!
@@ -46,7 +52,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
       expect(picture.width, `card ${index} never upscales its cover`).toBeLessThanOrEqual(picture.naturalWidth + 1)
       expect(picture.height, `card ${index} never upscales its cover`).toBeLessThanOrEqual(picture.naturalHeight + 1)
       // The title and its ··· affordance share the head row.
-      const title = await box('.lib-card-title')
+      const title = await box('.native-tile-label')
       const menuButton = await box('.lib-card-menu')
       expect(Math.abs(menuButton.y - title.y), `card ${index} keeps its menu on the title's line`).toBeLessThanOrEqual(title.height)
       expect(menuButton.x, `card ${index} keeps its menu right of the title`).toBeGreaterThan(title.x)
@@ -54,8 +60,8 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
       // reserved for the next gallery's card.
       const caption = card.locator('.native-gallery-caption')
       const captionCount = await caption.count()
-      let captionBottom = sub.y + sub.height
-      if (captionCount > 0) {
+      let captionBottom = sub ? sub.y + sub.height : head.y + head.height
+      if (sub && captionCount > 0) {
         const captionBox = (await caption.first().boundingBox())!
         captionBottom = captionBox.y + captionBox.height
         expect(captionBox.y - (sub.y + sub.height), `card ${index} keeps its caption in the metadata group`).toBeLessThanOrEqual(12)
@@ -66,7 +72,11 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
         // neighbour's cover sits level with this one's, so the deliberate
         // vertical gap is only owed to the card that wraps to the next row.
         if (Math.abs(nextCover.y - cover.y) <= 4) {
-          expect(nextCover.x - (cover.x + cover.width), `card ${index} keeps the grid's column gap`).toBeGreaterThanOrEqual(15)
+          const gap = nextCover.x - (cover.x + cover.width)
+          if (viewport.width === 375) expect(gap).toBeCloseTo(2, 0)
+          else expect(gap).toBeGreaterThanOrEqual(15)
+        } else if (viewport.width === 375) {
+          expect(nextCover.y - captionBottom).toBeCloseTo(2, 0)
         } else {
           expect(nextCover.y - captionBottom, `card ${index} leaves a deliberate gap to the next gallery`).toBeGreaterThanOrEqual(30)
         }
@@ -74,17 +84,19 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     }
     await page.screenshot({ path: `demo-captures/admin-gallery-focus/native-${viewport.width}-admin.png`, fullPage: true })
 
-    // The page runs to both edges now that the account tab lives at the top.
-    // The shell carries no side padding of its own — the Library grid's
-    // gutter does the insetting, and it does it at every width.
+    // Only the phone wall bleeds to the pane edges. Wide layouts retain
+    // their inset; the shell owns any physical safe area.
     const shell = page.locator('.native-account-shell')
     expect(await shell.evaluate((node) => getComputedStyle(node).paddingLeft)).toBe('0px')
     const gutter = await cards.first().evaluate((node) => {
       const column = node.closest('.native-list-card')!.getBoundingClientRect()
       return Math.round(node.getBoundingClientRect().x - column.x)
     })
-    expect(gutter, 'the card is inset from its column by a comfortable gutter').toBeGreaterThanOrEqual(16)
-    expect(gutter, 'the card is inset from its column by a comfortable gutter').toBeLessThanOrEqual(32)
+    if (viewport.width === 375) expect(gutter).toBe(0)
+    else {
+      expect(gutter).toBeGreaterThanOrEqual(16)
+      expect(gutter).toBeLessThanOrEqual(32)
+    }
 
     // Add is a deliberate, keyboard-safe sheet with one pinned CTA — and a
     // real 44px finger target, not just a tall-enough label.
@@ -95,6 +107,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     await addTrigger.click()
     const addSheet = page.getByRole('dialog', { name: 'Add a gallery' })
     await expect(addSheet).toBeVisible()
+    await addSheet.getByRole('button', { name: 'A shared cloud link' }).click()
     await expect(addSheet.getByLabel('Shared folder or album link — Dropbox, Google Drive, iCloud, MEGA, Ente or Proton Drive')).toBeVisible()
     // The sheet asks for one thing: the link. The name and the caption only
     // appear once the source has answered, so a typo is never dressed up as
@@ -112,10 +125,10 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     const firstCard = cards.first()
     await expect(firstCard.locator('.native-gallery-actions')).toHaveCount(0)
     await firstCard.locator('.lib-card-menu').click()
-    const cardMenu = page.getByRole('menu')
+    const cardMenu = page.getByRole('dialog').locator('.lib-menu[role="group"]')
     await expect(cardMenu).toBeVisible()
-    await expect(cardMenu.getByRole('menuitem')).toHaveText([
-      'Pin gallery', 'Copy link', 'Post to X', 'Gallery details', 'Reorder photographs', 'Refresh gallery contents', 'Remove gallery',
+    await expect(cardMenu.getByRole('button')).toHaveText([
+      'Pin gallery', 'Hide this gallery', 'Copy link', 'Post to X', 'Reorder photographs', 'Refresh gallery', 'More settings…',
     ])
     await expect(page.getByRole('dialog').locator('h2')).toBeFocused()
     await page.keyboard.press('Escape')
@@ -124,7 +137,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     // Details owns metadata editing and device policy; the Library card no
     // longer doubles as an inline editor.
     await firstCard.locator('.lib-card-menu').click()
-    await page.getByRole('menuitem', { name: 'Gallery details', exact: true }).click()
+    await cardMenu.getByRole('button', { name: 'More settings…', exact: true }).click()
     const libraryDetails = page.locator('[data-screen="details"]')
     await expect(libraryDetails).toBeVisible()
     await expect(libraryDetails.locator('.m-actionrow').filter({ hasText: 'Caption' })).toBeVisible()
@@ -143,7 +156,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     // saved. (The rail itself opens the gallery — exercised below as the
     // viewer-entry path.)
     await firstCard.locator('.lib-card-menu').click()
-    await page.getByRole('menuitem', { name: 'Reorder photographs', exact: true }).click()
+    await cardMenu.getByRole('button', { name: 'Reorder photographs', exact: true }).click()
     const editor = page.locator('[data-gallery-editor]')
     await expect(editor).toBeVisible()
     // Cancel and Save share the shared 44px bar buttons — the editor used to
@@ -197,15 +210,19 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     await expect.poll(() => cells.count()).toBeGreaterThanOrEqual(cellCount)
     await expect(cells.first()).toHaveAttribute('data-order-key', orderBefore[0]!)
     await page.screenshot({ path: `demo-captures/admin-gallery-focus/native-${viewport.width}-editor.png`, fullPage: false })
-    await cells.nth(cellCount - 1).click()
-    await expect(cells.nth(cellCount - 1)).toHaveClass(/is-active/)
+    // Playwright scrolls the target into view. The virtual window can move
+    // during that scroll, so the DOM ordinal is no longer the identity.
+    const pickedKey = orderBefore[cellCount - 1]!
+    const pickedPhoto = editor.locator(`.native-editor-cell[data-order-key="${await page.evaluate(key => CSS.escape(key), pickedKey)}"]`)
+    await pickedPhoto.click()
+    await expect(pickedPhoto).toHaveClass(/is-active/)
     await expect(editor.locator('.native-editor-note')).toContainText('Picked up')
     await editor.locator('[data-editor-scroll]').evaluate((node) => { node.scrollTop = 0 })
-    const originalFirst = editor.locator(`[data-order-key="${orderBefore[0]}"]`)
+    const originalFirst = editor.locator(`.native-editor-cell[data-order-key="${await page.evaluate(key => CSS.escape(key), orderBefore[0]!)}"]`)
     await expect(originalFirst).toBeVisible()
     await originalFirst.click()
     // The move result is announced in the hidden live region, never shown.
-    await expect(page.locator('.m-sr-only')).toContainText('position 1 of')
+    await expect(page.locator('.m-sr-only[aria-live="polite"]')).toContainText('position 1 of')
     await expect(editor.locator('.native-editor-note')).not.toContainText('Moved')
     const orderAfter = await cells.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-order-key')))
     expect(orderAfter[0]).toBe(orderBefore[cellCount - 1])
@@ -230,7 +247,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     await expect(settings).toBeVisible()
     await page.screenshot({ path: `demo-captures/admin-gallery-focus/native-${viewport.width}-account.png`, fullPage: false })
     await expect(settings.getByRole('radiogroup', { name: 'New galleries', exact: true })).toHaveCount(0)
-    await expect(settings.getByText('House cards', { exact: true })).toBeVisible()
+    await expect(settings.getByText('House cards', { exact: true })).toHaveCount(0)
     const vaultSize = settings.locator('.native-vault-cap select')
     await expect(vaultSize.locator('option[value="unlimited"]')).toHaveCount(1)
     await settings.getByRole('button', { name: 'Explore Visionary', exact: true }).click()
@@ -285,7 +302,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     // in, behind More Settings.
     await page.getByRole('button', { name: 'Gallery Settings', exact: true }).click()
     await page.getByRole('button', { name: 'More Settings', exact: true }).click()
-    const keepCopy = page.getByRole('switch', { name: 'Keep copy on this device' })
+    const keepCopy = page.getByRole('switch', { name: 'Keep a copy on this device', exact: true })
     await expect(keepCopy).toHaveAttribute('aria-checked', 'false')
     await keepCopy.click()
     await expect(keepCopy).toHaveAttribute('aria-checked', 'true')
