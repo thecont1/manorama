@@ -207,14 +207,16 @@ export const segmentsFromFold = (reading: NativeFoldReading, viewport: { width: 
   if (reading.none || !reading.bounds || !['FLAT', 'HALF_OPENED'].includes(reading.state ?? '')) return []
   const b = reading.bounds
   if (![b.left, b.top, b.right, b.bottom, viewport.width, viewport.height].every(Number.isFinite) || viewport.width <= 0 || viewport.height <= 0) return []
+  // FoldPlugin divides physical bounds by density. Only the outer span is
+  // compared to an integer DOM dimension; never quantise the crease itself.
   if (reading.orientation === 'VERTICAL') {
-    if (b.top !== 0 || b.bottom !== viewport.height || b.left <= 0 || b.right < b.left || b.right >= viewport.width) return []
+    if (b.top !== 0 || Math.round(b.bottom) !== viewport.height || b.left <= 0 || b.right < b.left || b.right >= viewport.width) return []
     return [
       { x: 0, y: 0, width: b.left, height: viewport.height },
       { x: b.right, y: 0, width: viewport.width - b.right, height: viewport.height },
     ]
   }
-  if (reading.orientation !== 'HORIZONTAL' || b.left !== 0 || b.right !== viewport.width || b.top <= 0 || b.bottom < b.top || b.bottom >= viewport.height) return []
+  if (reading.orientation !== 'HORIZONTAL' || b.left !== 0 || Math.round(b.right) !== viewport.width || b.top <= 0 || b.bottom < b.top || b.bottom >= viewport.height) return []
   return [
     { x: 0, y: 0, width: viewport.width, height: b.top },
     { x: 0, y: b.bottom, width: viewport.width, height: viewport.height - b.bottom },
@@ -231,6 +233,8 @@ type NativeFoldWatch = {
 
 let latestNative: NativeFoldReading = { none: true }
 let nativeWatch: NativeFoldWatch | undefined
+// Capacitor registrations live for the process, listeners only for a mount.
+let registeredBridge: FoldPluginBridge | undefined
 
 const removeListener = async (handle?: NativeFoldWatch['handle']) => {
   try { await handle?.remove() } catch { /* A destroyed bridge may already be gone. */ }
@@ -248,7 +252,7 @@ export const subscribeNativeFold = async (
     const current: NativeFoldWatch = { active: true, sequence: 0, subscribers: new Set([notify]), ready: Promise.resolve() }
     watch = current
     nativeWatch = current
-    const bridge = deps.bridge ?? registerPlugin<FoldPluginBridge>('Fold')
+    const bridge = deps.bridge ?? (registeredBridge ??= registerPlugin<FoldPluginBridge>('Fold'))
     const initial = (async () => bridge.current())().then(reading => {
       // A late cold read must not overwrite a newer event.
       if (current.active && current.sequence === 0) latestNative = reading

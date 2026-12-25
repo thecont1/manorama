@@ -218,6 +218,22 @@ describe('native fold listener lifetime', () => {
   const viewport = { width: 841, height: 701 }
   const reading: NativeFoldReading = { none: false, state: 'HALF_OPENED', orientation: 'VERTICAL', bounds: { left: 420.5, top: 0, right: 420.5, bottom: 701 } }
 
+  test('density-converted trailing edges match the integer DOM viewport without rounding the hinge', () => {
+    const density = 2.625
+    const crease = 1104 / density
+    const vertical = { left: crease, top: 0, right: crease, bottom: 1840 / density }
+    const horizontal = { left: 0, top: 920 / density, right: 2208 / density, bottom: 920 / density }
+    const pair = segmentsFromFold({ ...reading, bounds: vertical }, viewport)
+    expect(pair).toHaveLength(2)
+    expect(pair[0].width).toBe(crease)
+    expect(pair[1].x).toBe(crease)
+    expect(pair[1].height).toBe(701)
+    expect(segmentsFromFold({ ...reading, orientation: 'HORIZONTAL', bounds: horizontal }, viewport)).toHaveLength(2)
+    for (const bottom of [700.49, 701.51]) {
+      expect(segmentsFromFold({ ...reading, bounds: { ...vertical, bottom } }, viewport)).toEqual([])
+    }
+  })
+
   test('shares one listener, notifies every live subscriber including none, and removes it once', async () => {
     let emit: (value: NativeFoldReading) => void = () => {}
     let added = 0
