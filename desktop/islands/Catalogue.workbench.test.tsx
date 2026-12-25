@@ -837,6 +837,32 @@ describe('desktop catalogue workbench', () => {
     expect(container.querySelector('.web-settings')).toBeNull()
   })
 
+  test('the vault meter owns one poller and releases it when the Library unmounts', async () => {
+    const start = dom.setInterval
+    const stop = dom.clearInterval
+    const live = new Set<ReturnType<typeof start>>()
+    dom.setInterval = (callback, delay, ...args) => {
+      const timer = start.call(dom, callback, delay, ...args)
+      if (delay === 2500) live.add(timer)
+      return timer
+    }
+    dom.clearInterval = (timer) => {
+      live.delete(timer)
+      stop.call(dom, timer)
+    }
+    try {
+      await mount(true)
+      expect(live.size).toBe(1)
+      mounts.unmountAll()
+      await settle()
+      expect(live.size).toBe(0)
+    } finally {
+      dom.setInterval = start
+      dom.clearInterval = stop
+      for (const timer of live) dom.clearInterval(timer)
+    }
+  })
+
   test('the rail carries a live vault tracker — figures and meter', async () => {
     const container = await mount(true)
 
