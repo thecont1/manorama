@@ -470,7 +470,19 @@ export class EncryptedVault {
       return plaintext
     })
   }
-  async remove(galleryId: string, entryId: string): Promise<void> { return this.serial(async () => { const index = await this.loadIndex(); const entry = index.entries[entryKey(galleryId, entryId)]; if (entry) await this.removeEntry(index, entry); await this.saveIndex(index) }) }
+  async remove(galleryId: string, entryId: string, options?: { forReplacement: boolean }): Promise<void> {
+    return this.serial(async () => {
+      const index = await this.loadIndex()
+      // Admit a refresh against the intact index in the same queue slot as
+      // invalidation. An explicit removal must still work above the cap.
+      if (options?.forReplacement && Object.values(index.entries).reduce((sum, entry) => sum + entry.bytes, 0) > this.capBytes) {
+        throw new VaultEntryTooLargeError()
+      }
+      const entry = index.entries[entryKey(galleryId, entryId)]
+      if (entry) await this.removeEntry(index, entry)
+      await this.saveIndex(index)
+    })
+  }
   /** Reads several entries in one serialized slot: the index and the vault key
    *  load once, storage reads and decrypts run in bounded batches, and
    *  `lastAccess` lands in a single index write. Serialized callers still
