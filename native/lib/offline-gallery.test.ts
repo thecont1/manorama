@@ -1912,6 +1912,14 @@ describe('protected Library records', () => {
 })
 
 describe('cover warm-up through the vault store', () => {
+  test('a successful placeholder response never replaces a remote paint with a mislabelled photograph', async () => {
+    for (const type of ['image/svg+xml; charset=utf-8', 'text/html']) {
+      const remote = 'https://provider.test/preview.jpg'
+      const { store } = makeHarness(new Map([[remote, { bytes: firstBytes, type }]]))
+      await store.ensureCover({ galleryId: 'album', entryId: 'cover:grid:first', remote, mimeType: 'image/jpeg' })
+      expect(await store.readThumbnail('album', 'cover:grid:first')).toBeUndefined()
+    }
+  })
   const warmupRun = (store: OfflineGalleryStore, cells: { galleryId: string; entryId: string; remote: string; mimeType: string; identity?: string }[]) =>
     startCoverWarmup(cells, {
       ensureCover: (cell) => store.ensureCover(cell),

@@ -1186,6 +1186,14 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
     return this.runCoverFill(`${galleryId} ${entryId} ${identity ?? ''}`, options, async () => {
       const response = await this.fetchImage(remote, { signal })
       if (!response.ok) return null
+      // A proxy can return a vector placeholder or an HTML page with
+      // status 200. Replaying either as a photo blob with the manifest's
+      // JPEG mime type would displace a working remote paint with an error.
+      const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+      if (type === 'image/svg+xml' || type === 'text/html') {
+        await response.body?.cancel()
+        return null
+      }
       return this.readBoundedBody(response, signal)
     })
   }
