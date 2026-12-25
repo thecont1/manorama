@@ -170,23 +170,23 @@ body.manorama-desktop {
 }
 .desktop-signin-button svg { width: 20px; height: 20px; flex: none; }
 .desktop-signin-button:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; }
-@media (min-width: 820px) and (orientation: landscape) {
+@media (min-width: 760px) and (orientation: landscape) {
   .desktop-welcome {
-    padding: 0 32px;
+    padding: var(--desktop-safe-top) 32px;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: 1fr auto auto 1fr;
+    grid-template-rows: 1fr auto auto auto 1fr;
     column-gap: 64px;
   }
   .desktop-welcome-inner { display: contents; }
   .desktop-welcome-header { grid-area: 2 / 1; }
   .desktop-welcome-header .landing-brand-mark { width: min(19vw, 216px); }
   .desktop-welcome h1 { grid-area: 3 / 1; font-size: min(3vw, 40px); }
-  .desktop-welcome .site-footer { grid-area: 4 / 1; padding: 20px 0 28px; }
+  .desktop-welcome .site-footer { grid-area: 4 / 1; margin: 0; padding: clamp(24px, 7dvh, 36px) 0 0; }
   .desktop-welcome-inner > .desktop-signin,
   :root[data-macos-shell] .desktop-welcome-inner > .desktop-signin {
     grid-area: 1 / 2 / -1 / 3;
     width: min(100%, 420px);
-    margin-top: 50dvh;
+    margin-top: 0;
   }
   .desktop-welcome-inner > :not(.desktop-welcome-header, h1, .desktop-signin) { grid-column: 2; }
 }
