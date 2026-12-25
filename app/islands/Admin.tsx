@@ -23,7 +23,6 @@ import { syncQuietFade } from '../components/library/quiet'
 import GallerySettingsSheet from '../components/GallerySettingsSheet'
 import { copyGalleryLinkAndRecord } from '../lib/gallery-share'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../lib/imagesource'
-import { houseAdFrameFor, type AdFrame } from '../lib/adframe'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { encryptedProviderForUrl, galleryHashForSource, isEncryptedSourceUrl } from '../../packages/core/encrypted-source'
 import { EncryptedCoverPlaceholder } from '../components/library/EncryptedCoverPlaceholder'
@@ -399,28 +398,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   }
 
   const [ownerSlugDraft, setOwnerSlugDraft] = useState(owner)
-  const [adsShow, setAdsShow] = useState(false)
-  const [accountAd, setAccountAd] = useState<AdFrame | null>(null)
   const [theme, setTheme] = useState<Theme>(() =>
     readStoredTheme(typeof localStorage === 'undefined' ? null : localStorage))
-
-  // The web account surface carries the same sponsored slot the native
-  // Library does. The slot stays empty until the switch answers — a
-  // suppressed day should never flash the plate — but a failed fetch
-  // still means show: suppression is a courtesy switch, not a gate.
-  useEffect(() => {
-    let live = true
-    // Seeded client-side — the daily creative can't be part of the SSR
-    // markup or a midnight straddle would hydrate it into the wrong frame.
-    setAccountAd(houseAdFrameFor('library'))
-    void fetch('/api/ads/visibility')
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload: unknown) => {
-        if (live) setAdsShow(payload !== null ? (payload as { show?: boolean }).show !== false : true)
-      })
-      .catch(() => { if (live) setAdsShow(true) })
-    return () => { live = false }
-  }, [])
 
   // Quick-add resume. The `manorama_oauth_next` cookie is the real record
   // of an interrupted /<share-url> flow; this is the fallback for when it
@@ -977,7 +956,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
       {/* Import and curation remain usable at any window or segment width. */}
       <div class="admin-content">
       {/* The Library is a two-column surface on any wide-enough viewport —
-          a narrow sticky rail (mark, heading, actions, sponsored slot) on
+          a narrow sticky rail (mark, heading, actions) on
           the left, the gallery cards scrolling on the right. Single-column
           screens stack the rail above the list. */}
       <aside class={quiet ? 'admin-rail lib-quiet-rail' : 'admin-rail'}>
@@ -1014,31 +993,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
         ) : (
           <>You are a manorama <strong>Free User</strong> hosting <strong>{galleryCount}</strong> {galleryCount === 1 ? 'gallery' : 'galleries'}. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
         )}</p>
-        {adsShow && accountAd ? (
-          /* The sponsored panel sits between the Library heading and the
-             cards — the same portrait-shaped house slot as native. */
-          <aside class="account-ad" aria-label={`${accountAd.badge}: ${accountAd.advertiser}`}>
-            <span class="account-ad-badge">{accountAd.badge}</span>
-            <div class="account-ad-media">
-              {accountAd.image ? (
-                accountAd.cta ? (
-                  <a class="account-ad-media-link" href={accountAd.cta.url} target="_blank" rel="noopener" aria-label={accountAd.cta.label}>
-                    <img src={accountAd.image.src} width={accountAd.image.width} height={accountAd.image.height} alt="" />
-                  </a>
-                ) : (
-                  <img src={accountAd.image.src} width={accountAd.image.width} height={accountAd.image.height} alt="" />
-                )
-              ) : (
-                <span class="account-ad-placeholder">Vertical photograph, fit to height</span>
-              )}
-            </div>
-            <div class="account-ad-copy">
-              <strong class="account-ad-headline">{accountAd.headline ?? accountAd.advertiser}</strong>
-              <span class="account-ad-sub">A placeholder until sponsored photographs arrive.</span>
-              {accountAd.cta ? <a class="account-ad-cta" href={accountAd.cta.url} target="_blank" rel="noopener">{accountAd.cta.label}</a> : null}
-            </div>
-          </aside>
-        ) : null}
         <DeviceLegend devices={devices} onForget={(device) => void forgetDeviceRow(device)} onForgetPending={forgetDeviceBusy} />
         <p class="admin-copyright">© 2026 Mahesh Shantaram / <a href="https://thecontrarian.in" target="_blank" rel="noopener">thecontrarian.in</a><br />Photographs in galleries belong to their respective owners.</p>
       </aside>

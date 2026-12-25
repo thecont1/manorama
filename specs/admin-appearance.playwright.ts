@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 const base = process.env.GALLERY_URL ?? 'http://localhost:5175'
-const evidence = resolve('demo-captures/web/admin-appearance')
+const evidence = resolve(process.env.MANORAMA_ADMIN_EVIDENCE_DIR || 'demo-captures/web/admin-appearance')
 const sizes = [
   { name: 'iphone', width: 375, height: 812, touch: true },
   { name: 'iphone-plus', width: 390, height: 844, touch: true },
@@ -35,8 +35,7 @@ for (const size of sizes) {
         await page.goto(`${base}/thecontrarian`, { waitUntil: 'domcontentloaded' })
         await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 15_000 })
         // Chrome is a quiet circle pill beside Add Gallery — the 52px bar
-        // is gone so the wordmark and cards claim that space. The wordmark
-        // leads the column, its "m" squared on the heading's "L".
+        // is gone so the wordmark and cards claim that space.
         const gear = page.getByRole('button', { name: 'Settings', exact: true })
         await expect(page.locator('.m-topbar')).toHaveCount(0)
         await expect(gear).toBeVisible()
@@ -53,40 +52,27 @@ for (const size of sizes) {
         expect(gearBox!.width).toBeGreaterThanOrEqual(44)
         await expect(page.getByText('Photo Editor', { exact: true })).toHaveCount(0)
 
-        // The rail holds the mark, Library heading, actions and the
-        // sponsored portrait slot, in that order, above/left of the cards.
+        // The rail precedes the cards without a reserved promotion.
         await expect(page.getByRole('region', { name: 'Welcome to manorama' })).toHaveCount(0)
         const heading = page.getByRole('heading', { name: 'Library', exact: true })
-        const sponsored = page.locator('.account-ad')
         const firstCard = page.locator('.lib-card').first()
-        await expect(sponsored).toBeVisible()
+        await expect(page.locator('.account-ad')).toHaveCount(0)
         const headingBox = (await heading.boundingBox())!
         expect(headingBox.y).toBeGreaterThanOrEqual(heroBox.y + heroBox.height)
-        const sponsoredBox = (await sponsored.boundingBox())!
         const cardBox = (await firstCard.boundingBox())!
-        // The mark's bold "m" squares on the heading's left edge — "m"
-        // over "L". The box starts 28px left (bearing + script overhang).
-        expect(Math.abs(heroBox.x + 28 - headingBox.x)).toBeLessThan(2)
-        // The creative fits its media box whole — never cropped.
-        const mediaBox = (await sponsored.locator('.account-ad-media').boundingBox())!
-        const adImgBox = (await sponsored.locator('img').boundingBox())!
-        expect(adImgBox.x).toBeGreaterThanOrEqual(mediaBox.x - 1)
-        expect(adImgBox.x + adImgBox.width).toBeLessThanOrEqual(mediaBox.x + mediaBox.width + 1)
-        expect(sponsoredBox.y).toBeGreaterThanOrEqual(headingBox.y + headingBox.height)
+        // The 16px hanging indent keeps the whole mark on narrow screens.
+        expect(heroBox.x).toBeGreaterThanOrEqual(0)
+        expect(Math.abs(heroBox.x + 16 - headingBox.x)).toBeLessThan(2)
         if (size.width >= 860) {
-          // Wide: the rail is the left column — the sponsored slot ends it,
-          // and cards live entirely to its right.
           expect(cardBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width - 1)
-          // Sticky: scrolling the list keeps the rail (and the ad inside
-          // it) on screen while the cards pass underneath.
+          // Scrolling keeps the rail visible.
           await page.evaluate(() => window.scrollBy(0, 600))
           const stuckBox = (await rail.boundingBox())!
           expect(stuckBox.y).toBeLessThanOrEqual(20)
           expect(stuckBox.y + stuckBox.height).toBeGreaterThan(0)
           await page.evaluate(() => window.scrollTo(0, 0))
         } else {
-          // Narrow: the rail stacks — mark, heading, ad, then cards.
-          expect(cardBox.y).toBeGreaterThanOrEqual(sponsoredBox.y + sponsoredBox.height)
+          expect(cardBox.y).toBeGreaterThanOrEqual(railBox.y + railBox.height - 1)
         }
 
         for (const theme of ['dark', 'light'] as const) {
@@ -121,7 +107,7 @@ for (const size of sizes) {
             await mkdir(evidence, { recursive: true })
             await page.screenshot({ path: resolve(evidence, `${size.name}-${theme}-pane.png`), animations: 'disabled', timeout: 10_000 })
           }
-          await settings.getByRole('button', { name: 'Back', exact: true }).click()
+          await settings.getByRole('button', { name: 'Back to the library', exact: true }).click()
           await expect(settings).toHaveCount(0)
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
           // The card "···" sheet renders beside .admin-page — outside the

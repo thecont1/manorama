@@ -9,8 +9,6 @@ import { createManoramaApi } from './api'
 import { resetUserStore, getUserByAccountId, setUserTier, upsertUser } from './lib/user-repository'
 import { createGallery, resetGalleryStore } from './lib/gallery-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from './lib/test-fixtures'
-import { clearAdSuppression, resetAdSuppressionStore, setAdSuppression } from './lib/ads-visibility'
-import { singlePlatePositionsFor } from './lib/adframe'
 import type { GalleryMediaItem, VideoItem } from './lib/imagesource'
 
 /**
@@ -93,7 +91,6 @@ const buildApp = () => {
 beforeAll(async () => {
   resetUserStore()
   resetGalleryStore()
-  resetAdSuppressionStore()
   await seedTestUser()
   ownerSlug = (await getUserByAccountId(TEST_OWNER.accountId))!.ownerSlug
   await upsertUser(FREE_VIEWER)
@@ -218,9 +215,7 @@ describe('the OG route composites a real card', () => {
   })
 })
 
-describe('house plates follow the amended invariant-3 placement for every viewer', () => {
-  const day = new Date().toISOString().slice(0, 10)
-  const positions = singlePlatePositionsFor(longImages.length, `long-album:${day}`)
+describe('public galleries contain only the published sequence', () => {
 
   const galleryHtml = async (slug: string, cookie?: string) => {
     const response = await buildApp().request(
@@ -233,52 +228,14 @@ describe('house plates follow the amended invariant-3 placement for every viewer
     return response.text()
   }
 
-  const expectHousePlates = (html: string) => {
-    // 60 photographs ride the seeded cadence — two plates, every viewer.
-    expect(positions.length).toBeGreaterThan(0)
-    expect(html.match(/data-ad-frame/g) ?? []).toHaveLength(positions.length)
-    for (const pos of positions) expect(html).toContain(`data-ad-position="${pos}"`)
-    expect(html).toContain('aria-label="Advertisement: manorama"')
-    expect(html).toContain('More photographs, quietly shared.')
-    expect(html).toContain('Explore manorama')
-    // The interim creative ships as a vertical /ads image on the plate.
-    expect(html).toMatch(/ad-plate-image[^>]*src="\/ads\/house-\d\.jpg"/)
-  }
-
-  test('anonymous, signed-in free and signed-in pro viewers all see the house plates', async () => {
-    expectHousePlates(await galleryHtml('long-album'))
-    expectHousePlates(await galleryHtml('long-album', freeViewerCookie))
-    expectHousePlates(await galleryHtml('long-album', proViewerCookie))
-  })
-
-  test('a short gallery carries exactly one after-third plate for every viewer', async () => {
-    const shortPositions = singlePlatePositionsFor(shortImages.length, `short-album:${day}`)
-    expect(shortPositions).toHaveLength(1)
-    // 5 photographs: index in [ceil(5/3), 3] = [2, 3].
-    expect(shortPositions[0]).toBeGreaterThanOrEqual(2)
-    expect(shortPositions[0]).toBeLessThanOrEqual(3)
-    for (const cookie of [undefined, freeViewerCookie, proViewerCookie]) {
-      const html = await galleryHtml('short-album', cookie)
-      expect(html.match(/data-ad-frame/g) ?? []).toHaveLength(1)
-      expect(html).toContain(`data-ad-position="${shortPositions[0]}"`)
-    }
-  })
-
-  test('a gallery under four photographs stays plate-free for every viewer', async () => {
-    // Two items leave no position that is neither first nor last.
-    for (const cookie of [undefined, freeViewerCookie, proViewerCookie]) {
-      expect(await galleryHtml('mixed', cookie)).not.toContain('data-ad-frame')
-    }
-  })
-
-  test('a day suppression removes the plates for every viewer', async () => {
-    await setAdSuppression('day', day)
-    try {
+  for (const [slug, length] of [['mixed', 2], ['short-album', 5], ['long-album', 60]] as const) {
+    test(`${slug} has no insertions for visitors, Free or Visionary viewers`, async () => {
       for (const cookie of [undefined, freeViewerCookie, proViewerCookie]) {
-        expect(await galleryHtml('long-album', cookie)).not.toContain('data-ad-frame')
+        const html = await galleryHtml(slug, cookie)
+        expect(html).not.toMatch(/data-ad-frame|data-ad-position|Advertisement:|\/ads\/house-|Explore manorama/)
+        const positions = Array.from(html.matchAll(/data-index="(\d+)"/g), match => Number(match[1]))
+        expect(positions).toEqual(Array.from({ length }, (_, index) => index + 1))
       }
-    } finally {
-      await clearAdSuppression('day', day)
-    }
-  })
+    })
+  }
 })

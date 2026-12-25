@@ -63,7 +63,7 @@ afterEach(() => {
 })
 
 describe('OpsControls mutation refresh failures', () => {
-  test('a saved suppression with a failed overview reload is not reported as a clean success', async () => {
+  test('a saved grant with a failed overview reload is not reported as a clean success', async () => {
     let overviewCalls = 0
     let changed = 0
     globals.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -71,7 +71,7 @@ describe('OpsControls mutation refresh failures', () => {
       if (url === '/api/admin/overview') {
         overviewCalls += 1
         if (overviewCalls === 1) {
-          return new Response(JSON.stringify({ suppressions: [], users: { users: [] } }), {
+          return new Response(JSON.stringify({ users: { users: [] } }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           })
@@ -81,7 +81,7 @@ describe('OpsControls mutation refresh failures', () => {
           headers: { 'Content-Type': 'application/json' },
         })
       }
-      if (url === '/api/ads/suppressions' && init?.method === 'PUT') {
+      if (url === '/api/admin/users/acct_new/master' && init?.method === 'PUT') {
         return new Response(JSON.stringify({ ok: true }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -95,20 +95,24 @@ describe('OpsControls mutation refresh failures', () => {
     await settle()
     expect(overviewCalls).toBe(1)
 
-    const dayBlock = container.querySelector('.ops-control-block')!
-    const input = dayBlock.querySelector('input[type="date"]') as HTMLInputElement
-    input.value = '2027-06-15'
-    input.dispatchEvent(new (dom as unknown as { Event: typeof Event }).Event('input', { bubbles: true }))
+    expect(container.textContent).not.toContain('Suppress')
+    const typeId = async (input: HTMLInputElement) => {
+      input.value = 'acct_new'
+      input.dispatchEvent(new (dom as unknown as { Event: typeof Event }).Event('input', { bubbles: true }))
+      await settle()
+    }
+    await typeId(container.querySelector<HTMLInputElement>('[aria-label="Account ID for master grant"]')!)
+    container.querySelector<HTMLButtonElement>('.ops-grant-row button')!.click()
     await settle()
-    const suppress = [...dayBlock.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === 'Suppress')!
-    expect(suppress.disabled).toBe(false)
-    suppress.click()
+    await typeId(document.querySelector<HTMLInputElement>('[aria-label="Type the account ID to confirm"]')!)
+    const confirm = document.querySelector<HTMLButtonElement>('.ops-sheet-actions button:last-child')!
+    expect(confirm.disabled).toBe(false)
+    confirm.click()
     await settle()
 
     const status = container.querySelector('.ops-status')?.textContent ?? ''
-    expect(status).toContain('The suppression was saved, but the refreshed controls could not be loaded')
-    expect(status).not.toContain('Ads suppressed for day 2027-06-15')
+    expect(status).toContain('The master grant was saved, but the refreshed controls could not be loaded')
+    expect(status).not.toContain('Master access granted')
     expect(overviewCalls).toBe(2)
     // The mutation did happen, so the outer console still refreshes its own
     // metrics; only the stale controls list is not described as fresh.

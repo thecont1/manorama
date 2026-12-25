@@ -91,8 +91,6 @@ export const DirectoryInfo = () => (
 
 export const ControlsInfo = () => (
   <>
-    <p>Not a metric card — the small print that can change what every other card means. Two kinds of master switch live here.</p>
-    <p><strong>Ad suppression</strong> turns off the house ad plates either for one calendar day, worldwide, or for one country — the tools for launches, sensitive occasions, or regions where advertising does not make sense. Suppressions are meant to be deliberate and temporary: restore one when its reason has passed, because a forgotten suppression quietly suppresses revenue too.</p>
     <p><strong>Master access</strong> lists the people who can open this console at all, and grants or revokes that power. Because these are rare but consequential actions, each one asks for confirmation first. If you never need this panel, that is a good sign — but when you do need it, you need it immediately, which is why it stays collapsed rather than hidden.</p>
   </>
 )

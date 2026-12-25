@@ -13,7 +13,6 @@ import { sourceLabelFor } from '../../lib/source-label'
 import { getUserByOwnerSlug } from '../../lib/user-repository'
 import { accessEnvOf, resolveManoramaSession } from '../../lib/session'
 import { signinOriginOf } from '../../lib/signin-host'
-import { webAdFrameForRequest } from '../../lib/ads-visibility'
 import { ogItemKey } from '../../lib/og-card'
 import { encryptedGalleryGate, isEncryptedSourceUrl, keylessSourceUrl } from '../../../packages/core/encrypted-source'
 import { stripLegacyDeliveryCapabilities } from '../../lib/encrypted-public'
@@ -51,7 +50,7 @@ export default createRoute(async (c) => {
 
   // `?photo=<id>` opens on that photograph — a transient intent stripped by
   // the client so a reload starts at the first photograph. Only manifest
-  // item ids count (ad plates never do).
+  // item ids count.
   const photoParam = c.req.query('photo')
   // `?edit=1` is the owner's picker's Edit mode deep-link — it also counts
   // as entered (no curtain); for anyone else it is ignored entirely.
@@ -63,7 +62,6 @@ export default createRoute(async (c) => {
   const source = new BundledSource({ ...gallery, images: visible } as GalleryRecord)
   const photoIndex = photoParam ? source.list().findIndex((item) => item.id === photoParam) : -1
 
-  const plate = await webAdFrameForRequest(c.req.raw, accessEnvOf(c), undefined, gallery.slug)
   const media = mediaCountOf(source.list())
   // The visitor's Sign in pill goes through the dedicated sign-in host
   // when the deployment configures it; the chooser carries `next` back
@@ -90,7 +88,6 @@ export default createRoute(async (c) => {
     galleryTitle: gallery.title,
     images: source.list(),
     settings,
-    plate,
     viewerRole,
     galleryOwner: owner,
     libraryHref,

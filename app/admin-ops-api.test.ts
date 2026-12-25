@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { createManoramaApi } from './api'
-import { resetAdSuppressionStore } from './lib/ads-visibility'
 import { resetGalleryStore } from './lib/gallery-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from './lib/test-fixtures'
 import { resetMasterAccountStore } from './lib/master-accounts'
@@ -15,7 +14,6 @@ const env = {
 beforeEach(async () => {
   resetUserStore()
   resetGalleryStore()
-  resetAdSuppressionStore()
   resetMasterAccountStore()
   await seedTestUser()
 })
@@ -92,7 +90,7 @@ describe('master operations API', () => {
     expect(selfRevoke.status).toBe(409)
   })
 
-  test('does not turn suppression storage failures into an empty overview', async () => {
+  test('does not turn account storage failures into an empty overview', async () => {
     const api = createManoramaApi()
     const row = {
       account_id: TEST_OWNER.accountId,
@@ -107,14 +105,11 @@ describe('master operations API', () => {
       identity_count: 0,
     }
     const failingDb = {
-      prepare(sql: string) {
+      prepare() {
         const statement = {
           bind: () => statement,
           first: async () => row,
-          all: async () => {
-            if (sql.includes('ad_suppressions')) throw new Error('d1 unavailable')
-            return { results: [row] }
-          },
+          all: async () => { throw new Error('d1 unavailable') },
         }
         return statement
       },
