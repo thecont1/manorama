@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { foldInputFromRuntime, measureSafeAreaInsets, safeAreaInsetsFromProbeStyle, segmentsFromFold, __private__ } from './fold'
+import { foldInputFromRuntime, measureSafeAreaInsets, safeAreaInsetsFromProbeStyle, segmentsFromFold, nativeFoldInput, subscribeNativeFold, subscribeToRuntimeFoldLayout, type FoldPluginBridge, type NativeFoldReading, __private__ } from './fold'
 
 const values: Record<string, string> = {
   '--manorama-segment-left-0': '0px',
@@ -180,14 +180,14 @@ describe('fold runtime adapter', () => {
 describe('segmentsFromFold (P3-4 coordinate conversion)', () => {
   const viewport = { width: 841, height: 701 }
   test('a vertical hinge becomes left/right regions with the hinge as the gap', () => {
-    const segments = segmentsFromFold({ none: false, orientation: 'VERTICAL', bounds: { left: 400, top: 0, right: 441, bottom: 701 } }, viewport)
+    const segments = segmentsFromFold({ none: false, state: 'HALF_OPENED', orientation: 'VERTICAL', bounds: { left: 400, top: 0, right: 441, bottom: 701 } }, viewport)
     expect(segments).toEqual([
       { x: 0, y: 0, width: 400, height: 701 },
       { x: 441, y: 0, width: 400, height: 701 },
     ])
   })
   test('a horizontal hinge becomes stacked regions', () => {
-    const segments = segmentsFromFold({ none: false, orientation: 'HORIZONTAL', bounds: { left: 0, top: 300, right: 841, bottom: 340 } }, viewport)
+    const segments = segmentsFromFold({ none: false, state: 'HALF_OPENED', orientation: 'HORIZONTAL', bounds: { left: 0, top: 300, right: 841, bottom: 340 } }, viewport)
     expect(segments).toEqual([
       { x: 0, y: 0, width: 841, height: 300 },
       { x: 0, y: 340, width: 841, height: 361 },
@@ -195,5 +195,158 @@ describe('segmentsFromFold (P3-4 coordinate conversion)', () => {
   })
   test('no feature yields no segments', () => {
     expect(segmentsFromFold({ none: true }, viewport)).toEqual([])
+  })
+
+  test('accepts zero-width vertical hinges but rejects malformed or stale bounds', () => {
+    const reading: NativeFoldReading = { none: false, state: 'HALF_OPENED', orientation: 'VERTICAL', bounds: { left: 420.5, top: 0, right: 420.5, bottom: 701 } }
+    expect(segmentsFromFold(reading, viewport)).toHaveLength(2)
+    for (const bounds of [
+      { left: 400, top: 1, right: 441, bottom: 701 },
+      { left: 400, top: 0, right: 441, bottom: 700 },
+      { left: 450, top: 0, right: 441, bottom: 701 },
+      { left: -1, top: 0, right: 441, bottom: 701 },
+      { left: 400, top: 0, right: 841, bottom: 701 },
+      { left: Number.NaN, top: 0, right: 441, bottom: 701 },
+    ]) expect(segmentsFromFold({ ...reading, bounds }, viewport)).toEqual([])
+    expect(segmentsFromFold(reading, { width: 400, height: 701 })).toEqual([])
+    expect(segmentsFromFold({ ...reading, orientation: undefined }, viewport)).toEqual([])
+    expect(segmentsFromFold({ ...reading, state: undefined }, viewport)).toEqual([])
+  })
+})
+
+describe('native fold listener lifetime', () => {
+  const viewport = { width: 841, height: 701 }
+  const reading: NativeFoldReading = { none: false, state: 'HALF_OPENED', orientation: 'VERTICAL', bounds: { left: 420.5, top: 0, right: 420.5, bottom: 701 } }
+
+  test('shares one listener, notifies every live subscriber including none, and removes it once', async () => {
+    let emit: (value: NativeFoldReading) => void = () => {}
+    let added = 0
+    let removed = 0
+    let first = 0
+    let second = 0
+    const bridge: FoldPluginBridge = {
+      current: async () => reading,
+      addListener: async (_, listener) => { added += 1; emit = listener; return { remove: () => { removed += 1 } } },
+    }
+    const offFirst = await subscribeNativeFold(() => { first += 1 }, { bridge, platform: 'android' })
+    const offSecond = await subscribeNativeFold(() => { second += 1 }, { bridge, platform: 'android' })
+    expect(added).toBe(1)
+    expect(nativeFoldInput(viewport, 'android')?.orientation).toBe('VERTICAL')
+    first = second = 0
+    emit({ none: true })
+    expect(first).toBe(1)
+    expect(second).toBe(1)
+    expect(nativeFoldInput(viewport, 'android')?.none).toBe(true)
+    offFirst()
+    emit(reading)
+    expect(first).toBe(1)
+    expect(second).toBe(2)
+    expect(removed).toBe(0)
+    offSecond()
+    offSecond()
+    expect(removed).toBe(1)
+    emit(reading)
+    expect(second).toBe(2)
+    expect(nativeFoldInput(viewport, 'android')?.none).toBe(true)
+
+    const offRemount = await subscribeNativeFold(() => {}, { bridge, platform: 'android' })
+    expect(added).toBe(2)
+    expect(nativeFoldInput(viewport, 'android')?.state).toBe('HALF_OPENED')
+    offRemount()
+    expect(removed).toBe(2)
+  })
+
+  test('a delayed current read cannot replace a newer native event', async () => {
+    let resolveCurrent!: (value: NativeFoldReading) => void
+    let emit: (value: NativeFoldReading) => void = () => {}
+    const bridge: FoldPluginBridge = {
+      current: () => new Promise(resolve => { resolveCurrent = resolve }),
+      addListener: async (_, listener) => { emit = listener; return { remove: () => {} } },
+    }
+    const subscription = subscribeNativeFold(() => {}, { bridge, platform: 'android' })
+    emit(reading)
+    resolveCurrent({ none: true })
+    const off = await subscription
+    expect(nativeFoldInput(viewport, 'android')?.state).toBe('HALF_OPENED')
+    off()
+  })
+
+  test('runtime cleanup before listener registration settles prevents callbacks and removes the late handle', async () => {
+    const globals = globalThis as unknown as { window?: unknown }
+    const previous = globals.window
+    let resolveCurrent!: (value: NativeFoldReading) => void
+    let resolveListener!: (handle: { remove(): void }) => void
+    let calls = 0
+    let removed = 0
+    const bridge: FoldPluginBridge = {
+      current: () => new Promise(resolve => { resolveCurrent = resolve }),
+      addListener: () => new Promise(resolve => { resolveListener = resolve }),
+    }
+    globals.window = { addEventListener: () => {}, removeEventListener: () => {} }
+    try {
+      const off = subscribeToRuntimeFoldLayout(() => { calls += 1 }, { bridge, platform: 'android' })
+      off()
+      resolveListener({ remove: () => { removed += 1 } })
+      resolveCurrent(reading)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(calls).toBe(0)
+      expect(removed).toBe(1)
+      expect(nativeFoldInput(viewport, 'android')?.none).toBe(true)
+    } finally {
+      globals.window = previous
+    }
+  })
+
+  test('an abandoned cold read cannot retain a listener or overwrite a remount', async () => {
+    let finish!: (value: NativeFoldReading) => void
+    let removed = 0
+    let calls = 0
+    const lifetime = new AbortController()
+    const bridge: FoldPluginBridge = {
+      current: () => new Promise(resolve => { finish = resolve }),
+      addListener: async () => ({ remove() { removed++; throw new Error('bridge disposed') } }),
+    }
+    const stale = subscribeNativeFold(() => { calls++ }, { bridge, platform: 'android', signal: lifetime.signal })
+    lifetime.abort()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(removed).toBe(1)
+    const off = await subscribeNativeFold(() => {}, {
+      platform: 'android', bridge: { ...bridge, current: async () => reading },
+    })
+    finish({ none: true })
+    await stale
+    expect(calls).toBe(0)
+    expect(nativeFoldInput(viewport, 'android')?.state).toBe('HALF_OPENED')
+    off()
+    expect(removed).toBe(2)
+  })
+
+  test('an unavailable native bridge degrades to no fold and can be disposed', async () => {
+    const off = await subscribeNativeFold(() => {}, { platform: 'android', bridge: {
+      current: () => { throw new Error('no plugin') },
+      addListener: async () => { throw new Error('not registered') },
+    } })
+    expect(nativeFoldInput(viewport, 'android')?.none).toBe(true)
+    const retry = await subscribeNativeFold(() => {}, { platform: 'android', bridge: {
+      current: async () => reading,
+      addListener: async () => ({ remove() {} }),
+    } })
+    off()
+    expect(nativeFoldInput(viewport, 'android')?.state).toBe('HALF_OPENED')
+    retry()
+  })
+
+  test('iOS and web do not register native fold listeners', async () => {
+    let added = 0
+    const bridge: FoldPluginBridge = {
+      current: async () => reading,
+      addListener: async () => { added += 1; return { remove: () => {} } },
+    }
+    for (const platform of ['ios', 'web']) {
+      const off = await subscribeNativeFold(() => {}, { bridge, platform })
+      off()
+      expect(nativeFoldInput(viewport, platform)).toBeUndefined()
+    }
+    expect(added).toBe(0)
   })
 })

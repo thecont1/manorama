@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { render } from 'hono/jsx/dom'
+import { unmountTracker } from '../../test/unmount'
 import { App } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import GalleryList from './GalleryList'
@@ -19,6 +19,7 @@ import GalleryList from './GalleryList'
  *  surface is the library. */
 
 const globals = globalThis as Record<string, unknown>
+const mounts = unmountTracker()
 let dom: Window
 let prev: Record<string, unknown>
 
@@ -62,6 +63,7 @@ beforeAll(() => {
 })
 
 afterAll(() => {
+  mounts.unmountAll()
   globals.window = prev.window
   globals.document = prev.document
   globals.requestAnimationFrame = prev.raf
@@ -71,13 +73,12 @@ afterAll(() => {
 })
 
 const mount = async (props: Record<string, unknown> = {}) => {
-  // Earlier mounts are never unmounted, so their backButton callbacks stay in
-  // the plugin's shared listener store — clear it or stale mounts still
-  // decide 'exit' when notifyListeners fires everything.
+  // Let GalleryList release its fold subscription as well as its back handler.
+  mounts.unmountAll()
   await (App as unknown as { removeAllListeners(): Promise<void> }).removeAllListeners()
   const container = dom.document.createElement('div')
   dom.document.body.appendChild(container)
-  render(<GalleryList apiBase="http://api.test" owner="" slug="" {...props} />, container as unknown as HTMLElement)
+  mounts.mount(<GalleryList apiBase="http://api.test" owner="" slug="" {...props} />, container as unknown as HTMLElement)
   await settle()
   return container
 }

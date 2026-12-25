@@ -169,34 +169,90 @@ describe('resolveFoldLayout', () => {
 
 describe('native fold source (P3-4)', () => {
   const viewport = { width: 800, height: 600 }
-  test('two validated non-overlapping segments produce a native diptych', () => {
-    const layout = resolveFoldLayout({ viewport, native: { segments: [
-      { x: 0, y: 0, width: 380, height: 600 },
-      { x: 420, y: 0, width: 380, height: 600 },
-    ] } })
+  const segments = [{ x: 0, y: 0, width: 380, height: 600 }, { x: 420, y: 0, width: 380, height: 600 }]
+  const native = { orientation: 'VERTICAL' as const, state: 'HALF_OPENED' as const, segments }
+
+  test('two verified non-overlapping book regions produce a native diptych', () => {
+    const layout = resolveFoldLayout({ viewport, native })
     expect(layout.mode).toBe('diptych')
     expect(layout.source).toBe('native')
+    expect(layout.bookPose).toBe(true)
   })
-  test('a zero-width hinge (continuous flex fold) stays single-pane', () => {
+
+  test('unverified touching regions remain single-pane', () => {
     const layout = resolveFoldLayout({ viewport, native: { segments: [
       { x: 0, y: 0, width: 400, height: 600 },
       { x: 400, y: 0, width: 400, height: 600 },
     ] } })
     expect(layout.mode).toBe('single')
+    expect(layout.bookPose).toBeUndefined()
   })
+
   test('native is preferred over chromium when both validate', () => {
     const layout = resolveFoldLayout({
-      viewport,
-      native: { segments: [{ x: 0, y: 0, width: 380, height: 600 }, { x: 420, y: 0, width: 380, height: 600 }] },
+      viewport, native,
       chromium: { mediaQueryMatches: true, segments: [{ x: 0, y: 0, width: 390, height: 600 }, { x: 410, y: 0, width: 390, height: 600 }] },
     })
     expect(layout.source).toBe('native')
   })
-  test('overlapping segments never produce a diptych', () => {
-    const layout = resolveFoldLayout({ viewport, native: { segments: [
-      { x: 0, y: 0, width: 500, height: 600 },
-      { x: 400, y: 0, width: 400, height: 600 },
+
+  test('accepts a verified zero-width book hinge at 841 by 701', () => {
+    const layout = resolveFoldLayout({ viewport: { width: 841, height: 701 }, native: {
+      ...native, segments: [{ x: 0, y: 0, width: 420.5, height: 701 }, { x: 420.5, y: 0, width: 420.5, height: 701 }],
+    } })
+    expect(layout.mode).toBe('diptych')
+    expect(layout.bookPose).toBe(true)
+    expect(layout.segments[0].width + layout.segments[1].width).toBe(841)
+  })
+
+  test('flat book geometry permits explicit Spread without declaring pose entry', () => {
+    const layout = resolveFoldLayout({ viewport, native: { ...native, state: 'FLAT' } })
+    expect(layout.mode).toBe('diptych')
+    expect(layout.bookPose).toBe(false)
+  })
+
+  test('rejects overlapping, off-screen, incomplete and empty native panes', () => {
+    for (const malformed of [
+      [{ ...segments[0], width: 500 }, { ...segments[1], x: 400 }],
+      [{ ...segments[0], x: -1 }, segments[1]],
+      [segments[0], { ...segments[1], width: 381 }],
+      [segments[0], { ...segments[1], width: 300 }],
+      [{ ...segments[0], height: 599 }, segments[1]],
+      [{ ...segments[0], width: 0 }, segments[1]],
+      [{ ...segments[0], width: Number.NaN }, segments[1]],
+      [], [segments[0]], [...segments, segments[0]],
+    ]) {
+      const layout = resolveFoldLayout({ viewport, native: { ...native, segments: malformed } })
+      expect(layout.mode).toBe('single')
+      expect(layout.bookPose).toBeUndefined()
+    }
+  })
+
+  test('native none and horizontal flip readings cannot borrow contradictory web panes', () => {
+    const chromium = { mediaQueryMatches: true, segments }
+    for (const reading of [{ ...native, none: true }, { ...native, orientation: 'HORIZONTAL' as const }]) {
+      const layout = resolveFoldLayout({ viewport, native: reading, chromium })
+      expect(layout.source).toBe('native')
+      expect(layout.mode).toBe('single')
+      expect(layout.bookPose).toBe(false)
+    }
+  })
+
+  test('the web source still rejects touching regions', () => {
+    const layout = resolveFoldLayout({ viewport, chromium: { mediaQueryMatches: true, segments: [
+      { x: 0, y: 0, width: 400, height: 600 }, { x: 400, y: 0, width: 400, height: 600 },
     ] } })
     expect(layout.mode).toBe('single')
+  })
+
+  test('Duo horizontal divisions remain explicit Spread, not book auto-entry', () => {
+    const layout = resolveFoldLayout({ viewport, ios: {
+      horizontalSizeClass: 'regular', verticalSizeClass: 'regular', verticalBarEdge: 'unspecified',
+      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      regions: [{ kind: 'division', active: true, frame: { x: 0, y: 280, width: 800, height: 40 } }],
+    } })
+    expect(layout.mode).toBe('diptych')
+    expect(layout.source).toBe('ios')
+    expect(layout.bookPose).toBe(false)
   })
 })
