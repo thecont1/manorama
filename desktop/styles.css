@@ -170,6 +170,24 @@ body.manorama-desktop {
 }
 .desktop-signin-button svg { width: 20px; height: 20px; flex: none; }
 .desktop-signin-button:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; }
+@media (min-width: 820px) and (orientation: landscape) {
+  .desktop-welcome { padding-inline: 32px; }
+  .desktop-welcome-inner {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 64px;
+    align-items: center;
+  }
+  .desktop-welcome-header { grid-area: 1 / 1; align-self: end; }
+  .desktop-welcome h1 { grid-area: 2 / 1; align-self: start; font-size: clamp(28px, 3.7vw, 46px); }
+  .desktop-welcome-inner > .desktop-signin,
+  :root[data-macos-shell] .desktop-welcome-inner > .desktop-signin {
+    grid-area: 1 / 2 / 3 / 3;
+    margin-top: 0;
+  }
+  .desktop-welcome-inner > :not(.desktop-welcome-header, h1, .desktop-signin) { grid-column: 2; }
+}
 .desktop-welcome .landing-note { color: rgba(var(--ink), .7); }
 .desktop-verify-actions {
   margin-top: 14px;

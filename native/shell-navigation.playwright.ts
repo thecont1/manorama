@@ -40,6 +40,40 @@ const openApp = async (page: Page, galleryRequests?: string[]) => {
   await expect(curtain).toBeHidden()
 }
 
+test('portrait sign-in buttons centre in the lower half without overlapping the headline or footer', async ({ page }) => {
+  await page.goto(nativeUrl)
+  const buttons = page.locator('.native-welcome-providers')
+  await expect(buttons.locator('button')).toHaveCount(3)
+  await page.evaluate(() => document.fonts.ready)
+  for (const [width, height] of [[320, 568], [430, 932], [408, 997]]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate((notched) => {
+      document.documentElement.style.setProperty('--native-safe-top', notched ? '47px' : '0px')
+      document.documentElement.style.setProperty('--native-safe-bottom', notched ? '34px' : '0px')
+    }, width === 430)
+    const group = await buttons.boundingBox()
+    const heading = await page.locator('.native-welcome h1').boundingBox()
+    const footer = await page.locator('.native-welcome .site-footer').boundingBox()
+    expect(Math.abs(group!.y + group!.height / 2 - height * 0.75), JSON.stringify({width, height, group, heading, footer})).toBeLessThan(2)
+    expect(heading!.y + heading!.height).toBeLessThan(group!.y)
+    expect(group!.y + group!.height).toBeLessThan(footer!.y)
+    if (width === 430) expect(footer!.y + footer!.height).toBeLessThanOrEqual(height - 34)
+  }
+})
+
+test('wide sign-in keeps the wordmark and headline left and centres buttons on the right', async ({ page }) => {
+  await page.goto(nativeUrl)
+  const buttons = page.locator('.native-welcome-providers')
+  await expect(buttons).toBeVisible()
+  for (const [width, height] of [[844, 390], [1376, 1032]]) {
+    await page.setViewportSize({ width, height })
+    const group = await buttons.boundingBox()
+    const hero = await page.locator('.native-welcome-focal').boundingBox()
+    expect(Math.abs(group!.x + group!.width / 2 - width * 0.75)).toBeLessThan(2)
+    expect(hero!.x + hero!.width).toBeLessThan(width / 2)
+  }
+})
+
 test('viewer back returns to the library and unmounts the stage', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await openApp(page)

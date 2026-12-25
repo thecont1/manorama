@@ -1271,7 +1271,12 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   .native-settings * { scroll-behavior: auto; }
 }
 
+/* Welcome owns the safe area. Body padding would offset the viewport
+   twice on phones with a notch and put the footer under the home bar. */
+body.manorama-native:has(.native-welcome) { padding: 0; overflow-y: auto; }
 .native-welcome {
+  --provider-height: 52px;
+  --provider-gap: 12px;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -1279,7 +1284,7 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   gap: clamp(18px, 3.5vh, 40px);
   text-align: center;
   box-sizing: border-box;
-  padding: calc(32px + var(--native-safe-top)) 24px calc(24px + var(--native-safe-bottom));
+  padding: calc(32px + var(--native-safe-top)) max(24px, var(--native-safe-right)) calc(24px + var(--native-safe-bottom)) max(24px, var(--native-safe-left));
   background: var(--m-ground);
   color: var(--m-ink);
 }
@@ -1289,19 +1294,20 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 .native-welcome-focal h1 { margin: 0; font: 700 clamp(22px, 7.4vw, 46px)/1.12 var(--m-font); letter-spacing: -.03em; }
 .native-welcome-focal h1 span { display: block; }
 .native-welcome-focal h1 em { font-style: italic; font-weight: 560; letter-spacing: -.01em; color: var(--m-data); }
-.native-welcome-providers { width: min(100%, 420px); display: grid; gap: 12px; }
+.native-welcome-providers { width: min(100%, 420px); display: grid; gap: var(--provider-gap); }
 .native-welcome-provider {
-  min-height: 52px;
+  min-height: var(--provider-height);
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  padding: 12px 18px;
+  padding: 12px 10px;
   border: 1px solid var(--m-rule);
   border-radius: 12px;
   background: var(--m-ink);
   color: var(--m-ground);
   font: inherit;
+  line-height: 1.25;
   font-weight: 600;
   cursor: pointer;
 }
@@ -1310,12 +1316,42 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 .native-welcome-note { margin: 0; color: var(--m-secondary); line-height: 1.5; }
 .native-welcome > .native-account-ad { width: min(100%, 480px); }
 .native-welcome .site-footer { margin-top: auto; width: 100%; }
+/* Place the middle sign-in button at 75% of the mobile viewport. Keep
+   everything in flow so large text, notes and the footer can scroll. */
+@media (orientation: portrait) {
+  .native-welcome:has(.native-welcome-providers):not(:has(.native-account-ad)) {
+    --welcome-top: calc(20px + var(--native-safe-top));
+    --welcome-gap: 16px;
+    padding-block: var(--welcome-top) var(--native-safe-bottom);
+    gap: var(--welcome-gap);
+  }
+  .native-welcome:has(.native-welcome-providers):not(:has(.native-account-ad)) .native-welcome-focal {
+    margin-top: 0;
+    align-content: center;
+    min-height: calc(75dvh - var(--welcome-top) - var(--welcome-gap) - 1.5 * var(--provider-height) - var(--provider-gap));
+  }
+  .native-welcome .site-footer { padding-block: 0 8px; }
+}
 @media (max-width: 520px) {
   .native-welcome .site-footer { align-items: center; }
 }
 .native-welcome .site-footer button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 @media (min-width: 820px) {
   .native-welcome { padding-inline: max(48px, calc((100vw - 800px) / 2)); }
+}
+@media (min-width: 760px) and (orientation: landscape) {
+  body:not([data-native-fold-divided]) .native-welcome:has(.native-welcome-providers):not(:has(.native-account-ad)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: 1fr;
+    justify-items: center;
+    padding-inline: max(24px, var(--native-safe-left), var(--native-safe-right));
+    column-gap: max(48px, 2 * var(--native-safe-left), 2 * var(--native-safe-right));
+  }
+  .native-welcome-focal { margin-top: 0; }
+  .native-welcome-focal h1 { font-size: clamp(24px, 3.7vw, 46px); }
+  .native-welcome-logo { width: min(100%, 35vw, 380px); }
+  .native-welcome-note, .native-welcome .site-footer { grid-column: 1 / -1; }
 }
 
 .native-visionary { background: var(--m-ground); color: var(--m-ink); }
