@@ -87,6 +87,67 @@ const seqLabel = (photo: number) => `Photograph ${photo} of 6 — open Fold fixt
 const describeIfConfigured = nativeUrl ? test.describe : test.describe.skip
 
 describeIfConfigured('native fold runtime', () => {
+  test('Android 841px: only a verified vertical hinge unlocks Spread', async ({ page }) => {
+    await page.setViewportSize({ width: 841, height: 701 })
+    await page.route(apiPattern, route => route.fulfill({ json: manifest }))
+    await page.goto(`${nativeUrl}/?owner=fixture&slug=fold-fixture`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-curtain]').click({ timeout: 15000 })
+    await expect(page.locator('[data-curtain]')).toBeHidden()
+    const reveal = page.getByRole('button', { name: 'Show controls', exact: true })
+    if (await reveal.isVisible()) await reveal.press('Enter')
+    await page.getByRole('button', { name: 'Gallery Settings', exact: true }).click()
+    const spread = page.getByRole('radio', { name: 'Spread', exact: true })
+    const toggle = page.getByRole('switch', { name: 'Spread in book pose' })
+    await expect(page.getByRole('radio', { name: 'Strip', exact: true })).toBeChecked()
+    await expect(spread).toHaveCount(0)
+    // Load the actual runtime after the web fixture has booted. Declaring
+    // Android at startup also switches unrelated storage and auth plugins.
+    await page.evaluate(async () => {
+      const modulePath = '/lib/fold.ts'
+      const runtime: typeof import('../native/lib/fold') = await import(modulePath)
+      Object.assign(window, { androidBridge: {} })
+      const unsubscribe = await runtime.subscribeNativeFold(() => {
+        window.dispatchEvent(new Event('manorama:layout'))
+      }, {
+        platform: 'android',
+        bridge: {
+          current: async () => ({ none: true }),
+          addListener: async (_, notify) => {
+            const receive = (event: Event) => notify((event as CustomEvent).detail)
+            window.addEventListener('fixture-fold', receive)
+            return { remove: () => window.removeEventListener('fixture-fold', receive) }
+          },
+        },
+      })
+      window.addEventListener('pagehide', unsubscribe, { once: true })
+    })
+    const fold = async (orientation: 'VERTICAL' | 'HORIZONTAL') => page.evaluate(value => {
+      window.dispatchEvent(new CustomEvent('fixture-fold', { detail: {
+        none: false, state: 'HALF_OPENED', orientation: value,
+        bounds: value === 'VERTICAL'
+          ? { left: 420.5, right: 420.5, top: 0, bottom: 701 }
+          : { left: 0, right: 841, top: 350, bottom: 350 },
+      } }))
+    }, orientation)
+    await fold('VERTICAL')
+    await expect(spread).toBeVisible()
+    await expect(toggle).not.toBeChecked()
+    await toggle.click()
+    await expect(spread).toBeChecked()
+    await page.keyboard.press('Escape')
+    const frames = page.locator('[data-diptych-frame] img')
+    await expect(frames).toHaveCount(2)
+    const left = (await frames.first().boundingBox())!
+    const right = (await frames.last().boundingBox())!
+    expect(left.width).toBeGreaterThan(0)
+    expect(right.width).toBeGreaterThan(0)
+    expect(left.x + left.width).toBeLessThanOrEqual(421)
+    expect(right.x).toBeGreaterThanOrEqual(420)
+    await fold('HORIZONTAL')
+    await expect(page.locator('[data-stage]')).toHaveClass(/mode-strip/)
+    await expect(frames).toHaveCount(0)
+  })
+
   test.use({ viewport: { width: 1440, height: 900 } })
 
   test.beforeEach(async ({ page }) => {
