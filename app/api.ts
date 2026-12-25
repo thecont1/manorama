@@ -41,6 +41,7 @@ import { sourceErrorClass } from './lib/source-errors'
 type RequestBody = { url?: string; manifest?: unknown; order?: string[]; quick?: boolean; title?: string; caption?: string }
 
 export type RuntimeEnv = {
+  SERVICE_SAMPLES?: string
   DOWNLOADS?: R2Bucket
   AIRTABLE_PAT?: string
   AIRTABLE_BASE_ID?: string

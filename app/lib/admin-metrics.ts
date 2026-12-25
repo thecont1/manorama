@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types'
+import { loadServiceSamples, type ServiceSample } from './service-samples'
 import { detectSource } from './sources'
 import { summarizeAccountActivity, emptyAccountActivity, type AccountActivity } from './admin-account-stats'
 import { listActivityDaysSince, type ActivityDayRow } from './account-activity'
@@ -20,7 +21,7 @@ import { isDeviceExpired, isDeviceKind, DEVICE_KINDS, type DeviceKind } from '..
  * like admin-account-stats.
  */
 
-export type OpsEnv = { DB?: D1Database } & MasterAccountEnv
+export type OpsEnv = { DB?: D1Database; SERVICE_SAMPLES?: string } & MasterAccountEnv
 
 const d1Configured = (env?: OpsEnv): env is OpsEnv & { DB: D1Database } => Boolean(env?.DB)
 
@@ -47,6 +48,7 @@ export type OpsAccount = {
   galleryCount: number
   localGalleryCount: number
   mediaCount: number
+  manifestBytes?: number
   hiddenGalleryCount: number
   readOnlyGalleryCount: number
   sources: { provider: string; count: number }[]
@@ -56,6 +58,7 @@ export type OpsAccount = {
 }
 
 export type OpsBundle = {
+  serviceSamples?: ServiceSample[] | null
   accounts: OpsAccount[]
   activityDays: ActivityDayRow[]
   events: OwnerEventRow[]
@@ -783,7 +786,29 @@ export const computePulse = (ctx: OpsContext) => {
 /* Assembly                                                             */
 /* ------------------------------------------------------------------ */
 
+export const computeServiceUsage = (ctx: OpsContext, samples?: ServiceSample[] | null) => {
+  const start = addDays(ctx.today, 1 - ctx.rangeDays)
+  const traffic = (bucket: ServiceSample['bucket']) => {
+    const row = samples?.find(r => r.bucket === bucket)
+    return row ? { requests: row.requests, samples: row.samples, firstDay: row.firstDay } : null
+  }
+  const plan = (tier: 'free' | 'pro') => {
+    const owners = ctx.owners.filter(o => o.account.tier === tier)
+    let active = 0, manifestBytes = 0
+    for (const owner of owners) {
+      if ([...owner.days].some(day => day >= start && day <= ctx.today)) active++
+      manifestBytes += owner.account.manifestBytes ?? 0
+    }
+    return { accounts: owners.length, active, manifestBytes, traffic: traffic(tier) }
+  }
+  return {
+    available: samples != null, start, end: ctx.today,
+    free: plan('free'), pro: plan('pro'), media: traffic('media'), shared: traffic('shared'),
+  }
+}
+
 export type OpsMetrics = {
+  service: ReturnType<typeof computeServiceUsage>
   generatedAt: string
   range: { days: number }
   includeOperators: boolean
@@ -839,6 +864,7 @@ export const computeOpsMetrics = (bundle: OpsBundle, opts: { rangeDays?: number;
     funnel: computeFunnel(ctx),
     cohorts: computeRetentionCohorts(ctx),
     plans: computePlans(ctx),
+    service: computeServiceUsage(ctx, bundle.serviceSamples),
     sourceHealth: computeSourceHealth(ctx),
     acquisition: computeAcquisition(ctx),
     queues: computeQueues(ctx),
@@ -888,6 +914,7 @@ const loadOpsAccountsD1 = async (env: OpsEnv & { DB: D1Database }, bootstrapAcco
     env.DB.prepare(OPS_USER_SELECT).bind(bootstrapAccountId).all<UserSqlRow>(),
     env.DB.prepare(`
       SELECT owner_id, source_url, read_only, hidden_at, created_at,
+        length(CAST(images_json AS BLOB)) AS manifest_bytes,
         CASE WHEN json_valid(images_json) THEN json_array_length(images_json) ELSE 0 END AS media_count
       FROM galleries`).all<UserSqlRow>(),
     env.DB.prepare(`
@@ -910,8 +937,10 @@ const loadOpsAccountsD1 = async (env: OpsEnv & { DB: D1Database }, bootstrapAcco
     deviceFold.set(ownerId, entry)
   }
   const cloudFirst = new Map<string, string>()
+  const manifestSizes = new Map<string, number>()
   for (const row of galleryRows.results ?? []) {
     const ownerId = str(row.owner_id)
+    if (ownerId) manifestSizes.set(ownerId, (manifestSizes.get(ownerId) ?? 0) + num(row.manifest_bytes))
     const created = str(row.created_at)
     if (ownerId && created && (!cloudFirst.get(ownerId) || created < cloudFirst.get(ownerId)!)) {
       cloudFirst.set(ownerId, created)
@@ -943,6 +972,7 @@ const loadOpsAccountsD1 = async (env: OpsEnv & { DB: D1Database }, bootstrapAcco
       galleryCount: num(row.gallery_count),
       localGalleryCount: num(row.local_gallery_count) || dg?.count || 0,
       mediaCount: act.mediaCount,
+      manifestBytes: manifestSizes.get(accountId) ?? 0,
       hiddenGalleryCount: act.hiddenGalleryCount + (dg?.hidden ?? 0),
       readOnlyGalleryCount: act.readOnlyGalleryCount + (dg?.readOnly ?? 0),
       sources: [
@@ -1007,6 +1037,7 @@ const loadOpsAccountsMemory = async (env: OpsEnv): Promise<OpsAccount[]> => {
       galleryCount: galleries.length,
       localGalleryCount: deviceGalleries.length,
       mediaCount: media,
+      manifestBytes: galleries.reduce((sum, g) => sum + new TextEncoder().encode(JSON.stringify(g.images)).length, 0),
       hiddenGalleryCount: hidden,
       readOnlyGalleryCount: readOnly,
       sources: [...sources.entries()].map(([provider, count]) => ({ provider, count })),
@@ -1078,16 +1109,17 @@ export const loadOpsMetrics = async (
   const now = opts.now ?? Date.now()
   const sinceDay = opsDayString(now - 200 * DAY_MS)
   const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
-  const [accounts, activityDays, events, attributions, eventsCollectionStartMs, sharedAccountIds] = await Promise.all([
+  const [accounts, activityDays, events, attributions, eventsCollectionStartMs, sharedAccountIds, serviceSamples] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     listActivityDaysSince(sinceDay, env),
     listOwnerEventsSince(sinceIso, env),
     listSignupAttributions(env),
     resolveEventsCollectionStartMs(env),
     listSharingAccountIdsSince(sinceIso, env),
+    loadServiceSamples(env, addDays(opsDayString(now), 1 - rangeDays), opsDayString(now), opts.includeOperators ?? false),
   ])
   attachAttributions(accounts, attributions)
-  return computeOpsMetrics({ accounts, activityDays, events, attributions, sharedAccountIds }, {
+  return computeOpsMetrics({ accounts, activityDays, events, attributions, sharedAccountIds, serviceSamples }, {
     rangeDays, includeOperators: opts.includeOperators, now, eventsCollectionStartMs,
   })
 }

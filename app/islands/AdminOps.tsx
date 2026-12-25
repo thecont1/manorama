@@ -5,6 +5,7 @@ import { OpsActionQueues } from '../components/ops/ActionQueues'
 import { OpsFunnel } from '../components/ops/Funnel'
 import { OpsCohorts } from '../components/ops/Cohorts'
 import { OpsPlans } from '../components/ops/Plans'
+import { CostToServe } from '../components/ops/CostToServe'
 import { OpsSourceHealth } from '../components/ops/SourceHealth'
 import { OpsAcquisition } from '../components/ops/Acquisition'
 import { OpsAccountDirectory, type DirectoryDrill } from '../components/ops/AccountDirectory'
@@ -161,6 +162,7 @@ export default function AdminOps({ ownerName, accountId }: Props) {
           <OpsFunnel funnel={metrics.funnel} />
           <OpsCohorts cohorts={metrics.cohorts} />
           <OpsPlans plans={metrics.plans} rangeDays={metrics.range.days} />
+          {metrics.service ? <CostToServe usage={metrics.service} days={metrics.range.days} /> : null}
           <OpsSourceHealth rows={metrics.sourceHealth} />
           <OpsAcquisition acquisition={metrics.acquisition} rangeDays={metrics.range.days} />
           <div id="ops-directory" class="ops-directory-anchor">

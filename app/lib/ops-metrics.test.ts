@@ -41,6 +41,29 @@ const bundle = (over: Partial<OpsBundle> = {}): OpsBundle => ({
 })
 
 describe('computeOpsMetrics', () => {
+  test('cost cohorts deduplicate active days and omit operators and disabled accounts', () => {
+    const data = bundle({
+      accounts: [account({ manifestBytes: 123 }), account({ accountId: 'b', tier: 'pro' }),
+        account({ accountId: 'c', isMaster: true }), account({ accountId: 'd', disabledAt: iso(NOW) })],
+      activityDays: [
+        { accountId: 'a1', day: day(NOW), surface: 'web' },
+        { accountId: 'a1', day: day(NOW), surface: 'ios' },
+        { accountId: 'b', day: day(NOW - 7 * DAY), surface: 'mac' },
+        { accountId: 'c', day: day(NOW), surface: 'web' },
+      ],
+      serviceSamples: [{ bucket: 'media', requests: 200, samples: 10, firstDay: day(NOW) }],
+    })
+    const result = computeOpsMetrics(data, { now: NOW, rangeDays: 7 }).service
+    expect(result.free).toEqual({ accounts: 1, active: 1, manifestBytes: 123, traffic: null })
+    expect(result.pro.active).toBe(0)
+    expect(result.media?.requests).toBe(200)
+    expect(result.shared).toBeNull()
+    const all = computeOpsMetrics(data, { now: NOW, rangeDays: 28, includeOperators: true }).service
+    expect(all.pro.active).toBe(1)
+    expect(all.free.active).toBe(2)
+    expect(all.free.accounts).toBe(2)
+  })
+
   test('folds accounts, activity days, events and attributions into one payload', () => {
     const created = NOW - 40 * DAY
     const accounts = [

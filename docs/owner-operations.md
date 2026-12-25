@@ -27,6 +27,16 @@ Every column sorts, and the country chips filter the table client-side. The mast
 
 The console intentionally does not show image bytes, source URLs, OAuth provider subjects, or gallery contents. The list is unbounded — every account renders — until the base grows large enough to need paging again.
 
+## Cost to serve
+
+The private panel after Plans and Revenue uses the selected 7, 28 or 90 UTC days including today. The production Worker samples 5% of dynamic requests outside the console. Migration 0034 adds daily counters. Only production enables SERVICE_SAMPLES; staging shares D1 but does not write or read those counters. A missing table or disabled collector leaves the rest of opman available. No sample does not mean zero cost.
+
+Authenticated traffic is classified by verified plan at request time. Account totals, active owners and Cloud manifest bytes reflect the current cohort. The operator switch excludes identified operator traffic by default. Anonymous media proxies and other unattributed requests stay in a shared pool; public traffic is never assigned to an owner on a guess. Neither an image request nor a prefetch counts as a page view. No visitor, gallery or account identifier, path or source URL is stored in the counters. A best-effort sweep removes days older than 90 days on subsequent writes.
+
+The default scenario assumes 5 CPU ms, 10 D1 rows read and 0.05 rows written per Worker request. Replace these with representative averages from the provider dashboard. These are assumptions, not measured CPU or row usage. Costs for the selected period use marginal prices and today's Cloud manifest bytes prorated over 30 days. They omit database overhead, indexes, other tables and other services. The separate monthly scenario applies the Workers Paid base and included usage once across all owners. It is not a reconciliation of a Cloudflare invoice. Inputs reset on reload.
+
+Rate cards: [Workers](https://developers.cloudflare.com/workers/platform/pricing/) and [D1](https://developers.cloudflare.com/d1/platform/pricing/). Review the constants in app/lib/service-cost.ts when prices change.
+
 ## Delete a user
 
 Choose **Delete account** beside the account and type the exact immutable account ID into the confirmation prompt. The API then removes that account's Manorama rows, including galleries, device-gallery catalogues, sign-in identities, and auth flows. It does not delete files at Dropbox, Google, Apple, or another external source. The master account cannot delete itself from this console.

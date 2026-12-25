@@ -21,6 +21,19 @@ beforeEach(async () => {
 })
 
 describe('master operations API', () => {
+  test('cost to serve is master-only and emits no identifying fields', async () => {
+    const api = createManoramaApi()
+    const other = await seedTestUser({ accountId: 'acct_cost', displayName: 'Sample Owner', email: 'cost@example.test' })
+    const path = '/api/admin/metrics?range=7d'
+    expect((await api.request(path, {}, env)).status).toBe(401)
+    expect((await api.request(path, { headers: { Cookie: await sessionCookieFor(other.accountId) } }, env)).status).toBe(403)
+    const res = await api.request(path, { headers: { Cookie: await sessionCookieFor(TEST_OWNER.accountId) } }, env)
+    expect(res.status).toBe(200)
+    const { service } = await res.json() as { service: Record<string, unknown> }
+    expect(service).toMatchObject({ available: false, free: { accounts: 1, traffic: null } })
+    expect(JSON.stringify(service)).not.toMatch(/acct_cost|Sample Owner|cost@example|accountId|ownerSlug|sourceUrl/)
+  })
+
   test('returns account metadata only to the configured master account', async () => {
     const api = createManoramaApi()
     const anonymous = await api.request('/api/admin/overview', {}, env)
