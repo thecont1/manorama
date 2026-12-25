@@ -6,6 +6,12 @@ sign-off are still outstanding. Scope: the photographer's Library on
 iPhone and Android, including authorised local work when the account service
 is unavailable. This is not a second redesign of the opening screen.
 
+**No ads anywhere.** The wall layout is phone-specific; the
+[advertising decision](manorama-redesign-decisions.md#no-advertising-anywhere-25-december-2026)
+is not. All Libraries and galleries, including public links, are to be
+ad-free on every platform. This is the same for everyone, not a Visionary
+benefit. The 0.7.0 comparison build predates this change.
+
 ### What the wall inherits
 
 - **One Library.** Follow the unified desktop model, not separate Online and
@@ -42,7 +48,7 @@ is their own collection, not a promise of future advertising.
 | Keep mobile masonry for density. | Keep the multi-column wall, not a rail per home gallery. Use all available safe width. |
 | Every tile is the same size, including title. | Equal outer widths and heights at a given pane width and text scale. No shorter tiles for small images, taller tiles for titles or full-row panoramas. |
 | Fit every photograph inside its frame. | Show the whole image, centred, at its original proportions. Space around it is intentional. Never crop, stretch, upscale, round, re-encode or recompress it. |
-| Remove Library ad placeholders until sponsorship exists. | No placeholder, house promotion in its place, reserved gap, CTA or repeat insertion. Reintroduction is a separate decision. |
+| No advertising anywhere. | Remove placements, requests and insertion logic. Never replace them with a house promotion, subscription pitch or blank space. |
 | Keep account status where it is. | Retain the existing position, information and actions. Reduce visual weight, not access. |
 | Full pass. | Address layout, interaction, states, language, accessibility and verification together. Not a mandate to add unrelated management features. |
 
@@ -61,14 +67,12 @@ pixels. A portrait and a panorama occupy identical slots, not identical ink.
   Replace D5's variable heights and D2/D3's phone ad placement. The old
   first-fold ad timing question is closed: remove the slot, do not retune it.
 - The [phone exception](manorama-redesign-decisions.md#080-phone-library-exception-25-december-2026)
-  supersedes items 2, 8 and 11-11c for phones. Land it before dependent
-  code. The [broader plan](manorama-redesign-megaplan.md) preserves the
-  historical outcomes. This plan does not amend an AGENTS invariant.
-- Remove placeholders from the native mobile Library, including alternate
-  placements reachable by rotation or folding. Inventory shared consumers
-  before removing any adapter or style. Do not redesign tablet, desktop or
-  web, change visitor UI, or touch **viewer** house plates, cadence, visibility
-  and click safety. Picker and Global View have their own matrix contracts.
+  supersedes items 2 and 8 for phones. The product-wide decision supersedes
+  11–11c and the old viewer cadence. Before dependent code, land the
+  standalone documentation amendment replacing [AGENTS](../AGENTS.md)
+  invariant 3. Do not silently bypass its current positive plate tests.
+- Remove advertising without redesigning the tablet, desktop, web or visitor
+  interfaces. Picker and Global View retain their own matrix contracts.
 - Preserve pinned strips **and** home entries, hidden-gallery protection,
   offline access, genuine legacy restrictions, provider data and Vault
   boundaries. Never obtain missing covers by storing image bytes server-side.
@@ -150,27 +154,42 @@ scripts/test-playwright.sh --fixture-only --workers=1 \
 ```
 
 The old tests positively assert sponsorship and variable masonry. Replace
-those phone assertions with absence and equal-slot checks when the relevant
-change lands. Retain web, hinge, draft, honest-pixel, strip and navigation
+ad assertions across platforms with absence checks and phone masonry
+assertions with equal-slot checks. Retain hinge, draft, honest-pixel, strip and navigation
 assertions. The homepage band is not a native wall fixture. These browser
 captures do not establish physical-device timings, missing-media recovery,
 VoiceOver or TalkBack behaviour. The device comparisons above remain open.
 
-### 1. P1 /distill - remove competition
+### 1A. P1 - remove advertising across the product
 
-The current `phoneLibraryPane` chooses **where** to place the slot, not
-whether a device is a phone. It excludes divided layouts and can be false
-before the first measurement. Do not use its inverse as a tablet check.
-The `accountAdLoader` effect runs separately from the markup, and
-`Welcome` also receives `accountAdAside`. Scope retirement to the phone
-Library, account for late resolutions on navigation, and preserve the
-signed-out screen and shared viewer visibility checks.
+Deliver this separately from the wall geometry. Hiding the slots with
+CSS or turning off a remote switch is not completion.
 
-- [ ] Trace `renderAccountAdAside`, `accountAdAside`, `cloudAdBreaks`,
-  `native/lib/library-ad-breaks.ts` and `native/styles/account-ad.css`.
-  Omit Library-only requests, effects, separators, list items, accessibility
-  nodes and empty layout tracks where the placement is retired. Check the
-  short-list tail, repeated breaks and column foot, not just the first slot.
+- [ ] **Library and welcome.** Remove `accountAdLoader`, `accountAdAside`,
+  `cloudAdBreaks` and their equivalents in web and desktop shells. Trace
+  the signed-out `Welcome` prop, native overlays, repeated breaks and
+  column foot. Remove reserved tracks, separators and focus stops in all poses.
+- [ ] **Gallery viewer.** Remove house and paid frames, seeded insertion,
+  cadence, targeting, visibility requests, click handlers and impression
+  events. Preserve actual media order, captions, original indices, deep
+  links, rewind and the end card. Never rewrite a manifest to remove a
+  display-only insertion. Test shared links as a signed-out visitor.
+- [ ] **Runtime and distribution.** Inventory ad-only adapters, SDKs,
+  initialization, dependencies, native configuration, build inputs,
+  telemetry and privacy disclosures. Remove unused integration points
+  without affecting billing, consent required elsewhere or media delivery.
+  Check older clients before retiring endpoints: do not let a missing
+  visibility response re-enable house ads. Treat any remote changes as
+  separate, authorised operations.
+- [ ] **Product language.** Remove sponsorship promises and any suggestion
+  that paying removes ads. Preserve ordinary account and capability actions.
+
+**Exit:** no ad content, empty slots, ad requests, SDK startup or tracking
+on new builds. No interruption between adjacent photographs. Verify Free,
+Visionary and visitor paths online, offline where supported, and on reconnect.
+
+### 1B. P1 /distill - quiet the phone Library
+
 - [ ] Keep account status in its current location before and after loading.
   Use secondary text and a quiet action rather than a competing raised panel.
   Preserve Settings, Explore Visionary, save progress and actionable
@@ -182,7 +201,7 @@ signed-out screen and shared viewer visibility checks.
 
 **Exit:** no sponsored text, focus stop, request solely for a removed slot,
 or unexplained gap in empty, short, long, collapsed or rotated phone layouts.
-Account status and its actions remain available. Viewer tests remain intact.
+Account status and its actions remain available. Non-ad viewer behaviour is unchanged.
 
 ### 2. P1 /arrange and /adapt - build the uniform wall
 
@@ -296,7 +315,8 @@ can tell which galleries are accessible here without opening each one.
 
 | Layer | Required evidence |
 | --- | --- |
-| Unit/component | Extend `LibraryGrid.test.tsx`, `library-masonry.test.ts`, `LibraryRail.test.ts`, media, metrics, warmup and ad-break coverage. Test equal slots, DPR limits, order, state transitions, pin duplication rules, account presence and absence of retired slots. Explain any superseded expectations; never skip tests to obtain green. |
+| Unit/component | Extend grid, rail, media, metrics and warmup tests. Assert equal slots, DPR limits, order, state transitions, pin duplication rules and account presence. Replace positive ad expectations with explicit regressions, not skips. |
+| Ad-free playback | Exercise 1, 3, 4, 20, 21, 25 and 100 items across web, desktop, iOS and Android. Compare every viewer position with the source sequence, including mixed media. Check keyboard, swipe, strip, spread, picker, end and rewind. Assert no ad nodes, clicks, requests or tracking. |
 | Browser | Review `specs/home-library.playwright.ts`, `library-lean`, `library-quiet`, `library-hidden` and `add-to-library`. Assert measured rectangles before/after decode, separate hit targets, full accessible names, menu dismissal and scroll restoration. Exercise slot boundaries at 5/6/7 galleries and repeated-break lengths. |
 | Scale | Empty, one, incomplete row, 30, 100 and 500 galleries on both plans. Include mixed Cloud/Local, pinned, hidden, legacy read-only and saved copies. Compare first visible covers, request count, scroll stability and return position to phase 0. |
 | Availability | Cold and warm starts, no network, failed account request, reconnect, locked copy, missing preview and other-device record. Assert no mode switch, no duplicate rows on reconnect and no disclosure while locked. |
@@ -342,4 +362,4 @@ same ten heuristics and eight cognitive checks; report observed changes,
 not a projected score. Attach before/after evidence, command results,
 unresolved findings and scope exceptions. Missing hardware or failing checks
 remain explicit gaps, not passes. Do not sign off while photo integrity,
-privacy, account placement, reachable actions or placeholder removal fails.
+privacy, account placement, reachable actions or ad-free playback and browsing fails.
