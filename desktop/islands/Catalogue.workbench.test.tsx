@@ -1167,9 +1167,11 @@ describe('desktop catalogue workbench', () => {
       // parked under Hidden galleries.
       const localSection = container.querySelector<HTMLElement>('[aria-labelledby="local-galleries-title"]')!
       expect(localSection.querySelector('.lib-hidden-count')?.textContent).toBe('(2)')
+      expect(localSection.textContent).toContain('1 shown here · 1 in Hidden galleries')
       expect(localSection.querySelectorAll('[data-gallery-card]')).toHaveLength(1)
       const cloudSection = container.querySelector<HTMLElement>('[aria-labelledby="lib-compact-title"]')!
       expect(cloudSection.querySelector('.lib-hidden-count')?.textContent).toBe('(2)')
+      expect(cloudSection.textContent).toContain('1 shown here · 1 in Hidden galleries')
       expect(cloudSection.querySelectorAll('[data-gallery-card]')).toHaveLength(1)
       expect(container.querySelector('.lib-hidden-section .lib-hidden-count')?.textContent).toBe('(2)')
     } finally {
@@ -1272,7 +1274,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('an enrolled launch offers offline unlock before any account verification', async () => {
+  for (const action of ['sync', 'settings', 'add']) test(`the password opens the Library before verification and resumes ${action} only on request`, async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const now = Math.floor(Date.now() / 1000)
@@ -1307,12 +1309,33 @@ describe('desktop catalogue workbench', () => {
       const lockForm = container.querySelector('form.library-lock-form')!
       lockForm.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-      expect(container.querySelector('.admin-page')).toBeNull()
+      expect(container.querySelector('[data-admin-ready]')).toBeNull()
+      expect(container.querySelector('.admin-rail')).not.toBeNull()
+      container.querySelector<HTMLButtonElement>('.lib-quiet-toggle')!.click()
+      await settle()
+      expect(container.querySelector('.gallery-list.lib-quiet')).not.toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
-      byText(container, 'Go online')!.click()
+      if (action === 'sync') byText(container, 'Sync Library')!.click()
+      else container.querySelector<HTMLButtonElement>(action === 'settings' ? '.admin-settings-pill' : '.admin-add-pill')!.click()
       expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
-      expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+      expect(await waitFor(() => container.querySelector('[data-admin-ready]'))).not.toBeNull()
+      if (action === 'settings') expect(await waitFor(() => row(container, 'Offline viewing'))).toBeTruthy()
+      if (action === 'add') expect(await waitFor(() => container.textContent?.includes('A folder on this Mac'))).toBe(true)
+      if (action === 'sync') {
+        expect(container.querySelector('.gallery-list.lib-quiet')).not.toBeNull()
+        const before = files['session.json']
+        expect(before).toBeDefined()
+        byText(container, 'Lock Library')!.click()
+        expect(await waitFor(() => container.querySelector('#library-password'))).toBeTruthy()
+        await settle()
+        expect(container.querySelector('.library-account-host, [data-gallery-card], .admin-rail')).toBeNull()
+        expect(container.querySelector('[data-admin-ready]')).toBeNull()
+        expect(invokeCalls.filter(call => call.command === 'library_online').map(call => call.args?.online)).toEqual([true, false])
+        expect(invokeCalls.some(call => call.command === 'library_lock_revoke')).toBe(false)
+        expect(files['session.json']).toBe(before)
+        expect(lockMaterial?.state).toBe('active')
+      }
     } finally {
       globals.fetch = defaultFetch
     }
@@ -1405,9 +1428,9 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
       expect(container.querySelector('.gallery-shell')).not.toBeNull()
       expect(container.querySelector('[data-settings-role]')).toBeNull()
-      // Go online, Sign out and the Offline chip belong only on the Library.
+      // Sync Library and Lock Library belong only on the Library.
       expect(container.textContent).not.toContain('Offline')
-      for (const label of ['Go online', 'Sign out']) {
+      for (const label of ['Sync Library', 'Lock Library']) {
         expect(container.textContent).not.toContain(label)
       }
       expect(calls).toEqual([])
@@ -1521,7 +1544,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a transient go-online failure offers return to the still-valid offline Library', async () => {
+  test('a failed sync restores the authorised Library without an extra password or a sign-in detour', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1551,17 +1574,14 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
       expect(accountCalls).toEqual([])
 
-      byText(container, 'Go online')!.click()
-      expect(await waitFor(() => container.textContent?.includes('could not verify your sign-in'))).toBe(true)
-      const back = (await waitFor(() => byText(container, 'Return to offline Library')))!
-      expect(accountCalls).toHaveLength(1)
-      expect(container.querySelector('.offline-library-shell')).toBeNull()
-
-      back.click()
+      byText(container, 'Sync Library')!.click()
+      expect(await waitFor(() => container.textContent?.includes('Could not sync your Library'))).toBe(true)
+      expect(container.querySelector('.desktop-welcome')).toBeNull()
+      expect(container.querySelector('[data-admin-ready]')).toBeNull()
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
       expect(accountCalls).toHaveLength(1)
 
-      byText(container, 'Sign out')!.click()
+      byText(container, 'Lock Library')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.admin-page')).toBeNull()
       expect(accountCalls).toHaveLength(1)
@@ -1595,18 +1615,18 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
-      byText(container, 'Go online')!.click()
+      byText(container, 'Sync Library')!.click()
       expect(await waitFor(() => container.textContent?.includes('no longer valid'))).toBe(true)
       expect(await waitFor(() => lockMaterial?.state === 'revoked')).toBe(true)
       expect(files['session.json']).toBeUndefined()
-      expect(byText(container, 'Return to offline Library')).toBeUndefined()
+      expect(byText(container, 'Back to Library')).toBeUndefined()
       expect(container.querySelector('.offline-library-shell')).toBeNull()
     } finally {
       globals.fetch = defaultFetch
     }
   })
 
-  test('offline sign-out preserves the session and expiry and allows a fresh unlock without network', async () => {
+  test('Lock Library preserves the session and expiry and allows a fresh unlock without network', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1636,7 +1656,7 @@ describe('desktop catalogue workbench', () => {
       const session = files['session.json']
       expect(session).toBeDefined()
       const expiry = lockMaterial.exp
-      byText(container, 'Sign out')!.click()
+      byText(container, 'Lock Library')!.click()
       const gate = await waitFor(() => container.querySelector<HTMLInputElement>('#library-password'))
       expect(gate?.value).toBe('')
       expect(container.querySelector('.offline-library-shell')).toBeNull()
@@ -1681,7 +1701,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('signing out of the offline Library returns to the password gate without network use', async () => {
+  test('locking the Library returns to the password gate without network use', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1707,7 +1727,7 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
-      byText(container, 'Sign out')!.click()
+      byText(container, 'Lock Library')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.offline-library-shell')).toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
@@ -1835,7 +1855,7 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
-      byText(container, 'Go online')!.click()
+      byText(container, 'Sync Library')!.click()
       expect(await waitFor(() => container.querySelector('.desktop-welcome'))).not.toBeNull()
       await settle()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
@@ -2197,12 +2217,12 @@ describe('desktop catalogue workbench', () => {
       expect(lockMaterial!.state).toBe('revoked')
       await waitFor(() => container.querySelector('.m-sheet') === null)
       expect(container.textContent).toContain('Offline viewing is still turned off')
-      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Turned off'))
+      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Disabled'))
 
       const reactivationsBefore = invokeCalls.filter((call) => call.command === 'library_lock_reactivate').length
       byText(row(container, 'Offline viewing')!, 'Turn on')!.click()
       await settle()
-      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Set up'))
+      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Enabled'))
       expect(invokeCalls.filter((call) => call.command === 'library_lock_reactivate')).toHaveLength(reactivationsBefore + 1)
       expect(lockMaterial!.state).toBe('active')
       expect(byText(row(container, 'Offline viewing')!, 'Update offline Library')).toBeDefined()
@@ -3175,7 +3195,7 @@ describe('desktop catalogue workbench', () => {
     await settle()
 
     const offlineRow = row(container, 'Offline viewing')
-    expect(offlineRow?.textContent).toContain('Not set up')
+    expect(offlineRow?.textContent).toContain('Not configured')
     const deviceKindCallsBefore = invokeCalls.filter((call) => call.command === 'device_kind').length
     const setup = [...offlineRow!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Set up')!
     setup.click()
@@ -3345,7 +3365,7 @@ describe('desktop catalogue workbench', () => {
     const { container } = await mountEnrolledOnline('correct library password')
     await openSettings(container)
     const offlineRow = row(container, 'Offline viewing')!
-    expect(offlineRow.textContent).toContain('Set up')
+    expect(offlineRow.textContent).toContain('Enabled')
     expect([...offlineRow.querySelectorAll('button')].some((button) => button.textContent === 'Turn off…')).toBe(true)
     const passwordRow = row(container, 'Library password')!
     expect([...passwordRow.querySelectorAll('button')].some((button) => button.textContent === 'Change…')).toBe(true)
@@ -3370,8 +3390,8 @@ describe('desktop catalogue workbench', () => {
     ;[...sheet.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn off')!.click()
     await settle()
     expect(invokeCalls.filter((call) => call.command === 'library_lock_revoke')).toHaveLength(revokesBefore + 1)
-    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Turned off'))
-    expect(offlineRow().textContent).toContain('Turned off')
+    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Disabled'))
+    expect(offlineRow().textContent).toContain('Disabled')
     expect([...offlineRow().querySelectorAll('button')].some((button) => button.textContent === 'Turn on')).toBe(true)
     // Hidden protection is untouched: the verifier and the lock requirement
     // survive the grant revocation exactly as the plan demands.
@@ -3397,11 +3417,11 @@ describe('desktop catalogue workbench', () => {
     const { container } = await mountEnrolledOnline('correct library password', { state: 'revoked' })
     await openSettings(container)
     const offlineRow = () => row(container, 'Offline viewing')!
-    expect(offlineRow().textContent).toContain('Turned off')
+    expect(offlineRow().textContent).toContain('Disabled')
     const accountBefore = invokeCalls.filter((call) => call.command === 'library_lock_reactivate').length
     ;[...offlineRow().querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn on')!.click()
     await settle()
-    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Set up'))
+    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Enabled'))
     expect(invokeCalls.filter((call) => call.command === 'library_lock_reactivate')).toHaveLength(accountBefore + 1)
     expect(lockMaterial!.state).toBe('active')
     // The row is whole again: the expiry sentence returns with the grant.

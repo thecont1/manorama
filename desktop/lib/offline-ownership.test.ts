@@ -765,6 +765,25 @@ const fixture = (async () => {
   return { built, payload, sealed, key, evidenceInspector }
 })()
 
+test('saved cloud cards honour home ordering without leaking strip ranks or reordering Hidden', async () => {
+  const names = ['alpha', 'beta', 'gamma', 'delta']
+  const items = await Promise.all(names.map(name => gallery('id-' + name, name)))
+  const { inspector } = makeInspector(Object.fromEntries(items.map((item, i) => [owner + '/' + names[i], item.copy])))
+  const { loadOnline } = onlineWith(Object.fromEntries(items.map((item, i) => [names[i]!, item])))
+  const built = await buildCloudOwnershipSnapshot({
+    account, owner, inspector, loadOnline,
+    summaries: [
+      summary('id-alpha', 'alpha', { pinnedAt: '2026-12-01', position: 0 }),
+      summary('id-beta', 'beta', { hiddenAt: '2026-12-01' }),
+      summary('id-gamma', 'gamma', { position: 2 }),
+      summary('id-delta', 'delta', { position: 1 }),
+    ],
+  })
+  expect(built.rows.map(item => item.slug)).toEqual(['delta', 'beta', 'gamma', 'alpha'])
+  expect(built.rows[1]?.hidden).toBe(true)
+  expect(snapshotPayload(built.rows)).not.toContain('position')
+})
+
 test('rows sealed by snapshotPayload open through the real authenticated envelope', async () => {
   const { built, payload, sealed, key, evidenceInspector } = await fixture
   // The builder output is exactly the plaintext the envelope protects.
@@ -787,7 +806,7 @@ test('rows sealed by snapshotPayload open through the real authenticated envelop
   expect(scope).toBeDefined()
   // alpha is visible; beta carries hiddenAt in its summary, so its row is
   // hidden and the default scope listing keeps it concealed.
-  expect(await scope!.list()).toEqual({ rows: [{ id: 'id-alpha', title: 'Title alpha' }], hiddenCount: 1 })
+  expect(await scope!.list()).toEqual({ rows: [{ id: 'id-alpha', title: 'Title alpha', section: 'cloud' }], hiddenCount: 1 })
 
   const opened = await scope!.open('id-alpha')
   expect(opened).toBeDefined()

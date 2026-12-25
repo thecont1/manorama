@@ -60,7 +60,7 @@ const leaseFor = (id: string, title: string, dispose: () => void = () => {}): Of
 }
 
 type ScopeBehavior = {
-  rows?: { id: string; title: string }[]
+  rows?: { id: string; title: string; section?: 'cloud' | 'local' }[]
   hidden?: { id: string; title: string }[]
   open?: (id: string) => Promise<OfflineGalleryLease | undefined>
   cover?: (id: string) => Promise<{ bytes: Uint8Array; mimeType: string } | undefined>
@@ -77,7 +77,7 @@ const resultFor = (behavior: ScopeBehavior, spies: {
   let revealed = false
   const result = {
     scope: {
-      list: async () => ({ rows, hiddenCount: hiddenRows.length }),
+      list: async () => ({ rows: rows.map(row => ({ section: 'local', ...row })), hiddenCount: hiddenRows.length }),
       listHidden: async () => (revealed ? hiddenRows : []),
       open: async (id: string) => {
         calls.opened.push(id)
@@ -119,7 +119,7 @@ const resultFor = (behavior: ScopeBehavior, spies: {
 const mount = async (result: OfflineUnlockResult, props: Partial<Parameters<typeof OfflineLibrary>[0]> = {}) => {
   const container = dom.document.createElement('div')
   dom.document.body.appendChild(container)
-  mounts.mount(<OfflineLibrary result={result} onGoOnline={() => {}} {...props} />, container as unknown as HTMLElement)
+  mounts.mount(<OfflineLibrary result={result} onRequest={() => {}} quiet={false} onQuiet={() => {}} {...props} />, container as unknown as HTMLElement)
   await settle()
   return container as unknown as HTMLElement
 }
@@ -188,14 +188,43 @@ describe('OfflineLibrary', () => {
     expect(row?.getAttribute('type')).toBe('button')
     expect(container.querySelector('.lib-compact-grid')).not.toBeNull()
     const actions = container.querySelectorAll('[data-offline-actions] button')
-    expect([...actions].map(button => button.textContent?.trim())).toEqual(['Go online', 'Sign out'])
+    expect([...actions].map(button => button.textContent?.trim())).toEqual(['Sync Library', 'Lock Library'])
   })
 
-  test('Sign out locks the offline viewing scope', async () => {
+  test('Lock Library ends only the viewing scope', async () => {
     const { result, calls } = resultFor({ rows: [] })
     const container = await mount(result)
-    buttonByText(container, 'Sign out')!.click()
+    buttonByText(container, 'Lock Library')!.click()
     expect(calls.locks).toBe(1)
+  })
+
+  test('the common rail requests only the chosen capability and keeps saved sources distinct', async () => {
+    const { result } = resultFor({ rows: [
+      { id: 'c', title: 'Cloud trip', section: 'cloud' },
+      { id: 'l', title: 'Local trip', section: 'local' },
+    ] })
+    const requests: string[] = []
+    const container = await mount(result, { onRequest: action => requests.push(action), quiet: true })
+    expect(container.querySelector('.admin-rail .admin-brand-mark')).not.toBeNull()
+    expect(container.querySelector('.gallery-list.lib-quiet')).not.toBeNull()
+    expect(container.querySelector('[aria-labelledby="offline-cloud-title"]')?.textContent).toContain('Cloud trip')
+    expect(container.querySelector('[aria-labelledby="offline-local-title"]')?.textContent).toContain('Local trip')
+    const headings = [...container.querySelectorAll('.gallery-list .lib-section-title')]
+    expect(headings.map(item => item.id)).toEqual(['offline-local-title', 'offline-cloud-title'])
+    const local = container.querySelector<HTMLButtonElement>('#offline-local-title')!
+    local.click()
+    await settle()
+    expect(local.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-offline-row="l"]')).toBeNull()
+    expect(container.querySelector('[data-offline-row="c"]')).not.toBeNull()
+    local.click()
+    await settle()
+    expect(container.querySelector('[data-offline-row="l"]')).not.toBeNull()
+    expect(requests).toEqual([])
+    container.querySelector<HTMLButtonElement>('.admin-settings-pill')!.click()
+    container.querySelector<HTMLButtonElement>('.admin-add-pill')!.click()
+    buttonByText(container, 'Sync Library')!.click()
+    expect(requests).toEqual(['settings', 'add', 'sync'])
   })
 
   test('rows wear the compact-grid anatomy and probe one scoped cover each', async () => {
@@ -285,13 +314,13 @@ describe('OfflineLibrary', () => {
     // Session verbs are Library-level (owner decision, 24 Dec 2026): the
     // viewer's temporary chrome answers only what can be done with the
     // photograph, so no accessory rides the top bar — the Library capsule
-    // is the only pill up there, and Go online, Sign out and the
-    // Offline chip wait one click away on the Library screen.
+    // is the only pill up there, and Sync Library and Lock Library
+    // wait one click away on the Library screen.
     expect(container.querySelector('[data-offline-actions]')).toBeNull()
     const topChrome = container.querySelector('[data-chrome-top]')
     expect(topChrome).not.toBeNull()
     expect(topChrome?.querySelectorAll('.m-chrome-pill:not([data-chrome-library])').length).toBe(0)
-    for (const label of ['Go online', 'Sign out', 'Lock']) {
+    for (const label of ['Sync Library', 'Lock Library', 'Sign out']) {
       expect(topChrome?.textContent ?? '').not.toContain(label)
     }
     expect(topChrome?.textContent ?? '').not.toContain('Offline')
@@ -326,6 +355,22 @@ describe('OfflineLibrary', () => {
     expect(container.querySelector('.gallery-shell')).toBeNull()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('not available offline')
     expect(rowButton(container)).not.toBeNull()
+  })
+
+  test('offline section titles use Library typography and count only their own eligible rows', async () => {
+    const { result } = resultFor({
+      rows: Array.from({ length: 12 }, (_, i) => ({ id: String(i), title: 'Local ' + i })),
+      hidden: [{ id: 'hidden-1', title: 'Private one' }, { id: 'hidden-2', title: 'Private two' }],
+    })
+    const container = await mount(result)
+    const local = container.querySelector('button.lib-section-title#offline-local-title')
+    expect(local?.textContent?.trim()).toBe('Local galleries (12)')
+    expect(container.querySelectorAll('ul[aria-labelledby="offline-local-title"] li')).toHaveLength(12)
+    const hidden = container.querySelector('button.lib-section-title.lib-hidden-toggle#offline-hidden-title')
+    expect(hidden?.textContent).toContain('Hidden galleries')
+    expect(hidden?.querySelector('.lib-hidden-count')?.textContent).toBe('(2)')
+    expect(hidden?.querySelector('.lib-hidden-chevron')).not.toBeNull()
+    expect(container.textContent).not.toContain('Private one')
   })
 
   test('no hidden section renders when the scope reports no hidden rows', async () => {
@@ -474,15 +519,16 @@ describe('OfflineLibrary', () => {
   test('a truly empty Library points at online Settings → Update offline Library', async () => {
     const { result } = resultFor({ rows: [], hidden: [] })
     const container = await mount(result)
-    expect(container.textContent).toContain('No galleries are saved for offline viewing yet')
+    expect(container.textContent).toContain('No galleries are saved on this device yet')
     expect(container.textContent).toContain('Settings → Update offline Library')
   })
 
   test('a Hidden-only Library never contradicts itself with an empty message', async () => {
     const { result } = resultFor({ rows: [], hidden: [{ id: 'hidden-1', title: 'Hidden album' }] })
     const container = await mount(result)
-    expect(container.textContent).not.toContain('No galleries are saved for offline viewing yet')
+    expect(container.textContent).not.toContain('No galleries are saved on this device yet')
     expect(container.textContent).not.toContain('No saved galleries are available offline')
+    expect(container.querySelector('#offline-local-title')).toBeNull()
     // The Hidden section itself is still there — the Library is not empty.
     expect(container.querySelector('.offline-hidden-toggle')).not.toBeNull()
   })

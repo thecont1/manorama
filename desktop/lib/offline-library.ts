@@ -44,6 +44,9 @@ export type SavedCloudRow = Association & { kind: 'cloud'; owner: string; slug: 
 export type SavedMirrorRow = Association & { kind: 'mirror'; title: string }
 export type SavedLocalRow = Association & { kind: 'local'; title: string }
 export type SavedRow = SavedCloudRow | SavedMirrorRow | SavedLocalRow
+// Only a display category crosses the scope boundary, never a locator,
+// account identifier, filesystem path or hidden row.
+export type LibraryTile = { id: string; title: string; section: 'cloud' | 'local' }
 
 const cloudRowKeys = ['account', 'hidden', 'id', 'kind', 'owner', 'slug', 'sourceDigest', 'title'] as const
 const folderRowKeys = ['account', 'hidden', 'id', 'kind', 'sourceDigest', 'title'] as const
@@ -168,6 +171,7 @@ export function createSavedScope(
     rows: readonly SavedRow[]
     grant: GrantClock
     evidence: (rows: readonly SavedRow[]) => Promise<readonly Attestation[]>
+    localHomeOrder?: () => Promise<readonly string[]>
     /** Scoped live-folder resolver. It is optional only so a cloud-only
      *  embedding can exist; without it folder rows remain evidence and are
      *  never opened through the cloud Vault locator. */
@@ -284,8 +288,14 @@ export function createSavedScope(
   }
   scheduleExpiry()
 
-  const emptyListing = { rows: [] as { id: string; title: string }[], hiddenCount: 0 }
-  const list = async (): Promise<{ rows: { id: string; title: string }[]; hiddenCount: number }> => {
+  const emptyListing = { rows: [] as LibraryTile[], hiddenCount: 0 }
+  const list = async (): Promise<{ rows: LibraryTile[]; hiddenCount: number }> => {
+    if (!prove()) return emptyListing
+    // Read display preferences first so the final asynchronous operation
+    // before publication is always the current ownership and block check.
+    const order = input.localHomeOrder && rows.filter(row => !row.hidden && row.kind !== 'cloud').length > 1
+      ? await input.localHomeOrder().catch(() => [])
+      : []
     if (!prove()) return emptyListing
     const evidence = await currentEvidence()
     if (!prove()) return emptyListing
@@ -303,8 +313,26 @@ export function createSavedScope(
     // rows themselves never appear in the main listing — the flag only
     // decides whether the hidden eligibility proof can list or open them.
     const visible = eligibleNow.filter(row => !row.hidden)
+    // The untrusted local catalogue may order already-authorised IDs, never
+    // introduce one, rename it, or move it across the Hidden boundary.
+    const local = visible.filter(row => row.kind !== 'cloud')
+    if (local.length > 1 && order.length) {
+      const ranks = new Map(order.map((id, index) => [id, index]))
+      if (ranks.size === order.length && local.every(row => ranks.has(row.id))) {
+        local.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!)
+        let next = 0
+        for (const [index, row] of visible.entries()) {
+          if (row.kind !== 'cloud') visible[index] = local[next++]!
+        }
+      }
+    }
     const hiddenCount = eligible(account, rows, evidence, true).filter(row => row.hidden).length
-    return { rows: visible.map(row => ({ id: row.id, title: row.title })), hiddenCount }
+    return {
+      rows: visible.map((row): LibraryTile => ({
+        id: row.id, title: row.title, section: row.kind === 'cloud' ? 'cloud' : 'local',
+      })),
+      hiddenCount,
+    }
   }
 
   const listHidden = async (): Promise<{ id: string; title: string }[]> => {

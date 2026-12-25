@@ -1139,42 +1139,22 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .library-lock-actions .m-btn { min-height: 48px; }
 .library-lock-actions .m-btn--secondary { border: 1px solid var(--m-meta); }
 
-.offline-library-shell {
-  min-height: 100svh;
-}
-/* The body opts out of the viewer's global overflow:hidden for exactly as
-   long as the library surface is mounted — the same escape the online
-   catalogue gets through body:has(.admin-page). When a gallery opens the
-   shell unmounts rather than stacking beneath the viewer, so the viewer's
-   own scroll lock never has to win a specificity tie. */
-body:has(.offline-library-shell) { overflow: auto; overflow-x: clip; }
-.offline-library-header {
+.library-account-host, .library-saved-host { display: contents; }
+.library-device-actions {
   display: flex;
-  align-items: end;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: clamp(28px, 6vh, 56px);
-}
-.offline-library-header h1 {
-  margin: 0;
-  font-family: var(--m-font);
-  font-size: clamp(30px, 4vw, 44px);
-  letter-spacing: -.025em;
-  line-height: 1.05;
-}
-.offline-library-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 10px;
-  justify-content: end;
+  flex-wrap: wrap;
+  margin-top: 18px;
 }
-.offline-status {
-  color: var(--m-meta);
-  font-family: 'DM Mono', ui-monospace, monospace;
-  font-size: 11px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
+.library-recovery { width: 100%; }
+.library-recovery summary {
+  cursor: pointer;
+  padding-block: 10px;
+  font: inherit;
+}
+.library-recovery summary:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 2px;
 }
 .offline-library-grid { margin-top: 8px; }
 /* The whole card is the one control — open is the only verb a read-only
@@ -1231,42 +1211,15 @@ body:has(.offline-library-shell) { overflow: auto; overflow-x: clip; }
   text-transform: uppercase;
 }
 .offline-hidden-section { margin-top: 26px; }
-.offline-hidden-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  border: 0;
-  background: none;
-  color: rgb(var(--ink));
-  font: inherit;
-  font-size: 15px;
-  cursor: pointer;
-}
 .offline-hidden-toggle:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; border-radius: 4px; }
-.offline-hidden-chevron {
-  display: inline-block;
-  transition: transform .16s ease;
-  color: rgba(var(--ink), .55);
-}
-.offline-hidden-chevron--open { transform: rotate(90deg); }
-.offline-hidden-count { color: rgba(var(--ink), .55); }
 .offline-hidden-form { display: flex; flex-direction: column; gap: 12px; }
 .offline-hidden-note { color: var(--m-negative); margin: 0; font-size: 14px; }
-@media (prefers-reduced-motion: reduce) {
-  .offline-hidden-chevron { transition: none; }
-}
 .offline-library-error {
   max-width: 44rem;
   margin: -12px 0 18px;
   color: var(--m-negative);
   font-size: 14px;
   line-height: 1.45;
-}
-
-@media (max-width: 560px) {
-  .offline-library-header { align-items: stretch; flex-direction: column; }
-  .offline-library-actions { justify-content: start; }
 }
 
 .offline-settings-row-focus:focus-visible {

@@ -104,6 +104,11 @@ const decodeDetail = (bytes: Uint8Array): OfflineCardDetail | undefined => {
   }
 }
 
+// A provisional badge and the registered device can land in either order
+// during cold boot. Serialize only writes to the same folder, and never
+// let a pending registration postpone an updated cover identity.
+const folderWrites = new WeakMap<DetailStore, Map<string, Promise<void>>>()
+
 /** Vault the card detail one row of the online Library just painted. The
  *  payload's own canonical string is the staleness identity: a count that
  *  changes rewrites the entry, an unchanged one never pays the write. All
@@ -113,18 +118,42 @@ export const vaultOfflineCardDetail = async (options: {
   store: DetailStore
   row: OfflineCardDetailRowRef
   detail: OfflineCardDetail
+  pendingDevice?: boolean
+  signal?: AbortSignal
 }): Promise<void> => {
-  const { store, row, detail } = options
-  if (!store.ensureCoverBytes) return
-  const canonical = encodeDetail(detail)
-  await store.ensureCoverBytes({
-    galleryId: await detailScope(row),
-    entryId: CARD_DETAIL_ENTRY_ID,
-    itemId: row.kind === 'cloud' ? row.slug : row.id,
-    identity: canonical,
-    mimeType: 'application/json',
-    load: async () => new TextEncoder().encode(canonical),
-  }).catch(() => undefined)
+  const { store, row, detail, signal } = options
+  if (!store.ensureCoverBytes || signal?.aborted) return
+  const write = async () => {
+    if (signal?.aborted) return
+    const prior = options.pendingDevice && row.kind === 'local'
+      ? await readOfflineCardDetail(store, row).catch(() => undefined)
+      : undefined
+    // Never reuse a previous cover item or count to rescue a badge.
+    const device = prior?.device
+    const canonical = encodeDetail(device && device.colour !== null ? { ...detail, device } : detail)
+    const galleryId = await detailScope(row)
+    if (signal?.aborted) return
+    await store.ensureCoverBytes?.({
+      galleryId,
+      entryId: CARD_DETAIL_ENTRY_ID,
+      itemId: row.kind === 'cloud' ? row.slug : row.id,
+      identity: canonical,
+      mimeType: 'application/json',
+      load: async () => new TextEncoder().encode(canonical),
+      signal,
+    })
+  }
+  if (row.kind === 'cloud') return write().catch(() => undefined)
+  let writes = folderWrites.get(store)
+  if (!writes) {
+    writes = new Map()
+    folderWrites.set(store, writes)
+  }
+  const previous = writes.get(row.id)
+  const task = (previous ? previous.then(write) : write()).catch(() => undefined)
+  writes.set(row.id, task)
+  await task
+  if (writes.get(row.id) === task) writes.delete(row.id)
 }
 
 /** Read the vaulted detail for one listed row — undefined when nothing is

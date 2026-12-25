@@ -12,6 +12,7 @@ import {
 } from './library-lock-ipc'
 import { LIBRARY_PREFS_FILE } from './library-prefs'
 import { deserializeLocalCatalogue } from './catalogue'
+import { homeCardOrder } from '../../packages/core/library-layout'
 import { openSavedSnapshotPlaintext, type Attestation, type SavedLocalRow, type SavedMirrorRow, type SavedRow } from './offline-library'
 import { decryptOfflineSnapshot } from './offline-snapshot'
 import { evidenceForSavedRows } from './offline-ownership'
@@ -63,6 +64,7 @@ export type OfflineUnlockIO = {
   readNativeMaterial(): Promise<LibraryLockMaterial | null>
   attemptNative(expectedSlot: string, candidate: string): Promise<{ slot: string; accepted: boolean }>
   evidence(rows: readonly SavedRow[], device: string): Promise<readonly Attestation[]>
+  localHomeOrder?(device: string): Promise<readonly string[]>
   /** Live-folder resolver bound by the caller to the authenticated device
    *  identity. It is optional for cloud-only test embeddings; production
    *  supplies it for mirror and explicitly confirmed local rows. */
@@ -229,6 +231,7 @@ export const unlockOfflineLibrary = async (
       {
         grant: grantFor(live),
         evidence: blockedEvidence,
+        localHomeOrder: io.localHomeOrder ? () => io.localHomeOrder!(live.device) : undefined,
         ...(openLocal ? { openLocal: (row: SavedMirrorRow | SavedLocalRow) => openLocal(row, live.device) } : {}),
         authorized,
         onLock,
@@ -438,7 +441,7 @@ const unavailableLocalOwnershipProbe: LocalOwnershipProbe = async () => {
 /** Re-read the renderer-untrusted catalogue for one proof. Malformed or
  *  unreadable state is no local evidence at all; cloud custody must not be
  *  poisoned by a damaged folder catalogue, and nothing is repaired offline. */
-const readCatalogueForOfflineProof = async (): Promise<unknown> => {
+const readCatalogueForOfflineProof = async () => {
   try {
     const contents = await nativeInvoke<string | null>('read_private_file', { name: 'catalogue.json' })
     return contents === null ? null : deserializeLocalCatalogue(contents)
@@ -491,6 +494,11 @@ const productionOfflineUnlocker = createOfflineUnlocker({
   readNativeMaterial: () => readLibraryLockMaterial(nativeInvoke),
   attemptNative: (expectedSlot, candidate) => attemptLibraryLock(expectedSlot, candidate, nativeInvoke),
   evidence: desktopOfflineEvidence,
+  localHomeOrder: async device => {
+    const catalogue = await readCatalogueForOfflineProof()
+    if (!catalogue || catalogue.deviceId !== device) return []
+    return homeCardOrder(catalogue.galleries).map(record => record.id)
+  },
   openLocal: openDesktopLocalSavedRow,
   store: desktopOfflineStore,
 })

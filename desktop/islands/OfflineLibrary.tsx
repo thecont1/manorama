@@ -6,6 +6,10 @@ import { OfflineUnlockError, type OfflineUnlockResult } from '../lib/offline-acc
 import type { OfflineCardDetail } from '../lib/offline-card-details'
 import { cardCountSource, formatMediaCount } from '../../packages/core/imagesource'
 import { CompactCoverImg } from '../../app/components/library/CompactCoverImg'
+import { SectionChevron } from '../../app/components/library/SectionChevron'
+import { useMasonry } from '../../app/components/library/useMasonry'
+import { LibraryActions, LibraryRail, LibrarySettingsButton, LibraryTitle, type LibraryRequest } from './LibraryRail'
+import type { LibraryTile } from '../lib/offline-library'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
 import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
 
@@ -104,27 +108,27 @@ function OfflineCardDetailLine({ detailFor, rowId }: {
   return <span class="lib-card-sub offline-library-card-sub">{count}</span>
 }
 
-function OfflineActions({ onGoOnline, onSignOut }: {
-  onGoOnline: () => void
-  onSignOut: () => void
-}) {
-  return <div class="offline-library-actions" data-offline-actions>
-    <span class="offline-status">Offline</span>
-    <button type="button" class="m-btn m-btn--primary" onClick={onGoOnline}>Go online</button>
-    <button type="button" class="m-btn m-btn--secondary" onClick={onSignOut}>Sign out</button>
-  </div>
-}
-
 /** The authorized offline child surface: it receives only the scoped
  *  snapshot viewer, never the online bearer or catalogue. Rows are opened
  *  by stable snapshot id through the scope itself, and the mounted Viewer
  *  gets no owner panel, edit store, bearer or API base — read-only is a
  *  property of the wiring, not merely of the visible chrome. */
-export default function OfflineLibrary({ result, onGoOnline }: {
+export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, failedRequest }: {
   result: OfflineUnlockResult
-  onGoOnline: () => void
+  onRequest: (action: LibraryRequest) => void
+  quiet: boolean
+  onQuiet: () => void
+  failedRequest?: LibraryRequest | null
 }) {
-  const [rows, setRows] = useState<{ id: string; title: string }[] | null>(null)
+  const [rows, setRows] = useState<LibraryTile[] | null>(null)
+  const [localOpen, setLocalOpen] = useState(true)
+  const [cloudOpen, setCloudOpen] = useState(true)
+  const localGrid = useRef<HTMLUListElement | null>(null)
+  const cloudGrid = useRef<HTMLUListElement | null>(null)
+  const hiddenGrid = useRef<HTMLUListElement | null>(null)
+  useMasonry(localGrid)
+  useMasonry(cloudGrid)
+  useMasonry(hiddenGrid)
   const [hiddenCount, setHiddenCount] = useState(0)
   const [hiddenRows, setHiddenRows] = useState<{ id: string; title: string }[] | null>(null)
   const [openingId, setOpeningId] = useState<string | null>(null)
@@ -203,17 +207,21 @@ export default function OfflineLibrary({ result, onGoOnline }: {
   const closeViewerRef = useRef(closeViewer)
   closeViewerRef.current = closeViewer
 
-  // The native shell receives the same navigation, close and chrome handles
-  // as the online Library. Add commands deliberately become inert here:
-  // offline viewing is read-only in commands as well as in visible controls.
+  // The menu and rail request the same chooser. They never pick a folder,
+  // create a gallery or run a delayed action from inside the saved scope.
   useEffect(() => {
     publishNavigation(navigationRef)
     publishChrome(chromeRef)
     publishClose(() => closeViewerRef.current())
-    publishAddGallery(() => undefined)
-    publishAddFolder(() => undefined)
+    const requestAdd = () => { if (!viewerRef.current && aliveRef.current) onRequest('add') }
+    publishAddGallery(requestAdd)
+    publishAddFolder(requestAdd)
     shellPost({ type: 'ready' })
-  }, [])
+    return () => {
+      publishAddGallery(() => undefined)
+      publishAddFolder(() => undefined)
+    }
+  }, [onRequest])
 
   useEffect(() => {
     shellPost({ type: 'gallery', open: viewer !== null, title: viewer?.lease.manifest.title })
@@ -255,6 +263,8 @@ export default function OfflineLibrary({ result, onGoOnline }: {
     })
   }
 
+  const coverFor = useCallback((id: string) => result.scope.cover(id), [result.scope])
+  const detailFor = useCallback((id: string) => result.scope.detail(id), [result.scope])
   if (viewer) {
     const { lease } = viewer
     return (
@@ -286,8 +296,6 @@ export default function OfflineLibrary({ result, onGoOnline }: {
   // cover tile, title, one quiet status — because there is no mode, only a
   // library. What differs is the wiring, not the face: the whole card is
   // the single control, open is the only verb, and no owner actions exist.
-  const coverFor = useCallback((id: string) => result.scope.cover(id), [result.scope])
-  const detailFor = useCallback((id: string) => result.scope.detail(id), [result.scope])
   const renderRow = (row: { id: string; title: string }) => (
     <li key={row.id} class="lib-compact-card">
       <button
@@ -309,50 +317,77 @@ export default function OfflineLibrary({ result, onGoOnline }: {
     </li>
   )
 
-  return <main class="desktop-shell offline-library-shell">
+  const section = (key: LibraryTile['section'], title: string) => {
+    const entries = rows?.filter(row => row.section === key)
+    if (!entries?.length) return null
+    const id = `offline-${key}-title`
+    const local = key === 'local'
+    const open = local ? localOpen : cloudOpen
+    const toggle = local ? setLocalOpen : setCloudOpen
+    return <section aria-labelledby={id}>
+      <button type="button" id={id} class="lib-section-title lib-compact-title lib-hidden-toggle"
+        aria-expanded={open ? 'true' : 'false'} onClick={() => toggle(value => !value)}>
+        <SectionChevron open={open} />
+        {title} <span class="lib-hidden-count">({entries.length})</span>
+      </button>
+      {open ? <ul ref={local ? localGrid : cloudGrid} class="lib-compact-grid offline-library-grid" aria-labelledby={id} aria-busy={openingId !== null}>
+        {entries.map(renderRow)}
+      </ul> : null}
+    </section>
+  }
+  const busy = openingId !== null
+  return <main class="admin-page admin-page--selector desktop-catalogue offline-library-shell">
     <div class="desktop-titlebar" data-tauri-drag-region />
-    <header class="offline-library-header">
-      <div>
-        <p class="library-lock-kicker">Offline</p>
-        <h1>Library</h1>
-      </div>
-      <OfflineActions onGoOnline={onGoOnline} onSignOut={() => result.scope.lock()} />
-    </header>
-    {openError ? <p class="offline-library-error" role="alert">{openError}</p> : null}
-    {rows === null ? <p role="status" class="desktop-notice">Opening saved galleries…</p> :
-      rows.length ? (
-        <ul class="lib-compact-grid offline-library-grid" aria-label="Saved galleries available offline" aria-busy={openingId !== null}>
-          {rows.map(renderRow)}
-        </ul>
-      ) : hiddenCount > 0 ? (
-        // A Hidden-only Library is not empty: saying so here would
-        // contradict the section below, so the update direction appears
-        // only when nothing at all is saved.
-        null
-      ) : (
-        <p class="desktop-notice">No galleries are saved for offline viewing yet. Go online and open Settings → Update offline Library to save them on this device.</p>
-      )}
-    {hiddenCount > 0 ? (
-      <section class="offline-hidden-section" aria-labelledby="offline-hidden-title">
-        <button
-          type="button"
-          id="offline-hidden-title"
-          class="offline-hidden-toggle"
-          aria-expanded={hiddenRows !== null ? 'true' : 'false'}
-          onClick={toggleHidden}
-        >
-          <span class={`offline-hidden-chevron${hiddenRows !== null ? ' offline-hidden-chevron--open' : ''}`} aria-hidden="true">›</span>
-          Hidden galleries
-          <span class="offline-hidden-count">({hiddenCount})</span>
-        </button>
-        {hiddenRows !== null ? (
-          hiddenRows.length ? (
-            <ul class="lib-compact-grid offline-library-grid" aria-label="Hidden galleries" aria-busy={openingId !== null}>
-              {hiddenRows.map(renderRow)}
-            </ul>
-          ) : <p class="desktop-notice">These galleries are no longer available offline.</p>
+    <div class="admin-content">
+      <LibraryRail quiet={quiet}>
+        <div class="admin-library-heading">
+          <LibraryTitle />
+          <div class="admin-heading-actions">
+            <LibrarySettingsButton open={false} onClick={() => onRequest('settings')} />
+            <LibraryActions quiet={quiet} onQuiet={onQuiet} onAdd={() => onRequest('add')} busy={busy} />
+          </div>
+        </div>
+        <p class="admin-library-sub">
+          {rows === null ? 'Opening Library…' : `${rows.length + hiddenCount} ${rows.length + hiddenCount === 1 ? 'gallery' : 'galleries'} available on this device`}
+        </p>
+        <div class="library-device-actions" data-offline-actions>
+          <button type="button" class="admin-button" disabled={busy} onClick={() => onRequest('sync')}>Sync Library</button>
+          <button type="button" class="admin-button" onClick={() => result.scope.lock()}>Lock Library</button>
+        </div>
+        {failedRequest ? <p role="status" class="admin-library-sub">
+          Could not {failedRequest === 'add' ? 'add a gallery' : failedRequest === 'settings' ? 'open account settings' : 'sync your Library'}. Check your connection and try again. Your saved photographs are still available.
+        </p> : null}
+      </LibraryRail>
+      <section class={quiet ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading">
+        {openError ? <p class="offline-library-error" role="alert">{openError}</p> : null}
+        {rows === null ? <p role="status" class="desktop-notice">Opening saved galleries…</p> :
+          rows.length || hiddenCount ? null :
+            <p class="desktop-notice">No galleries are saved on this device yet. Choose Settings → Update offline Library to save photographs here.</p>}
+        {section('local', 'Local galleries')}
+        {section('cloud', 'Cloud galleries')}
+        {hiddenCount > 0 ? (
+          <section class="offline-hidden-section" aria-labelledby="offline-hidden-title">
+            <button
+              type="button"
+              id="offline-hidden-title"
+              class="lib-section-title lib-compact-title lib-hidden-toggle offline-hidden-toggle"
+              aria-expanded={hiddenRows !== null ? 'true' : 'false'}
+              onClick={toggleHidden}
+            >
+              <SectionChevron open={hiddenRows !== null} />
+              Hidden galleries
+              <span class="lib-hidden-count">({hiddenCount})</span>
+            </button>
+            {hiddenRows !== null ? (
+              hiddenRows.length ? (
+                <ul ref={hiddenGrid} class="lib-compact-grid offline-library-grid" aria-label="Hidden galleries" aria-busy={openingId !== null}>
+                  {hiddenRows.map(renderRow)}
+                </ul>
+              ) : <p class="desktop-notice">These galleries are no longer available offline.</p>
+            ) : null}
+          </section>
         ) : null}
       </section>
-    ) : null}
+    </div>
   </main>
 }

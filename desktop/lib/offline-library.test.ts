@@ -110,7 +110,7 @@ test('list exposes only eligible visible rows across the whole snapshot', async 
   const h = harness()
   const { store } = makeStore()
   const scope = create(input, store, h)
-  expect((await scope.list()).rows).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect((await scope.list()).rows).toEqual([{ id: 'stable', title: 'Trip', section: 'cloud' }])
   expect((await scope.list()).hiddenCount).toBe(1)
 })
 
@@ -123,7 +123,7 @@ test('hidden rows are counted from evidence but never listed or opened while con
   const scope = create(input, store, h)
 
   const listing = await scope.list()
-  expect(listing.rows).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect(listing.rows).toEqual([{ id: 'stable', title: 'Trip', section: 'cloud' }])
   expect(listing.hiddenCount).toBe(1)
   expect(await scope.listHidden()).toEqual([])
   expect(await scope.open('hidden-row')).toBeUndefined()
@@ -154,7 +154,7 @@ test('reveal exposes eligible hidden rows and conceal relocks them', async () =>
   scope.reveal()
   expect(await scope.listHidden()).toEqual([{ id: 'hidden-row', title: 'Hidden' }])
   const listing = await scope.list()
-  expect(listing.rows).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect(listing.rows).toEqual([{ id: 'stable', title: 'Trip', section: 'cloud' }])
   expect(listing.hiddenCount).toBe(1)
   const opened = await scope.open('hidden-row')
   expect(opened).toBeDefined()
@@ -224,6 +224,29 @@ test('open passes the row-derived locator with read-only digest-pinned options',
     locator: { owner: 'owner', slug: 'trip' },
     options: { readOnly: true, expectedSourceDigest: digest('a') },
   }])
+})
+
+test('home order only permutes proven local cards, never Hidden, unproven or foreign IDs', async () => {
+  const folder = (n: number): SavedMirrorRow => ({
+    kind: 'mirror', account: 'owner', id: `1c470ee2-4f31-4e1d-94c7-37f8d7cf70c${n}`,
+    sourceDigest: digest('c'), hidden: n === 3, title: `Folder ${n}`,
+  })
+  const first = folder(1), second = folder(2), hidden = folder(3), blocked = folder(4)
+  const cloud = row()
+  let order = [blocked.id, hidden.id, second.id, 'foreign', first.id]
+  const { input } = makeInput([first, cloud, second, hidden, blocked], {
+    evidence: async () => [first, second, hidden, cloud].map(item => attestation(item)),
+    localHomeOrder: async () => order,
+  })
+  const scope = create(input, makeStore().store, harness())
+  const listing = await scope.list()
+  expect(listing.rows.map(item => item.id)).toEqual([second.id, cloud.id, first.id])
+  expect(listing.hiddenCount).toBe(1)
+  expect(await scope.listHidden()).toEqual([])
+  order = [second.id, second.id, first.id]
+  expect((await scope.list()).rows.map(item => item.id)).toEqual([first.id, cloud.id, second.id])
+  order = [second.id]
+  expect((await scope.list()).rows.map(item => item.id)).toEqual([first.id, cloud.id, second.id])
 })
 
 test('open delegates folder rows to the scoped local resolver, never the cloud Vault locator', async () => {
@@ -616,7 +639,7 @@ test('the snapshot is immutable: mutating caller rows after construction changes
   mutable.slug = 'moved'
   mutable.title = 'Retitled'
   ;(mutable as { hidden: boolean }).hidden = true
-  expect((await scope.list()).rows).toEqual([{ id: 'stable', title: 'Trip' }])
+  expect((await scope.list()).rows).toEqual([{ id: 'stable', title: 'Trip', section: 'cloud' }])
   await scope.open('stable')
   expect((calls[0].locator as { slug: string }).slug).toBe('trip')
   expect((await scope.list()).rows.length).toBe(1)
@@ -726,8 +749,8 @@ test('openSavedSnapshot decrypts a canonical envelope into a working scope', asy
   const scope = await openSavedSnapshot(input, binding, key, sealed.envelope, sealed.digest, store, h.env)
   expect(scope).toBeDefined()
   expect((await scope!.list()).rows).toEqual([
-    { id: 'stable', title: 'Trip' },
-    { id: 'second', title: 'Beta' },
+    { id: 'stable', title: 'Trip', section: 'cloud' },
+    { id: 'second', title: 'Beta', section: 'cloud' },
   ])
   expect(await scope!.open('second')).toBeDefined()
   expect(calls[0].locator).toEqual({ owner: 'owner', slug: 'beta' })

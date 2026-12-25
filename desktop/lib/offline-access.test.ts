@@ -163,7 +163,7 @@ test('a correct password authenticates natively and opens the scoped snapshot', 
   }, f.io)
   expect(result.revision).toBe(slotB)
   expect(f.attempts).toEqual([{ expectedSlot: slotA, candidate: f.correct.verifier }])
-  expect((await result.scope.list()).rows).toEqual([{ id: row.id, title: row.title }])
+  expect((await result.scope.list()).rows).toEqual([{ id: row.id, title: row.title, section: 'cloud' }])
   expect(f.evidenceCalls[0]).toEqual([row])
   const opened = await result.scope.open(row.id)
   expect(opened).toBeDefined()
