@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
-import { acquirePreview, libraryIdentityFor } from './library-acquisition'
+import { acquirePreview, iCloudCoverCandidates, libraryIdentityFor } from './library-acquisition'
 import { libraryCards } from './library-index'
 import { LibraryMediaLoader } from './library-media'
 
@@ -18,6 +18,36 @@ const png = (width: number) => {
 }
 
 describe('Library discovery and acquisition', () => {
+  const proxy = '/api/icloud/image?album=fixture&photo=photo&c='
+  const ck = (field: string) => proxy + field + '&v=ck'
+  const apple = { ...base, src: ck('resOriginalRes'), fidelity: 'original' as const,
+    variants: [{ src: ck('resJPEGThumbRes'), width: 340, format: 'jpeg' }] }
+  test('existing CloudKit thumbnails upgrade from a medium or large JPEG, never the original', async () => {
+    const urls: string[] = []
+    const request = (async (url: string) => {
+      urls.push(url)
+      return new Response(urls.length === 1 ? 'invalid' : png(1600))
+    }) as typeof fetch
+    expect(await acquirePreview(apple, 'g', signal, undefined, request, 340)).toEqual(png(1600))
+    expect(urls).toEqual([ck('resJPEGMedRes'), ck('resJPEGLargeRes')])
+  })
+  test('a failed upgrade leaves the cached image alone; a cold miss can still acquire the thumb', async () => {
+    const request = (async (url: string) => new Response(png(url === ck('resJPEGThumbRes') ? 340 : 240))) as typeof fetch
+    expect(await acquirePreview(apple, 'g', signal, undefined, request, 340)).toBeUndefined()
+    expect(await acquirePreview(apple, 'g', signal, undefined, request)).toEqual(png(340))
+    const stopped = new AbortController()
+    stopped.abort()
+    expect(await acquirePreview(apple, 'g', stopped.signal, undefined, request, 340)).toBeUndefined()
+  })
+  test('a legacy iCloud checksum must name the same photo on the same proxy', () => {
+    const legacy = { ...base, src: proxy + 'display', fidelity: 'full-resolution-render' as const,
+      variants: [{ src: proxy + 'small', width: 256, format: 'jpeg' }] }
+    expect(iCloudCoverCandidates(legacy)).toEqual([legacy.src])
+    expect(iCloudCoverCandidates({ ...legacy, src: legacy.src.replace('photo=photo', 'photo=other') })).toEqual([])
+    expect(iCloudCoverCandidates({ ...legacy, src: 'https://other.example' + legacy.src })).toEqual([])
+    expect(iCloudCoverCandidates({ ...legacy, fidelity: 'original' })).toEqual([])
+    expect(iCloudCoverCandidates({ ...legacy, src: ck('resOriginalRes') })).toEqual([])
+  })
   test('a small Dropbox response gets one larger preview, never the original', async () => {
     const urls: string[] = []
     const request = (async (url: string) => {

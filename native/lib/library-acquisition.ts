@@ -19,10 +19,42 @@ export const libraryIdentityFor = (image: CoverInput) => {
   return stamp ? JSON.stringify([image.id, stamp, image.contentVersion, image.variants?.[0]?.media]) : undefined
 }
 
+// CloudKit names derivatives by field, while legacy streams bind each
+// rendition to an opaque checksum. Never invent a checksum, substitute
+// resOriginalRes or use a video's src in place of a poster.
+export function iCloudCoverCandidates(image: Image): string[] {
+  const thumb = image.variants?.[0]?.src
+  if (!thumb || 'poster' in image || image.media?.kind === 'encrypted' ||
+      image.variants?.[0]?.media?.kind === 'encrypted') return []
+  const base = 'https://relative.invalid'
+  try {
+    const url = new URL(thumb, base)
+    if (url.pathname !== '/api/icloud/image' || !url.searchParams.get('album') ||
+        !url.searchParams.get('photo') || !url.searchParams.get('c')) return []
+    if (url.searchParams.get('v') === 'ck') {
+      if (url.searchParams.get('c') !== 'resJPEGThumbRes') return []
+      return ['resJPEGMedRes', 'resJPEGLargeRes'].map(field => {
+        url.searchParams.set('c', field)
+        return thumb.startsWith('/') && !thumb.startsWith('//') ? url.pathname + url.search : url.href
+      })
+    }
+    const display = new URL(image.src, base)
+    if (image.fidelity === 'original' || url.searchParams.has('v') || display.searchParams.has('v') ||
+        display.origin !== url.origin || display.pathname !== url.pathname ||
+        !display.searchParams.get('c') || display.searchParams.get('c') === url.searchParams.get('c') ||
+        ['album', 'photo'].some(key => display.searchParams.get(key) !== url.searchParams.get(key))) return []
+    return [image.src]
+  } catch { return [] }
+}
+
+// Cover the long edge of a two-column phone tile, including high-DPR
+// displays. The smaller rendition remains usable offline during the fetch.
+const coverTarget = 768
+
 // Never request an encrypted original in the background. In particular,
 // MEGA without a preview handle interprets even a preview call as original.
 export async function acquirePreview(image: Image, galleryId: string | undefined, signal: AbortSignal,
-  acquire = acquireEncryptedDisplay, request = fetch): Promise<Uint8Array | undefined> {
+  acquire = acquireEncryptedDisplay, request = fetch, existingEdge = 0): Promise<Uint8Array | undefined> {
   const variant = image.variants?.[0]
   const reference = variant?.media
   const read = async (url: string) => {
@@ -61,6 +93,25 @@ export async function acquirePreview(image: Image, galleryId: string | undefined
   }
   const remote = gridPreviewSrcFor(image)
   if (!remote || !variant && !('poster' in image) && !/\/api\/(dropbox|drive)\/thumbnail\?/.test(remote)) return
+  for (const candidate of iCloudCoverCandidates(image)) {
+    if (signal.aborted) return
+    const preview = await read(candidate).catch(() => undefined)
+    if (!preview) continue
+    const dims = probeImageDimensions(preview)
+    if (dims && Math.max(dims.width, dims.height) > Math.max(existingEdge, variant?.width ?? 0)) {
+      // A valid JPEG header alone cannot prove that a transfer completed.
+      // Decode offscreen before replacing an already usable cover.
+      try {
+        if (typeof createImageBitmap === 'function') {
+          const bitmap = await createImageBitmap(new Blob([preview.slice().buffer]))
+          bitmap.close()
+        }
+        return preview
+      } catch { /* try the next derivative */ }
+    }
+    preview.fill(0)
+  }
+  if (existingEdge || signal.aborted) return
   const bytes = await read(remote)
   if (!bytes || !remote.includes('/api/dropbox/thumbnail?')) return bytes
   const dims = probeImageDimensions(bytes)
@@ -122,21 +173,31 @@ export function reconcileLibrary(vault: LibraryVault, loader: LibraryMediaLoader
         const provider = work.image.media?.kind === 'encrypted' ? 'encrypted'
           : /\/api\/(drive|dropbox|icloud|gphotos)\//.exec(src)?.[1] ?? 'other'
         const hit = await readLibraryRecord(vault, cell.galleryId, cell.identity)
+        let existingEdge = 0
         if (hit) {
           const dims = probeImageDimensions(hit)
           hit.fill(0)
-          pending.delete(cell)
-          report(cell, provider + (dims && Math.max(dims.width, dims.height) < 400 ? ':small' : ':ready'))
-          return
+          existingEdge = dims ? Math.max(dims.width, dims.height) : 0
+          if (existingEdge >= coverTarget || !iCloudCoverCandidates(work.image).length) {
+            pending.delete(cell)
+            report(cell, provider + (existingEdge < 400 ? ':small' : ':ready'))
+            return
+          }
         }
         if (signal.aborted) return
         let bytes: Uint8Array | undefined
-        try { bytes = await acquirePreview(work.image, work.serverId, signal) }
+        try { bytes = await acquirePreview(work.image, work.serverId, signal, acquireEncryptedDisplay, fetch, existingEdge) }
         catch (error) {
           report(cell, provider + (error instanceof MissingDisplayKey ? ':noKey' : ':failed'))
           return
         }
-        if (!bytes) { report(cell, provider + ':noPreview'); return }
+        if (!bytes) {
+          // Don't poll Apple for a missing rendition on a timer. Keep the
+          // existing photograph and reconsider it at the next discovery.
+          if (existingEdge) pending.delete(cell)
+          report(cell, provider + (existingEdge ? ':small' : ':noPreview'))
+          return
+        }
         try {
           const dims = probeImageDimensions(bytes)
           if (signal.aborted || !dims) { report(cell, provider + ':invalid'); return }
