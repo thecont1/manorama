@@ -4456,6 +4456,45 @@ describe('desktop catalogue workbench', () => {
     expect(container.querySelector('.admin-page')).not.toBeNull()
   })
 
+  test('locking the Library disposes a saved-only gallery that finishes opening late', async () => {
+    sessionToken = validSessionToken()
+    const sealed = await emptyLockSnapshot()
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const originalList = desktopOfflineStore.listGridGalleries
+    const originalOpen = desktopOfflineStore.open
+    const pending = deferred()
+    let started = false
+    let disposed = 0
+    desktopOfflineStore.listGridGalleries = async () => [{
+      owner: 'thecontrarian', slug: 'saved-only', galleryId: 'saved-only', title: 'Saved only', frames: [],
+    }]
+    desktopOfflineStore.open = async () => {
+      started = true
+      await pending.promise
+      return { dispose() { disposed++ } } as NonNullable<Awaited<ReturnType<typeof originalOpen>>>
+    }
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      byText(container, 'Open full Library online')!.click()
+      const cover = await waitFor(() => container.querySelector<HTMLAnchorElement>('[data-gallery-card="saved:saved-only"] .lib-compact-cover'))
+      expect(cover).toBeTruthy()
+      cover!.click()
+      expect(started).toBe(true)
+      byText(container, 'Lock Library')!.click()
+      expect(await waitFor(() => container.querySelector('#library-password'))).toBeTruthy()
+      pending.resolve()
+      await settle()
+      expect(disposed).toBe(1)
+      expect(container.querySelector('.viewer-stage')).toBeNull()
+      expect(container.querySelector('#library-password')).toBeTruthy()
+    } finally {
+      pending.resolve()
+      desktopOfflineStore.open = originalOpen
+      desktopOfflineStore.listGridGalleries = originalList
+    }
+  })
+
   test('a saved gallery opens from the vault — zero bytes over the wire', async () => {
     // Seed a complete saved copy through the real EncryptedVault: two image
     // entries plus the metadata entry that `open` verifies against. mount()

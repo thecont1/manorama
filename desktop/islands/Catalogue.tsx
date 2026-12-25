@@ -3939,8 +3939,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
    *  row required. The lease's materialized object URLs stay leased to the
    *  viewer until the next open or close releases them. */
   const openSavedGallery = async (saved: OfflineGridGallery) => {
+    vaultOpenAbortRef.current?.abort()
+    const abort = new AbortController()
+    vaultOpenAbortRef.current = abort
     try {
       const lease = await desktopOfflineStore.open({ owner: saved.owner, slug: saved.slug, galleryId: saved.galleryId })
+      if (abort.signal.aborted) { lease?.dispose(); return }
       if (!lease) throw new Error('missing lease')
       disposeOpenLease()
       openLeaseRef.current = lease
@@ -3952,7 +3956,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         ...(lease.encryptedResolver ? { encryptedResolver: lease.encryptedResolver } : {}),
       })
     } catch {
-      setNotice('That saved copy could not be opened — remove it from Settings')
+      if (!abort.signal.aborted) setNotice('That saved copy could not be opened — remove it from Settings')
     }
   }
 
