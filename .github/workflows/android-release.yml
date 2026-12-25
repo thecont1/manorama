@@ -18,10 +18,6 @@
 #   ANDROID_KEY_PASSWORD          the key password (PKCS12: same as the store's)
 #   CLOUDFLARE_API_TOKEN          R2 write access for manorama-downloads
 #   CLOUDFLARE_ACCOUNT_ID
-# Optional repository variable (Variables tab — it is printed in the binary):
-#   ADMOB_ANDROID_APP_ID          the real AdMob app id; absent builds keep
-#                                 Google's published test id and serve no
-#                                 real ads.
 #
 # A tag without the keystore or R2 credentials FAILS the build job loudly at
 # the credential check — no warn-and-skip, no green run that ships no APK.
@@ -90,8 +86,7 @@ jobs:
 
       # Names what the run can actually see, without printing any value, and
       # fails the job on anything missing — a tag must never go green with no
-      # APK. The AdMob app id stays optional: absent builds keep Google's
-      # test id and never serve real ads.
+      # APK.
       - name: Require the release credentials
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -100,7 +95,6 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          ADMOB_ANDROID_APP_ID: ${{ vars.ADMOB_ANDROID_APP_ID }}
         run: |
           # The checked-out ref may be an old tag that predates the helper —
           # a manual dispatch builds inputs.tag while this workflow file
@@ -112,13 +106,6 @@ jobs:
             "https://api.github.com/repos/${{ github.repository }}/contents/scripts/require-env.sh?ref=${{ github.workflow_sha }}" \
             -o "$RUNNER_TEMP/require-env.sh"
           bash "$RUNNER_TEMP/require-env.sh" ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
-          # The AdMob app id is a repo variable, not a secret — optional:
-          # absent builds keep Google's test id and never serve real ads.
-          if [ -n "${ADMOB_ANDROID_APP_ID:-}" ]; then
-            printf '%-28s set (%s characters)\n' ADMOB_ANDROID_APP_ID "${#ADMOB_ANDROID_APP_ID}"
-          else
-            printf '%-28s unset — test ads only\n' ADMOB_ANDROID_APP_ID
-          fi
 
       - name: Decode the upload keystore
         env:
@@ -151,7 +138,6 @@ jobs:
           MANORAMA_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MANORAMA_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           TAG: ${{ inputs.tag || github.ref_name }}
-          ADMOB: ${{ vars.ADMOB_ANDROID_APP_ID }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -171,7 +157,6 @@ jobs:
           fi
           code=$(( major * 10000 + minor * 100 + patch ))
           args=( -PMANORAMA_VERSION_NAME="$version" -PMANORAMA_VERSION_CODE="$code" )
-          if [ -n "${ADMOB:-}" ]; then args+=( -PADMOB_ANDROID_APP_ID="$ADMOB" ); fi
           ./gradlew --no-daemon assembleRelease bundleRelease "${args[@]}"
 
       - name: Verify the signature and stage the artifacts
@@ -186,6 +171,12 @@ jobs:
           # Unsigned or wrongly-versioned artifacts fail here, not on a
           # device or in the bucket.
           "$build_tools/apksigner" verify --print-certs "$apk"
+          # A transitive SDK can add permissions during manifest merging.
+          permissions="$("$build_tools/aapt" dump permissions "$apk")"
+          if grep -Eq 'permission\.(AD_ID|ACCESS_ADSERVICES_)' <<< "$permissions"; then
+            echo "::error::Unexpected advertising permission in release APK"
+            exit 1
+          fi
           badge="$("$build_tools/aapt" dump badging "$apk")"
           echo "$badge" | grep -q "versionName='$version'" || {
             echo "::error::APK versionName does not match the tag"; echo "$badge" | head -3; exit 1
