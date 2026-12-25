@@ -22,6 +22,7 @@ export function useEventClustering(injected?: EventClusteringClient) {
     try {
       const next = await client.status()
       if (!mounted.current || token !== generation.current) return
+      if (!next) throw new Error('Camera Roll status unavailable')
       setStatus(next)
       if (!next?.configured || !next.isAvailable) { setScan(null); return }
       const result = await client.scan(force)
@@ -39,7 +40,11 @@ export function useEventClustering(injected?: EventClusteringClient) {
     mounted.current = true
     let listener: { remove(): Promise<void> } | undefined
     void isEventClusteringAvailable(injected).then(async (available) => {
-      if (!mounted.current || !available) return
+      if (!mounted.current) return
+      if (!available) {
+        setError('Camera Roll could not be read. Try again.')
+        return
+      }
       try {
         listener = await client.changes(() => { setSourceRevision((value) => value + 1); void refresh() })
         if (!mounted.current) { await listener.remove(); return }

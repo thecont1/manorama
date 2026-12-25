@@ -226,6 +226,23 @@ describe('Camera Roll Library mode', () => {
     expect(deps.requests).toHaveLength(0)
   })
 
+  test('a failed first status read can be retried in Camera Roll without picking again', async () => {
+    let reads = 0
+    const deps = fake({ getRawDumpStatus: async () => {
+      if (++reads === 2) throw new Error('temporary read failure')
+      return { configured: true, authorization: 'authorized', label: 'Camera Roll', isAvailable: true,
+        lastIndexedAt: null, eventCount: 2, selectedPhotoCount: 1203, downloadCloudOnOpen: false }
+    } })
+    await mountMode(deps)
+    await until(() => !!button('Try again'))
+    expect(deps.scans).toBe(0)
+    button('Try again').click()
+    await until(() => root.querySelectorAll('.event-card').length === 2)
+    expect(deps.picks).toBe(0)
+    expect(deps.scans).toBe(1)
+    expect(root.querySelector('[role="alert"]')).toBeNull()
+  })
+
   test('an unconfigured folder source picks directly without leaving Camera Roll', async () => {
     const deps = fake()
     deps.undeclare()

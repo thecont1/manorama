@@ -195,7 +195,11 @@ export default function CameraRoll({ client, presentation, actionsRef, onReadyCh
     }
   }
   return <section class="camera-roll-mode" data-camera-roll-mode aria-label="Camera Roll">
-    {!events.status ? <p class="m-note" role="status">{events.error ?? 'Reading Camera Roll…'}</p>
+    {!events.status && events.error ? <div class="lib-empty">
+        <p class="m-note" role="alert">{events.error}</p>
+        <button type="button" class="m-btn m-btn--secondary" disabled={events.busy} onClick={() => void events.refresh(true)}>Try again</button>
+      </div>
+      : !events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : photos && !events.status.configured ? <div class="lib-empty">
         <h3>Camera Roll</h3>
         {events.status.authorization === 'restricted' ? <p>Photos access is restricted on this device.</p>
