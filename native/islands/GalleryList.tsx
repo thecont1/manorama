@@ -541,6 +541,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const quietActive = quiet && !cameraRollOpen && nav.screen.kind === 'library'
   const [deviceListFailed, setDeviceListFailed] = useState(false)
   const [accountRevision, setAccountRevision] = useState(0)
+  const activationGeneration = useRef(0)
   const [billingNote, setBillingNote] = useState<string | null>(null)
   // App Review 5.1.1(v): a self-serve deletion path behind a second tap.
   const [deleteConfirming, setDeleteConfirming] = useState(false)
@@ -1010,9 +1011,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       // The plan answer publishes on its own clock — a stalled or missing
       // tier must not hold the gallery lists, the saved-copy pending gate
       // or the list's retry state behind it.
+      const generation = activationGeneration.current
+      const currentProfile = () => active && generation === activationGeneration.current
       void fetchAccountProfile(base, controller.signal)
-        .then((profile) => { if (active) { setAccountProfile(profile); applyTierAnswer(token, profile.tier) } })
-        .catch(() => { if (active) applyTierAnswer(token, null) })
+        .then((profile) => { if (currentProfile()) { setAccountProfile(profile); applyTierAnswer(token, profile.tier) } })
+        .catch(() => { if (currentProfile()) applyTierAnswer(token, null) })
       const [account, device, identities, deviceList] = await Promise.allSettled([
         fetchAccountGalleries(base, controller.signal),
         fetchDeviceGalleries(base, controller.signal),
@@ -3007,6 +3010,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           }, () => current() && token === answeredTierRef.current?.token)
         } : undefined}
         onStarted={trialEndsAt => {
+          activationGeneration.current += 1
+          setAccountRevision(n => n + 1)
           setAccountProfile(profile => profile && ({ ...profile, cameraRollTrialAvailable: false, trialEndsAt }))
           setExploring(false)
           if (nav.screen.kind === 'settings') dispatchNav({ type: 'back' })

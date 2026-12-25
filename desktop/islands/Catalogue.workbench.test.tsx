@@ -3550,7 +3550,7 @@ describe('desktop catalogue workbench', () => {
     // The plan group names the tier and the three gallery counts; Temporary
     // galleries are a Free-tier concept and stay off a Visionary sheet.
     expect(screen.textContent).toContain('Visionary')
-    expect(screen.textContent).toContain('Galleries2')
+    expect(row(screen, 'Galleries')?.querySelector('.m-actionrow-value')?.textContent).toBe('2')
     expect(screen.textContent).toContain('Hidden galleries')
     expect(screen.textContent).not.toContain('Temporary galleries')
     // The byline is gone — the About group carries a plain copyright notice.

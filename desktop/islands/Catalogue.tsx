@@ -1191,6 +1191,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // reversible read-only flag onto each local catalogue record.
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
   const [accountRevision, setAccountRevision] = useState(0)
+  const activationGeneration = useRef(0)
   const previousSyncState = useRef<SyncState>('idle')
   useEffect(() => {
     const refresh = () => { if (document.visibilityState !== 'hidden') setAccountRevision((revision) => revision + 1) }
@@ -2051,6 +2052,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       active = false
       sessionVerificationRun.current += 1
       sessionRef.current = null
+      for (const url of savedThumbsRef.current.values()) URL.revokeObjectURL(url)
+      savedThumbsRef.current = new Map()
       inbox.callbacks = undefined
     }
   }, [base, verifyStoredSession, visit])
@@ -2224,9 +2227,10 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       (rows) => { if (alive()) setDevices(rows) },
       () => { /* A transient outage is not evidence that a device was removed. */ },
     )
+    const generation = activationGeneration.current
     void fetchAccountProfile(base, session.token, fetch, controller.signal).then(
       (account) => {
-        if (!alive()) return
+        if (!alive() || generation !== activationGeneration.current) return
         setAccountProfile(account)
         setOwnerSlug(account.ownerSlug)
         setSlugFailed(false)
@@ -2242,7 +2246,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           if (catalogueRef.current) void runSync(catalogueRef.current, refreshed)
         }
       },
-      () => { if (alive()) setSlugFailed(true) },
+      () => { if (alive() && generation === activationGeneration.current) setSlugFailed(true) },
     )
     return () => controller.abort()
   }, [base, session, syncState, runSync, accountRevision])
@@ -4849,6 +4853,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           () => confirmIndex(base, session.token), () => current() && sessionRef.current?.token === session.token) : undefined}
         onStarted={trialEndsAt => {
           if (sessionRef.current?.token !== session.token) return
+          activationGeneration.current += 1
+          setAccountRevision(n => n + 1)
           setAccountProfile(profile => profile && ({ ...profile, cameraRollTrialAvailable: false, trialEndsAt }))
           setExploring(false)
           setCameraRollOpen(true)
