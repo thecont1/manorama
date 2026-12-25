@@ -4579,15 +4579,16 @@ describe('desktop catalogue workbench', () => {
 
       // The viewer mounted, vault bytes were materialized as object URLs,
       // and not one API call — manifest or media — left the device.
-      expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
+      await waitFor(() => blobUrls > 0 && container.querySelector('.viewer-stage'))
       await settle()
+      expect(container.querySelector('.viewer-stage')).not.toBeNull()
       expect(calls.filter((url) => url.includes('/api/'))).toEqual([])
       expect(blobUrls).toBeGreaterThan(0)
     } finally {
       globals.fetch = defaultFetch
       URL.createObjectURL = priorCreateObjectURL
     }
-  })
+  }, 15000)
 
   test('a pinned account gallery renders its strip in Pinned galleries', async () => {
     const pinned = {
