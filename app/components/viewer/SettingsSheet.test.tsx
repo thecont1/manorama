@@ -95,6 +95,24 @@ afterEach(() => {
 })
 
 describe('the Settings popover pages', () => {
+  test('book opt-in requires both a compatible host and Spread, and is labelled', () => {
+    let enabled = false
+    const { root, renderSheet } = mounted({ spreadAvailable: true })
+    const toggle = () => [...root.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
+      .find(button => button.textContent?.includes('Spread in book pose'))
+    expect(toggle()).toBeUndefined()
+    const choose = (on: boolean) => { enabled = on }
+    renderSheet({ spreadAvailable: false, onAutoSpreadInBookPose: choose })
+    expect(toggle()).toBeUndefined()
+    renderSheet({ onAutoSpreadInBookPose: choose })
+    expect(toggle()?.getAttribute('aria-checked')).toBe('false')
+    expect(root.ownerDocument.getElementById(toggle()!.getAttribute('aria-describedby')!)?.textContent).toContain('book fold')
+    toggle()!.click()
+    expect(enabled).toBe(true)
+    renderSheet({ autoSpreadInBookPose: enabled, onAutoSpreadInBookPose: choose })
+    expect(toggle()?.getAttribute('aria-checked')).toBe('true')
+  })
+
   test('Spread is offered only where its two-pane layout is available', () => {
     const options = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[aria-label="Layout"] [role="radio"]')]
     const available = mounted({ mode: 'spread', spreadAvailable: true })

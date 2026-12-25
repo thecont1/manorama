@@ -2237,6 +2237,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           <Viewer
             key={`${manifest.slug}:${frameKick.nonce}`}
             slug={manifest.slug}
+            bookPreferenceScope={nav.viewer?.gallery.kind === 'local'
+              ? JSON.stringify(['local', nav.viewer.gallery.galleryId])
+              : JSON.stringify(['published', selection.owner, manifest.slug])}
             galleryTitle={manifest.title}
             images={source.list()}
             encryptedResolver={leaseRef.current?.encryptedResolver ?? null}

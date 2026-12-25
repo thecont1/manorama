@@ -158,6 +158,112 @@ const mount = async ({ mode = 'spread', initialIndex = 0, foldLayout = layoutFor
   return { root: root as unknown as HTMLElement, calls, dispose }
 }
 
+describe('native book-pose eligibility', () => {
+  const viewport = { width: 841, height: 701 }
+  const book = resolveFoldLayout({ viewport, native: {
+    orientation: 'VERTICAL', state: 'HALF_OPENED',
+    segments: [0, 420.5].map(x => ({ x, y: 0, width: 420.5, height: 701 })),
+  } })
+  const ordinary = resolveFoldLayout({ viewport })
+  const single = resolveFoldLayout({ viewport, native: { none: true, segments: [] } })
+  const invalid = resolveFoldLayout({ viewport, native: { orientation: 'VERTICAL', state: 'HALF_OPENED', segments: [] } })
+  const items = [photo('a'), photo('b'), photo('c')]
+  const defaults = defaultGallerySettings({ slug: 'book', title: 'Private title', date: '', caption: 'Private caption', images: items })
+  const host = async (initial = book, persist = true) => {
+    const root = dom.document.createElement('div')
+    dom.document.body.appendChild(root)
+    const props = { layout: initial, scope: 'owner-one', enabled: false, renderer: true, embedded: false }
+    let change!: (patch: Partial<typeof props>) => void
+    const Harness = () => {
+      const [state, set] = useState(props)
+      change = patch => set(previous => ({ ...previous, ...patch }))
+      return <Viewer slug="book" galleryTitle="Book" images={items} initialIndex={2}
+        settings={state.enabled ? opted : defaults} foldLayout={state.layout}
+        persistPreferences={persist} bookPreferenceScope={state.scope} embedded={state.embedded}
+        foldRenderer={state.renderer ? ({ frames }) => <div data-pair={frames.map(f => f.id).join(',')} /> : undefined} />
+    }
+    const opted = { ...defaults, autoSpreadInBookPose: true }
+    disposers.push(mounts.mount(<Harness />, root as unknown as HTMLElement))
+    await settle()
+    return {
+      root: root as unknown as HTMLElement,
+      pair: () => root.querySelector('[data-pair]')?.getAttribute('data-pair'),
+      update: async (patch: Partial<typeof props>) => { flushSync(() => change(patch)); await settle() },
+    }
+  }
+
+  test('841px is not sufficient without trustworthy geometry, an eligible host and opt-in', async () => {
+    const previousWidth = dom.window.innerWidth
+    dom.window.innerWidth = 841
+    try {
+      const view = await host(ordinary)
+      await view.update({ enabled: true })
+      expect(view.pair()).toBeUndefined()
+      await view.update({ layout: book, renderer: false })
+      expect(view.pair()).toBeUndefined()
+      await view.update({ renderer: true, embedded: true })
+      expect(view.pair()).toBeUndefined()
+      await view.update({ embedded: false })
+      expect(view.pair()).toBe('c')
+      await view.update({ layout: single })
+      expect(view.pair()).toBeUndefined()
+    } finally { dom.window.innerWidth = previousWidth }
+  })
+
+  test('late settings enter book Spread without replacing a deliberate mode', async () => {
+    dom.localStorage.setItem('manorama:view:book', '{"mode":"single"}')
+    const view = await host()
+    expect(view.pair()).toBeUndefined()
+    await view.update({ enabled: true })
+    expect(view.pair()).toBe('c')
+    await view.update({ layout: layoutFor('regular') })
+    expect(view.root.querySelector('.mode-single')).not.toBeNull()
+    expect(dom.localStorage.getItem('manorama:view:book')).toBe('{"mode":"single"}')
+  })
+
+  test('the switch saves one boolean, not gallery metadata, and respects read-only hosts', async () => {
+    for (const persist of [false, true]) {
+      const view = await host(book, persist)
+      view.root.querySelector<HTMLElement>('.m-chrome-pill[aria-label="Gallery Settings"]')!.click()
+      await settle()
+      const toggle = [...view.root.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
+        .find(button => button.textContent?.includes('Spread in book pose'))
+      expect(toggle).toBeDefined()
+      toggle!.click()
+      await settle()
+      expect(view.pair()).toBe('c')
+      expect(dom.localStorage.getItem('manorama:book:owner-one')).toBe(persist ? 'true' : null)
+      expect(dom.localStorage.getItem('manorama:gallery-settings:book')).toBeNull()
+      expect(dom.localStorage.getItem('manorama:view:book')).toBeNull()
+      await view.update({ scope: 'owner-two' })
+      expect(view.pair()).toBeUndefined()
+      await view.update({ scope: 'owner-one' })
+      expect(view.pair()).toBe('c')
+      mounts.unmountAll()
+    }
+  })
+
+  test('manual exit survives an unknown sample and resets on confirmed re-entry', async () => {
+    const view = await host()
+    await view.update({ enabled: true })
+    expect(view.pair()).toBe('c')
+    view.root.querySelector<HTMLElement>('.m-chrome-pill[aria-label="Gallery Settings"]')!.click()
+    await settle()
+    const strip = [...view.root.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find(button => button.textContent?.trim() === 'Strip')
+    strip!.click()
+    await settle()
+    expect(view.pair()).toBeUndefined()
+    await view.update({ layout: invalid })
+    await view.update({ layout: book })
+    expect(view.pair()).toBeUndefined()
+    await view.update({ layout: single })
+    await view.update({ layout: book })
+    expect(view.pair()).toBe('c')
+    expect(dom.localStorage.getItem('manorama:view:book')).toBe('{"mode":"strip"}')
+  })
+})
+
 describe('explicit Spread', () => {
   test('an active division does not substitute a spread for Strip', async () => {
     const { root, calls } = await mount({ mode: 'strip', foldLayout: layoutFor('regular', true) })

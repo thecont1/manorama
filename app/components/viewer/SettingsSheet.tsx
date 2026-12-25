@@ -22,6 +22,8 @@ export type SettingsSheetProps = {
   mode: ViewerMode
   onMode: (mode: ViewerMode) => void
   spreadAvailable?: boolean
+  autoSpreadInBookPose?: boolean
+  onAutoSpreadInBookPose?: (on: boolean) => void
   /* The two surviving canvas pairings — the Blank option was retired
      with the artwork integration, and every gallery paints the field. */
   background: BackgroundPreference
@@ -54,11 +56,13 @@ export type SettingsSheetProps = {
 
 export default function SettingsSheet({
   open, onClose, mode, onMode, spreadAvailable = false, background, onBackground, arrowsOn, onArrows,
+  autoSpreadInBookPose = false, onAutoSpreadInBookPose,
   fullscreenAvailable, fullscreenActive, onFullscreen, showShortcuts,
   actions, quickPanel, galleryPanel, galleryIntro, onOpenShortcuts, panelStyle,
 }: SettingsSheetProps) {
   const arrowsDescId = `m-desc-${useId()}`
   const fsDescId = `m-desc-${useId()}`
+  const bookPoseDescId = `m-desc-${useId()}`
   const [page, setPage] = useState<'view' | 'gallery'>('view')
   const galleryHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const galleryRowWrapRef = useRef<HTMLDivElement | null>(null)
@@ -127,6 +131,12 @@ export default function SettingsSheet({
                     ]}
                   />
                 </div>
+                {spreadAvailable && onAutoSpreadInBookPose ? (
+                  <div class="m-sheet-field">
+                    <Switch checked={autoSpreadInBookPose} onChange={onAutoSpreadInBookPose} label="Spread in book pose" describedBy={bookPoseDescId} />
+                    <span class="m-sheet-hint" id={bookPoseDescId}>Use Spread when the device enters a book fold</span>
+                  </div>
+                ) : null}
               </section>
               <section class="m-sheet-section">
                 <div class="m-sheet-field">

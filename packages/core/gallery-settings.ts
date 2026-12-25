@@ -1,8 +1,10 @@
 import type { GalleryMediaItem, GalleryManifest } from './imagesource'
+import type { FoldLayout } from './fold'
 
 export type ViewerMode = 'strip' | 'vertical' | 'single' | 'spread'
 
-export const autoSpreadInBookPose = false
+export const shouldAutoSpread = (settings: Pick<GallerySettings, 'autoSpreadInBookPose'>, foldLayout: FoldLayout | null | undefined, spreadAvailable: boolean): boolean =>
+  settings.autoSpreadInBookPose === true && spreadAvailable && foldLayout?.bookPose === true
 
 export type GallerySettings = {
   title: string
@@ -13,6 +15,7 @@ export type GallerySettings = {
   defaultMode: ViewerMode
   defaultShowCaptions: boolean
   defaultShowArrows: boolean
+  autoSpreadInBookPose?: boolean
   imageCaptions: Record<string, string>
   imageAlts: Record<string, string>
 }
@@ -28,6 +31,7 @@ export const defaultGallerySettings = (manifest: GalleryManifest): GallerySettin
   defaultMode: 'strip',
   defaultShowCaptions: false,
   defaultShowArrows: false,
+  autoSpreadInBookPose: false,
   imageCaptions: Object.fromEntries(manifest.images.map((image) => [image.id, image.caption ?? ''])),
   imageAlts: Object.fromEntries(manifest.images.map((image) => [image.id, image.alt])),
 })
@@ -51,6 +55,7 @@ const normalizeWithDefaults = (value: unknown, defaults: GallerySettings): Galle
     defaultMode: mode(candidate.defaultMode, defaults.defaultMode),
     defaultShowCaptions: bool(candidate.defaultShowCaptions, defaults.defaultShowCaptions),
     defaultShowArrows: bool(candidate.defaultShowArrows, defaults.defaultShowArrows),
+    autoSpreadInBookPose: bool(candidate.autoSpreadInBookPose, defaults.autoSpreadInBookPose ?? false),
     imageCaptions: record(candidate.imageCaptions, defaults.imageCaptions),
     imageAlts: record(candidate.imageAlts, defaults.imageAlts),
   }

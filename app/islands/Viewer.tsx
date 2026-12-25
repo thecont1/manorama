@@ -5,7 +5,7 @@ import { encryptedSourceFromGalleryHash, type MediaReference } from '../../packa
 import { rewriteGalleryHistory } from '../lib/gallery-url'
 import type { EncryptedMediaResolver } from '../lib/encrypted-resolver'
 import type { WebGalleryKeyStore } from '../lib/key-store'
-import { imageWithSettings, loadStoredGallerySettings, type GallerySettings, type ViewerMode } from '../lib/gallery-settings'
+import { imageWithSettings, loadStoredGallerySettings, shouldAutoSpread, type GallerySettings, type ViewerMode } from '../lib/gallery-settings'
 import { attachMagnifier, magnifierSupported, type MagnifierHandle } from '../lib/magnifier'
 import { deviceImageDpr, effectiveImageDpr, imageStageSize, videoStageSize } from '../lib/image-staging'
 import VideoSlide, { formatDuration } from './VideoSlide'
@@ -191,6 +191,8 @@ type Props = {
   /** Homepage-only system-bar presentation; native geometry stays authoritative. */
   demoVerticalBarEdge?: FoldVerticalBarEdge
   demoVerticalStyle?: Record<string, string | undefined>
+  /** Native identity, not a display title or a provider URL. */
+  bookPreferenceScope?: string
   foldRenderer?: (props: {
     frames: readonly GalleryMediaItem[]
     activeIndex: number
@@ -341,8 +343,26 @@ const writeViewPrefs = (slug: string, patch: Partial<ViewPrefs>) => {
  *  preserve their aspect ratio, fit height-first in strip mode, width-first in
  *  vertical mode (portraits contain both axes instead, so they cannot run
  *  past the fold), and within both axes in single mode without upscaling. */
-export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
+export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, bookPreferenceScope, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
   const [settings, setSettings] = useState<GallerySettings>(initialSettings)
+  // Never serialize the gallery (captions, alt text and all) for a display switch.
+  const bookKey = bookPreferenceScope ? `manorama:book:${bookPreferenceScope}` : undefined
+  const storedBookChoice = useMemo(() => {
+    if (!bookKey || embedded || !persistPreferences) return undefined
+    try {
+      const value = localStorage.getItem(bookKey)
+      return value === 'true' ? true : value === 'false' ? false : undefined
+    } catch { return undefined }
+  }, [bookKey, embedded, persistPreferences])
+  const [bookChoice, setBookChoice] = useState<{ key: string; enabled: boolean } | null>(null)
+  const bookIdentity = bookKey ?? slug
+  const bookEnabled = bookChoice?.key === bookIdentity
+    ? bookChoice.enabled : storedBookChoice ?? initialSettings.autoSpreadInBookPose === true
+  const [manualPose, setManualPose] = useState<string | null>(null)
+  useEffect(() => {
+    // A dropped or malformed geometry sample is not a new book transition.
+    if (foldLayout?.bookPose === false || manualPose !== bookIdentity) setManualPose(null)
+  }, [bookIdentity, foldLayout?.bookPose, manualPose])
   const viewPrefs = useMemo(() => (embedded || typeof localStorage === 'undefined' ? {} : readViewPrefs(slug)), [slug, embedded])
   const [mode, setMode] = useState<Mode>(viewPrefs.mode ?? initialSettings.defaultMode)
   const [index, setIndex] = useState(() => clamp(initialIndex, 0, Math.max(0, sourceImages.length - 1)))
@@ -353,10 +373,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // refs that were still wanted — and evicted originals pointed resolved
   // frames at revoked blob URLs when the user stepped back.
   const resolvedWindowRef = useRef(new Map<string, { reference: MediaReference; preview: boolean }>())
-  // The mode that came from the gallery's own default because no saved
-  // selection existed — distinguished so the prefs write does not freeze
-  // it into a saved selection.
-  const galleryDefaultModeRef = useRef<Mode | null>(null)
   const resolvedSourceImages = useMemo(() => sourceImages.map((image) => {
     const resolved = resolvedMedia[image.id]
     if (!resolved) return image
@@ -455,9 +471,20 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const [stageSize, setStageSize] = useState({ width: 0, height: 0, dpr: typeof window === 'undefined' ? 1 : reportedDpr() })
   const regularWidth = foldLayout?.source === 'ios'
     ? foldLayout.horizontalSizeClass === 'regular'
-    : stageSize.width >= 1024
+    : stageSize.width >= 1024 || (foldLayout?.source === 'native' && foldLayout.mode === 'diptych')
   const spreadAvailable = !embedded && regularWidth && Boolean(foldRenderer)
-  const effectiveMode: Mode = mode === 'spread' && !spreadAvailable ? 'strip' : mode
+  const bookCapable = foldLayout?.mode === 'diptych' && foldLayout.segments[0].x !== foldLayout.segments[1].x &&
+    (foldLayout.source === 'native' || foldLayout.source === 'ios')
+  // Book posture overlays the deliberate mode. It never overwrites it, even
+  // if settings arrive late or a renderer disappears during a resize.
+  const automaticSpread = manualPose !== bookIdentity &&
+    shouldAutoSpread({ autoSpreadInBookPose: bookEnabled }, foldLayout, spreadAvailable)
+  const effectiveMode: Mode = automaticSpread ? 'spread' : mode === 'spread' && !spreadAvailable ? 'strip' : mode
+  const selectMode = (next: Mode) => {
+    if (foldLayout?.bookPose !== false) setManualPose(bookIdentity)
+    setMode(next)
+    if (!embedded) persistViewPrefs({ mode: next })
+  }
   // Under a visible background (Light/Dark) every image carries a 10px
   // margin: strip frames stage against a stage 20px shorter so height-fit
   // images get 10px bands top and bottom, vertical rows against a stage
@@ -1166,10 +1193,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     // read it fresh so this refire honors the mode the user picked.
     const saved = embedded ? {} : readViewPrefs(slug)
     const resolved = saved.mode ?? loaded.defaultMode
-    // A gallery default applied because nothing was saved is not a saved
-    // selection — persisting it would freeze the owner's later default
-    // changes out of this device. The write below skips it.
-    galleryDefaultModeRef.current = saved.mode ? null : resolved
     setMode(resolved)
     setShowArrows(loaded.defaultShowArrows && !coarsePointer())
     setShowCaptions(loaded.defaultShowCaptions)
@@ -1183,12 +1206,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     updateText('[data-curtain-title]', loaded.title)
     updateText('[data-curtain-caption]', loaded.caption)
   }, [slug, initialSettings, viewPrefs, embedded])
-
-  useEffect(() => {
-    if (embedded || !persistPreferences || galleryDefaultModeRef.current === mode) return
-    galleryDefaultModeRef.current = null
-    writeViewPrefs(slug, { mode })
-  }, [slug, mode, embedded, persistPreferences])
 
   useEffect(() => {
     if (embedded) return
@@ -4208,8 +4225,16 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             open={modalOpen}
             onClose={requestCloseModals}
             mode={effectiveMode}
-            onMode={setMode}
+            onMode={selectMode}
             spreadAvailable={spreadAvailable}
+            autoSpreadInBookPose={bookEnabled}
+            onAutoSpreadInBookPose={bookCapable ? (enabled) => {
+              setBookChoice({ key: bookIdentity, enabled })
+              setManualPose(null)
+              if (bookKey && !embedded && persistPreferences) {
+                try { localStorage.setItem(bookKey, String(enabled)) } catch { /* Session only. */ }
+              }
+            } : undefined}
             /* The sheet only ever offers the two surviving pairings; the
                transient SSR/embedded 'none' reads as the default there. */
             background={background === 'none' ? DEFAULT_BACKGROUND : background}
