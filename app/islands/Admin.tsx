@@ -1069,13 +1069,10 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
                 : <ul class="admin-gallery-strip" aria-label={`${title} photographs`}>
                 {gallery.images.map((image, imageIndex) => <li class={`admin-gallery-strip-item${image.hidden ? ' is-hidden' : ''}`} key={image.id} data-image-id={image.id}>
                   <a href={galleryPath(gallery.slug)} draggable="false" aria-label={`${title}, ${image.hidden ? 'hidden ' : ''}${itemKind(image)} ${imageIndex + 1} of ${gallery.imageCount}`}>
-                    <HeicImg src={image.src} preview={image.variants?.[0]?.src} media={image.media} previewMedia={image.variants?.[0]?.media} galleryId={gallery.id} filename={image.filename} alt="" loading="lazy" draggable="false" style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => {
-                      const img = event.currentTarget as HTMLImageElement
-                      // Stored dims are the placeholder's shape — the decoded
-                      // derivative (an EXIF-rotated frame, a video poster) owns
-                      // the real ratio once it lands.
-                      if (img.naturalWidth && img.naturalHeight) img.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`
-                      img.classList.add('is-loaded')
+                    {/* The stored ratio reserves space only until decode. With auto,
+                        a re-render cannot overwrite the derivative's intrinsic ratio. */}
+                    <HeicImg src={image.src} preview={image.variants?.[0]?.src} media={image.media} previewMedia={image.variants?.[0]?.media} galleryId={gallery.id} filename={image.filename} alt="" loading="lazy" draggable="false" style={{ aspectRatio: `auto ${image.width} / ${image.height}` }} onLoad={(event: Event) => {
+                      ;(event.currentTarget as HTMLImageElement).classList.add('is-loaded')
                     }} onError={(event: Event) => {
                       // A transient upstream 5xx otherwise leaves a permanent
                       // hole — the viewer's stall watchdog answers the same
