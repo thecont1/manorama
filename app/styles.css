@@ -970,10 +970,6 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
   color: rgba(var(--ink), .46);
   font-size: 12px;
 }
-/* The door stacks centered at every width — the split brand-left /
-   chooser-right layout only made sense when the chooser was a compact
-   icon row; the pill stack belongs under the copy like on the iPad's
-   wide posture. */
 /* Footer: privacy left, copyright right — shared by landing + admin. */
 .site-footer {
   display: flex;
@@ -998,6 +994,23 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
   transition: color 180ms ease;
 }
 .site-footer-copy { font-style: italic; }
+:is(.native-welcome, .desktop-welcome) .site-footer {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+:is(.native-welcome, .desktop-welcome) .site-footer :is(.site-footer-link, .site-footer-copy, .site-footer-copy a) {
+  font-size: 14px;
+  font-style: normal;
+  line-height: 1.4;
+  letter-spacing: .01em;
+  color: rgba(var(--ink), .84);
+}
+:is(.native-welcome, .desktop-welcome) .site-footer .site-footer-link {
+  font-weight: 600;
+  color: rgb(var(--ink));
+}
 .site-footer-link:hover, .site-footer-link:focus-visible,
 .site-footer-copy a:hover, .site-footer-copy a:focus-visible {
   color: rgba(var(--ink), .6);
