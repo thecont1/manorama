@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { render } from 'hono/jsx/dom'
+import { unmountTracker } from '../../test/unmount'
+import { overlayDepth } from '../../app/lib/overlay-stack'
 import Paywall from './Paywall'
 import type { RevenueCatBilling } from '../lib/billing'
 
@@ -12,8 +13,10 @@ import type { RevenueCatBilling } from '../lib/billing'
  */
 
 const globals = globalThis as Record<string, unknown>
+const mounts = unmountTracker()
 let previousWindow: unknown
 let previousDocument: unknown
+let previousMutationObserver: unknown
 let previousHTMLElement: unknown
 let previousSVGElement: unknown
 let previousAnimationFrame: unknown
@@ -35,12 +38,14 @@ beforeAll(() => {
   dom = new Window({ url: 'http://localhost/' })
   previousWindow = globals.window
   previousDocument = globals.document
+  previousMutationObserver = globals.MutationObserver
   previousHTMLElement = globals.HTMLElement
   previousSVGElement = globals.SVGElement
   previousAnimationFrame = globals.requestAnimationFrame
   previousCancelAnimationFrame = globals.cancelAnimationFrame
   globals.window = dom
   globals.document = dom.document
+  globals.MutationObserver = dom.MutationObserver
   // The sheet's overlay stack inerts siblings through instanceof checks.
   globals.HTMLElement = dom.HTMLElement
   // Sheet renders an <svg> close icon; hono's renderer instanceof-checks it.
@@ -55,9 +60,21 @@ beforeAll(() => {
   }) as unknown as typeof cancelAnimationFrame
 })
 
+let initialDepth: number
+beforeEach(() => { initialDepth = overlayDepth() })
+
+afterEach(async () => {
+  // Sheet releases its entry when its observer sees the host leave the DOM.
+  mounts.unmountAll()
+  dom.document.body.replaceChildren()
+  await settle()
+  expect(overlayDepth()).toBe(initialDepth)
+})
+
 afterAll(() => {
   globals.window = previousWindow
   globals.document = previousDocument
+  globals.MutationObserver = previousMutationObserver
   globals.HTMLElement = previousHTMLElement
   globals.SVGElement = previousSVGElement
   globals.requestAnimationFrame = previousAnimationFrame
@@ -88,7 +105,7 @@ describe('paywall legal links', () => {
     }) as typeof dom.open
     const container = dom.document.createElement('div') as unknown as HTMLElement
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
-    render(<Paywall billing={billing} onClose={() => {}} />, container)
+    mounts.mount(<Paywall billing={billing} onClose={() => {}} />, container)
     await settle()
 
     const terms = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Terms of Use')
@@ -117,7 +134,7 @@ describe('paywall legal links', () => {
     } as unknown as RevenueCatBilling
     const container = dom.document.createElement('div') as unknown as HTMLElement
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
-    render(<Paywall billing={pro} onClose={() => {}} />, container)
+    mounts.mount(<Paywall billing={pro} onClose={() => {}} />, container)
     await settle()
     expect(container.innerHTML).toContain("You're subscribed.")
     expect(container.innerHTML).not.toContain('Galleries, cloud + local')
@@ -142,7 +159,7 @@ describe('paywall legal links', () => {
   test('a free owner gets the short Free/Visionary comparison (Lane D)', async () => {
     const container = dom.document.createElement('div') as unknown as HTMLElement
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
-    render(<Paywall billing={billing} onClose={() => {}} />, container)
+    mounts.mount(<Paywall billing={billing} onClose={() => {}} />, container)
     await settle()
     const table = container.querySelector('.native-visionary-compare')
     expect(table?.textContent).toContain('Free')
@@ -163,7 +180,7 @@ describe('paywall legal links', () => {
     } as unknown as RevenueCatBilling
     const container = dom.document.createElement('div') as unknown as HTMLElement
     dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
-    render(<Paywall billing={client} onClose={() => {}} />, container)
+    mounts.mount(<Paywall billing={client} onClose={() => {}} />, container)
     await settle()
 
     // P9: Visionary is an introduction first — the store stays closed until
