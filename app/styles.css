@@ -3244,6 +3244,7 @@ html.light {
 .ops-cost dd { text-align: right; margin: 0; overflow-wrap: anywhere; font: 12px 'DM Mono', monospace; }
 .ops-cost small { display: block; color: rgba(var(--ink), .65); }
 .ops-cost details { border-top: 1px solid rgba(var(--ink), .16); padding-top: 14px; }
+.ops-cost summary, .ops-cost input { min-height: var(--m-touch); }
 .ops-cost summary { cursor: pointer; font-size: 14px; }
 .ops-cost-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 12px; margin: 12px 0; }
 .ops-cost-fields label { display: grid; gap: 5px; font-size: 12px; }

@@ -220,7 +220,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'An owner’s account and gallery details remain until deleted. Galleries never expire. Both plans allow unlimited Cloud and Local galleries. Changing plans never affects access to existing galleries or the ability to create and edit them. Removing a gallery deletes only its Manorama record, never the source files.',
+              'An owner’s account and gallery details remain until deleted. Galleries never expire. Both plans allow unlimited Cloud and Local galleries. Changing plans never affects access to existing galleries or the ability to create and edit them. Removing a linked gallery removes its Manorama record, not the original photographs. On mobile, removing a copy gallery also deletes the copies Manorama extracted into the app. On desktop, copied files remain in their folder. Manorama never deletes the source files.',
             ),
           ],
         },

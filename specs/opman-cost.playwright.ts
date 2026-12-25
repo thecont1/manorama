@@ -14,6 +14,10 @@ for (const width of [390, 1440]) {
     await expect(panel).toBeVisible()
     await expect(panel).toContainText('Traffic sampling is unavailable')
     await panel.locator('summary').click()
+    for (const control of await panel.locator('summary, input').all()) {
+      await expect(control).toBeVisible()
+      expect(await control.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
+    }
     const result = panel.locator('[aria-live]')
     await expect(result).toContainText('$5.40')
     const owners = panel.getByLabel('Active owners')

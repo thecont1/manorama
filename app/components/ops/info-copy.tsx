@@ -61,7 +61,7 @@ export const CohortsInfo = () => (
 export const PlansInfo = () => (
   <>
     <p>Three small panels about money and its pressure points. <strong>Tier split</strong> is the simple census — how many owners are free and how many pay for Visionary. <strong>Conversions</strong> counts upgrades and downgrades in the selected period; the percentage is upgrades as a share of the free owners who were around when the period began. The downgrade breakdown matters more than the total: webhook downgrades come straight from the app store — a cancellation, an expiry, a failed payment — while admin downgrades mean a human did it deliberately. Different problems entirely.</p>
-    <p>Changing plans affects Camera Roll and Vault settings, never gallery permissions. A legacy read-only count after migration needs investigation.</p>
+    <p>Changing plans affects access to Camera Roll. Gallery permissions, saved copies and Vault settings stay the same. A legacy read-only count after migration needs investigation.</p>
   </>
 )
 
