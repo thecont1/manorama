@@ -2988,6 +2988,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // Signed out gets one clear door; quick-add resumes after the same auth flow.
   if (signedIn !== true) {
     return <Welcome
+      regions={foldLayout?.controlRegions}
       signedIn={signedIn}
       onSignIn={onSignIn}
       authError={authError}
