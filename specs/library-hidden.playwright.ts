@@ -77,7 +77,26 @@ test('a hidden photograph is marked hidden in the Library strip', async ({ brows
     await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20_000 })
     // A pinned gallery renders twice — the strip card in "Pinned galleries"
     // plus its home compact card — so every card lookup scopes to the strip.
-    await expect(page.locator(`.lib-card[data-gallery-card="${slug}"]`)).toBeVisible()
+    const strip = page.locator(`.lib-card[data-gallery-card="${slug}"]`)
+    await expect(strip).toBeVisible()
+
+    // The manifest says 4:3 but the decoded fixture is square. Quiet must
+    // not restore the placeholder ratio when it re-renders the strip.
+    const photo = strip.locator('img').first()
+    await expect(photo).toHaveClass(/is-loaded/)
+    const quiet = page.locator('.lib-quiet-toggle')
+    const expectSquare = async (pressed: boolean) => {
+      await expect(quiet).toHaveAttribute('aria-pressed', String(pressed))
+      const box = await photo.boundingBox()
+      if (!box) throw new Error('Pinned thumbnail has no layout box')
+      expect(box.height).toBeGreaterThan(0)
+      expect(Math.abs(box.width - box.height)).toBeLessThanOrEqual(0.1)
+    }
+    await expectSquare(false)
+    await quiet.click()
+    await expectSquare(true)
+    await quiet.click()
+    await expectSquare(false)
 
     // The spawn starts clean — nothing hidden — so the first edit pass has
     // no restoration to do: hide the first two photographs and save. Save

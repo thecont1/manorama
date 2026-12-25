@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'hono/jsx'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
 import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
@@ -1329,12 +1329,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // grows usage between renders and Settings can change the cap at any time,
   // so no state transition is a reliable refresh point. Each beat re-applies
   // the resolved cap first, so the figure shown is the cap actually enforced.
-  useEffect(() => {
+  // Hono can queue the same passive effect on several commits before the
+  // next frame. Only its last cleanup survives. Bind this interval during
+  // commit instead, so each replacement first cancels the previous poller.
+  useLayoutEffect(() => {
     if (!session || !catalogue) return
     let cancelled = false
     const tick = () => {
       void loadVaultCapPreference(desktopVaultPersistence)
         .then(async (preference) => {
+          if (cancelled) return
           applyVaultCap(desktopVault, accountTier, preference)
           const usage = await desktopVault.usage()
           if (!cancelled) setVaultSpace({ measuredBytes: usage.measuredBytes, cap: desktopVault.cap })
