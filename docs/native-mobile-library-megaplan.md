@@ -278,7 +278,15 @@ or elapsed time. Examples below are draft copy, subject to the label guide.
   to the requested action, never to Library entry. Distinguish
   an empty account (one sentence and Add) from account-load failure (recovery
   plus permitted saved copies). Preserve successful add/open feedback.
-- [ ] Check `native/lib/library-media.ts`, cover warmup and vault identity.
+- [ ] Enforce AGENTS.md §2.14 on mobile and desktop. Reconcile every visible
+  first photograph or poster at discovery, including offscreen and encrypted
+  galleries. Keep the best valid cover through rendition upgrades and removal
+  of offline contents. Retry blocked acquisition; never count a miss as ready.
+- [ ] Gate the grid on a cold airplane-mode relaunch after acquisition: scroll
+  the entire collection, including never-opened galleries, with zero provider
+  requests. Compare decoded covers against eligible galleries, not loaded
+  images. Exercise missing keys, reconnect, full disk, cap reduction, replacement,
+  concealment, deletion and account changes on phone, tablet and desktop.
   No empty image URL, stale completion after a source change, duplicate
   requests per rerender, eager full-library decode or plaintext fallback.
   Verify cold, warm, offline and reconnect paths with actual request evidence.

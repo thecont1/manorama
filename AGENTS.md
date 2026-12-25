@@ -108,6 +108,16 @@ exactly as before.
     If a provider cannot offer a larger rendition, the surface shrinks to the
     bitmap's own size rather than stretch it (invariant 2 applies to the bytes
     behind it; this governs the box it lands in).
+14. **Gallery covers are Library data (owner amendment, 0.8.0).** On mobile
+    and desktop, automatically store a representative cover for every gallery
+    with visible media in the encrypted on-device Vault. All providers, Local
+    and Cloud, either tier, whether opened, pinned or kept offline or not.
+    Protect the current cover separately from the discretionary offline budget
+    and retain it when removing an offline copy. Prefer an adequate rendition
+    without upscaling. Replace atomically; never show concealed or invalidated
+    media. Retry missing covers after restart and recovery of connectivity,
+    local authorisation or space. Never bypass key custody, explicit erasure,
+    account isolation, device storage limits or the web's no-persistence rule.
 
 ---
 
