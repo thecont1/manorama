@@ -220,7 +220,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'An owner’s account and gallery details remain until deleted. Galleries never expire. Both plans allow unlimited Cloud and Local galleries. Changing plans never affects access to existing galleries or the ability to create and edit them. Removing a linked gallery removes its Manorama record, not the original photographs. On mobile, removing a copy gallery also deletes the copies Manorama extracted into the app. On desktop, copied files remain in their folder. Manorama never deletes the source files.',
+              'An owner’s account and gallery details remain until deleted. Galleries never expire. Neither plan limits the number of Cloud or Local galleries. Changing plans never affects your ability to open or edit existing galleries, including those made with Camera Roll. Creating a new gallery through Camera Roll requires Visionary or an active Camera Roll trial. Removing a linked gallery removes its Manorama record, not the original photographs. On mobile, removing a copy gallery also deletes the copies Manorama extracted into the app. On desktop, copied files remain in their folder. Manorama never deletes the source files.',
             ),
           ],
         },
