@@ -1,8 +1,6 @@
 import { useState } from 'hono/jsx'
 import { Browser } from '@capacitor/browser'
 import { RevenueCatBilling } from '../lib/billing'
-import { FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT } from '../../packages/core/account'
-import { FREE_VAULT_CAP_BYTES } from '../lib/vault-settings'
 import { nativeStoreLabel, nativeStorePriceLabel, nativeTermsUrl } from '../lib/platform-copy'
 import { Button } from '../../app/components/ui/Button'
 import { Sheet } from '../../app/components/ui/Sheet'
@@ -100,12 +98,12 @@ export default function Paywall({ billing, onClose, onOpenPrivacy }: Props) {
               <table class="native-visionary-compare">
                 <thead><tr><th scope="col" aria-label="Feature" /><th scope="col">Free</th><th scope="col">Visionary</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">Galleries, cloud + local</th><td>{FREE_GALLERY_LIMIT}</td><td>{PAID_GALLERY_LIMIT}</td></tr>
-                  <tr><th scope="row">Encrypted vault</th><td>{Math.round(FREE_VAULT_CAP_BYTES / (1024 * 1024))} MB</td><td>Any size</td></tr>
+                  <tr><th scope="row">Galleries, cloud + local</th><td>Unlimited</td><td>Unlimited</td></tr>
+                  <tr><th scope="row">Encrypted vault</th><td>Any size</td><td>Any size</td></tr>
                   <tr><th scope="row">Camera Roll</th><td>One-month trial</td><td>Included</td></tr>
                 </tbody>
               </table>
-              <p class="native-visionary-note">Free includes a one-month trial from sign-up. Visionary is an annual subscription, billed by {nativeStoreLabel()}.</p>
+              <p class="native-visionary-note">Your Camera Roll month starts only when you choose to try it and it finds photographs. Visionary is an annual subscription, billed by {nativeStoreLabel()}.</p>
             </>
           )}
           {message ? <p class="m-note" role="status">{message}</p> : null}

@@ -1,10 +1,6 @@
 import ComparisonTable from './ComparisonTable'
-import { LIMITS, PRICING } from '../home-manifest'
+import { PRICING } from '../home-manifest'
 
-/**
- * The price, and what it buys. The numbers come from the policy module, so
- * the page cannot promise an allowance the product does not grant.
- */
 export default function Pricing() {
   return (
     <section class="home-band" id="pricing">
@@ -19,10 +15,10 @@ export default function Pricing() {
               {PRICING.free}
               <span class="home-plan-price-sub">free forever.</span>
             </p>
-            <p class="home-plan-line">Keep a few favourites. Share something new.</p>
+            <p class="home-plan-line">Keep your collection. Share as much as you like.</p>
             <ul class="home-plan-list">
-              <li>{LIMITS.free} Cloud and Local galleries combined</li>
-              <li>Camera Roll: one-month trial from sign-up</li>
+              <li>Unlimited Cloud and Local galleries</li>
+              <li>Camera Roll: one-month trial starting with your first successful scan</li>
               <li>The same beautiful viewing</li>
             </ul>
             <p class="home-plan-cta">
@@ -44,9 +40,9 @@ export default function Pricing() {
               Bring more of your photographic life together.
             </p>
             <ul class="home-plan-list">
-              <li>{LIMITS.visionary} Cloud and Local galleries combined</li>
+              <li>Unlimited Cloud and Local galleries</li>
               <li>Camera Roll included</li>
-              <li>Restore control of every read-only gallery on upgrade</li>
+              <li>Browse across saved galleries on iPhone and iPad</li>
             </ul>
             <p class="home-plan-cta">
               <button type="button" class="home-btn" popovertarget="home-account-panel" popovertargetaction="show">
@@ -62,7 +58,7 @@ export default function Pricing() {
           <h3 class="home-shared-title">Good to know</h3>
           <ul class="home-table-notes">
             <li>Galleries never expire. Viewing photographs still depends on their source link working.</li>
-            <li>Hidden galleries and each Local device mirror count toward your allowance. Pinning adds no extra count.</li>
+            <li>Choose your Vault size on either plan, including unlimited.</li>
             <li>Manorama is not a backup service.</li>
             <li>Deleting a gallery from Manorama never deletes the photographs at the source.</li>
             <li>Visionary renews yearly. Subscribe on the web or in the iPhone and iPad app.</li>

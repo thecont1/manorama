@@ -43,6 +43,7 @@ beforeAll(async () => {
   await applyMigration(db, '0005_provider_neutral_accounts.sql')
   await applyMigration(db, '0006_auth_flows.sql')
   await applyMigration(db, '0007_device_galleries.sql')
+  await applyMigration(db, '0009_user_disabled.sql')
   await applyMigration(db, '0012_gallery_pinned.sql')
   await applyMigration(db, '0013_gallery_identity_and_manifest_version.sql')
   await applyMigration(db, '0014_encrypted_key_retirement.sql')
@@ -56,6 +57,7 @@ beforeAll(async () => {
   await applyMigration(db, '0028_account_activity_days.sql')
   await applyMigration(db, '0029_owner_events.sql')
   await applyMigration(db, '0030_signup_attribution.sql')
+  await applyMigration(db, '0032_camera_roll_activation.sql')
 }, 15_000)
 
 afterAll(async () => {
@@ -515,7 +517,7 @@ describe('device catalogue storage failures', () => {
       const access = await api.request('/api/galleries/creation-access', {
         method: 'POST', headers: { Authorization: bearer, 'Content-Type': 'application/json' }, body: '{}',
       }, staleEnv)
-      expect(access.status).toBe(503)
+      expect(access.status).toBe(200) // Ordinary creation needs no quota lookup.
       const leftover = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'device_galleries'").first()
       expect(leftover).toBeNull()
     } finally {
@@ -589,13 +591,13 @@ describe('Cloud and Local galleries share the account allowance', () => {
     expect((await putAs(owner.bearer, id, deviceInput({ deviceId, title: 'Updated' }))).status).toBe(200)
     expect((await hideAs(owner.bearer, id, true)).status).toBe(200)
     expect(await galleriesOf(await listAs(owner.bearer))).toMatchObject([{ id, title: 'Updated', hidden: true, readOnly: false }])
-    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ tier: 'free', galleryCount: 1, galleryLimit: 9 })
+    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ tier: 'free', galleryCount: 1 })
     expect((await deleteAs(owner.bearer, id)).status).toBe(200)
     expect(await galleriesOf(await listAs(owner.bearer))).toEqual([])
   })
 
   for (const [tier, limit] of [['free', 9], ['pro', 99]] as const) {
-    test(`${tier} counts hidden cloud rows and one mirror per device at the shared cap`, async () => {
+    test(`${tier} counts hidden cloud rows and one mirror per device without imposing a cap`, async () => {
       const owner = await seedOwner(`Mixed ${tier}`, tier)
       for (let index = 0; index < limit - 2; index++) await seedGallery(owner.id, `cloud-${index}`, { hidden: true })
       const ids = [crypto.randomUUID(), crypto.randomUUID()]
@@ -603,24 +605,16 @@ describe('Cloud and Local galleries share the account allowance', () => {
       expect((await putAs(owner.bearer, ids[0], input)).status).toBe(200)
       expect(await (await accessAs(owner.bearer)).json()).toEqual({ ok: true })
       expect((await putAs(owner.bearer, ids[1], deviceInput({ title: 'Same folder' }))).status).toBe(200)
-      expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ tier, galleryCount: limit, galleryLimit: limit })
+      expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ tier, galleryCount: limit })
       for (const response of [await accessAs(owner.bearer), await putAs(owner.bearer, crypto.randomUUID(), deviceInput())]) {
-        expect(response.status).toBe(403)
-        expect(await response.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
+        expect(response.status).toBe(200)
       }
-      // Routine sync is not a new slot, even while the account is full.
       expect((await putAs(owner.bearer, ids[0], { ...input, title: 'Rescanned' })).status).toBe(200)
-      expect(await galleriesOf(await listAs(owner.bearer))).toHaveLength(2)
-      const cloudCreate = await api.request('/api/galleries', {
-        method: 'POST', headers: { Authorization: owner.bearer, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: 'https://www.dropbox.com/scl/fo/over-cap' }),
-      }, env())
-      expect(cloudCreate.status).toBe(403)
-      expect(await cloudCreate.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
+      expect(await galleriesOf(await listAs(owner.bearer))).toHaveLength(3)
     })
   }
 
-  test('demotion preserves mirrors, locks only the newest rows, and routine PUT echoes unchanged state', async () => {
+  test('demotion preserves every mirror and permits edits, relinking and deletion', async () => {
     const owner = await seedOwner('Demoted Owner')
     for (let index = 0; index < 8; index++) await seedGallery(owner.id, `old-${index}`, { hidden: index === 0 })
     const oldestId = crypto.randomUUID()
@@ -635,35 +629,26 @@ describe('Cloud and Local galleries share the account allowance', () => {
     const rows = await galleriesOf(await listAs(owner.bearer))
     expect(rows).toHaveLength(2)
     expect(rows.find((row) => row.id === oldestId)?.readOnly).toBe(false)
-    expect(rows.find((row) => row.id === lockedId)).toEqual({ ...before, readOnly: true })
+    expect(rows.find((row) => row.id === lockedId)).toEqual(before)
     const synced = await putAs(owner.bearer, lockedId, { ...input, title: 'Overwrite', itemCount: 999, hidden: false })
     expect(synced.status).toBe(200)
-    expect(await synced.json()).toEqual({ gallery: { ...before, readOnly: true } })
+    expect(await synced.json()).toMatchObject({ gallery: { title: 'Overwrite', readOnly: false } })
     const changedLink = await putAs(owner.bearer, lockedId, { ...input, publicGallerySlug: 'old-1' })
-    expect(changedLink.status).toBe(403)
-    expect(await changedLink.json()).toEqual({ code: 'GALLERY_READ_ONLY', error: GALLERY_READ_ONLY_MESSAGE })
-    for (const response of [await hideAs(owner.bearer, lockedId, true), await hideAs(owner.bearer, lockedId, false), await deleteAs(owner.bearer, lockedId)]) {
-      expect(response.status).toBe(403)
-      expect(await response.json()).toEqual({ code: 'GALLERY_READ_ONLY', error: GALLERY_READ_ONLY_MESSAGE })
-    }
-    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ galleryCount: 10, galleryLimit: 9 })
-    await setUserTier(owner.id, 'pro', env())
-    expect((await galleriesOf(await listAs(owner.bearer))).find((row) => row.id === lockedId)).toEqual({ ...before, readOnly: false })
-    expect((await putAs(owner.bearer, lockedId, { ...input, title: 'Editable again' })).status).toBe(200)
+    expect(changedLink.status).toBe(200)
+    expect((await hideAs(owner.bearer, lockedId, true)).status).toBe(200)
+    expect((await hideAs(owner.bearer, lockedId, false)).status).toBe(200)
     expect((await deleteAs(owner.bearer, lockedId)).status).toBe(200)
   })
 
   test('an editable mirror re-sending its stored link syncs even when that cloud gallery is read-only', async () => {
     const owner = await seedOwner()
-    // The mirror is the account's oldest row, so demotion never locks it;
-    // the newest cloud row is the one demotion does lock.
     for (let index = 0; index < 10; index++) await seedGallery(owner.id, `cloud-${index}`, { createdAt: `2021-01-${String(index + 1).padStart(2, '0')}T00:00:00.000Z` })
     const mirrorId = crypto.randomUUID()
     const input = deviceInput({ title: 'Mirror', publicGallerySlug: 'cloud-8' })
     expect((await putAs(owner.bearer, mirrorId, input)).status).toBe(200)
     await db.prepare('UPDATE device_galleries SET created_at = ? WHERE owner_id = ? AND id = ?')
       .bind('2020-01-01T00:00:00.000Z', owner.id, mirrorId).run()
-    await setUserTier(owner.id, 'free', env())
+    await db.prepare("UPDATE galleries SET read_only = 1 WHERE owner_id = ? AND slug IN ('cloud-8','cloud-9')").bind(owner.id).run()
     const rows = await galleriesOf(await listAs(owner.bearer))
     expect(rows.find((row) => row.id === mirrorId)?.readOnly).toBe(false)
     const locked = await db.prepare('SELECT read_only FROM galleries WHERE owner_id = ? AND slug = ?').bind(owner.id, 'cloud-8').first<{ read_only: number }>()
@@ -699,12 +684,27 @@ describe('Cloud and Local galleries share the account allowance', () => {
   })
 })
 
+const activate = (bearer: string, body: unknown = { indexed: true }) =>
+  api.request('/api/account/camera-roll-trial', {
+    method: 'POST', headers: { Authorization: bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }, env())
+
 describe('Camera Roll creation trial', () => {
-  test('a fresh Free account gets a calendar-month trial and can graduate a local gallery', async () => {
+  test('an old Free account deliberately starts one calendar month across devices', async () => {
     const owner = await seedOwner('Trial Owner', 'free')
-    const createdAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const createdAt = '2020-01-01T00:00:00.000Z'
     await db.prepare('UPDATE users SET created_at = ? WHERE account_id = ?').bind(createdAt, owner.id).run()
-    expect(await (await accountAs(owner.bearer)).json()).toEqual({ ownerSlug: owner.slug, tier: 'free', trialEndsAt: trialEndsAtFor(createdAt), galleryCount: 0, galleryLimit: 9 })
+    expect(await (await accountAs(owner.bearer)).json()).toEqual({ ownerSlug: owner.slug, tier: 'free', trialEndsAt: null, cameraRollTrialAvailable: true, galleryCount: 0 })
+    expect((await activate('', {})).status).toBe(401)
+    expect((await activate(owner.bearer, { indexed: false })).status).toBe(400)
+    expect((await activate(owner.bearer, { indexed: true, path: 'private' })).status).toBe(400)
+    expect((await accessAs(owner.bearer, { cameraRoll: true })).status).toBe(403)
+    const responses = await Promise.all([activate(owner.bearer), activate(owner.bearer)])
+    const row = await db.prepare('SELECT camera_roll_trial_started_at AS start FROM users WHERE account_id = ?').bind(owner.id).first<{ start: string }>()
+    expect(row?.start).toBeTruthy()
+    const trialEndsAt = trialEndsAtFor(row!.start)
+    for (const response of responses) expect(await response.json()).toEqual({ trialEndsAt })
+    expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ trialEndsAt, cameraRollTrialAvailable: false })
     expect(await (await accessAs(owner.bearer, { cameraRoll: true })).json()).toEqual({ ok: true })
     const response = await putAs(owner.bearer, crypto.randomUUID(), deviceInput({ creationSource: 'camera-roll' }))
     expect(response.status).toBe(200)
@@ -716,7 +716,8 @@ describe('Camera Roll creation trial', () => {
 
   test('expired trial refuses graduation but not ordinary folder creation', async () => {
     const owner = await seedOwner('Expired Trial', 'free')
-    await db.prepare('UPDATE users SET created_at = ? WHERE account_id = ?').bind('2020-01-31T00:00:00.000Z', owner.id).run()
+    await db.prepare('UPDATE users SET camera_roll_trial_started_at = ? WHERE account_id = ?').bind('2020-01-31T00:00:00.000Z', owner.id).run()
+    expect((await activate(owner.bearer)).status).toBe(403)
     for (const response of [
       await accessAs(owner.bearer, { cameraRoll: true }),
       await putAs(owner.bearer, crypto.randomUUID(), deviceInput({ creationSource: 'camera-roll' })),
@@ -735,10 +736,12 @@ describe('Camera Roll creation trial', () => {
     await db.prepare('UPDATE users SET created_at = ? WHERE account_id = ?').bind(createdAt, owner.id).run()
     // Repeating Free is not a downgrade and must not consume the trial.
     await setUserTier(owner.id, 'free', env())
+    expect((await activate(owner.bearer)).status).toBe(200)
     expect((await accessAs(owner.bearer, { cameraRoll: true })).status).toBe(200)
     await setUserTier(owner.id, 'pro', env())
     await setUserTier(owner.id, 'free', env())
     expect(await (await accountAs(owner.bearer)).json()).toMatchObject({ trialEndsAt: null, tier: 'free' })
+    expect((await activate(owner.bearer)).status).toBe(403)
     const denied = await accessAs(owner.bearer, { cameraRoll: true })
     expect(denied.status).toBe(403)
     expect(await denied.json()).toMatchObject({ code: 'CAMERA_ROLL_REQUIRED' })

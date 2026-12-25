@@ -1384,7 +1384,7 @@ describe('signed-in account area', () => {
     ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
     await settle()
     // The read-only note names the way out rather than leaving a dead end.
-    expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+    expect(container.textContent).toContain('Sync your Library to refresh its permissions')
     menuButton('Forget that device…')!.click()
     await settle()
     expect(container.textContent).toContain('Forget that device?')
@@ -1420,7 +1420,7 @@ describe('signed-in account area', () => {
     ;(section.querySelector('[aria-label="Field card actions"]') as HTMLButtonElement).click()
     await settle()
     expect(menuButton('Remove gallery…')!.disabled).toBe(true)
-    expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+    expect(container.textContent).toContain('Sync your Library to refresh its permissions')
     expect(menuButton('Forget that device…')).toBeDefined()
     ;(container.querySelector('.m-sheet [aria-label="Close"]') as HTMLButtonElement).click()
     await settle()
@@ -1971,7 +1971,7 @@ describe('signed-in account area', () => {
     expect(container.querySelectorAll('.native-gallery-list > li')).toHaveLength(5)
     // The plan line at the foot is the warning now — every gallery still lists.
     const foot = container.querySelector('.native-lib-foot')
-    expect(foot?.textContent).toContain('5 of 9 galleries')
+    expect(foot?.textContent).toContain('5 galleries')
     expect(foot?.textContent).not.toContain('Temporary galleries')
     expect(container.querySelectorAll('.lib-th.is-active')).toHaveLength(0)
     expect(container.querySelector('main .native-account-delete')).toBeNull()
@@ -1990,7 +1990,7 @@ describe('signed-in account area', () => {
     const foot = container.querySelector('.native-lib-foot')
     expect(foot?.textContent).toContain('Visionary')
     expect(foot?.textContent).not.toContain('Free User')
-    expect(foot?.textContent).not.toContain('Upgrade to Visionary?')
+    expect(foot?.textContent).not.toContain('Explore Visionary')
     // A pro foot carries no temporary clause.
     expect(foot?.textContent).not.toContain('Temporary galleries')
     // The folder row in the add chooser is gated on the same effective tier.
@@ -2052,14 +2052,14 @@ describe('signed-in account area', () => {
     // The tier name carries a non-breaking space so the sentence can never
     // split "Free" from "User" at a wrap point.
     expect(foot?.textContent?.replace(/\u00a0/g, ' ')).toContain('Free User')
-    expect(foot?.textContent).toContain('1 of 9 galleries')
+    expect(foot?.textContent).toContain('1 gallery')
     // C3: the quiet desktop upgrade link rides the foot for every free
     // owner — not a pill, and not only at the limit.
     const upgrade = foot?.querySelector('.admin-upgrade-link') as HTMLButtonElement | null
-    expect(upgrade?.textContent).toContain('Upgrade to Visionary?')
+    expect(upgrade?.textContent).toContain('Explore Visionary')
     upgrade?.click()
     await settle()
-    expect(container.querySelector('.native-visionary')).not.toBeNull()
+    expect(container.textContent).toContain('Camera Roll · Italy')
     ;(container.querySelector('[aria-label="Close"]') as HTMLButtonElement).click()
     await settle()
     // The summary is the door — it opens the same Settings the gear does.
@@ -2084,7 +2084,7 @@ describe('signed-in account area', () => {
     await settle()
 
     const foot = container.querySelector('.native-lib-foot')
-    expect(foot?.textContent).toContain('3 of 99 galleries')
+    expect(foot?.textContent).toContain('3 galleries')
     // The hidden row still renders only inside its own disclosure.
     ;(container.querySelector('#native-hidden-title') as HTMLButtonElement).click()
     await settle()
@@ -2747,12 +2747,15 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Explore Visionary') as HTMLButtonElement
     expect(learn).toBeDefined()
     learn.click()
     await settle()
     // Visiting the Visionary introduction never touches the store.
     expect(presented).toBe(0)
+    expect(container.textContent).toContain('Camera Roll · Italy')
+    ;[...container.querySelectorAll('button')].find(button => button.textContent === 'Subscription options')!.click()
+    await settle()
     const entry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'See price in the App Store') as HTMLButtonElement
     expect(entry).toBeDefined()
     entry.click()
@@ -2778,8 +2781,11 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Explore Visionary') as HTMLButtonElement
     learn.click()
+    await settle()
+    expect(container.textContent).toContain('Camera Roll · Italy')
+    ;[...container.querySelectorAll('button')].find(button => button.textContent === 'Subscription options')!.click()
     await settle()
     const entry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'See price in the App Store') as HTMLButtonElement
     entry.click()
@@ -2806,11 +2812,14 @@ describe('signed-in account area', () => {
     await settle()
 
     await openSettings(container)
-    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Upgrade to Visionary?') as HTMLButtonElement
+    const learn = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Explore Visionary') as HTMLButtonElement
     learn.click()
     await settle()
     // The store stays closed until the explicit CTA inside Visionary.
     expect(presented).toBe(0)
+    expect(container.textContent).toContain('Camera Roll · Italy')
+    ;[...container.querySelectorAll('button')].find(button => button.textContent === 'Subscription options')!.click()
+    await settle()
     const entry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'See price in the App Store') as HTMLButtonElement
     entry.click()
     await settle()

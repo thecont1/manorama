@@ -130,7 +130,7 @@ describe('public manifest shape', () => {
 })
 
 describe('read-only boundaries', () => {
-  test('downgrade locks newer galleries without denying public viewing', async () => {
+  test('legacy read-only rows remain protected independently of tier', async () => {
     const account = { accountId: 'dbid:AAAauditreadonly', displayName: 'Read Only Owner' }
     await seedTestUser(account)
     await setUserTier(account.accountId, 'pro')
@@ -143,6 +143,9 @@ describe('read-only boundaries', () => {
     }
     await setUserTier(account.accountId, 'free')
     const cookie = await sessionCookieFor(account.accountId)
+    const { memoryGalleries } = await import('../../app/lib/gallery-repository')
+    expect((await getStoredGallery(account.accountId, 'gallery-9'))?.readOnly).toBe(false)
+    memoryGalleries(account.accountId).get('gallery-9')!.readOnly = true
     expect((await getStoredGallery(account.accountId, 'gallery-9'))?.readOnly).toBe(true)
     for (const method of ['PATCH', 'DELETE']) {
       const response = await api.request('/api/galleries/gallery-9', {
@@ -157,7 +160,7 @@ describe('read-only boundaries', () => {
     const list = await api.request('/api/galleries', { headers: { Cookie: cookie } }, env)
     expect((await list.json() as { galleries: unknown[] }).galleries).toHaveLength(10)
     await setUserTier(account.accountId, 'pro', undefined, '2027-12-05T00:00:00.000Z')
-    expect((await getStoredGallery(account.accountId, 'gallery-9'))?.readOnly).toBe(false)
+    expect((await getStoredGallery(account.accountId, 'gallery-9'))?.readOnly).toBe(true)
   })
 
   test('old galleries never expire and ordinary owner deletion still works', async () => {

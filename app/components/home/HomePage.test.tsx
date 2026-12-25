@@ -9,7 +9,6 @@ import renderer from '../../routes/_renderer'
 import indexPage from '../../routes/index'
 import { resetUserStore } from '../../lib/user-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from '../../lib/test-fixtures'
-import { FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT } from '../../../packages/core/account'
 
 const HEADLINE = 'Your photographic life. One beautiful Library.'
 const HEADLINE_HTML =
@@ -292,10 +291,9 @@ describe('the pricing section', () => {
 
   test('states the limits the policy actually enforces', () => {
     const html = page()
-    expect(html).toContain(`${FREE_GALLERY_LIMIT} Cloud and Local galleries combined`)
-    expect(html).toContain(`${PAID_GALLERY_LIMIT} Cloud and Local galleries combined`)
-    expect(html).toContain('Camera Roll: one-month trial from sign-up')
-    expect(html).toContain('Each device mirror counts once')
+    expect(html.match(/Unlimited Cloud and Local galleries/g)?.length).toBeGreaterThanOrEqual(2)
+    expect(html).toContain('Camera Roll: one-month trial starting with your first successful scan')
+    expect(html).toContain('All your galleries remain editable')
     expect(html).not.toContain('temporary cloud galleries')
     expect(html).not.toContain('30 days')
   })
@@ -310,13 +308,13 @@ describe('the pricing section', () => {
   test('states the approved comparison and shared features', () => {
     const html = page()
     expect(html).toContain('Offline copies on iPhone and iPad')
-    expect(html).toContain('Choose a larger allowance')
+    expect(html).toContain('Choose any Vault size')
     expect(html).toContain('Browse everything you&#39;ve saved on iPhone and iPad')
     expect(html).toContain('This gallery')
     expect(html).toContain('All saved galleries')
     expect(html).toContain('Included with both')
     expect(html).toContain('The same viewing')
-    expect(html).toContain('Editing galleries within your allowance')
+    expect(html).toContain('Editing every gallery')
   })
 
   test('carries the approved qualification and renewal notes', () => {
@@ -438,7 +436,7 @@ describe('the copy makes no promise the product does not keep', () => {
     const text = page()
       .replace(APPROVED, '')
       // The approved Camera Roll trial is not a trial of the paid plan.
-      .replace(/one-month trial from sign-up/gi, '')
+      .replace(/one-month trial starting with your first successful scan/gi, '')
       .replace(/<[^>]*>/g, ' ')
       .replace(/&[a-z]+;/g, ' ')
     for (const [pattern, label] of FORBIDDEN) {

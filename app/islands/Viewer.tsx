@@ -1253,7 +1253,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // the adopt pill waiting.
   const adoptResetRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [adoptState, setAdoptState] = useState<'idle' | 'busy' | 'failed'>('idle')
-  const [adoptError, setAdoptError] = useState<{ message: string; atLimit: boolean } | null>(null)
+  const [adoptError, setAdoptError] = useState<{ message: string } | null>(null)
   const addToLibrary = onAddToLibrary ?? (viewerRole === 'member' && galleryOwner ? () => {
     if (adoptState === 'busy') return
     if (adoptResetRef.current) clearTimeout(adoptResetRef.current)
@@ -1271,9 +1271,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           window.location.assign(payload.galleryUrl)
           return
         }
-        setAdoptError({ message: payload.error || 'That gallery could not be added. Try again.', atLimit: payload.code === 'GALLERY_LIMIT' })
+        setAdoptError({ message: payload.error || 'That gallery could not be added. Try again.' })
       } catch {
-        setAdoptError({ message: 'That gallery could not be added. Check your connection and try again.', atLimit: false })
+        setAdoptError({ message: 'That gallery could not be added. Check your connection and try again.' })
       }
       setAdoptState('failed')
       adoptResetRef.current = setTimeout(() => setAdoptState('idle'), 3200)
@@ -1313,7 +1313,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         disabled={addToLibraryBusy ?? adoptState === 'busy'}
       />
       {adoptError ? <p class="m-note m-panel-note" role="alert">{adoptError.message}</p> : null}
-      {adoptError?.atLimit && libraryHref ? <ActionRow label="View allowance" href={`${libraryHref}?settings=1`} /> : null}
     </ActionGroup>
   ) : resolvedSignInHref ? (
     <ActionGroup>

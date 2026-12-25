@@ -30,13 +30,13 @@ const QUESTIONS = [
   {
     q: 'Can I keep galleries someone else shares with me?',
     a: [
-      'Yes. Add to Library saves your own copy to view. It counts toward your allowance, and it does not let you edit the original.',
+      'Yes. Add to Library saves your own copy to view. It does not let you edit the original.',
     ],
   },
   {
     q: 'Can I use local folders, and do they sync?',
     a: [
-      'Local folders open in place in the Mac and Windows apps. Cloud and Local galleries share the same allowance: 9 for Free, 99 for Visionary. The same folder on two devices counts twice.',
+      'Local folders open in place in the Mac and Windows apps. Both plans include unlimited Cloud and Local galleries.',
       'Only titles and counts sync to your account, never the photographs, and a local gallery opens only on the computer that has the folder.',
       'The names show up in your Library on the web and on your phone too, so you can see what your Mac is holding without opening it.',
     ],
@@ -48,14 +48,14 @@ const QUESTIONS = [
   {
     q: 'What happens when I return to Free?',
     a: [
-      'Your first 9 galleries, oldest first, stay editable. The rest become read-only: their public links and photographs stay available, but you cannot edit or remove them.',
-      'Returning to Visionary restores control of every gallery. Camera Roll access ends when you downgrade.',
+      'All galleries stay available and editable, including those made with Camera Roll. You can keep creating galleries for free. Visionary features stop, but your existing Vault contents are not purged.',
+      'Your Vault settings stay the same. Camera Roll access ends when you downgrade.',
     ],
   },
   {
     q: 'Can I use Manorama offline?',
     a: [
-      'On iPhone and iPad, the galleries you have kept a copy of open without a connection. Free includes up to 256 MB; Visionary lets you choose a larger allowance.',
+      'On iPhone and iPad, saved copies open without a connection. Choose your Vault size on either plan, including unlimited.',
       'Free keeps browsing within this gallery. Visionary can browse all saved galleries. The web needs a connection.',
     ],
   },

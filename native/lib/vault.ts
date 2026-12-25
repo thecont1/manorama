@@ -5,7 +5,7 @@ export const VAULT_VERSION = 1
 export const VAULT_ROOT = 'manorama-vault-v1'
 export const VAULT_INDEX_PATH = `${VAULT_ROOT}/index.json`
 export const VAULT_DIRECTORY = Directory.LibraryNoCloud
-/** Default cap, and the Free-plan ceiling: 256 MiB of index-recorded entry bytes. */
+/** Device default, not a plan limit. A null preference selects unlimited. */
 export const DEFAULT_VAULT_CAP_BYTES = 256 * 1024 * 1024
 export const VAULT_KEY_PREFIX = 'manorama-vault-key-v1'
 
@@ -397,6 +397,12 @@ export class EncryptedVault {
   async write(galleryId: string, entryId: string, plaintext: Uint8Array, guard?: VaultWriteGuard): Promise<void> {
     return this.serial(async () => {
       if (guard && this.isStale(guard.since)) throw new VaultStaleWriteError()
+      // A previously saved cache can exceed the selected device size.
+      // Never let a background write turn that into a bulk eviction.
+      const existing = await this.loadIndex()
+      if (Object.values(existing.entries).reduce((sum, entry) => sum + entry.bytes, 0) > this.capBytes) {
+        throw new VaultEntryTooLargeError()
+      }
       // Size is known before encryption: reject before a key is minted, so a
       // rejected oversized write cannot strand an unreachable gallery key.
       if (HEADER_BYTES + NONCE_BYTES + plaintext.length + TAG_BYTES > this.capBytes) { this.diagnose?.('write.too-large', `${galleryId}/${entryId} plain=${plaintext.length} cap=${this.capBytes}`); throw new VaultEntryTooLargeError() }
@@ -406,7 +412,7 @@ export class EncryptedVault {
       let committed = false
       try {
         const record = await pack(loaded.key, galleryId, entryId, plaintext, this.crypto); if (record.length > this.capBytes) throw new VaultEntryTooLargeError()
-        index = await this.loadIndex(); const id = entryKey(galleryId, entryId); const old = index.entries[id]
+        index = existing; const id = entryKey(galleryId, entryId); const old = index.entries[id]
         const path = old ? this.replacementPath(galleryId, entryId) : entryPath(galleryId, entryId)
         const temporary = `${path}.tmp`
         await this.storage.write(temporary, record)

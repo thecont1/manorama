@@ -115,7 +115,7 @@ describe('computeOpsMetrics', () => {
 
     // Queues: never-shared fires only for the post-floor account; the
     // source trouble row carries provider + class.
-    for (const kind of ['stalled', 'neverShared', 'nearCap', 'lapsing', 'sourceTrouble', 'newPaid'] as const) {
+    for (const kind of ['stalled', 'neverShared', 'lapsing', 'sourceTrouble', 'newPaid'] as const) {
       expect(metrics.queues[kind]).toBeDefined()
     }
     expect(metrics.queues.neverShared.map((r) => r.accountId)).toEqual(['stalled-never-shared'])
@@ -132,15 +132,14 @@ describe('computeOpsMetrics', () => {
     expect(metrics.acquisition.topReferrers[0]).toEqual({ ownerSlug: 'healthy', signups: 1 })
   })
 
-  test('stalled queue needs 48h and zero galleries; nearCap respects the free cap', () => {
+  test('stalled queue needs 48h and zero galleries; gallery counts never trigger upsells', () => {
     const fresh = account({ accountId: 'fresh', ownerSlug: 'fresh', createdAt: iso(NOW - DAY), galleryCount: 0, firstGalleryAt: undefined })
     const emptyOld = account({ accountId: 'empty', ownerSlug: 'empty', createdAt: iso(NOW - 4 * DAY), galleryCount: 0 })
     const nearCap = account({ accountId: 'near', ownerSlug: 'near', createdAt: iso(NOW - 30 * DAY), galleryCount: 8, firstGalleryAt: iso(NOW - 29 * DAY) })
     const m = computeOpsMetrics(bundle({ accounts: [fresh, emptyOld, nearCap] }), { now: NOW })
     const stalled = m.queues.stalled.map((r) => r.accountId)
     expect(stalled).toEqual(['empty'])
-    const near = m.queues.nearCap.map((r) => r.accountId)
-    expect(near).toEqual(['near'])
+    expect(m.queues).not.toHaveProperty('nearCap')
   })
 
   test('operators toggle and disabled accounts are excluded from every fold', () => {

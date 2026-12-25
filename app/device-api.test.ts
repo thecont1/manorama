@@ -293,7 +293,7 @@ describe('forgetting and expiry', () => {
     }
     await setUserTier(owner.id, 'free', env())
     const before = await db.prepare('SELECT COUNT(*) AS count FROM device_galleries WHERE owner_id = ? AND read_only = 1').bind(owner.id).first<{ count: number }>()
-    expect(before?.count).toBe(3)
+    expect(before?.count).toBe(0)
     for (const id of devices.slice(0, 2)) expect((await forgetAs({ Authorization: owner.bearer }, id)).status).toBe(200)
     const after = await db.prepare('SELECT COUNT(*) AS count, SUM(read_only) AS locked FROM device_galleries WHERE owner_id = ?').bind(owner.id).first<{ count: number; locked: number }>()
     expect(after).toEqual({ count: 4, locked: 0 })

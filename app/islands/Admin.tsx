@@ -4,7 +4,7 @@ import type { GallerySummary } from '../lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { Device } from '../../packages/core/devices'
 import { friendlySourceError } from '../lib/source-errors'
-import { galleryLimit, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import type { AuthProvider } from '../lib/identity-repository'
 import { encodeStripeAccountRef } from '../lib/stripe-account-ref'
 import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../../native/lib/fold'
@@ -955,7 +955,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   const galleryCount = deviceCountFailed && accountGalleryCount !== null
     ? accountGalleryCount
     : galleries.length + deviceGalleries.length
-  const accountGalleryLimit = galleryLimit(tier)
   const menuGallery = menuSlug ? liveGalleries.find((gallery) => gallery.slug === menuSlug) ?? null : null
   const galSettingsGallery = galSettingsSlug ? liveGalleries.find((gallery) => gallery.slug === galSettingsSlug) ?? null : null
   const shareGallery = shareSlug ? liveGalleries.find((gallery) => gallery.slug === shareSlug) ?? null : null
@@ -1011,9 +1010,9 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           </div>
         </div>
         <p class="admin-library-sub">{tier === 'pro' ? (
-          <>You are a manorama <strong>Visionary</strong> hosting <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries.</>
+          <>You are a manorama <strong>Visionary</strong> hosting <strong>{galleryCount}</strong> {galleryCount === 1 ? 'gallery' : 'galleries'}.</>
         ) : (
-          <>You are a manorama <strong>Free User</strong> hosting <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
+          <>You are a manorama <strong>Free User</strong> hosting <strong>{galleryCount}</strong> {galleryCount === 1 ? 'gallery' : 'galleries'}. <a class="admin-upgrade-link" href={upgradeHref}>Upgrade to Visionary?</a></>
         )}</p>
         {adsShow && accountAd ? (
           /* The sponsored panel sits between the Library heading and the
@@ -1184,7 +1183,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           onUnlinkIdentity={(provider) => void removeIdentity(provider)}
           tier={tier}
           galleryCount={galleryCount}
-          galleryLimit={accountGalleryLimit}
           upgradeHref={upgradeHref}
           theme={theme}
           onTheme={setTheme}
@@ -1258,7 +1256,6 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
           readOnly={galSettingsGallery.readOnly}
           mediaCount={summaryMediaCount(galSettingsGallery)}
           libraryHref={`/${owner}`}
-          upgradeHref={upgradeHref}
           onOpen={blockedProviderFor(galSettingsGallery) === 'proton' ? undefined : () => { openGallery(galSettingsGallery) }}
           onOpenSource={galSettingsGallery.sourceUrl ? () => {
             // The menu's old View source row: an encrypted v2 gallery

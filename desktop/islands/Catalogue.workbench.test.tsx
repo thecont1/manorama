@@ -863,7 +863,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a cancelled Pro vault poll cannot restore unlimited storage over a new Free Library', async () => {
+  test('the unlimited Vault preference survives a change from Visionary to Free', async () => {
     const { desktopVault } = await import('../lib/vault')
     const { desktopVaultPersistence } = await import('../lib/offline-gallery')
     const { resolveVaultCap, saveVaultCapPreference, VAULT_CAP_PREFERENCE_KEY } = await import('../../native/lib/vault-settings')
@@ -880,7 +880,7 @@ describe('desktop catalogue workbench', () => {
     try {
       await saveVaultCapPreference(null, desktopVaultPersistence)
       await mount(true, undefined, 'pro')
-      expect(desktopVault.cap).toBe(resolveVaultCap('pro', null))
+      expect(desktopVault.cap).toBeNull()
       // Only intercept the meter's next tick, not the separate tier effect.
       desktopVaultPersistence.get = async (key) => {
         const value = get(key)
@@ -895,7 +895,7 @@ describe('desktop catalogue workbench', () => {
       expect(held).toBe(true)
       mounts.unmountAll()
       await mount(true, undefined, 'free')
-      const freeCap = resolveVaultCap('free', null)
+      const freeCap = resolveVaultCap(null)
       expect(desktopVault.cap).toBe(freeCap)
       gate.resolve()
       await settle()
@@ -3160,9 +3160,13 @@ describe('desktop catalogue workbench', () => {
     await settle()
     const rail = container.querySelector('.admin-rail')!
     expect(rail.textContent).toContain('Free User')
-    const upgrade = rail.querySelector<HTMLAnchorElement>('a.admin-upgrade-link')
-    expect(upgrade?.textContent).toBe('Upgrade to Visionary?')
-    expect(upgrade?.getAttribute('href')).toBe('mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade')
+    const explore = rail.querySelector<HTMLButtonElement>('button.admin-upgrade-link')!
+    expect(explore.textContent).toBe('Explore Visionary')
+    expect(rail.querySelector('a.admin-upgrade-link')).toBeNull()
+    explore.click()
+    await settle()
+    expect(container.textContent).toContain('Camera Roll · Italy')
+    expect(container.querySelector('a.admin-upgrade-link')?.getAttribute('href')).toBe('mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade')
     expect(rail.textContent).not.toContain('This Mac')
     expect(rail.textContent).not.toContain('Catalogue synced')
     expect(rail.querySelector('.desktop-toast-stack .admin-toast')).toBeNull()
@@ -3542,7 +3546,7 @@ describe('desktop catalogue workbench', () => {
     // The plan group names the tier and the three gallery counts; Temporary
     // galleries are a Free-tier concept and stay off a Visionary sheet.
     expect(screen.textContent).toContain('Visionary')
-    expect(screen.textContent).toContain('Galleries2 of 99')
+    expect(screen.textContent).toContain('Galleries2')
     expect(screen.textContent).toContain('Hidden galleries')
     expect(screen.textContent).not.toContain('Temporary galleries')
     // The byline is gone — the About group carries a plain copyright notice.
@@ -4922,7 +4926,7 @@ describe('desktop device legend', () => {
       expect(tile.textContent).toContain('Read-only')
       tile.querySelector<HTMLButtonElement>(`[aria-label="${orphanRow.title} actions"]`)!.click()
       await settle()
-      expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+      expect(container.textContent).toContain('Sync your Library to refresh its permissions')
       expect((menuItem(container, 'Remove gallery') as HTMLButtonElement).disabled).toBe(true)
       menuItem(container, 'Forget that device…')!.click()
       await settle()
@@ -5104,7 +5108,7 @@ describe('folder drop add', () => {
     expect(galleryCount()).toBe(1)
   })
 
-  test('a Free folder drop checks the shared cap before scanning or committing', async () => {
+  test('Free folder drops require no quota preflight', async () => {
     const container = await mount(true, undefined, 'free')
     const original = globals.fetch
     globals.fetch = (async (url: string, init?: RequestInit) => String(url).endsWith('/api/galleries/creation-access')
@@ -5114,16 +5118,12 @@ describe('folder drop add', () => {
       dropDirs({ '/drop/a': [jpg('a1.jpg')] })
       emitFoldersDropped(['/drop/a'])
       await settle()
-      expect(toast(container)).toContain('All 9 gallery slots')
-      expect(calls('commit_dropped_roots')).toHaveLength(0)
-      expect(calls('discard_dropped_roots')).toHaveLength(1)
-      expect(galleryCount()).toBe(1)
-      expect(invokeCalls.filter((call) => call.command === 'plugin:fs|read_dir'
-        && (call.args as { path?: string } | undefined)?.path === '/drop/a')).toHaveLength(0)
+      expect(calls('commit_dropped_roots')).toHaveLength(1)
+      expect(galleryCount()).toBe(2)
     } finally { globals.fetch = original }
   })
 
-  test('a two-folder batch at 8 of 9 is refused before copying or persisting', async () => {
+  test('a two-folder batch ignores legacy limits', async () => {
     const container = await mount(true, undefined, 'free')
     const original = globals.fetch
     const requests: unknown[] = []
@@ -5147,10 +5147,10 @@ describe('folder drop add', () => {
         .find((button) => button.textContent?.trim() === 'Add 2 galleries')!
         .click()
       await settle()
-      expect(requests).toEqual([{ cameraRoll: false, count: 2 }])
-      expect(calls('commit_dropped_roots')).toHaveLength(0)
-      expect(galleryCount()).toBe(1)
-      expect(toast(container)).toContain('up to 9 galleries')
+      expect(requests).toEqual([])
+      expect(calls('commit_dropped_roots')).toHaveLength(1)
+      expect(galleryCount()).toBe(3)
+      expect(toast(container)).toContain('2 galleries added.')
     } finally { globals.fetch = original }
   })
 

@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import type { DeviceGallery, DeviceGalleryInput } from '../../packages/core/device-gallery'
-import { accountGalleryReconciliationStatements, assertAccountGalleryCreation, getStoredGallery, reconcileAccountGalleries } from './gallery-repository'
+import { assertAccountGalleryCreation, getStoredGallery } from './gallery-repository'
 import { assertGalleryEditable, cameraRollRequiredError, GalleryPolicyError } from './gallery-policy'
 import { getUserByAccountId } from './user-repository'
 import { canUseCameraRoll, trialEndsAtFor } from '../../packages/core/account'
@@ -10,7 +10,7 @@ export type DeviceGalleryEnv = { DB?: D1Database }
 
 const runtimeDeviceGalleries = new Map<string, Map<string, DeviceGallery>>()
 
-/** Internal dev-store seam for the combined account reconciliation. */
+/** In-memory device catalogue used by development and tests. */
 export const memoryDeviceGalleries = (ownerId: string): Map<string, DeviceGallery> => {
   let store = runtimeDeviceGalleries.get(ownerId)
   if (!store) {
@@ -124,13 +124,12 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
       if (current?.readOnly) return readOnlySyncResult(current, input)
       if (!current) await assertAccountGalleryCreation(ownerId, env, {
         cameraRoll: input.creationSource === 'camera-roll',
-        onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env),
       })
       await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
       const updatedAt = new Date().toISOString()
       const cameraRollInsert = !current && input.creationSource === 'camera-roll'
       const cameraRollUser = cameraRollInsert ? await getUserByAccountId(ownerId, env) : null
-      const cameraRollTrialEndsAt = cameraRollUser?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(cameraRollUser?.createdAt)
+      const cameraRollTrialEndsAt = cameraRollUser?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(cameraRollUser?.cameraRollTrialStartedAt)
       const write = current
         ? db.prepare(`UPDATE device_galleries SET
             title = ?, source_kind = ?, item_count = ?,
@@ -152,7 +151,7 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
             WHERE NOT EXISTS (SELECT 1 FROM galleries WHERE owner_id = ? AND slug = ? AND read_only = 1)
               AND (? = 0 OR EXISTS (
                 SELECT 1 FROM users WHERE account_id = ?
-                  AND (tier = 'pro' OR (camera_roll_trial_revoked_at IS NULL AND datetime(?) > datetime('now')))
+                  AND (tier = 'pro' OR (camera_roll_trial_revoked_at IS NULL AND camera_roll_trial_started_at IS NOT NULL AND julianday(?) > julianday('now')))
               ))`)
           .bind(ownerId, id, input.title, input.sourceKind, input.itemCount, input.deviceId,
             input.publicGallerySlug ?? null, input.hidden === undefined ? null : Number(input.hidden), updatedAt, updatedAt,
@@ -160,9 +159,7 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
             cameraRollInsert ? 1 : 0, ownerId, cameraRollTrialEndsAt)
       let changes = 0
       try {
-        const [result] = await db.batch(current
-          ? [write]
-          : [write, ...accountGalleryReconciliationStatements(ownerId, db)])
+        const [result] = await db.batch([write])
         changes = result.meta.changes ?? 0
       } catch (error) {
         if (!current && attempt === 0 && String(error).includes('UNIQUE')) continue
@@ -198,7 +195,7 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
       await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
       if (cameraRollInsert) {
         const latestUser = await getUserByAccountId(ownerId, env)
-        const latestTrial = latestUser?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(latestUser?.createdAt)
+        const latestTrial = latestUser?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(latestUser?.cameraRollTrialStartedAt)
         if (!canUseCameraRoll(latestUser?.tier ?? 'free', latestTrial)) throw cameraRollRequiredError()
       }
       if (!latest && !current && attempt === 0) continue
@@ -212,7 +209,6 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
   if (current?.readOnly) return readOnlySyncResult(current, input)
   if (!current) await assertAccountGalleryCreation(ownerId, env, {
     cameraRoll: input.creationSource === 'camera-roll',
-    onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env),
   })
   await assertLinkEditable(ownerId, input.publicGallerySlug, current?.publicGallerySlug, env)
   const updatedAt = new Date().toISOString()
@@ -227,7 +223,6 @@ export const putDeviceGallery = async (ownerId: string, id: string, input: Devic
     ...((input.hidden ?? latest?.hidden) ? { hidden: true } : {}),
   })
   if (!current) {
-    await reconcileAccountGalleries(ownerId, env)
     noteOwnerEvent({
       accountId: ownerId, kind: 'gallery_created', provider: 'local',
       detail: input.sourceKind === 'card' ? 'card' : 'folder',
@@ -278,7 +273,6 @@ export const deleteDeviceGallery = async (ownerId: string, id: string, env?: Dev
       .bind(ownerId, id)
     const [result] = await env.DB.batch([
       deletion,
-      ...accountGalleryReconciliationStatements(ownerId, env.DB),
     ])
     if (!result.meta.changes) await assertStoredEditable(ownerId, id, env)
     removed = (result.meta.changes ?? 0) > 0
@@ -286,7 +280,6 @@ export const deleteDeviceGallery = async (ownerId: string, id: string, env?: Dev
     const current = memoryDeviceGalleries(ownerId).get(id)
     if (current) assertGalleryEditable(current)
     removed = memoryDeviceGalleries(ownerId).delete(id)
-    if (removed) await reconcileAccountGalleries(ownerId, env)
   }
   return removed
 }

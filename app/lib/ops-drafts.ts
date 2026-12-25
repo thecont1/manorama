@@ -11,8 +11,6 @@ import { friendlySourceErrorClass } from './source-errors'
 export type OpsDraftKind =
   | 'stalled'
   | 'neverShared'
-  | 'nearCap'
-  | 'upgradeOffer'
   | 'lapsing'
   | 'sourceTrouble'
   | 'newPaid'
@@ -50,18 +48,6 @@ export const opsDraft = (kind: OpsDraftKind, ctx: OpsDraftContext): OpsDraft => 
         subject: 'Your manorama galleries are ready to share',
         body: `${greeting(name)},\n\nYou have ${galleries} on manorama but haven't shared a link yet. Sharing is one tap: open a gallery and copy its link — viewers never need an account.\n\nIf sharing felt like too many steps, tell me where it snagged.\n\n— The manorama team`,
       }
-    case 'nearCap':
-      return {
-        kind,
-        subject: 'You\'re close to the free gallery limit',
-        body: `${greeting(name)},\n\nYour ${galleries} put you near manorama's free limit of 9. Visionary raises it to 99 and removes the cap pressure entirely — $12 for the first year, then $20 a year.\n\nHappy to answer anything before you decide.\n\n— The manorama team`,
-      }
-    case 'upgradeOffer':
-      return {
-        kind,
-        subject: 'Visionary, on the house — for now',
-        body: `${greeting(name)},\n\nYou're at manorama's free gallery limit (${galleries}). I'd like to comp you Visionary while we learn what you want from it — no strings, and you can downgrade anytime.\n\n— The manorama team`,
-      }
     case 'lapsing':
       return {
         kind,
@@ -78,7 +64,7 @@ export const opsDraft = (kind: OpsDraftKind, ctx: OpsDraftContext): OpsDraft => 
       return {
         kind,
         subject: 'Welcome to Visionary — thank you',
-        body: `${greeting(name)},\n\nThank you for upgrading to Visionary. Your ${galleries} all keep full life, and you now have room for 99 galleries across cloud and local.\n\nIf anything about the upgrade felt unclear, or you have a feature request, reply here — it lands with me.\n\n— The manorama team`,
+        body: `${greeting(name)},\n\nThank you for upgrading to Visionary. Explore Camera Roll to rediscover photographs from your collection.\n\nIf anything about the upgrade felt unclear, or you have a feature request, reply here — it lands with me.\n\n— The manorama team`,
       }
   }
 }

@@ -139,18 +139,19 @@ export const fetchDeviceGalleries = async (
 }
 
 /** Fresh account state: the server is authoritative for the shared count
- * and the signup-anchored Camera Roll trial, including its revocation. */
-export type AccountProfile = { ownerSlug: string; tier?: 'free' | 'pro'; trialEndsAt: string | null; galleryCount: number; galleryLimit: number }
+ * and the activation-based Camera Roll trial, including its revocation. */
+export type AccountProfile = { ownerSlug: string; tier?: 'free' | 'pro'; cameraRollTrialAvailable?: boolean; trialEndsAt: string | null; galleryCount: number }
 
 /** Check before any local copy, extraction or upload. Only the intent crosses
  * the wire — never the selected paths or photographs. Creation checks again. */
 export const requireCreationAccess = async (
-  apiBase: string, token: string, cameraRoll = false, fetcher: typeof fetch = fetch, count = 1,
+  apiBase: string, token: string, cameraRoll = false, fetcher: typeof fetch = fetch,
 ): Promise<void> => {
+  if (!cameraRoll) return
   const response = await fetcher(`${normalizeApiBase(apiBase)}/api/galleries/creation-access`, {
     method: 'POST',
     headers: { ...bearer(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cameraRoll, ...(count > 1 ? { count } : {}) }),
+    body: JSON.stringify({ cameraRoll }),
   })
   const body = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; code?: string }
   if (!response.ok || body.ok !== true) throw new AccountApiError(response.status, body.error || 'Gallery creation access could not be checked', body.code)
@@ -176,9 +177,9 @@ export const fetchAccountProfile = async (
   if (typeof payload.ownerSlug !== 'string' || !payload.ownerSlug) throw new Error('Account response was incomplete')
   return {
     ownerSlug: payload.ownerSlug,
+    ...(payload.cameraRollTrialAvailable === true ? { cameraRollTrialAvailable: true } : {}),
     trialEndsAt: typeof payload.trialEndsAt === 'string' ? payload.trialEndsAt : null,
     galleryCount: typeof payload.galleryCount === 'number' ? payload.galleryCount : 0,
-    galleryLimit: typeof payload.galleryLimit === 'number' ? payload.galleryLimit : payload.tier === 'pro' ? 99 : 9,
     ...(payload.tier === 'free' || payload.tier === 'pro' ? { tier: payload.tier } : {}),
   }
 }

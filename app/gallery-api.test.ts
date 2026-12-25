@@ -973,6 +973,8 @@ describe('pinning and the lean library', () => {
     for (let index = 0; index < 9; index += 1) await seed(`meta-keep-${index}`, index + 10)
     await seed('meta-locked', 0)
     await setUserTier(TEST_OWNER.accountId, 'free')
+    const { memoryGalleries } = await import('./lib/gallery-repository')
+    memoryGalleries(TEST_OWNER.accountId).get('meta-locked')!.readOnly = true
     expect((await patch('meta-locked', { pinned: true })).status).toBe(403)
     expect((await patchPin('meta-locked', true)).status).toBe(200)
     expect((await getStoredGallery(TEST_OWNER.accountId, 'meta-locked'))?.pinnedAt).toBeTruthy()
@@ -988,12 +990,12 @@ describe('pinning and the lean library', () => {
     await seed('free-locked', 0)
     await setUserTier(TEST_OWNER.accountId, 'free')
     const before = await getStoredGallery(TEST_OWNER.accountId, 'free-locked')
-    expect(before?.readOnly).toBe(true)
+    expect(before?.readOnly).toBe(false)
     for (const pinned of [true, false]) {
       expect((await patchPin('free-locked', pinned)).status).toBe(200)
       const after = await getStoredGallery(TEST_OWNER.accountId, 'free-locked')
       expect(Boolean(after?.pinnedAt)).toBe(pinned)
-      expect(after?.readOnly).toBe(true)
+      expect(after?.readOnly).toBe(false)
       expect(after?.createdAt).toBe(before?.createdAt)
       expect(after?.images).toEqual(before?.images)
       expect(await countGalleries(TEST_OWNER.accountId)).toBe(10)

@@ -24,7 +24,7 @@ Pasting a supported link runs a server-side scan using platform credentials (Dro
 
 Added galleries are stored as metadata and ordered media manifests in D1. Original media bytes remain with the provider and are streamed through same-origin Manorama routes when the public gallery is viewed. Removing a gallery removes Manorama's reference only; it does not delete anything at the source.
 
-Free accounts have a shared 9-gallery allowance and Visionary accounts 99, across Cloud galleries and Local device mirrors. Galleries never expire. Downgrading preserves the oldest nine as editable and makes the remainder read-only without changing public viewing. Upgrading restores management. Camera Roll is included with Visionary and a one-month sign-up trial; downgrade revokes the trial. See Account gallery policy below.
+Both plans have unlimited Cloud and Local galleries and identical Vault storage settings. Changing plans changes capabilities only. See Account gallery policy below.
 
 The internal tier string is `free` | `pro`; **Visionary** is the product-facing name for `pro` (`packages/core/account.ts`, `app/components/home/entitlements.ts`). Product copy, the dashboard, the ops console and the pricing table all use the customer name; only the database and the API use the short string.
 
@@ -170,13 +170,13 @@ Remaining tables: `auth_identities` (linked sign-in methods), `auth_flows` (in-f
 
 ### Account gallery policy
 
-`packages/core/account.ts` defines the 9/99 limits. The server counts all Cloud rows and Local device mirrors together, including hidden and read-only galleries. A pin is only a view. Creation paths use `assertAccountGalleryCreation`; a full account receives `GALLERY_LIMIT` 403. Reconciliation marks race stragglers read-only rather than deleting them.
+Gallery totals are for display only. Neither creation nor billing ranks galleries or enforces a plan quota. The device Vault defaults to 256 MiB and supports unlimited on both plans.
 
-`setUserTier` writes the tier and both tables' read-only flags in one ordered batch. Downgrade ranks the combined gallery set oldest-first with stable identity tie-breakers; only the first nine stay editable. Upgrade clears every flag. Billing timestamps and event IDs protect the whole batch from stale or replayed events. All owner mutations except display-only pin/unpin refuse read-only galleries; public manifests and media remain available indefinitely. `Forget` is the one account-level exception: removing a device deletes every mirror that device published, including read-only mirrors, because the mirror and its device are one record of presence.
+`setUserTier` records the tier and its event in an ordered batch guarded by billing timestamp and event ID. It never writes gallery permissions. Legacy read-only guards remain for compatibility, not subscription enforcement.
 
 Migration 0027 adds `read_only` to both tables, stable `created_at` to device mirrors, and `camera_roll_trial_revoked_at` to users. Legacy retention/expiry columns remain physically present but are no longer selected by the Worker. They may only be dropped after this Worker deploys, following the 0022/0023 ordering rule. The expiry job and its cron are removed.
 
-Camera Roll access is derived from the tier or one calendar month after `users.created_at`, clamped to the following month's final day. Downgrade revokes any remaining trial. `/api/account` returns `trialEndsAt`, the shared count and the limit. Clients gate on launch/sync, and Camera Roll creation is checked at the server boundary. Gallery data and local catalogues survive loss of access; image bytes are never changed by this policy.
+Migration 0032 adds a nullable Camera Roll activation timestamp. After opt-in and a usable index, the app posts only an indexed boolean. An atomic first-write sets the start; retries return the original calendar-month deadline. A downgrade revokes the trial. Migration 0033 clears historical overflow flags on Cloud and Local galleries. No image bytes, paths or index contents are sent for activation.
 
 ## Provider ingestion
 
@@ -337,7 +337,7 @@ The opening surface (`native/islands/GalleryList.tsx`) shows the same icon-orb s
 
 ### Encrypted vault
 
-`native/lib/vault.ts` keeps per-gallery AES-256-GCM keys in the system keychain (`@aparajita/capacitor-secure-storage`, `whenUnlockedThisDeviceOnly`, no cloud sync) and encrypted thumbnail records in `LibraryNoCloud` under `manorama-vault-v1`. Each record carries a magic+version header, per-entry nonce, and AAD bound to gallery and entry IDs. The default cap is 256 MiB of index-recorded bytes for free accounts; `vault-settings.ts` widens it on Visionary and holds the vault-vs-stream load policy in ordinary app preferences — never in the vault, never on the server.
+`native/lib/vault.ts` keeps per-gallery AES-256-GCM keys in the system keychain (`@aparajita/capacitor-secure-storage`, `whenUnlockedThisDeviceOnly`, no cloud sync) and encrypted thumbnail records in `LibraryNoCloud` under `manorama-vault-v1`. Each record carries a magic+version header, per-entry nonce, and AAD bound to gallery and entry IDs. The default cap is 256 MiB of index-recorded bytes on every plan; `vault-settings.ts` restores the device choice (including unlimited) and holds the vault-vs-stream load policy in ordinary app preferences — never in the vault, never on the server.
 
 ### Offline galleries and Global View
 

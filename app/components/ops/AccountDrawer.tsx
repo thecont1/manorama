@@ -3,7 +3,7 @@ import { pushOverlay } from '../../lib/overlay-stack'
 import type { OpsAccount } from '../../lib/admin-metrics'
 import type { OwnerEventRow } from '../../lib/owner-events'
 import type { ActivityDayRow } from '../../lib/account-activity'
-import { relTime, PROVIDER_LABEL, DEVICE_KIND_LABEL, galleryCap } from './format'
+import { relTime, PROVIDER_LABEL, DEVICE_KIND_LABEL } from './format'
 import { OpsConfirmSheet } from './ConfirmSheet'
 
 /**
@@ -122,7 +122,7 @@ export const OpsAccountDrawer = ({ accountId, selfAccountId, onClose, onChanged 
           <div class="ops-drawer-body">
             <dl class="ops-drawer-facts">
               <div><dt>account id</dt><dd><code>{account.accountId}</code></dd></div>
-              <div><dt>plan</dt><dd>{account.tier === 'pro' ? 'Visionary' : 'Free'} · {total}/{galleryCap(account.tier)} galleries{account.localGalleryCount ? ` (${account.localGalleryCount} local)` : ''}</dd></div>
+              <div><dt>plan</dt><dd>{account.tier === 'pro' ? 'Visionary' : 'Free'} · {total} galleries{account.localGalleryCount ? ` (${account.localGalleryCount} local)` : ''}</dd></div>
               <div><dt>media</dt><dd>{account.mediaCount}</dd></div>
               <div><dt>sign-ins</dt><dd>{account.identityCount}{account.primaryProvider ? ` · first via ${account.primaryProvider}` : ''}</dd></div>
               <div><dt>signed up</dt><dd><span title={account.createdAt}>{relTime(account.createdAt).text}</span></dd></div>

@@ -33,12 +33,8 @@ export type OwnerGalleryPanelProps = {
   /** Drop the in-place head — the caller hoists it elsewhere (the
    *  Settings popover shows it as the intro above View). */
   headless?: boolean
-  /** The owner's library — the post-delete landing and the read-only
-   *  notice's Upgrade link when no `upgradeHref` is passed. */
+  /** The owner's Library, also the post-delete landing. */
   libraryHref?: string
-  /** The billing/mail upgrade destination — preferred over libraryHref
-   *  for the read-only notice's Upgrade link when the host has one. */
-  upgradeHref?: string
   /** An "Open gallery" row — hosts that are not already inside the
    *  gallery (the Library's settings sheet) pass it; the viewer does not. */
   onOpen?: () => void
@@ -139,7 +135,6 @@ export default function OwnerGalleryPanel({
   headless = false,
   mediaCount,
   libraryHref,
-  upgradeHref,
   onOpen,
   onReorder,
   onOpenSource,
@@ -396,7 +391,7 @@ export default function OwnerGalleryPanel({
       {readOnly ? (
         <p class="m-note m-owner-panel-lock">
           {GALLERY_READ_ONLY_MESSAGE}{' '}
-          {upgradeHref ?? libraryHref ? <a href={upgradeHref ?? libraryHref}>Upgrade</a> : null}
+          {libraryHref ? <a href={libraryHref}>Open Library</a> : null}
         </p>
       ) : null}
       {layer !== 'rest' || onOpen || onOpenSource ? (

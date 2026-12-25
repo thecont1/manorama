@@ -1,6 +1,6 @@
 import { deviceGalleryInput, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import { baseName } from './local-scan'
-import { fetchDeviceGalleries, refreshAccountGallery, requireCreationAccess } from './account'
+import { fetchDeviceGalleries, refreshAccountGallery } from './account'
 import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { normalizeApiBase } from './session'
 import type { ReadFileBytes, UploadFile, UploadProgress, UploadProvider } from './providers/types'
@@ -217,8 +217,7 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
     let shareUrl: string
     let published: { slug: string; galleryUrl: string; readOnly: boolean }
     if (existingShareUrl) {
-      // Resolve a retry or re-share before repairing partial uploads. The
-      // Worker accepts the existing gallery even when the account is at cap.
+      // Resolve a retry before repairing a partial upload.
       shareUrl = existingShareUrl
       published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
       if (published.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
@@ -226,7 +225,6 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
       if (repaired.shareUrl !== existingShareUrl) throw new Error('The repaired gallery link does not match the original gallery.')
       await refreshAccountGallery(deps.apiBase, deps.token, published.slug, { method: 'POST' }, deps.fetcher ?? fetch)
     } else {
-      await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)
       const uploaded = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
       shareUrl = uploaded.shareUrl
       published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)

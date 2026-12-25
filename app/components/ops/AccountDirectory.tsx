@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import type { OpsAccount } from '../../lib/admin-metrics'
-import { relTime, PROVIDER_LABEL, DEVICE_KIND_LABEL, VIA_LABEL, galleryCap } from './format'
+import { relTime, PROVIDER_LABEL, DEVICE_KIND_LABEL, VIA_LABEL } from './format'
 import { OpsAccountDrawer } from './AccountDrawer'
 import { OpsPanelHead } from './InfoNote'
 import { DirectoryInfo } from './info-copy'
@@ -23,7 +23,6 @@ type Filters = {
   country: string
   device: string
   source: string
-  cap: string
   createdWithin: string
   lastSeenWithin: string
   lastSeenNever: boolean
@@ -32,7 +31,7 @@ type Filters = {
 }
 
 const EMPTY_FILTERS: Filters = {
-  q: '', tier: '', disabled: '', country: '', device: '', source: '', cap: '',
+  q: '', tier: '', disabled: '', country: '', device: '', source: '',
   createdWithin: '', lastSeenWithin: '', lastSeenNever: false,
   sort: 'created', dir: 'desc',
 }
@@ -48,7 +47,6 @@ export const buildOpsAccountQuery = (f: Filters, drill: DirectoryDrill, cursor: 
   if (f.country) p.set('country', f.country === '__none__' ? '__none__' : f.country)
   if (f.device) p.set('device', f.device)
   if (f.source) p.set('source', f.source)
-  if (f.cap) p.set('cap', f.cap)
   if (f.createdWithin) p.set('createdWithin', f.createdWithin)
   if (f.lastSeenWithin) p.set('lastSeenWithin', f.lastSeenWithin)
   if (f.lastSeenNever) p.set('lastSeenNever', '1')
@@ -154,7 +152,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
 
   const activeFilterCount = [
     filters.tier, filters.disabled, filters.country, filters.device, filters.source,
-    filters.cap, filters.createdWithin, filters.lastSeenWithin,
+    filters.createdWithin, filters.lastSeenWithin,
     filters.lastSeenNever ? '1' : '', effectiveDrill?.metric ?? '',
   ].filter(Boolean).length + (search.trim() ? 1 : 0)
 
@@ -224,11 +222,6 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
               {SOURCE_OPTIONS.map((s) => <option key={s} value={s}>{PROVIDER_LABEL[s] ?? s}</option>)}
             </select>
           </label>
-          <label class="ops-filter-field">Cap
-            <select value={filters.cap} onChange={(e) => setFilter('cap', (e.target as HTMLSelectElement).value)}>
-              <option value="">any</option><option value="near">near cap (7–8)</option><option value="at">at cap (9)</option>
-            </select>
-          </label>
           <label class="ops-filter-field">Signed up within (days)
             <input type="number" min="1" placeholder="—" value={filters.createdWithin}
               onInput={(e) => setFilter('createdWithin', (e.target as HTMLInputElement).value)} />
@@ -280,7 +273,7 @@ export const OpsAccountDirectory = ({ drill, includeOperators, selfAccountId, fo
                   </th>
                   <td>{a.tier === 'pro' ? 'Visionary' : 'Free'}</td>
                   <td class="ops-cell-wrap">
-                    {total}/{galleryCap(a.tier)}{subs.length ? <span class="ops-cell-sub">{subs.join(' · ')}</span> : null}
+                    {total}{subs.length ? <span class="ops-cell-sub">{subs.join(' · ')}</span> : null}
                   </td>
                   <td class="ops-cell-wrap">{a.sources.length ? a.sources.map((s) => PROVIDER_LABEL[s.provider] ?? s.provider).join(' · ') : '—'}</td>
                   <td class="ops-cell-wrap">{a.devices.length ? a.devices.map((d) => DEVICE_KIND_LABEL[d.kind] ?? d.kind).join(' · ') : <span class="ops-cell-dim">web</span>}</td>

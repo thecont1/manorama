@@ -258,19 +258,17 @@ describe('shareLocalGallery', () => {
       slug: 'trip',
       galleryUrl: '/owner/trip',
     })
-    // With no existing link, account flags and creation access are checked
-    // before any upload.
+    // Recheck the mirror before uploading, never the owner's subscription.
     expect(order).toEqual([
       'https://manorama.xyz/api/device-galleries',
       'peek',
-      'https://manorama.xyz/api/galleries/creation-access',
       'upload',
       'https://manorama.xyz/api/galleries',
       'https://manorama.xyz/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
     ])
-    const galleriesBody = JSON.parse(calls[2]!.init?.body as string)
+    const galleriesBody = JSON.parse(calls[1]!.init?.body as string)
     expect(Object.keys(galleriesBody)).toEqual(['url'])
-    const putBody = JSON.parse(calls[3]!.init?.body as string)
+    const putBody = JSON.parse(calls[2]!.init?.body as string)
     expect(putBody.publicGallerySlug).toBe('trip')
     expect(uploads).toHaveLength(1)
   })
@@ -417,6 +415,6 @@ describe('shareLocalGallery', () => {
     })
     expect(outcome.status).toBe('failed')
     expect((outcome as { message: string }).message).toBe('provider offline')
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(1)
   })
 })

@@ -1,4 +1,7 @@
-# The 9/99 Tier System — Plan
+# Historical plan: 9/99 (superseded)
+
+Retired by owner decision on 2026-12-25 for 0.7.0. Do not implement this plan.
+See AGENTS.md invariants 5 and 12 and docs/manorama-redesign-decisions.md.
 
 Status: implemented; production rollout pending. Owner decisions locked 2026-12-05.
 Supersedes: the temporary/permanent retention model and every document section
@@ -21,7 +24,7 @@ feature with a one-month free trial anchored at sign-up, revoked on downgrade.
 | Read-only meaning | Publicly served at their URLs exactly as to any visitor — the audience never suffers for the owner's account state. The owner cannot curate, edit, republish, reorder, hide, or otherwise manage them |
 | Revival | Read-only is reversible state, not deletion. Re-upgrading restores full control a month or a year later, untouched |
 | Read-only signal | **Desaturated covers** in the Library — grayscale applies to covers only, and to strips where these galleries are pinned (or where future features expand galleries into strips). Titles stay live ink; no colour returns on hover — the grey is honest state, not a tease |
-| Camera Roll trial | One month from sign-up (`users.created_at`), then disabled for Free. Enforcement is client-side — scanning and clustering are on-device by design, so the honest boundary sits at server-mediated creation (graduation/publishing). No countdown UI; email reminders belong to the maturity era |
+| Camera Roll trial | One calendar month from opt-in and first usable index (`users.camera_roll_trial_started_at`). Sample photographs remain available indefinitely. Enforcement is client-side — scanning and clustering are on-device by design, so the honest boundary sits at server-mediated creation (graduation/publishing). No countdown UI; email reminders belong to the maturity era |
 | Camera Roll data | Nothing to preserve — clusters regenerate on every load; disabling is lossless |
 | Counting | Cloud galleries count 1 each, account-wide. Local galleries count 1 per device-mirror — the same folder on two devices counts 2. Hidden galleries count. Pin strips do not (they are views, not galleries) |
 | Races | Enforce-and-apologize — check-then-act is acceptable; over-cap stragglers degrade into read-only rather than rejecting sync batches |

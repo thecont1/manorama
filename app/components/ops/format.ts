@@ -38,5 +38,3 @@ export const VIA_LABEL: Record<string, string> = {
   gallery: 'gallery end-card', landing: 'landing page', utm: 'campaign link',
   app_store: 'app store', direct: 'direct',
 }
-
-export const galleryCap = (tier: string): number => (tier === 'pro' ? 99 : 9)

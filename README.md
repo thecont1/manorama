@@ -101,9 +101,9 @@ Keys written by pre-access-group builds live in the login keychain under ACLs bo
 
 ## Plans
 
-Free accounts can have **9 galleries**, and **Visionary** accounts **99**, shared across Cloud and Local. Each local device mirror counts once; hidden galleries count too. Galleries never expire. Pins are display views, not extra galleries.
+Free and Visionary both include unlimited Cloud and Local galleries. Changing plans never restricts creation, editing, sharing or deletion.
 
-**Visionary** costs $12 for your first year, then $20 a year, and includes Camera Roll. Free accounts can try Camera Roll for one month from sign-up. Downgrading ends Camera Roll access and leaves the oldest nine galleries editable; the rest become read-only but remain publicly viewable. Upgrading restores control without losing anything. Subscribe in the app or on the web.
+**Visionary** costs $12 for your first year, then $20 a year. It includes Camera Roll. Free includes a one-month Camera Roll trial after an explicitly requested scan finds a usable event. Both plans offer the same Vault controls, including unlimited. A plan change never alters storage settings or removes saved photographs.
 
 ## Downloads
 

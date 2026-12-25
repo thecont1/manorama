@@ -245,15 +245,15 @@ describe('the on-device local catalogue', () => {
     expect(held.written()).toBeNull()
   })
 
-  test('the shared cap refuses before the folder picker has side effects', async () => {
-    const calls: { options?: { extensions: string[]; maxItems: number } } = {}
+  test('local import persists without a quota request', async () => {
     const held = memoryStore()
-    await expect(addLocalGallery('https://api.test', {
-      store: held.store, bridge: bridgeStub(imported(), calls),
-      fetcher: async () => new Response(JSON.stringify({ code: 'GALLERY_LIMIT', error: 'All 9 slots are in use' }), { status: 403 }),
-    })).rejects.toThrow('All 9 slots')
-    expect(calls.options).toBeUndefined()
-    expect(held.written()).toBeNull()
+    const urls: string[] = []
+    await addLocalGallery('https://api.test', {
+      store: held.store, bridge: bridgeStub(imported(), {}),
+      fetcher: async url => { urls.push(String(url)); return new Response('{}', { status: 503 }) },
+    })
+    expect(urls.some(url => url.endsWith('/creation-access'))).toBe(false)
+    expect(held.written()).not.toBeNull()
   })
 
   test('read-only from the latest catalogue blocks a stale removal command', async () => {

@@ -104,8 +104,6 @@ export type OwnerComputation = {
   active7d: boolean
   active28d: boolean
   paid: boolean
-  atCap: boolean
-  nearCap: boolean
   onNative: boolean
   activated7d: boolean
   shared7d: boolean
@@ -118,7 +116,6 @@ export type OwnerComputation = {
   newPaid: boolean
 }
 
-const FREE_CAP = 9
 
 export const computeOwnerFlags = (
   account: OpsAccount,
@@ -142,8 +139,6 @@ export const computeOwnerFlags = (
   const lapsing = hasDayIn(addDays(today, -27), addDays(today, -14)) && !hasDayIn(addDays(today, -13), today)
 
   const paid = account.tier === 'pro'
-  const atCap = !paid && galleryTotal >= FREE_CAP
-  const nearCap = !paid && galleryTotal >= FREE_CAP - 2 && galleryTotal < FREE_CAP
 
   // Activation is a completed historical fact: prefer the immutable
   // gallery_created event over the earliest surviving gallery, which a
@@ -198,7 +193,7 @@ export const computeOwnerFlags = (
     galleryTotal,
     createdMs,
     cohortWeek: createdDay ? opsWeekStart(createdDay) : null,
-    active7d, active28d, paid, atCap, nearCap,
+    active7d, active28d, paid,
     onNative: account.devices.length > 0,
     activated7d, shared7d, returnedW2, retainedW4,
     lapsing, stalled, neverShared, sourceTrouble, newPaid,
@@ -498,15 +493,10 @@ export const computePlans = (ctx: OpsContext) => {
   const createdInRange = ctx.owners.filter((o) =>
     Number.isFinite(o.createdMs) && o.createdMs >= ctx.rangeStartMs && o.createdMs <= ctx.now).length
   const freeAtStart = Math.max(0, freeNow + promotions.length - demotions.length - createdInRange)
-  const nearCapHist = new Array(FREE_CAP + 1).fill(0) as number[]
-  let atCap = 0
   let readOnlyGalleries = 0
   let readOnlyOwners = 0
   for (const o of ctx.owners) {
     if (o.paid) continue
-    const g = Math.min(o.galleryTotal, FREE_CAP)
-    nearCapHist[g] += 1
-    if (o.atCap) atCap += 1
     if (o.account.readOnlyGalleryCount > 0) {
       readOnlyGalleries += o.account.readOnlyGalleryCount
       readOnlyOwners += 1
@@ -527,8 +517,6 @@ export const computePlans = (ctx: OpsContext) => {
       rate: freeAtStart > 0 ? promotions.length / freeAtStart : null,
       downgradeBySource,
     },
-    nearCapHistogram: nearCapHist,
-    atCap,
     readOnly: { galleries: readOnlyGalleries, owners: readOnlyOwners },
     cameraRollRevocations,
   }
@@ -703,16 +691,6 @@ export const computeQueues = (ctx: OpsContext) => {
         galleryCount: o.galleryTotal,
         reason: `${o.galleryTotal} ${o.galleryTotal === 1 ? 'gallery' : 'galleries'}, never shared a link`,
         ageHours: Math.max(0, Math.round((ctx.now - opsTimeMs(o.account.firstGalleryAt)) / 3600000)),
-      }),
-    ),
-    nearCap: queue(
-      (o) => (o.nearCap || o.atCap) && o.account.tier === 'free',
-      (o) => ({
-        accountId: o.account.accountId, ownerSlug: o.account.ownerSlug,
-        displayName: o.account.displayName, email: o.account.email,
-        galleryCount: o.galleryTotal,
-        reason: o.atCap ? `At the free cap (${o.galleryTotal}/${FREE_CAP} galleries)` : `Near the free cap (${o.galleryTotal}/${FREE_CAP} galleries)`,
-        ageHours: 0,
       }),
     ),
     lapsing: queue(
@@ -1125,7 +1103,6 @@ export type OpsAccountQuery = {
   country?: string
   device?: 'any' | 'yes' | 'no'
   source?: string
-  cap?: 'near' | 'at'
   createdWithinDays?: number
   lastSeenWithinDays?: number
   lastSeenNever?: boolean
@@ -1156,8 +1133,6 @@ const metricPredicate = (metric: string): ((o: OwnerComputation) => boolean) | n
     case 'retainedW4': return null // range-dependent — refined below
     case 'onNative': return (o) => o.onNative
     case 'paid': return (o) => o.paid
-    case 'nearCap': return (o) => o.nearCap || o.atCap
-    case 'atCap': return (o) => o.atCap
     case 'stalled': return (o) => o.stalled
     case 'neverShared': return (o) => o.neverShared
     case 'lapsing': return (o) => o.lapsing
@@ -1225,9 +1200,6 @@ export const listOpsAccounts = async (
     if (query.device === 'yes' && a.devices.length === 0) return false
     if (query.device === 'no' && a.devices.length > 0) return false
     if (query.source && !a.sources.some((s) => s.provider === query.source)) return false
-    const total = a.galleryCount + a.localGalleryCount
-    if (query.cap === 'at' && !(a.tier === 'free' && total >= FREE_CAP)) return false
-    if (query.cap === 'near' && !(a.tier === 'free' && total >= FREE_CAP - 2 && total < FREE_CAP)) return false
     if (query.createdWithinDays) {
       const ms = opsTimeMs(a.createdAt)
       if (!Number.isFinite(ms) || ms < now - query.createdWithinDays * DAY_MS) return false

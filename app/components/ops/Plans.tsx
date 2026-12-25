@@ -4,18 +4,16 @@ import { PlansInfo } from './info-copy'
 
 /**
  * Plans and revenue — tier split, conversions and downgrades in the period
- * by source, the near-cap histogram, read-only galleries and camera-roll
+ * by source, read-only galleries and camera-roll
  * revocations. Revenue amounts stay in RevenueCat and Stripe; the console
  * shows counts and links out, never invoices.
  */
 
-const FREE_CAP = 9
 
 export const OpsPlans = ({ plans, rangeDays }: { plans: OpsMetrics['plans']; rangeDays: number }) => {
-  const { tierSplit, conversions, nearCapHistogram, atCap, readOnly, cameraRollRevocations } = plans
+  const { tierSplit, conversions, readOnly, cameraRollRevocations } = plans
   const total = tierSplit.free + tierSplit.pro
   const freePct = total ? (tierSplit.free / total) * 100 : 0
-  const maxHist = Math.max(...nearCapHistogram, 1)
 
   return (
     <section class="ops-panel" aria-label="plans and revenue">
@@ -44,16 +42,8 @@ export const OpsPlans = ({ plans, rangeDays }: { plans: OpsMetrics['plans']; ran
           </p>
         </div>
         <div class="ops-plan-block">
-          <span class="ops-mini-label">gallery pressure</span>
-          <div class="ops-hist" role="img" aria-label="free owners by gallery count">
-            {nearCapHistogram.map((n, i) => (
-              <div key={i} class="ops-hist-col" title={`${n} free owners at ${i} ${i === 1 ? 'gallery' : 'galleries'}`}>
-                <div class="ops-hist-bar" style={`height:${Math.max(4, (n / maxHist) * 100)}%`} />
-                <span class="ops-hist-n">{i}</span>
-              </div>
-            ))}
-          </div>
-          <p class="ops-plan-line"><strong>{atCap}</strong> at cap · <strong>{readOnly.galleries}</strong> read-only galleries ({readOnly.owners} owners) · <strong>{cameraRollRevocations}</strong> camera-roll revocations</p>
+          <span class="ops-mini-label">Access</span>
+          <p class="ops-plan-line"><strong>{readOnly.galleries}</strong> legacy read-only galleries ({readOnly.owners} owners) · <strong>{cameraRollRevocations}</strong> Camera Roll trial revocations</p>
         </div>
       </div>
     </section>

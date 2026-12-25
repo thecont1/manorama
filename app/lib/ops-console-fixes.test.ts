@@ -87,7 +87,7 @@ describe('operations console review fixes', () => {
   test('directory queries carry the selected metrics range', () => {
     const query = new URLSearchParams(buildOpsAccountQuery(
       {
-        q: '', tier: '', disabled: '', country: '', device: '', source: '', cap: '',
+        q: '', tier: '', disabled: '', country: '', device: '', source: '',
         createdWithin: '', lastSeenWithin: '', lastSeenNever: false, sort: 'created', dir: 'desc',
       },
       { metric: 'activated' }, null, false, 28,

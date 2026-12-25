@@ -8,7 +8,8 @@ import viewerPage from './routes/[owner]/[slug]'
 import { resetUserStore, setUserTier } from './lib/user-repository'
 import { createGallery, resetGalleryStore, setGalleryPinned } from './lib/gallery-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from './lib/test-fixtures'
-import { galleryLimitMessage, GALLERY_READ_ONLY_MESSAGE } from '../packages/core/account'
+import { GALLERY_READ_ONLY_MESSAGE } from '../packages/core/account'
+import { memoryGalleries } from './lib/gallery-repository'
 import type { GalleryImage } from './lib/imagesource'
 import { WebSettings } from './components/WebSettings'
 import { GalleryDetailsView } from './components/GalleryDetailsView'
@@ -24,7 +25,6 @@ const renderSettings = (overrides: Partial<Parameters<typeof WebSettings>[0]> = 
   onUnlinkIdentity: () => {},
   tier: 'free',
   galleryCount: 3,
-  galleryLimit: 9,
   upgradeHref: '/upgrade',
   theme: 'dark',
   onTheme: () => {},
@@ -103,6 +103,7 @@ const seedReadOnlyOwner = async () => {
     createdAt: '2099-01-01T00:00:00.000Z',
   })
   await setUserTier(TEST_OWNER.accountId, 'free')
+  memoryGalleries(TEST_OWNER.accountId).get('locked')!.readOnly = true
 }
 
 describe('the dashboard renders read-only state', () => {
@@ -153,19 +154,18 @@ describe('the dashboard renders read-only state', () => {
   test('the Library sub line states the plan, the hosted counts, and the upgrade path', async () => {
     const html = await renderDashboard(seedReadOnlyOwner)
     expect(html).toContain('You are a manorama <strong>Free User</strong> hosting')
-    expect(html).toMatch(/hosting <strong>10<\/strong> of 9 galleries/)
+    expect(html).toMatch(/hosting <strong>10<\/strong> galleries/)
     expect(html).not.toContain('temporary gallery')
     expect(html).toContain('Upgrade to Visionary?')
   })
 
-  test('a read-only card signals its state and Details carries the upgrade path', async () => {
+  test('legacy read-only cards explain sync rather than selling an upgrade', async () => {
     const html = await renderDashboard(seedReadOnlyOwner)
     expect(html).toContain('data-read-only="true"')
     expect(html).not.toContain('data-retention=')
     const settings = renderSettings()
     expect(settings).toContain('Galleries never expire')
-    expect(settings).toContain('Cloud and Local galleries share one account-wide allowance')
-    expect(settings).toContain('3 of 9')
+    expect(settings).toContain('Unlimited Cloud and Local galleries')
 
     const card = cardSection(html, 'locked')
     // The card states the lock in its sub line; nothing on it is editable.
@@ -192,7 +192,6 @@ describe('the dashboard renders read-only state', () => {
       editable: false,
       streamOnly: false,
       platform: 'web',
-      upgradeHref: 'mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade',
       onBack: () => {},
       onOpen: () => {},
       onShare: () => {},
@@ -206,8 +205,8 @@ describe('the dashboard renders read-only state', () => {
     }))
     expect(details).toContain('Read-only')
     expect(details).toContain(GALLERY_READ_ONLY_MESSAGE)
-    expect(details).toContain('mailto:mahesh@thecontrarian.in')
-    expect(details).toContain('Upgrade')
+    expect(details).not.toContain('mailto:')
+    expect(details).not.toContain('Upgrade')
   })
 
   test('writable cards expose the rail links and the action menu', async () => {
@@ -287,8 +286,8 @@ describe('the dashboard renders read-only state', () => {
         })
       }
     })
-    const settings = renderSettings({ tier: 'pro', galleryLimit: 99 })
-    expect(settings).toContain('3 of 99')
+    const settings = renderSettings({ tier: 'pro' })
+    expect(settings).not.toContain('3 of 99')
     expect(settings).toContain('Galleries never expire')
     expect(settings).not.toContain('temporary')
   })
@@ -300,7 +299,7 @@ describe('the dashboard renders read-only state', () => {
     expect(await response.text()).toContain('Locked')
   })
 
-  test('a pro owner at 99 sees the persistent limit copy', async () => {
+  test('a pro owner at 99 sees no limit copy', async () => {
     const html = await renderDashboard(async () => {
       await setUserTier(TEST_OWNER.accountId, 'pro')
       for (let index = 0; index < 99; index += 1) {
@@ -309,9 +308,8 @@ describe('the dashboard renders read-only state', () => {
         })
       }
     })
-    const settings = renderSettings({ tier: 'pro', galleryCount: 99, galleryLimit: 99 })
-    expect(settings).toContain('99 of 99')
-    expect(settings).toContain(galleryLimitMessage('pro'))
+    const settings = renderSettings({ tier: 'pro', galleryCount: 99 })
+    expect(settings).not.toContain('99 of 99')
   })
 
   test('Settings carries the self-serve delete-account controls', async () => {

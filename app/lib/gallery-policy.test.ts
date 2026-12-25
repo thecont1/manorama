@@ -1,11 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { galleryLimitMessage, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import {
   assertGalleryEditable,
   cameraRollRequiredError,
   CAMERA_ROLL_REQUIRED_MESSAGE,
   GalleryPolicyError,
-  galleryLimitError,
 } from './gallery-policy'
 
 describe('gallery edit policy', () => {
@@ -24,14 +23,6 @@ describe('gallery edit policy', () => {
       expect(error).toMatchObject({ name: 'GalleryPolicyError', code: 'GALLERY_READ_ONLY', message: GALLERY_READ_ONLY_MESSAGE })
     }
     expect(gallery).toEqual({ readOnly: true })
-  })
-
-  test('both tier limits preserve their public code and tier-specific copy', () => {
-    for (const tier of ['free', 'pro'] as const) {
-      const error = galleryLimitError(tier)
-      expect(error).toBeInstanceOf(GalleryPolicyError)
-      expect(error).toMatchObject({ name: 'GalleryPolicyError', code: 'GALLERY_LIMIT', message: galleryLimitMessage(tier) })
-    }
   })
 
   test('the Camera Roll gate has a distinct actionable refusal', () => {

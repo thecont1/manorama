@@ -4,8 +4,8 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import {
-  assertAccountGalleryCreation, countGalleries, createGallery, createGalleryWithinLimit, deleteGallery,
-  getGallery, getStoredGallery, listGalleries, markGallerySourceChecked, reconcileAccountGalleries,
+  assertAccountGalleryCreation, countGalleries, createGallery, insertGallery, deleteGallery,
+  getGallery, getStoredGallery, listGalleries, markGallerySourceChecked, memoryGalleries,
   resetGalleryStore, setGalleryHidden, setGalleryPinned, setGalleryPositions, toSummary,
   updateGalleryHidden, updateGalleryImages, updateGalleryMetadata, updateGalleryOrder,
   updateGalleryRecord, updateGallerySlug, type GalleryEnv, type GalleryRecord,
@@ -14,7 +14,7 @@ import {
   deleteDeviceGallery, listDeviceGalleries, memoryDeviceGalleries, putDeviceGallery,
   resetDeviceGalleryStore, setDeviceGalleryHidden,
 } from './device-gallery-repository'
-import { deleteAccount, getUserByAccountId, resetUserStore, setUserTier, upsertUser } from './user-repository'
+import { deleteAccount, getUserByAccountId, resetUserStore, setUserTier, startCameraRollTrial, upsertUser } from './user-repository'
 import { GalleryPolicyError } from './gallery-policy'
 import { getGalleryKey, putGalleryKey } from './key-vault-repository'
 import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
@@ -70,8 +70,10 @@ beforeAll(async () => {
   await applyMigration(db, '0028_account_activity_days.sql')
   await applyMigration(db, '0029_owner_events.sql')
   await applyMigration(db, '0030_signup_attribution.sql')
+  await applyMigration(db, '0032_camera_roll_activation.sql')
   migrationCloud = (await db.prepare('SELECT read_only, retention, expires_at FROM galleries').all<typeof migrationCloud[number]>()).results
   migrationMirrors = (await db.prepare("SELECT read_only, created_at, updated_at FROM device_galleries WHERE owner_id = 'legacy-pro' ORDER BY id").all<typeof migrationMirrors[number]>()).results
+  await applyMigration(db, '0033_retire_gallery_quotas.sql')
 }, 30_000)
 afterAll(async () => { await proxy?.dispose() })
 
@@ -81,6 +83,13 @@ test('0027 preserves legacy rows, backfills stable mirror arrival, disarms expir
   expect(migrationMirrors.every((row) => row.created_at === row.updated_at)).toBe(true)
   expect(migrationMirrors.slice(0, 99).every((row) => row.read_only === 0)).toBe(true)
   expect(migrationMirrors[99].read_only).toBe(1)
+})
+
+test('0033 restores every legacy gallery without deleting rows', async () => {
+  for (const table of ['galleries', 'device_galleries']) {
+    const row = await proxy.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(read_only) AS locked FROM ${table}`).first()
+    expect(row).toMatchObject({ n: table === 'galleries' ? 1 : 109, locked: 0 })
+  }
 })
 
 type Backend = { env?: GalleryEnv }
@@ -123,25 +132,28 @@ const policyError = async (promise: Promise<unknown>, code: GalleryPolicyError['
 }
 const withBackend = (name: 'memory' | 'd1', fn: (b: Backend) => Promise<void>) => async () => fn(await openBackend(name))
 
+// Preserve legacy permission coverage without relying on the retired tier writer.
+const setLegacyFlags = async (b: Backend, value: boolean) => {
+  if (b.env?.DB) {
+    await b.env.DB.prepare("UPDATE galleries SET read_only = ? WHERE owner_id = ? AND slug = 'cloud-10'").bind(Number(value), OWNER).run()
+    await b.env.DB.prepare('UPDATE device_galleries SET read_only = ? WHERE owner_id = ? AND id = ?').bind(Number(value), OWNER, uuid(11)).run()
+  } else {
+    memoryGalleries(OWNER).get('cloud-10')!.readOnly = value
+    memoryDeviceGalleries(OWNER).get(uuid(11))!.readOnly = value
+  }
+}
+
 for (const backend of ['memory', 'd1'] as const) {
   describe(`account-wide accounting (${backend})`, () => {
-    for (const [tier, cap] of [['free', 9], ['pro', 99]] as const) {
-      test(`${tier} counts hidden cloud rows and mirrors toward ${cap}, with no extra slot for updates`, withBackend(backend, async (b) => {
+    for (const tier of ['free', 'pro'] as const) {
+      test(`${tier} can create and manage more than 99 galleries`, withBackend(backend, async b => {
         await seedUser(b, tier)
-        for (let i = 0; i < cap - 1; i++) await createGallery(OWNER, gallery(`g-${i}`), b.env)
-        await setGalleryHidden(OWNER, 'g-0', true, b.env)
-        const first = await putDeviceGallery(OWNER, uuid(1), mirrorInput({ hidden: true }), b.env)
-        expect(await countGalleries(OWNER, b.env)).toBe(cap)
-        expect(await createGalleryWithinLimit(OWNER, gallery('over-cap'), b.env)).toEqual({ ok: false, reason: 'limit' })
-        await policyError(createGallery(OWNER, gallery('over-wrapper'), b.env), 'GALLERY_LIMIT')
-        await policyError(putDeviceGallery(OWNER, uuid(2), mirrorInput(), b.env), 'GALLERY_LIMIT')
-        await policyError(assertAccountGalleryCreation(OWNER, b.env), 'GALLERY_LIMIT')
-        const updated = await putDeviceGallery(OWNER, uuid(1), mirrorInput({ title: 'Updated', itemCount: 4 }), b.env)
-        expect(updated.title).toBe('Updated')
-        expect(updated.createdAt).toBe(first.createdAt)
-        expect(updated.hidden).toBe(true)
-        expect(await countGalleries(OWNER, b.env)).toBe(cap)
-      }), 30_000)
+        for (let i = 0; i < 100; i++) await createGallery(OWNER, gallery('g-' + i), b.env)
+        await putDeviceGallery(OWNER, uuid(1), mirrorInput({ hidden: true }), b.env)
+        expect(await countGalleries(OWNER, b.env)).toBe(101)
+        expect((await listGalleries(OWNER, b.env)).every(row => !row.readOnly)).toBe(true)
+        expect(await deleteGallery(OWNER, 'g-99', b.env)).toBe(true)
+      }), 20000)
     }
 
     test('readOnly input cannot grant or remove permission; duplicate slugs and sources retain their refusal', withBackend(backend, async (b) => {
@@ -149,8 +161,8 @@ for (const backend of ['memory', 'd1'] as const) {
       const sourceUrl = 'https://www.dropbox.com/scl/fo/album'
       const created = await createGallery(OWNER, gallery('one', { sourceUrl, readOnly: true }), b.env)
       expect(created.readOnly).toBe(false)
-      expect(await createGalleryWithinLimit(OWNER, gallery('one'), b.env)).toEqual({ ok: false, reason: 'conflict' })
-      expect(await createGalleryWithinLimit(OWNER, gallery('two', { sourceUrl }), b.env)).toEqual({ ok: false, reason: 'duplicate-source' })
+      expect(await insertGallery(OWNER, gallery('one'), b.env)).toEqual({ ok: false, reason: 'conflict' })
+      expect(await insertGallery(OWNER, gallery('two', { sourceUrl }), b.env)).toEqual({ ok: false, reason: 'duplicate-source' })
       expect((await updateGalleryRecord(OWNER, { ...created, readOnly: true }, b.env))?.readOnly).toBe(false)
       expect(toSummary(created)).not.toHaveProperty('retention')
       expect(toSummary(created)).not.toHaveProperty('expiresAt')
@@ -159,48 +171,25 @@ for (const backend of ['memory', 'd1'] as const) {
       expect(parseDeviceGalleryInput({ ...mirrorInput(), creationSource: 'spoof' })).toBeNull()
     }))
 
-    test('downgrade reconciles one chronological sequence and revival a year later loses no content', withBackend(backend, async (b) => {
+    test('changing plans preserves both catalogues exactly, including hidden and pinned work', withBackend(backend, async b => {
       await seedCombined(b)
-      await setGalleryHidden(OWNER, 'cloud-0', true, b.env)
-      await setDeviceGalleryHidden(OWNER, uuid(1), true, b.env)
-      await setUserTier(OWNER, 'free', b.env, '2026-01-01T00:00:00.000Z')
-      expect(await countGalleries(OWNER, b.env)).toBe(12)
-      const clouds = await listGalleries(OWNER, b.env)
-      expect(clouds).toHaveLength(6)
-      expect(clouds.filter((row) => row.readOnly).map((row) => row.slug)).toEqual(['cloud-10'])
-      const mirrors = await listDeviceGalleries(OWNER, b.env)
-      expect(mirrors).toHaveLength(6)
-      expect(mirrors.filter((row) => row.readOnly).map((row) => row.id).sort()).toEqual([uuid(9), uuid(11)])
-      expect((await getGallery(OWNER, 'cloud-10', b.env))?.images).toEqual([image('cloud-10')])
-      await reconcileAccountGalleries(OWNER, b.env)
-      expect((await getGallery(OWNER, 'cloud-10', b.env))?.readOnly).toBe(true)
-      await setUserTier(OWNER, 'pro', b.env, '2027-01-01T00:00:00.000Z')
-      expect((await listGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
-      expect((await listDeviceGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
-      expect((await updateGalleryMetadata(OWNER, 'cloud-10', { title: 'Back' }, b.env))?.title).toBe('Back')
-      expect((await putDeviceGallery(OWNER, uuid(11), mirrorInput({ title: 'Back' }), b.env)).title).toBe('Back')
-      expect((await getStoredGallery(OWNER, 'cloud-0', b.env))?.hiddenAt).toBeTruthy()
-    }))
-
-    test('equal timestamps use stable type/id order, never title, pin, or sync recency', withBackend(backend, async (b) => {
-      await seedUser(b, 'pro')
-      const at = '2020-01-01T00:00:00.000Z'
-      for (let i = 7; i >= 0; i--) await createGallery(OWNER, gallery(`cloud-${i}`, { id: uuid(i), createdAt: at }), b.env)
-      for (const i of [12, 11, 10]) {
-        await putDeviceGallery(OWNER, uuid(i), mirrorInput(), b.env)
-        await stampMirror(b, uuid(i), at)
-      }
-      await setGalleryPinned(OWNER, 'cloud-7', true, b.env)
-      await putDeviceGallery(OWNER, uuid(10), mirrorInput({ title: 'Latest sync' }), b.env)
+      await setGalleryPinned(OWNER, 'cloud-10', true, b.env)
+      await setDeviceGalleryHidden(OWNER, uuid(11), true, b.env)
+      const snapshot = async () => [await listGalleries(OWNER, b.env), await listDeviceGalleries(OWNER, b.env)]
+      const before = await snapshot()
       await setUserTier(OWNER, 'free', b.env)
-      expect((await listGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
-      expect((await listDeviceGalleries(OWNER, b.env)).filter((row) => !row.readOnly).map((row) => row.id)).toEqual([uuid(10)])
+      expect(await snapshot()).toEqual(before)
+      await updateGalleryMetadata(OWNER, 'cloud-10', { title: 'Still mine' }, b.env)
+      await putDeviceGallery(OWNER, uuid(11), mirrorInput({ title: 'Still local' }), b.env)
+      const edited = await snapshot()
+      await setUserTier(OWNER, 'pro', b.env)
+      expect(await snapshot()).toEqual(edited)
     }))
 
     test('all owner content mutations refuse, while read-only pin/unpin and public reads remain available', withBackend(backend, async (b) => {
       await seedCombined(b)
       await putDeviceGallery(OWNER, uuid(11), mirrorInput({ publicGallerySlug: 'cloud-0' }), b.env)
-      await setUserTier(OWNER, 'free', b.env)
+      await setLegacyFlags(b, true)
       const stored = (await getStoredGallery(OWNER, 'cloud-10', b.env))!
       const mutations = [
         () => updateGalleryRecord(OWNER, { ...stored, title: 'No', readOnly: false }, b.env),
@@ -269,8 +258,8 @@ for (const backend of ['memory', 'd1'] as const) {
         setUserTier(OWNER, 'free', b.env, undefined, { timestampMs: 200, eventId: 'new' }),
       ])
       expect((await getUserByAccountId(OWNER, b.env))?.tier).toBe('free')
-      expect((await getStoredGallery(OWNER, 'cloud-10', b.env))?.readOnly).toBe(true)
-      expect((await listDeviceGalleries(OWNER, b.env)).filter((row) => row.readOnly)).toHaveLength(2)
+      expect((await getStoredGallery(OWNER, 'cloud-10', b.env))?.readOnly).toBe(false)
+      expect((await listDeviceGalleries(OWNER, b.env)).filter((row) => row.readOnly)).toHaveLength(0)
       await Promise.all([
         setUserTier(OWNER, 'pro', b.env, undefined, { timestampMs: 400, eventId: 'newer' }),
         setUserTier(OWNER, 'free', b.env, undefined, { timestampMs: 300, eventId: 'older' }),
@@ -284,11 +273,12 @@ for (const backend of ['memory', 'd1'] as const) {
       await seedUser(b)
       await setUserTier(OWNER, 'free', b.env)
       expect((await getUserByAccountId(OWNER, b.env))?.cameraRollTrialRevokedAt).toBeUndefined()
+      await policyError(assertAccountGalleryCreation(OWNER, b.env, { cameraRoll: true }), 'CAMERA_ROLL_REQUIRED')
+      expect((await startCameraRollTrial(OWNER, b.env))?.cameraRollTrialStartedAt).toBeTruthy()
       await assertAccountGalleryCreation(OWNER, b.env, { cameraRoll: true })
       await putDeviceGallery(OWNER, uuid(1), mirrorInput({ creationSource: 'camera-roll' }), b.env)
-      // Simulate an account older than the calendar-month trial, without timers.
-      if (b.env?.DB) await b.env.DB.prepare("UPDATE users SET created_at = '2020-01-31 12:00:00' WHERE account_id = ?").bind(OWNER).run()
-      else (await getUserByAccountId(OWNER))!.createdAt = '2020-01-31T12:00:00.000Z'
+      if (b.env?.DB) await b.env.DB.prepare("UPDATE users SET camera_roll_trial_started_at = '2020-01-31 12:00:00' WHERE account_id = ?").bind(OWNER).run()
+      else (await getUserByAccountId(OWNER))!.cameraRollTrialStartedAt = '2020-01-31T12:00:00.000Z'
       await policyError(assertAccountGalleryCreation(OWNER, b.env, { cameraRoll: true }), 'CAMERA_ROLL_REQUIRED')
       await policyError(putDeviceGallery(OWNER, uuid(2), mirrorInput({ creationSource: 'camera-roll' }), b.env), 'CAMERA_ROLL_REQUIRED')
       expect((await putDeviceGallery(OWNER, uuid(1), mirrorInput({ creationSource: 'camera-roll', title: 'Existing' }), b.env)).title).toBe('Existing')
@@ -307,24 +297,12 @@ for (const backend of ['memory', 'd1'] as const) {
       await seedUser(b)
       for (let i = 0; i < 8; i++) await createGallery(OWNER, gallery(`base-${i}`), b.env)
       const [cloud, mirror] = await Promise.all([
-        createGalleryWithinLimit(OWNER, gallery('race-cloud', { createdAt: '2025-01-01' }), b.env),
+        insertGallery(OWNER, gallery('race-cloud', { createdAt: '2025-01-01' }), b.env),
         putDeviceGallery(OWNER, uuid(1), mirrorInput(), b.env).catch((error: unknown) => error),
       ])
-      // Timing may let the later preflight see the full account. A refused
-      // cloud create must be the allowance refusal specifically — never a
-      // slug conflict the test accidentally seeded.
-      if (cloud.ok) expect(cloud.gallery.readOnly).toBe((await getStoredGallery(OWNER, 'race-cloud', b.env))?.readOnly)
-      else expect(cloud).toEqual({ ok: false, reason: 'limit' })
-      if (mirror instanceof GalleryPolicyError) expect(mirror.code).toBe('GALLERY_LIMIT')
-      else expect(mirror).toMatchObject({ id: uuid(1) })
-      // Each successful write batch reconciles itself. Check the stored flags
-      // before the repair pass below so this test cannot hide a missing batch.
-      const storedBeforeRepair = [...await listGalleries(OWNER, b.env), ...await listDeviceGalleries(OWNER, b.env)]
-      expect(storedBeforeRepair.filter((row) => !row.readOnly)).toHaveLength(9)
-      await reconcileAccountGalleries(OWNER, b.env)
-      const all = [...await listGalleries(OWNER, b.env), ...await listDeviceGalleries(OWNER, b.env)]
-      expect(all.filter((row) => !row.readOnly)).toHaveLength(9)
-      expect(all.length).toBeGreaterThanOrEqual(9)
+      expect(cloud).toMatchObject({ ok: true, gallery: { readOnly: false } })
+      expect(mirror).toMatchObject({ id: uuid(1), readOnly: false })
+      expect(await countGalleries(OWNER, b.env)).toBe(10)
     }))
   })
 }
@@ -355,11 +333,11 @@ const beforeWriteEnv = (db: D1Database, before: () => Promise<void>): GalleryEnv
 test('D1 a refused cloud delete preserves the mirror public link', withBackend('d1', async (b) => {
   await seedCombined(b)
   await putDeviceGallery(OWNER, uuid(20), mirrorInput({ publicGallerySlug: 'cloud-10' }), b.env)
-  const env = beforeWriteEnv(b.env!.DB!, async () => { await setUserTier(OWNER, 'free', b.env) })
+  const env = beforeWriteEnv(b.env!.DB!, async () => { await setLegacyFlags(b, true) })
   await policyError(deleteGallery(OWNER, 'cloud-10', env), 'GALLERY_READ_ONLY')
   expect(await getStoredGallery(OWNER, 'cloud-10', b.env)).not.toBeNull()
   expect((await listDeviceGalleries(OWNER, b.env)).find((row) => row.id === uuid(20))?.publicGallerySlug).toBe('cloud-10')
-  await setUserTier(OWNER, 'pro', b.env)
+  await setLegacyFlags(b, false)
   expect(await deleteGallery(OWNER, 'cloud-10', b.env)).toBe(true)
   expect((await listDeviceGalleries(OWNER, b.env)).find((row) => row.id === uuid(20))?.publicGallerySlug).toBeUndefined()
 }))
@@ -371,7 +349,7 @@ test('D1 Camera Roll insertion still requires eligibility at commit', withBacken
   expect(await listDeviceGalleries(OWNER, b.env)).toEqual([])
 }))
 
-test('D1 mutation SQL refuses a demotion racing every cloud preflight', withBackend('d1', async (b) => {
+test('D1 mutation SQL refuses a legacy lock racing every cloud preflight', withBackend('d1', async (b) => {
   await seedCombined(b)
   const slug = 'cloud-10'
   const stored = (await getStoredGallery(OWNER, slug, b.env))!
@@ -388,32 +366,16 @@ test('D1 mutation SQL refuses a demotion racing every cloud preflight', withBack
     (env) => deleteGallery(OWNER, slug, env),
   ]
   for (const mutation of mutations) {
-    await setUserTier(OWNER, 'pro', b.env)
-    const env = beforeWriteEnv(b.env!.DB!, async () => { await setUserTier(OWNER, 'free', b.env) })
+    await setLegacyFlags(b, false)
+    const env = beforeWriteEnv(b.env!.DB!, async () => { await setLegacyFlags(b, true) })
     await policyError(mutation(env), 'GALLERY_READ_ONLY')
     expect(await getStoredGallery(OWNER, slug, b.env)).toEqual({ ...stored, readOnly: true })
   }
 }), 15_000)
 
-test('old-worker mirror inserts during rollout use update time and cannot outrank older rows', async () => {
-  const db = proxy.env.DB
-  const id = uuid(1001)
-  // This is the old repository's INSERT: no new columns are named.
-  await db.prepare(`INSERT INTO device_galleries (owner_id, id, title, source_kind, item_count, device_id, updated_at)
-    VALUES ('legacy-free', ?, 'Racing mirror', 'folder', 1, ?, '2030-01-01T00:00:00.000Z')`)
-    .bind(id, uuid(1000)).run()
-  const inserted = await db.prepare("SELECT created_at FROM device_galleries WHERE owner_id = 'legacy-free' AND id = ?").bind(id).first<{ created_at: string }>()
-  expect(inserted?.created_at).toBe('')
-  // Existing empty stamps from the rollout window also fall back to update time.
-  await db.prepare("UPDATE device_galleries SET created_at = '' WHERE owner_id = 'legacy-free' AND id = ?").bind(id).run()
-  await reconcileAccountGalleries('legacy-free', { DB: db })
-  expect((await db.prepare("SELECT read_only FROM device_galleries WHERE owner_id = 'legacy-free' AND id = ?").bind(id).first<{ read_only: number }>())?.read_only).toBe(1)
-  expect((await db.prepare("SELECT read_only FROM galleries WHERE owner_id = 'legacy-free' AND slug = 'expired'").first<{ read_only: number }>())?.read_only).toBe(1)
-})
-
-test('D1 mixed library ordering saves live neighbours when demotion races the write', withBackend('d1', async (b) => {
+test('D1 mixed library ordering saves live neighbours when legacy lock races the write', withBackend('d1', async (b) => {
   await seedCombined(b)
-  const env = beforeWriteEnv(b.env!.DB!, async () => { await setUserTier(OWNER, 'free', b.env) })
+  const env = beforeWriteEnv(b.env!.DB!, async () => { await setLegacyFlags(b, true) })
   await setGalleryPositions(OWNER, { 'cloud-0': 1, 'cloud-10': 0 }, env)
   expect((await getStoredGallery(OWNER, 'cloud-0', b.env))?.position).toBe(1)
   expect((await getStoredGallery(OWNER, 'cloud-10', b.env))?.position).toBeNull()
@@ -422,28 +384,28 @@ test('D1 mixed library ordering saves live neighbours when demotion races the wr
 test('D1 gallery-key creation and replacement cannot race a read-only transition', withBackend('d1', async (b) => {
   await seedCombined(b)
   const id = uuid(10)
-  const demote = async () => { await setUserTier(OWNER, 'free', b.env) }
+  const demote = async () => { await setLegacyFlags(b, true) }
   expect(await putGalleryKey(OWNER, id, { wrappedSource: 'first', nonce: 'nonce' }, null, beforeWriteEnv(b.env!.DB!, demote))).toBeNull()
   expect(await getGalleryKey(OWNER, id, b.env)).toBeNull()
-  await setUserTier(OWNER, 'pro', b.env)
+  await setLegacyFlags(b, false)
   const stored = await putGalleryKey(OWNER, id, { wrappedSource: 'first', nonce: 'nonce' }, null, b.env)
   expect(stored).not.toBeNull()
   expect(await putGalleryKey(OWNER, id, { wrappedSource: 'changed', nonce: 'other' }, stored!.updatedAt, beforeWriteEnv(b.env!.DB!, demote))).toBeNull()
   expect(await getGalleryKey(OWNER, id, b.env)).toEqual(stored)
 }))
 
-test('D1 device sync, hide, delete and cloud-link writes guard demotion races', withBackend('d1', async (b) => {
+test('D1 device sync, hide, delete and cloud-link writes guard legacy lock races', withBackend('d1', async (b) => {
   await seedCombined(b)
   const id = uuid(11)
   const original = (await listDeviceGalleries(OWNER, b.env)).find((row) => row.id === id)!
-  const demote = async () => { await setUserTier(OWNER, 'free', b.env) }
+  const demote = async () => { await setLegacyFlags(b, true) }
   const sync = await putDeviceGallery(OWNER, id, mirrorInput({ title: 'No', hidden: true }), beforeWriteEnv(b.env!.DB!, demote))
   expect(sync).toEqual({ ...original, readOnly: true })
-  await setUserTier(OWNER, 'pro', b.env)
+  await setLegacyFlags(b, false)
   await policyError(setDeviceGalleryHidden(OWNER, id, true, beforeWriteEnv(b.env!.DB!, demote)), 'GALLERY_READ_ONLY')
-  await setUserTier(OWNER, 'pro', b.env)
+  await setLegacyFlags(b, false)
   await policyError(deleteDeviceGallery(OWNER, id, beforeWriteEnv(b.env!.DB!, demote)), 'GALLERY_READ_ONLY')
-  await setUserTier(OWNER, 'pro', b.env)
+  await setLegacyFlags(b, false)
   await policyError(putDeviceGallery(OWNER, uuid(1), mirrorInput({ publicGallerySlug: 'cloud-10', title: 'No' }), beforeWriteEnv(b.env!.DB!, demote)), 'GALLERY_READ_ONLY')
   expect((await listDeviceGalleries(OWNER, b.env)).find((row) => row.id === uuid(1))?.publicGallerySlug).toBeUndefined()
   expect((await listDeviceGalleries(OWNER, b.env)).find((row) => row.id === uuid(1))?.title).toBe('Local folder')
@@ -452,31 +414,13 @@ test('D1 device sync, hide, delete and cloud-link writes guard demotion races', 
 test('D1 completed cloud and device inserts survive a demotion between preflight and write', withBackend('d1', async (b) => {
   await seedCombined(b)
   const demote = async () => { await setUserTier(OWNER, 'free', b.env) }
-  const cloud = await createGalleryWithinLimit(OWNER, gallery('straggler', { createdAt: '2030-01-01' }), beforeWriteEnv(b.env!.DB!, demote))
+  const cloud = await insertGallery(OWNER, gallery('straggler', { createdAt: '2030-01-01' }), beforeWriteEnv(b.env!.DB!, demote))
   expect(cloud.ok).toBe(true)
-  if (cloud.ok) expect(cloud.gallery.readOnly).toBe(true)
+  if (cloud.ok) expect(cloud.gallery.readOnly).toBe(false)
   await setUserTier(OWNER, 'pro', b.env)
   const mirror = await putDeviceGallery(OWNER, uuid(100), mirrorInput(), beforeWriteEnv(b.env!.DB!, demote))
-  expect(mirror.readOnly).toBe(true)
+  expect(mirror.readOnly).toBe(false)
   expect(await countGalleries(OWNER, b.env)).toBe(14)
-}))
-
-test('D1 revival clears even an over-99 legacy/race straggler', withBackend('d1', async (b) => {
-  await seedUser(b, 'pro')
-  const db = b.env!.DB!
-  for (let i = 0; i < 100; i++) {
-    await db.prepare(`INSERT INTO device_galleries (owner_id, id, title, source_kind, item_count, device_id, created_at, updated_at)
-      VALUES (?, ?, 'folder', 'folder', 1, ?, '2020-01-01', '2020-01-01')`).bind(OWNER, uuid(i), uuid(999)).run()
-  }
-  await reconcileAccountGalleries(OWNER, b.env)
-  expect((await listDeviceGalleries(OWNER, b.env)).filter((row) => row.readOnly)).toHaveLength(1)
-  await setUserTier(OWNER, 'free', b.env)
-  expect((await listDeviceGalleries(OWNER, b.env)).filter((row) => row.readOnly)).toHaveLength(91)
-  await setUserTier(OWNER, 'pro', b.env)
-  expect((await listDeviceGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
-  expect(await countGalleries(OWNER, b.env)).toBe(100)
-  await setUserTier(OWNER, 'pro', b.env)
-  expect((await listDeviceGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
 }))
 
 // Wrap only batch, keeping real D1 statements and transactions. This forces a
@@ -526,8 +470,8 @@ test('D1 stale promotions, stale demotions, and same-event races cannot change f
     await setUserTier(OWNER, 'free', b.env, '2026-01-02', { timestampMs: 200, eventId: 'new' })
   }) }
   expect(await setUserTier(OWNER, 'pro', stalePromotion, '2026-01-01', { timestampMs: 100, eventId: 'old' })).toBeNull()
-  expect((await getStoredGallery(OWNER, 'cloud-10', b.env))?.readOnly).toBe(true)
-  expect((await listDeviceGalleries(OWNER, b.env)).filter((row) => row.readOnly)).toHaveLength(2)
+  expect((await getStoredGallery(OWNER, 'cloud-10', b.env))?.readOnly).toBe(false)
+  expect((await listDeviceGalleries(OWNER, b.env)).filter((row) => row.readOnly)).toHaveLength(0)
   const staleDemotion = { DB: interceptBatch(db, async () => {
     await setUserTier(OWNER, 'pro', b.env, '2026-01-04', { timestampMs: 400, eventId: 'newer' })
   }) }
@@ -537,7 +481,7 @@ test('D1 stale promotions, stale demotions, and same-event races cannot change f
   const replay = { timestampMs: 500, eventId: 'same' }
   const replayEnv = { DB: interceptBatch(db, async () => { await setUserTier(OWNER, 'free', b.env, '2026-01-05', replay) }) }
   expect(await setUserTier(OWNER, 'pro', replayEnv, '2026-01-06', replay)).toBeNull()
-  expect((await getStoredGallery(OWNER, 'cloud-10', b.env))?.readOnly).toBe(true)
+  expect((await getStoredGallery(OWNER, 'cloud-10', b.env))?.readOnly).toBe(false)
 }))
 
 test('D1 rolls back flags and trial revocation when the ordered tier batch fails', withBackend('d1', async (b) => {
@@ -557,15 +501,15 @@ test('D1 rolls back flags and trial revocation when the ordered tier batch fails
   expect((await listDeviceGalleries(OWNER, b.env)).every((row) => !row.readOnly)).toBe(true)
 }))
 
-test('D1 mutation batches roll back their writes when reconciliation fails and preserve constraint mapping', withBackend('d1', async (b) => {
+test('D1 mutation batches roll back their writes when a batch statement fails and preserve constraint mapping', withBackend('d1', async (b) => {
   await seedUser(b, 'pro')
   const db = b.env!.DB!
   const sourceUrl = 'https://www.dropbox.com/scl/fo/atomic'
   const originalCloud = await createGallery(OWNER, gallery('atomic', { sourceUrl }), b.env)
   const originalMirror = await putDeviceGallery(OWNER, uuid(200), mirrorInput({ publicGallerySlug: 'atomic' }), b.env)
   // These are real D1 batch errors, not a mocked constraint classifier.
-  expect(await createGalleryWithinLimit(OWNER, gallery('atomic'), b.env)).toEqual({ ok: false, reason: 'conflict' })
-  expect(await createGalleryWithinLimit(OWNER, gallery('atomic-copy', { sourceUrl }), b.env)).toEqual({ ok: false, reason: 'duplicate-source' })
+  expect(await insertGallery(OWNER, gallery('atomic'), b.env)).toEqual({ ok: false, reason: 'conflict' })
+  expect(await insertGallery(OWNER, gallery('atomic-copy', { sourceUrl }), b.env)).toEqual({ ok: false, reason: 'duplicate-source' })
 
   const broken = new Proxy(db, {
     get(target, key) {
@@ -575,9 +519,6 @@ test('D1 mutation batches roll back their writes when reconciliation fails and p
     },
   })
   const env = { DB: broken }
-  await expect(createGalleryWithinLimit(OWNER, gallery('rolled-back-create'), env)).rejects.toThrow()
-  expect(await getStoredGallery(OWNER, 'rolled-back-create', b.env)).toBeNull()
-
   await expect(deleteGallery(OWNER, 'atomic', env)).rejects.toThrow()
   expect(await getStoredGallery(OWNER, 'atomic', b.env)).toEqual(originalCloud)
   expect((await listDeviceGalleries(OWNER, b.env))[0]?.publicGallerySlug).toBe('atomic')

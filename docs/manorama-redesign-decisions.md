@@ -169,6 +169,41 @@ Hidden galleries stay collapsed by default — that collapse is the screen priva
 
 The direction for the native apps is a single Library surface: same cover-grid anatomy online and offline, where each gallery tile honestly reports whether it can be reached from here, and one quiet status line carries the connectivity truth. There is no "mode" to wonder about — there is a library, and each gallery says whether it opens. The offline text-only list was never a design; it is the first surface to converge. The phased path: first the scoped offline surface adopts the grid anatomy honestly framed as the photographs saved on this device; the fuller unification — the Library password becoming the key to the device's encrypted local catalogue cache, dissolving the cold-boot fork — is the stated direction, not yet committed scope.
 
+### 25 December 2026: one Library is the 0.7.0 direction
+
+The owner has settled this direction. Do not ask a photographer to choose a
+connection mode at launch. Open the authorised Library first. Ask for an
+account or a connection at the action that needs it, not on every visit.
+Lock Library ends viewing. Signing out of the account is a separate Settings
+action that revokes access. Keep all session controls out of the viewer.
+
+The first desktop increment shares the rail, Quiet view and gallery headings.
+The password opens eligible saved rows without an account request. Sync,
+Settings and Add Gallery carry a destination, never a queued mutation, across
+account verification. A failed connection returns to the authorised rows.
+A rejected credential still revokes. The saved scope cannot enumerate
+unavailable cloud titles, read account credentials or change the catalogue.
+
+Next: provide a device-authorised catalogue and availability for each tile,
+including volumes that are not mounted. Support local folder creation and
+Camera Roll without a connection once entitlement evidence is available.
+Never discard photographs or silently publish a gallery.
+
+### Settled for 0.7.0: subscriptions unlock capabilities, not galleries
+
+Both plans allow unlimited Cloud and Local galleries. No quota, ranking,
+overflow locks or gallery changes at renewal or lapse. A gallery created
+with Camera Roll remains editable like any other. Vault capacity is a device
+preference, not a subscription benefit. Both plans can choose unlimited;
+256 MiB is only the default when no preference exists. A plan change never
+evicts existing copies. No change to the offline grant duration.
+
+Explore Visionary is voluntary. Samples never expire. The one-time Camera Roll
+month starts on the first successful, explicitly requested personal index,
+not signup or permission prompts. No historical scan record exists: accounts
+without a recorded start or revocation are eligible. No photo data is sent.
+New capabilities should have independent discovery and trial decisions.
+
 ### Camera Roll is a direction-B citizen, not a relocation
 
 The question was whether Camera Roll should move from the online Library to the offline surface, since its content is local and never leaves the device. The answer: no relocation — in the unified Library the roll is simply a local section that is always present, because there is no longer an online/offline pair of surfaces to relocate between. Three hard problems make it unbuildable as a lane of the scoped offline surface: tier is server state the minimal scope provably does not carry (Camera Roll is Visionary-tier, and either the grant starts carrying tier-at-last-verification — new cryptographic schema — or a Visionary three weeks offline inexplicably loses the roll); the scoped surface is deliberately read-only while the roll's purpose is curation and graduation; and the roll is not hidden content, so placing it behind the Library-password gate makes it harder to reach offline than online, while placing it outside the gate creates a third surface — exactly what the unified direction exists to eliminate. When direction B lands — the Library password as the key to the device's encrypted local catalogue — tier becomes a license fact cached with the grant and graduation becomes a local write that syncs when connected; the roll is always present and nothing was relocated.
@@ -180,4 +215,3 @@ The offline scope used to destroy itself terminally on `visibilitychange` — an
 ### Session actions live at the Library level, never in the viewer
 
 Go online, Sign out and Lock — and the Offline status chip — are retired from the gallery viewer's top chrome; they live only on the offline Library screen, one click away through the Library capsule. The reasoning is the product thesis applied literally: the viewing experience is the product, and the viewer's temporary chrome answers only "what can I do here, with this photograph or gallery" — position, settings, info are photograph-level, the Library capsule is navigation. Session verbs answer a different question — "what can I do with my session" — and app-scope actions do not float over the photograph. Nothing is lost: the actions already lived in the offline Library header, so the worst case is one extra hop, acceptable for verbs this rare. They are transitional scaffolding besides — in the unified direction, connectivity is a condition rather than a mode, and "Go online" eventually stops being a button at all. Even the status chip carries nothing in the viewer: the photographs are local, nothing seen changes with connectivity, and the user arrived through the offline gate deliberately. A consequence the owner accepted explicitly: the viewer's top chrome accessory slot loses its only consumer, so the liquid-glass takeover built for it (observer-reported native capsules mirroring the accessory) does not ship — it remains in git history should a genuinely gallery-scoped accessory ever earn the slot.
-

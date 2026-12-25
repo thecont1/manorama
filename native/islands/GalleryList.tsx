@@ -65,7 +65,7 @@ import { NativeLibraryGrid } from './LibraryGrid'
 import { libraryAdBreaksFor } from '../lib/library-ad-breaks'
 import { LIBRARY_MASONRY_COLUMNS, LIBRARY_PHONE_GRID_MAX_WIDTH } from '../lib/library-masonry'
 import { libraryLayout } from '../../packages/core/library-layout'
-import { galleryLimit as limitForTier, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
+import { canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { productionVault } from '../lib/vault'
 import { adFrameFor, fetchAdVisibility, HOUSE_AD_FRAME, type AdPolicyInput, type AdVisibility } from '../lib/ads'
 import { createAccountAdAdapter } from '../lib/admob-account-adapter'
@@ -78,6 +78,7 @@ import { requestReorderClose } from '../lib/reorder-close-guard'
 import { addLocalGallery, loadLocalCatalogue, localGalleriesRootUri, localGalleryManifest, removeLocalGallery, syncLocalGalleryMirror } from '../lib/local-gallery'
 import { addExtractedEventGallery } from '../lib/event-extraction'
 import { eventClusteringClient } from '../lib/event-clustering'
+import { confirmIndex, ExploreVisionary, tryCameraRoll } from '../../app/components/events/ExploreVisionary'
 import { isReferencedRecord } from '../../desktop/lib/referenced-gallery'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
 import { addReferencedEventGallery } from '../lib/event-referenced'
@@ -493,6 +494,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [addChecking, setAddChecking] = useState(false)
   const [sharePayload, setSharePayload] = useState<GallerySharePayload | null>(null)
   const [accountProfile, setAccountProfile] = useState<import('../lib/api').NativeAccount | null>(null)
+  const [exploring, setExploring] = useState(false)
   // The editor a card's cover opens: the gallery it resequences, resolved
   // when the cover is tapped so the island owns its own read and write.
   const [editorGallery, setEditorGallery] = useState<{ owner: string; slug: string; title: string } | null>(null)
@@ -648,8 +650,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const vaultSettingsController = useMemo(() => createVaultSettingsController({
     vault: productionVault,
     store: offlineStore,
-    tier: () => effectiveTier,
-  }), [offlineStore, effectiveTier])
+  }), [offlineStore])
   useEffect(() => () => {
     libraryLoader.release()
     cacheFillRegistry.reset()
@@ -2557,7 +2558,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const standaloneDeviceGalleries = deviceGalleries?.filter((gallery) =>
     !localIds.has(gallery.id) &&
     (!gallery.publicGallerySlug || !accountGalleries?.some((published) => published.slug === gallery.publicGallerySlug))) ?? []
-  const galleryLimit = accountProfile?.galleryLimit ?? limitForTier(effectiveTier)
   const galleryCount = accountProfile?.galleryCount ?? (allAccountGalleries.length + (deviceGalleries?.length ?? 0))
   const accountName = ownerName ?? ownerSlug ?? 'friend'
   const galleryRegion = foldLayout?.controlRegions[0]
@@ -2929,7 +2929,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       tier={effectiveTier}
       galleryCount={galleryCount}
       cameraRollAllowed={cameraRollAllowed}
-      galleryLimit={galleryLimit}
       controller={vaultSettingsController}
       globalViewEnabled={globalViewEnabled}
       globalViewBusy={globalViewSaving}
@@ -2966,7 +2965,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           },
         ],
       } : undefined}
-      onOpenVisionary={() => dispatchNav({ type: 'open-visionary', from: 'settings' })}
+      onOpenVisionary={() => isPro ? dispatchNav({ type: 'open-visionary', from: 'settings' }) : setExploring(true)}
       onOpenPrivacy={() => dispatchNav({ type: 'open-privacy', from: 'settings' })}
       onOpenAuthor={() => openExternal(AUTHOR_URL)}
       appUpdate={appUpdate}
@@ -2998,6 +2997,26 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   return (
     <>
     <main ref={libraryLayoutElementRef} class="m-owner native-list-shell native-account-shell native-library-layout" style={librarySafeStyle} data-library-divided={dividedLibrary || undefined} data-library-settings={nav.screen.kind === 'settings' || undefined}>
+      {exploring ? <ExploreVisionary key={ownerSlug ?? ''} onClose={() => setExploring(false)}
+        start={accountProfile?.cameraRollTrialAvailable ? async current => {
+          const token = answeredTierRef.current?.token
+          if (!token || token !== await getSessionToken() || !current()) return null
+          return tryCameraRoll(eventClusteringClient(), async () => {
+            if (token !== await getSessionToken() || !current()) throw new Error('Account changed')
+            return confirmIndex(base, token)
+          }, () => current() && token === answeredTierRef.current?.token)
+        } : undefined}
+        onStarted={trialEndsAt => {
+          setAccountProfile(profile => profile && ({ ...profile, cameraRollTrialAvailable: false, trialEndsAt }))
+          setExploring(false)
+          if (nav.screen.kind === 'settings') dispatchNav({ type: 'back' })
+          setCameraRollOpen(true)
+        }}>
+        {billing ? <button type="button" class="admin-upgrade-link" onClick={() => {
+          setExploring(false)
+          dispatchNav({ type: 'open-visionary', from: nav.screen.kind === 'settings' ? 'settings' : 'library' })
+        }}>Subscription options</button> : null}
+      </ExploreVisionary> : null}
       <aside class="native-library-rail" style={libraryRegionStyle(libraryControlRegion)} aria-label="Library controls">
         <div class="native-library-tools">
         <img class="m-topbar-logo" src="/manorama-merged-logo.png" alt="manorama" width="140" height="47" />
@@ -3005,8 +3024,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {/* The Library is one product with two mutually exclusive modes —
             the toggle sits with the title so the modes read as peers, and
             the row below carries the active mode's own actions. */}
-        <LibraryModeToggle cameraRollAllowed={cameraRollAllowed} mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
+        <LibraryModeToggle cameraRollAllowed mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
           cameraRollTriggerRef.current = trigger
+          if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
           if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
           else closeCameraRoll()
         }} />
@@ -3092,7 +3112,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                       sentence wraps before it whole, so the second row opens
                       with "hosting" instead of stranding the count — or worse,
                       "galleries." — away from its verb. */}
-                  <span class="native-lib-foot-count">hosting <span class="num">{galleryCount}</span> of <span class="num">{galleryLimit}</span> galleries</span>.
+                  <span class="native-lib-foot-count">hosting <span class="num">{galleryCount}</span> {galleryCount === 1 ? 'gallery' : 'galleries'}</span>.
                 </span>
                 {/* The meta line earns its second row only when the device
                     actually keeps galleries — "0 galleries on this device"
@@ -3117,7 +3137,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                  shown to every free owner, at the limit or not. The shared
                  .admin-upgrade-link treatment lives in app/styles.css,
                  which native/styles.css imports. */
-              <button type="button" class="admin-upgrade-link" onClick={() => dispatchNav({ type: 'open-visionary', from: 'library' })}><span class="admin-upgrade-label">Upgrade to Visionary?</span></button>
+              <button type="button" class="admin-upgrade-link" onClick={() => setExploring(true)}><span class="admin-upgrade-label">Explore Visionary</span></button>
             ) : null}
           </footer>
         ) : null}
@@ -3203,7 +3223,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {(ownLocalGalleries.length + standaloneDeviceGalleries.length) > 0 ? (
           /* This phone's own records open the shared viewer over the copied
              originals; mirror rows are title, count and the device pill.
-             Both share the same account-wide allowance (invariant 12). */
+             Neither is a subscription entitlement. */
           <section aria-labelledby="native-local-title" class="native-account" data-local-galleries>
             <h2 class="lib-section-heading"><button type="button" id="native-local-title" class="lib-section-title lib-hidden-toggle" aria-expanded={localOpen ? 'true' : 'false'} aria-controls="native-local-list" onClick={() => setLocalOpen((open) => !open)}>
               <SectionChevron open={localOpen} />
@@ -3292,10 +3312,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     {detailsView}
     {/* "Add Gallery" is a fork like the desktop's: a folder on this device
         goes through the local pick-copy flow; a shared cloud link opens the
-        same verify-then-create sheet as the web Library. Both draw from
-        the shared account allowance (invariant 12). */}
+        same verify-then-create sheet as the web Library. */}
     <Sheet open={addChooserOpen && folderImportAvailable} onClose={() => { if (!localAddBusy) setAddChooserOpen(false) }} title="Add a gallery">
-      <ActionGroup note={`Local folders stay on ${nativeDeviceLabel()}. Cloud and Local galleries share your ${galleryLimit} slots.`}>
+      <ActionGroup note={`Local folders stay on ${nativeDeviceLabel()}.`}>
         <ActionRow
           label={`A folder on ${nativeDeviceLabel()}`}
           value={undefined}
@@ -3333,7 +3352,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             setLocalMenuRecord(null)
             void enterLocalGallery(record)
           }}>Open gallery</button>
-          {localMenuRecord.readOnly ? <p class="m-note" role="status">{GALLERY_READ_ONLY_MESSAGE} <button type="button" onClick={() => { setLocalMenuRecord(null); dispatchNav({ type: 'open-visionary', from: 'library' }) }}>Go Visionary</button></p> : null}
+          {localMenuRecord.readOnly ? <p class="m-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p> : null}
           <button type="button" class="lib-menu-danger" disabled={localMenuRecord.readOnly} onClick={() => {
             const record = localMenuRecord
             setLocalMenuRecord(null)
@@ -3369,7 +3388,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
               device-level forget is the documented exception, so the note
               names the way out instead of leaving a dead end. */}
           {mirrorMenuGallery.readOnly ? (
-            <p class="m-note" role="status">Read-only while the account is over its gallery limit. Forget the device that published it to free its galleries, or <button type="button" onClick={() => { setMirrorMenuGallery(null); dispatchNav({ type: 'open-visionary', from: 'library' }) }}>Go Visionary</button></p>
+            <p class="m-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p>
           ) : null}
           <button type="button" class="lib-menu-danger" disabled={mirrorMenuGallery.readOnly === true} onClick={() => {
             const gallery = mirrorMenuGallery
