@@ -3170,7 +3170,7 @@ test.describe("privacy policy page", () => {
     await expect(
       page.getByRole("heading", { level: 1, name: /privacy policy/i }),
     ).toBeVisible();
-    await expect(page.getByText(/last updated: 5 december 2026/i)).toBeVisible();
+    await expect(page.getByText(/last updated: 25 december 2026/i)).toBeVisible();
     await expect(
       page.locator(".policy-personas > section.policy-card"),
     ).toHaveCount(3);
