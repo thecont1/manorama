@@ -3010,7 +3010,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                 <h2 class="lib-section-heading" id="offline-cloud-title">Cloud galleries</h2>
                 <NativeLibraryGrid id="native-cloud-list">
                   {offlineCards.map(card => <li key={card.galleryId}>
-                    <article class="lib-card native-library-compact-card">
+                    <article class="lib-card native-library-compact-card" data-cover-width={card.image.width} data-cover-height={card.image.height}>
                       <LibraryCover galleryId={card.galleryId} images={[card.image]} title={card.title} loader={libraryLoader}
                         onOpen={() => openSelectionAt(ownerSlug, card.slug, 0)} />
                     </article>

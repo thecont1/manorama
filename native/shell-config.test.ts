@@ -62,7 +62,32 @@ describe('native platform adaptations', () => {
     expect(rule).toContain('height: auto')
   })
 
-  test('the phone wall flows in equal rows while wider breakpoints stay in charge', () => {
+  test('a measured wall hangs covers at their own proportions with titles in the picture', () => {
+    const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    const start = css.indexOf('.native-library-layout .native-library-grid[data-wall] {')
+    const end = css.indexOf('@media (max-width: 759px)', start)
+    expect(start).toBeGreaterThan(-1)
+    // Phone-width panes only: wider layouts keep their cards and metadata.
+    expect(css.slice(start - 120, start)).toContain('@container native-galleries (max-width: 560px) or style(--compact-fold-wall: 1) {')
+    const wall = css.slice(start, end)
+    expect(wall).toContain('height: var(--wall-height)')
+    expect(wall).toContain('inset-inline-start: var(--wall-x)')
+    expect(wall).toContain('inset-block-start: var(--wall-y)')
+    expect(wall).toContain('width: var(--wall-w)')
+    expect(wall).toContain('height: var(--wall-h)')
+    expect(wall).toContain('outline: 2px solid var(--m-ground)')
+    // Nothing in the wall may crop, stretch or round a photograph.
+    expect(wall).not.toContain('object-fit')
+    expect(wall).not.toContain('border-radius: 1')
+    expect(wall).not.toContain('gradient')
+    // The title is written on the cover; the actions target stays 44px.
+    expect(wall).toMatch(/\.native-tile-label \{[^}]*position: absolute;[^}]*pointer-events: none/)
+    expect(wall).toMatch(/\.lib-card-menu \{[^}]*width: 44px;[^}]*height: 44px/)
+    expect(wall).toContain('outline: 2px solid var(--m-focus)')
+    expect(wall).not.toContain('--wall-band')
+  })
+
+  test('an unmeasured list and Local galleries keep equal rows while wider breakpoints stay in charge', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     const twoUp = css.indexOf('@container native-galleries (min-width: 380px)')
     const threeUp = css.indexOf('@container native-galleries (min-width: 760px)')

@@ -89,56 +89,83 @@ test.describe('phone Library wall', () => {
     await expect(strips).toHaveCount(2)
   })
 
-  test('the usable pane gains columns as it widens and returns to two in portrait', async ({ page }) => {
+  test('phone panes hang the wall; wider panes keep columns that follow their width', async ({ page }) => {
     const tiles = await openWall(page, 9, 'free', true)
     const grid = page.locator('#native-cloud-list')
+    const rows = () => tiles.evaluateAll(items => {
+      const tops = new Map<number, DOMRect[]>()
+      for (const item of items) {
+        const box = item.getBoundingClientRect()
+        const key = Math.round(box.top)
+        tops.set(key, [...(tops.get(key) ?? []), box])
+      }
+      return [...tops.values()].map(row => ({ count: row.length, left: row[0].left, right: row.at(-1)!.right }))
+    })
+    let phoneRows = 0
     for (const width of [390, 900, 1150, 1440, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 768 })
-      await expect.poll(() => grid.evaluate(node => {
-        const pane = node.closest('.native-list-card')!
-        const css = getComputedStyle(pane)
-        const available = pane.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
-        const expected = available < 760 ? 2 : Math.floor((node.clientWidth + 16) / 256)
-        return getComputedStyle(node).gridTemplateColumns.split(' ').length === expected
-      })).toBe(true)
-      const columns = await grid.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length)
-      if (width === 390) expect(columns).toBe(2)
-      if (width === 1440) expect(columns).toBeGreaterThan(3)
+      if (width === 390) {
+        await expect(tiles.first()).toHaveCSS('position', 'absolute')
+        await expect.poll(async () => {
+          const pane = await grid.evaluate(node => node.getBoundingClientRect().toJSON())
+          const hung = await rows()
+          return hung.slice(0, -1).every(row => Math.abs(row.left - pane.left) < 1 && Math.abs(row.right - pane.right) < 1)
+        }).toBe(true)
+        const hung = await rows()
+        phoneRows ||= hung.length
+        // Rotating back hangs exactly the wall the phone started with.
+        expect(hung.length).toBe(phoneRows)
+        expect(Math.max(...hung.map(row => row.count))).toBeLessThanOrEqual(3)
+      } else {
+        await expect(tiles.first()).toHaveCSS('position', 'static')
+        await expect.poll(() => grid.evaluate(node => {
+          const expected = Math.floor((node.clientWidth + 16) / 256)
+          return getComputedStyle(node).gridTemplateColumns.split(' ').length === expected
+        })).toBe(true)
+        const columns = await grid.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length)
+        if (width === 1440) expect(columns).toBeGreaterThan(3)
+      }
       await expect(tiles).toHaveCount(9)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     }
   })
 
-  test('locked galleries centre smaller drawings on coloured squares without a broken image or label', async ({ page }) => {
+  test('locked galleries hang as coloured tiles with the drawing clear of the title', async ({ page }) => {
     const tiles = await openWall(page, 3, 'free', true)
     await expect(page.locator('.native-library-layout')).toHaveCSS('background-image', /app-canvas-/)
     await expect(tiles.locator('.native-cover-doodle')).toHaveCount(3)
     await expect(tiles.locator('.native-cover-note')).toHaveCount(0)
     const sizes = await tiles.locator('.native-cover-doodle').evaluateAll(nodes => nodes.map(node => {
       const svg = node as SVGSVGElement
-      const box = svg.getBBox()
-      const scale = svg.getScreenCTM()!.a
-      const stroke = parseFloat(getComputedStyle(svg).strokeWidth)
-      const slot = svg.closest('.native-library-cover-slot')!.getBoundingClientRect()
+      const tile = svg.closest('li')!.getBoundingClientRect()
       const paper = svg.parentElement!.getBoundingClientRect()
       const art = svg.getBoundingClientRect()
-      return { drawn: (Math.max(box.width, box.height) + stroke) * scale, edge: slot.width,
+      const title = svg.closest('li')!.querySelector('.lib-card-title-text')!
+      return { tile: [tile.width, tile.height], paper: [paper.width, paper.height],
+        art: art.toJSON(), titleTop: title.getBoundingClientRect().top,
         colour: getComputedStyle(svg.parentElement!).backgroundColor,
-        paper: [paper.width, paper.height],
-        dx: art.x + art.width / 2 - slot.x - slot.width / 2,
-        dy: art.y + art.height / 2 - slot.y - slot.height / 2,
+        ink: getComputedStyle(title).color, halo: getComputedStyle(title).textShadow,
+        dx: art.x + art.width / 2 - tile.x - tile.width / 2,
         border: getComputedStyle(svg.parentElement!).borderWidth }
     }))
-    for (const { drawn, edge, border, colour, paper, dx, dy } of sizes) {
-      expect(Math.abs(drawn - edge * .6)).toBeLessThan(1)
-      expect(colour).toMatch(/^rgb\(/)
-      expect(paper).toEqual([edge, edge])
+    for (const { tile, paper, art, titleTop, colour, ink, halo, dx, border } of sizes) {
+      // The paper fills its tile, which keeps the locked cover's 3:2 shape.
+      expect(paper[0]).toBeCloseTo(tile[0], 0)
+      expect(paper[1]).toBeCloseTo(tile[1], 0)
+      expect(tile[0] / tile[1]).toBeCloseTo(1.5, 1)
+      expect(Math.abs(art.width - art.height)).toBeLessThan(1)
+      expect(art.width).toBeLessThanOrEqual(Math.min(tile[0], tile[1]) * .64 + 1)
+      expect(art.bottom).toBeLessThanOrEqual(titleTop + .5)
       expect(Math.abs(dx)).toBeLessThan(1)
-      expect(Math.abs(dy)).toBeLessThan(1)
+      expect(colour).toMatch(/^rgb\(/)
+      // Plain dark ink on flat colour; the halo is for photographs only.
+      expect(ink).toBe('rgba(37, 35, 35, 0.92)')
+      expect(halo).toBe('none')
       expect(border).toBe('0px')
     }
   })
 
-  test('delayed covers stay inside fixed slots and actions never open the gallery', async ({ page }) => {
+  test('delayed covers stay inside settled tiles and actions never open the gallery', async ({ page }) => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
     await page.route('**/wall-fixture/**', async route => {
@@ -154,19 +181,43 @@ test.describe('phone Library wall', () => {
     release()
     await expect.poll(() => tiles.first().locator('img').evaluateAll(nodes => (nodes[0] as HTMLImageElement)?.naturalWidth)).toBe(60)
     await expect.poll(() => tiles.first().locator('img').evaluate(img => img.getBoundingClientRect().width)).toBeLessThanOrEqual(30)
+    // The wall was hung from the manifest's 3:2 before any byte arrived,
+    // and the 60px, tall and panoramic renditions that follow move nothing.
     expect(await geometry()).toEqual(before)
     expect(before[0].x).toBe(0)
     expect(before[0].width).toBeCloseTo(194, 0)
+    expect(before[0].width / before[0].height).toBeCloseTo(1.5, 1)
     expect(before[1].right).toBeCloseTo(390, 0)
+    expect(before[1].x).toBeCloseTo(before[0].right + 2, 0)
     expect(before[2].top).toBeCloseTo(before[0].bottom + 2, 0)
-    expect(before[6].width).toBeCloseTo(before[0].width, 0)
+    // The gallery with no media keeps a square of its own in the row.
     await expect(tiles.nth(3)).toContainText('No preview')
+    expect(before[3].width).toBeCloseTo(before[3].height, 0)
+    expect(before[3].height).toBeCloseTo(before[2].height, 0)
+    for (const box of before) {
+      expect(box.width).toBeGreaterThanOrEqual(44)
+      expect(box.height).toBeGreaterThanOrEqual(44)
+    }
+    // Title and actions are inside the cover's own tile: no band below it.
+    const inks = await tiles.evaluateAll(items => items.map(item => {
+      const tile = item.getBoundingClientRect()
+      const title = item.querySelector('.lib-card-title-text')!.getBoundingClientRect()
+      const menu = item.querySelector('.lib-card-menu')!.getBoundingClientRect()
+      return { inside: title.left >= tile.left && title.right <= tile.right + .5 && title.top >= tile.top && title.bottom <= tile.bottom + .5,
+        menu: [menu.width, menu.height, menu.right - tile.right, menu.top - tile.top],
+        clear: menu.bottom <= title.top + .5 || menu.left >= title.right - .5 }
+    }))
+    for (const ink of inks) {
+      expect(ink.inside).toBe(true)
+      expect(ink.menu[0]).toBeGreaterThanOrEqual(44)
+      expect(ink.menu[1]).toBeGreaterThanOrEqual(44)
+      expect(Math.abs(ink.menu[2])).toBeLessThan(1)
+      expect(Math.abs(ink.menu[3])).toBeLessThan(1)
+      expect(ink.clear).toBe(true)
+    }
     const mirror = page.locator('#native-local-list .lib-device-card')
     await expect(mirror).toHaveCount(1)
     await expect(mirror.locator('.lib-device-open')).toHaveCount(0)
-    const local = (await mirror.boundingBox())!
-    expect(local.width).toBeCloseTo(before[0].width, 0)
-    expect(local.height).toBeCloseTo(before[0].height, 0)
     const trigger = tiles.first().getByRole('button', { name: 'Study 0 actions' })
     await trigger.focus()
     await page.keyboard.press('Enter')
@@ -184,9 +235,9 @@ test.describe('phone Library wall', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(tiles).toHaveCount(7)
     await page.evaluate(() => { document.documentElement.style.fontSize = '32px' })
-    const scaled = await geometry()
-    expect(scaled[2].top).toBeGreaterThan(scaled[0].top)
-    expect(scaled[1].height).toBeCloseTo(scaled[0].height, 0)
+    // Doubling the text size changes the ink, never the wall.
+    const shape = (boxes: typeof before) => boxes.map(box => [box.x, box.y - boxes[0].y, box.width, box.height])
+    expect(shape(await geometry())).toEqual(shape(before))
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
   })
 

@@ -471,46 +471,56 @@ describeNative('Duo responsive Spread', () => {
       expect(Math.max(...actionBoxes.map((box) => box.y)) - Math.min(...actionBoxes.map((box) => box.y))).toBeLessThan(1)
       const galleryBox = (await library.locator('.native-list-card').boundingBox())!
       if (phoneGrid) {
+        // The phone wall: justified rows of covers at their own
+        // proportions, filling whichever pane the fold leaves.
         wallSeen.active += 1
         await expect(compactGrid).not.toHaveAttribute('data-masonry', 'on')
+        await expect(compactGrid).toHaveAttribute('data-wall', /^\d+$/)
         const metrics = await compactGrid.evaluate((node) => {
-          const style = getComputedStyle(node)
           const tiles = [...node.children] as HTMLElement[]
           return {
-            columns: style.gridTemplateColumns.split(' ').filter(Boolean).length,
-            columnGap: style.columnGap,
+            pane: node.getBoundingClientRect().toJSON(),
             order: tiles.map((tile) => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')),
             boxes: tiles.map(tile => tile.getBoundingClientRect().toJSON()),
-            covers: tiles.map(tile => tile.querySelector('.native-library-cover-slot')!.getBoundingClientRect().toJSON()),
+            aspects: tiles.map(tile => {
+              const card = tile.querySelector<HTMLElement>('[data-cover-width]')!
+              return Number(card.dataset.coverWidth) / Number(card.dataset.coverHeight)
+            }),
           }
         })
-        expect(metrics.columns).toBe(2)
-        expect(metrics.columnGap).toBe('2px')
         expect(metrics.order).toEqual(galleries.map(gallery => gallery.slug))
-        const firstSlot = metrics.boxes[0]!
+        const rows: (typeof metrics.boxes)[] = []
         for (const [index, box] of metrics.boxes.entries()) {
-          const cover = metrics.covers[index]!
-          expect(Math.abs(box.height - firstSlot.height)).toBeLessThanOrEqual(1)
-          expect(Math.abs(box.width - firstSlot.width)).toBeLessThanOrEqual(1)
-          expect(Math.abs(cover.width - cover.height)).toBeLessThanOrEqual(1)
-          expect(Math.abs(box.x - firstSlot.x - (index % 2) * (firstSlot.width + 2))).toBeLessThanOrEqual(1)
-          expect(Math.abs(box.y - firstSlot.y - Math.floor(index / 2) * (firstSlot.height + 2))).toBeLessThanOrEqual(1)
+          expect(Math.abs(box.width / box.height - metrics.aspects[index]!)).toBeLessThan(.03)
+          const row = rows.at(-1)
+          if (row && Math.abs(row[0]!.y - box.y) < 1) row.push(box)
+          else rows.push([box])
         }
-        // The menu belongs in the title band, not on the photograph.
+        for (const [index, row] of rows.entries()) {
+          expect(Math.abs(row[0]!.x - metrics.pane.x)).toBeLessThan(1)
+          if (index < rows.length - 1) expect(Math.abs(row.at(-1)!.right - metrics.pane.right)).toBeLessThan(1)
+          else expect(row.at(-1)!.right).toBeLessThanOrEqual(metrics.pane.right + .5)
+          for (const [position, box] of row.entries()) {
+            expect(Math.abs(box.height - row[0]!.height)).toBeLessThan(1)
+            if (position) expect(Math.abs(box.x - row[position - 1]!.right - 2)).toBeLessThan(1)
+          }
+          if (index) expect(Math.abs(row[0]!.y - rows[index - 1]![0]!.bottom - 2)).toBeLessThan(1)
+        }
+        // Opening and managing stay separate sibling controls; the actions
+        // target keeps 44px inside the tile's top corner.
         const firstTile = compactGrid.locator(':scope > li').first()
         const tileBox = (await firstTile.boundingBox())!
         const menuBox = (await firstTile.locator('.lib-card-menu').boundingBox())!
         await expect(firstTile.locator('button')).toHaveCount(2)
         await expect(firstTile.locator('button button')).toHaveCount(0)
-        expect(menuBox.y).toBeGreaterThanOrEqual(metrics.covers[0]!.bottom - .5)
         expect(menuBox.width).toBeGreaterThanOrEqual(44)
         expect(menuBox.height).toBeGreaterThanOrEqual(44)
+        expect(Math.abs(menuBox.y - tileBox.y)).toBeLessThan(1)
+        expect(Math.abs(menuBox.x + menuBox.width - tileBox.x - tileBox.width)).toBeLessThan(1)
         expect(menuBox.x).toBeGreaterThanOrEqual(tileBox.x - .5)
-        expect(menuBox.y).toBeGreaterThanOrEqual(tileBox.y - .5)
-        expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(tileBox.x + tileBox.width + .5)
         expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(tileBox.y + tileBox.height + .5)
-        // Pixel honesty survives the denser grid: the 60px fixture cover
-        // floats at its bitmap width instead of stretching to its column.
+        // Pixel honesty survives the wall: the 60px fixture cover floats at
+        // its bitmap size inside its tile instead of filling it.
         const tiny = compactGrid.locator('[data-lib-card="library-tiny"] .native-library-cover')
         await tiny.scrollIntoViewIfNeeded()
         await expect.poll(() => tiny.locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(60)
@@ -520,8 +530,10 @@ describeNative('Duo responsive Spread', () => {
         expect(tinyBox.height).toBeLessThanOrEqual(40 / tinyDpr + .5)
         await expect(tiny.locator('img')).toHaveCSS('object-fit', 'contain')
       } else {
+        // Wider panes keep their cards: nothing is lifted out of the grid.
         wallSeen.inactive += 1
         await expect(compactGrid).not.toHaveAttribute('data-masonry', 'on')
+        await expect(compactGrid.locator(':scope > li').first()).toHaveCSS('position', 'static')
       }
       if (state === 'flat') {
         expect(galleryBox.y).toBeCloseTo(24, 0)

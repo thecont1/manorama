@@ -1158,6 +1158,161 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+/* The wall. NativeLibraryGrid solves justified rows from each cover's own
+   proportions and hands every tile its box; nothing here crops, stretches
+   or enlarges a photograph. Until a pane can be measured the list keeps the
+   plain grid. Phone-width panes only: wider layouts keep their cards and
+   metadata. Each tile draws its own seam in the ground colour, so
+   the wallpaper never shows through a gap yet still runs beside a short
+   final row. A cover the Vault holds fewer pixels for floats on the tile's
+   surface at its honest size. */
+@container native-galleries (max-width: 560px) or style(--compact-fold-wall: 1) {
+  .native-library-layout .native-library-grid[data-wall] {
+    display: block;
+    position: relative;
+    height: var(--wall-height);
+    /* Words set on a photograph get no panel behind them. */
+    --app-translucent-surface: transparent;
+    /* A tile is a mount, dark in both themes like the viewer's stage, so the
+       title's white ink holds while a cover is loading or floating small. */
+    --wall-mount: #161616;
+  }
+  .native-library-layout .native-library-grid[data-wall] > li {
+    position: absolute;
+    inset-block-start: var(--wall-y);
+    inset-inline-start: var(--wall-x);
+    width: var(--wall-w);
+    height: var(--wall-h);
+    overflow: hidden;
+    outline: 2px solid var(--m-ground);
+    background: var(--wall-mount);
+    container: wall-tile / size;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-library-compact-card {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    --label-height: 44px;
+    /* Titles are written on the photograph, so their ink answers to the
+       picture rather than the theme: white, with a soft dark halo that keeps
+       it legible over a pale sky without laying a band across the image. */
+    --wall-ink: rgba(255, 255, 255, .94);
+    --wall-halo: 0 1px 2px rgba(0, 0, 0, .6), 0 0 12px rgba(0, 0, 0, .5);
+  }
+  /* A drawn cover is flat colour: plain dark ink reads on it unaided. */
+  .native-library-layout .native-library-grid[data-wall] .native-library-compact-card:has(.native-doodle-cover) {
+    --wall-ink: rgba(37, 35, 35, .92);
+    --wall-halo: none;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-library-compact-card:has(.native-cover-note) {
+    --wall-ink: #f3f0e8;
+    --wall-halo: none;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-library-tile-frame,
+  .native-library-layout .native-library-grid[data-wall] .lib-card .native-tile-open {
+    display: block;
+    position: relative;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+  }
+  .native-library-layout .native-library-grid[data-wall] .lib-card .native-tile-open:active { opacity: .86; }
+  .native-library-layout .native-library-grid[data-wall] .native-library-cover-slot {
+    aspect-ratio: auto;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  /* The inline pixel ceiling still caps both edges, so a short source sits
+     smaller inside the tile instead of filling it. */
+  .native-library-layout .native-library-grid[data-wall] .lib-card .native-library-cover {
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+    min-width: 0;
+    min-height: 0;
+    background: none;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-library-cover img { transition: none; }
+  /* The drawing sits above the title's two lines, never under them. */
+  .native-library-layout .native-library-grid[data-wall] .lib-card .native-library-cover.native-doodle-cover {
+    aspect-ratio: auto;
+    max-width: none;
+    max-height: none;
+    box-sizing: border-box;
+    padding-block-end: 2.4rem;
+    background: var(--cover-paper);
+    container-type: size;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-cover-doodle {
+    width: min(64cqw, 64cqh);
+    height: min(64cqw, 64cqh);
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-cover-note {
+    color: #b8b4ab;
+    padding: 0 8px 2.4rem;
+    overflow-wrap: anywhere;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-tile-label {
+    position: absolute;
+    inset: auto 0 0;
+    display: block;
+    box-sizing: border-box;
+    height: auto;
+    min-height: 0;
+    padding: 0 8px 7px;
+    pointer-events: none;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-tile-label .lib-card-title-text {
+    font-size: .8125rem;
+    font-weight: 600;
+    line-height: 1.22;
+    letter-spacing: .005em;
+    color: var(--wall-ink);
+    text-shadow: var(--wall-halo);
+    text-wrap: balance;
+    overflow-wrap: break-word;
+  }
+  @container wall-tile (max-width: 140px) {
+    .native-library-layout .native-library-grid[data-wall] .native-tile-label .lib-card-title-text {
+      font-size: .75rem;
+      letter-spacing: 0;
+    }
+  }
+  /* The actions button keeps a 44px target in the top corner, leaving the
+     title the tile's full width; only its three dots are drawn, in the
+     title's ink. */
+  .native-library-layout .native-library-grid[data-wall] .native-library-compact-card .lib-card-head {
+    align-self: start;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+  }
+  .native-library-layout .native-library-grid[data-wall] .lib-card .lib-card-menu {
+    align-items: flex-start;
+    justify-content: flex-end;
+    width: 44px;
+    height: 44px;
+    padding: 3px 8px 0 0;
+    font-size: 15px;
+    letter-spacing: .06em;
+    color: var(--wall-ink);
+    text-shadow: var(--wall-halo);
+  }
+  .native-library-layout .native-library-grid[data-wall] button:focus-visible {
+    outline: 2px solid var(--m-focus);
+    outline-offset: -2px;
+  }
+  .native-library-layout .native-library-grid[data-wall] .native-library-compact-card :is(.lib-card-sub, .native-gallery-caption) { display: none; }
+  .native-library-layout .native-library-grid[data-wall] .native-library-compact-card .lib-badge-saved {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 @media (max-width: 759px) {
   .native-library-layout[data-compact-fold] .native-list-card { --compact-fold-wall: 1; }
   .native-library-layout .native-lib-foot { font-size: .875rem; color: var(--m-secondary); }

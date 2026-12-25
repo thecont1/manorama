@@ -28,11 +28,21 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
       const cover = await box('.native-library-cover-slot')
       const head = await box('.lib-card-head')
       const sub = await card.locator('.lib-card-sub').boundingBox()
-      expect(cover.y + cover.height, `card ${index} keeps its cover above the title`).toBeLessThanOrEqual(head.y + 4)
-      if (viewport.width === 375) {
+      // The phone hangs Cloud covers as a wall: each tile takes its cover's
+      // own proportions and carries the title and ··· inside the picture.
+      const onWall = viewport.width === 375 && await card.evaluate((node) => !!node.closest('.native-library-grid'))
+      if (onWall) {
+        expect(sub).toBeNull()
+        const manifest = await card.evaluate((node) => Number((node as HTMLElement).dataset.coverWidth) / Number((node as HTMLElement).dataset.coverHeight))
+        if (Number.isFinite(manifest)) expect(Math.abs(cover.width / cover.height - Math.min(4, Math.max(.5, manifest))), `card ${index} keeps its cover's proportions`).toBeLessThan(.05)
+        expect(head.y, `card ${index} keeps its menu inside the cover`).toBeGreaterThanOrEqual(cover.y - .5)
+        expect(head.y + head.height).toBeLessThanOrEqual(cover.y + cover.height + .5)
+      } else if (viewport.width === 375) {
+        expect(cover.y + cover.height, `card ${index} keeps its cover above the title`).toBeLessThanOrEqual(head.y + 4)
         expect(sub).toBeNull()
         expect(cover.width).toBeCloseTo(cover.height, 0)
       } else {
+        expect(cover.y + cover.height, `card ${index} keeps its cover above the title`).toBeLessThanOrEqual(head.y + 4)
         expect(sub).not.toBeNull()
         expect(head.y + head.height, `card ${index} keeps its metadata under the title`).toBeLessThanOrEqual(sub!.y + 4)
       }
@@ -54,13 +64,24 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
       // The title and its ··· affordance share the head row.
       const title = await box('.native-tile-label')
       const menuButton = await box('.lib-card-menu')
-      expect(Math.abs(menuButton.y - title.y), `card ${index} keeps its menu on the title's line`).toBeLessThanOrEqual(title.height)
-      expect(menuButton.x, `card ${index} keeps its menu right of the title`).toBeGreaterThan(title.x)
+      if (onWall) {
+        // Written on the photograph: title along the bottom edge, the 44px
+        // actions target in the top corner, neither outside the tile.
+        expect(title.y + title.height, `card ${index} writes its title inside the cover`).toBeLessThanOrEqual(cover.y + cover.height + .5)
+        expect(title.x).toBeGreaterThanOrEqual(cover.x - .5)
+        expect(Math.abs(menuButton.x + menuButton.width - cover.x - cover.width), `card ${index} keeps its menu in the top corner`).toBeLessThanOrEqual(1)
+        expect(Math.abs(menuButton.y - cover.y)).toBeLessThanOrEqual(1)
+        expect(menuButton.width).toBeGreaterThanOrEqual(44)
+        expect(menuButton.height).toBeGreaterThanOrEqual(44)
+      } else {
+        expect(Math.abs(menuButton.y - title.y), `card ${index} keeps its menu on the title's line`).toBeLessThanOrEqual(title.height)
+        expect(menuButton.x, `card ${index} keeps its menu right of the title`).toBeGreaterThan(title.x)
+      }
       // Title → metadata → caption is one tight group; the breathing room is
       // reserved for the next gallery's card.
       const caption = card.locator('.native-gallery-caption')
       const captionCount = await caption.count()
-      let captionBottom = sub ? sub.y + sub.height : head.y + head.height
+      let captionBottom = sub ? sub.y + sub.height : onWall ? cover.y + cover.height : head.y + head.height
       if (sub && captionCount > 0) {
         const captionBox = (await caption.first().boundingBox())!
         captionBottom = captionBox.y + captionBox.height
