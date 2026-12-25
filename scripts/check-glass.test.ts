@@ -355,8 +355,7 @@ describe('glass gate — backdrop-filter spelling order (Android parity B1)', ()
     expect(prefixedOnly).toEqual([])
   })
 
-  // B2: the shell frost card behind "The End." (and the ad plate wearing
-  // .viewer-endcap) is retired — no fill, no blur, no rim in any arm.
+  // The end card has no fill, blur or rim in any shell.
   // Legibility on light canvases comes from the base stylesheet's --ink,
   // which bg-light forces dark against the canvas.
   test('shell .viewer-endcap carries no fill, blur or rim in any arm', () => {

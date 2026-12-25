@@ -21,7 +21,6 @@ import { ActionGroup, ActionRow } from '../components/ui/ActionRow'
 import { createCredentialQueue, type CredentialResult, type CredentialStatus } from '../lib/credential-queue'
 import SeededDoodleBackground from './SeededDoodleBackground'
 import { DEFAULT_BACKGROUND, type BackgroundPreference } from '../lib/background-preference'
-import { plateMediaPositionsFor, type AdFrame } from '../lib/adframe'
 import { advanceEasedPosition, clamp, glideEase } from '../lib/sizing'
 import type { FoldLayout, FoldSegment, FoldVerticalBarEdge } from '../../packages/core/fold'
 import { flatSpreadSegments, insetSpreadRegion, spreadRanges } from '../../packages/core/spread'
@@ -73,7 +72,6 @@ type Props = {
    *  cells resolve encrypted media refs. Absent on plain-source galleries. */
   galleryId?: string
   settings: GallerySettings
-  plate?: AdFrame | null
   /** Native shells route the existing position pill to their vault-backed
    *  global thumbnail picker. Web and desktop keep the local filmstrip. */
   onOpenGlobalView?: (index: number) => void
@@ -118,7 +116,7 @@ type Props = {
   demoDisplayScaleRef?: { current: number }
   /** Native shells keep the bottom navigation row visible; the web remains
    *  photo-first and follows the gallery preference. */
-  /** Reports the committed photograph (never an ad plate or the end card):
+  /** Reports the committed media item, never the end card:
    *  once after mount and whenever a glide settles on a new index. */
   onPositionChange?: (position: { imageId: string; index: number }) => void
   /** Owner-only Details, with the stable media identity at the time it opens. */
@@ -343,7 +341,7 @@ const writeViewPrefs = (slug: string, patch: Partial<ViewPrefs>) => {
  *  preserve their aspect ratio, fit height-first in strip mode, width-first in
  *  vertical mode (portraits contain both axes instead, so they cannot run
  *  past the fold), and within both axes in single mode without upscaling. */
-export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, bookPreferenceScope, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
+export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, bookPreferenceScope, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
   const [settings, setSettings] = useState<GallerySettings>(initialSettings)
   // Never serialize the gallery (captions, alt text and all) for a display switch.
   const bookKey = bookPreferenceScope ? `manorama:book:${bookPreferenceScope}` : undefined
@@ -830,7 +828,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const navDestXRef = useRef<number | null>(null)
   const indexRef = useRef(index)
   const modeRef = useRef(effectiveMode)
-  const plateRef = useRef(plate)
   const spreadActiveRef = useRef(false)
   // The fold index an in-flight step is heading for. Rapid wheel ticks and
   // key repeats land before the next render commits, so each step anchors
@@ -927,8 +924,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const positionFrameRef = useRef<number | null>(null)
   const viewportFrameRef = useRef<number | null>(null)
   const stageMeasurementsRef = useRef({ width: 0, height: 0, dpr: 0 })
-  const plateActionFrameRef = useRef<number | null>(null)
-  const armedPlatePosRef = useRef<number | null>(null)
   const boundsRef = useRef({ min: 0, max: 0 })
   const boundsDirtyRef = useRef(true)
   // The "The End." card is mounted in the track but excluded from the
@@ -943,7 +938,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // last photograph fades the card in over the current slide instead.
   const singleEndcapRef = useRef(false)
   const [singleEndcap, setSingleEndcap] = useState(false)
-  const [armedPlatePos, setArmedPlatePos] = useState<number | null>(null)
 
   const currentImage = images[index] ?? images[0]
   const spreads = useMemo(() => spreadRanges(images), [images])
@@ -1053,22 +1047,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       curtain.style.removeProperty('padding-bottom')
     }
   }, [embedded, foldControlRegion?.x, foldControlRegion?.y, foldControlRegion?.width, foldControlRegion?.height, foldLayout?.viewport.width, foldLayout?.viewport.height])
-  // Plate placement per amended invariant 3 (2026-12-10): one seeded plate
-  // after the first third in galleries too short for the cadence, the
-  // seeded ~25±4 cadence in long ones — re-rolled per gallery per UTC day,
-  // so a re-opened strip keeps the morning's layout instead of
-  // re-shuffling on every mount. The cadence counts photographs, not
-  // media items: video indexes are filtered out before the policy runs
-  // and the selected photograph positions map back to media indexes.
-  const platePositions = useMemo(
-    () => (plate && !spreadActive
-      ? plateMediaPositionsFor(
-          images.flatMap((item, index) => (isVideoItem(item) ? [] : [index])),
-          `${slug}:${new Date().toISOString().slice(0, 10)}`,
-        )
-      : []),
-    [plate, spreadActive, images, slug],
-  )
   // The info panel speaks about whichever medium is on screen, and EXIF
   // only exists on photographs — narrow once here rather than at each use.
   const currentVideo = currentImage && isVideoItem(currentImage) ? currentImage : null
@@ -1092,91 +1070,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     return merged
   }, [currentImage?.id, currentManifestExif, embeddedExif])
 
-  // The pointer handlers bind once per mode change, but the plate prop
-  // resolves asynchronously after mount — plateRef keeps this predicate
-  // reading the live prop instead of the mount-time closure's.
-  const plateMountCentered = (mount: Element | null | undefined): boolean => {
-    const stage = stageRef.current
-    if (!stage || !mount) return false
-    const stageRect = stage.getBoundingClientRect()
-    const mountRect = mount.getBoundingClientRect()
-    return Math.abs((mountRect.left + mountRect.width / 2) - (stageRect.left + stageRect.width / 2)) < 2
-  }
-
-  // Several plates can ride one strip; only the settled, centred one arms its
-  // CTA — they are far enough apart that at most one can ever be centred.
-  const centeredPlatePosition = (): number | null => {
-    if (!plateRef.current || effectiveMode !== 'strip' || draggingRef.current || momentumRef.current !== null) return null
-    for (const mount of trackRef.current?.querySelectorAll<HTMLElement>('[data-ad-frame]') ?? []) {
-      if (plateMountCentered(mount)) return Number(mount.dataset.adPosition)
-    }
-    return null
-  }
-
-  // Transform writes happen outside the render cycle. Re-measure after the
-  // browser has committed that transform so the CTA can enter the tab order
-  // when the plate actually settles, not only when some unrelated state change
-  // happens to re-render the island.
-  const queuePlateActionability = () => {
-    if (plateActionFrameRef.current !== null) return
-    plateActionFrameRef.current = requestAnimationFrame(() => {
-      plateActionFrameRef.current = null
-      const pos = centeredPlatePosition()
-      armedPlatePosRef.current = pos
-      setArmedPlatePos(pos)
-    })
-  }
-
-  const setPlateActionability = (pos: number | null) => {
-    armedPlatePosRef.current = pos
-    setArmedPlatePos(pos)
-  }
-
-  const plateCanActivate = (pos: number) =>
-    armedPlatePosRef.current === pos && !draggingRef.current && momentumRef.current === null
-
-  useEffect(() => {
-    queuePlateActionability()
-    return () => {
-      if (plateActionFrameRef.current !== null) cancelAnimationFrame(plateActionFrameRef.current)
-      plateActionFrameRef.current = null
-    }
-  }, [plate, effectiveMode, images.length])
-
   useLayoutEffect(() => { indexRef.current = index; pendingSpreadIndexRef.current = null }, [index])
-  const previousPlateRef = useRef(plate)
-  useLayoutEffect(() => {
-    // A plate resolving after mount inserts before its seeded position and
-    // shifts every later frame right by its own width. Re-dock the anchored
-    // photograph or the ad lands where that photo was measured to be. The
-    // insert widened the track, so drop the cached bounds first — settleTo
-    // clamps through getBounds and a stale max would dock the anchor a
-    // plate-width short near the end of the strip.
-    if (!previousPlateRef.current && plate && modeRef.current === 'strip' && !spreadActiveRef.current
-      && !draggingRef.current && momentumRef.current === null) {
-      boundsDirtyRef.current = true
-      settleTo(-imageStart(pendingEntryRef.current ?? indexRef.current), true)
-    }
-    previousPlateRef.current = plate
-    plateRef.current = plate
-  })
-  const previousPlatePositionsRef = useRef(platePositions)
-  useLayoutEffect(() => {
-    // Placement can move without any count changing: the day seed rolls
-    // over at UTC midnight, or same-length image resolution re-derives
-    // the photo indexes. The composed strip then shifts under the
-    // anchor while cached bounds still describe the old layout — mirror
-    // the plate-resolve re-dock above (dirty bounds, settle back to the
-    // anchored photograph). Unchanged placement is a no-op.
-    const previous = previousPlatePositionsRef.current
-    previousPlatePositionsRef.current = platePositions
-    const changed = previous.length !== platePositions.length
-      || previous.some((pos, positionIndex) => pos !== platePositions[positionIndex])
-    if (!changed || !plate || modeRef.current !== 'strip' || spreadActiveRef.current
-      || draggingRef.current || momentumRef.current !== null) return
-    boundsDirtyRef.current = true
-    settleTo(-imageStart(pendingEntryRef.current ?? indexRef.current), true)
-  })
   useEffect(() => { modeRef.current = effectiveMode }, [effectiveMode])
 
   // Galleries always land on a canvas: the stored Light/Dark pairing,
@@ -1513,7 +1407,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         momentumRef.current = null
         navDestXRef.current = null
         disarmEndcap()
-        queuePlateActionability()
         reportStripPosition()
         onComplete?.()
       }
@@ -1578,10 +1471,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     const moved = value !== currentXRef.current
     currentXRef.current = value
     trackRef.current?.style.setProperty('transform', `translate3d(${value}px, 0, 0)`)
-    if (effectiveMode === 'strip' && !spreadActiveRef.current) {
-      setPlateActionability(null)
-      queuePlateActionability()
-    }
     if (shouldReport) {
       // Input-driven motion (drag, wheel, momentum) retires any pending
       // explicit destination: the strip now reports where it landed. A
@@ -1689,7 +1578,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       else {
         momentumRef.current = null
         glideCompleteRef.current = null
-        queuePlateActionability()
         if (reportOnComplete) reportStripPosition()
         onComplete?.()
         if (marginRedockPendingRef.current) {
@@ -1967,10 +1855,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     }
     if (direction === -1 && base <= 1) { goTo(images.length - 1); onComplete?.('photo'); return }
     const viewportWidth = stageRef.current?.clientWidth ?? window.innerWidth
-    // Ads have no photo index, but occupy real strip space. Looking up the
-    // preceding photograph when parked on a plate returns that SAME plate as
-    // nextElementSibling, producing a zero-distance advance forever.
-    const frames = [...(trackRef.current?.querySelectorAll<HTMLElement>('[data-index], [data-ad-frame], [data-endcard]') ?? [])]
+    const frames = [...(trackRef.current?.querySelectorAll<HTMLElement>('[data-index], [data-endcard]') ?? [])]
     let frame: HTMLElement | null = frames[0] ?? null
     for (const candidate of frames) {
       if (candidate.offsetLeft > base + 1) break
@@ -2871,8 +2756,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let swiping = false
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement
-      const anchor = target.closest('a[href]')
-      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
+      if (target.closest('button, a[href]')) return
       startX = event.clientX
       swiping = true
       stage.setPointerCapture(event.pointerId)
@@ -2904,8 +2788,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let pointerId: number | null = null
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement
-      const anchor = target.closest('a[href]')
-      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
+      if (target.closest('button, a[href]')) return
       startX = event.clientX
       pointerId = event.pointerId
       stage.setPointerCapture?.(event.pointerId)
@@ -2980,17 +2863,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
-    // A press landing on the ad CTA is a drag candidate: capturing the
-    // pointer onto the stage suppresses the anchor's native click, so an
-    // untravelled release opens the href from here. `armed` samples
-    // actionability before beginDrag clears it — a tap that lands while
-    // the strip is still gliding stays inert even though it is what stops
-    // the motion.
-    let adPress: { x: number; y: number; href: string; armed: boolean } | null = null
     const beginDrag = (event: PointerEvent) => {
       chromeActionsRef.current.hide()
       stopMomentum()
-      setPlateActionability(null)
       draggingRef.current = true
       lastPointerRef.current = { x: event.clientX, y: event.clientY }
       dragTargetXRef.current = currentXRef.current
@@ -3000,18 +2875,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     }
     const onPointerDown = (event: PointerEvent) => {
       const stripTarget = event.target as HTMLElement
-      const nonAdAnchor = stripTarget.closest('a[href]')
-      if (effectiveMode !== 'strip' || spreadActiveRef.current || stripTarget.closest('button') || (nonAdAnchor && !nonAdAnchor.closest('[data-ad-frame]'))) return
-      const adAnchor = stripTarget.closest('a[href]')
-      const adFrame = adAnchor?.closest('[data-ad-frame]')
-      if (adAnchor && adFrame) {
-        adPress = {
-          x: event.clientX,
-          y: event.clientY,
-          href: (adAnchor as HTMLAnchorElement).href,
-          armed: plateMountCentered(adFrame) && !draggingRef.current && momentumRef.current === null,
-        }
-      }
+      if (effectiveMode !== 'strip' || spreadActiveRef.current || stripTarget.closest('button, a[href]')) return
       beginDrag(event)
     }
     const onPointerMove = (event: PointerEvent) => {
@@ -3033,18 +2897,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       draggingRef.current = false
       stage.releasePointerCapture?.(event.pointerId)
       stage.classList.remove('is-dragging')
-      if (adPress) {
-        const press = adPress
-        adPress = null
-        const travelled = Math.hypot(event.clientX - press.x, event.clientY - press.y)
-        if (event.type === 'pointerup' && travelled < 6 && press.armed) {
-          window.open(press.href, '_blank', 'noopener')
-        }
-        // The tap consumed the cleared actionability without a transform
-        // write, so re-measure — a plate still settled at centre re-arms.
-        queuePlateActionability()
-        return
-      }
       if (event.type === 'pointercancel' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
       const samples = dragSamplesRef.current
       const first = samples[0]
@@ -3063,10 +2915,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         const bounds = getBounds()
         const atEdge = next === 0 || next === -bounds.max
         if (Math.abs(velocityPx) > (isTouch ? 0.18 : 0.25) && !atEdge) momentumRef.current = requestAnimationFrame(glide)
-        else {
-          momentumRef.current = null
-          queuePlateActionability()
-        }
+        else momentumRef.current = null
       }
       momentumRef.current = requestAnimationFrame(glide)
     }
@@ -3175,8 +3024,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return
       const target = event.target as HTMLElement
-      const anchor = target.closest('a[href]')
-      if (target.closest('button') || (anchor && !anchor.closest('[data-ad-frame]'))) return
+      if (target.closest('button, a[href]')) return
       beginDrag(event)
     }
     const onPointerMove = (event: PointerEvent) => {
@@ -3566,9 +3414,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     setChromeVisible(false)
   }, [suspended])
 
-  // Committed-position reporting: the index state only advances on a
-  // settled glide, never mid-drag, and ad plates/the end card are not real
-  // indices — so every fire names a real photograph.
+  // Report settled media positions, never intermediate drag offsets or the end card.
   useEffect(() => {
     const image = images[index]
     if (image && onPositionChange) onPositionChange({ imageId: image.id, index })
@@ -3735,7 +3581,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                   : undefined
               // The media box inside a capped frame.
               const cappedMediaStyle = cappedVideo ? { width: `${cappedVideo.width}px`, height: `${cappedVideo.height}px` } : undefined
-              const photoFrame = (
+              return (
                 <figure
                   class={`viewer-frame ${isPortrait ? 'viewer-frame--portrait' : 'viewer-frame--landscape'} ${effectiveMode === 'single' ? (singleFade?.phase === 'out' && imageIndex === singleFade.from ? 'viewer-frame--leaving' : singleFade?.phase === 'in' && imageIndex === singleFade.to ? 'viewer-frame--entering' : imageIndex === index ? '' : 'viewer-frame--hidden') : ''} ${video ? 'viewer-frame--video' : ''} ${cappedVideo ? 'viewer-frame--video-capped' : ''} ${plateShort ? 'viewer-frame--short' : ''}`}
                   data-image-id={image.id}
@@ -3920,71 +3766,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                   )}
                 </figure>
               )
-              // A plate is a borderless faux frame in the track — same language
-              // as the "The End." card, set in the wordmark's display face with
-              // the disclosure label kept small above the headline.
-              if (plate && effectiveMode === 'strip' && platePositions.includes(imageIndex)) {
-                return <>
-                  <div
-                    class="viewer-endcap viewer-ad-frame"
-                    data-ad-frame
-                    data-ad-position={imageIndex}
-                    aria-label={`${plate.badge}: ${plate.advertiser}`}
-                  >
-                    <span class="ad-plate-badge">{plate.badge}</span>
-                    {plate.image ? (
-                      <span class="ad-plate-figure">
-                        {plate.cta ? (
-                          <a
-                            class="ad-plate-link"
-                            href={plate.cta.url}
-                            target="_blank"
-                            rel="noopener"
-                            aria-label={plate.cta.label}
-                            tabIndex={armedPlatePos === imageIndex ? 0 : -1}
-                            onPointerDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                            onClick={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                            onKeyDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                          >
-                            <img
-                              class="ad-plate-image"
-                              src={plate.image.src}
-                              width={plate.image.width}
-                              height={plate.image.height}
-                              alt=""
-                              draggable={false}
-                            />
-                          </a>
-                        ) : (
-                          <img
-                            class="ad-plate-image"
-                            src={plate.image.src}
-                            width={plate.image.width}
-                            height={plate.image.height}
-                            alt=""
-                            draggable={false}
-                          />
-                        )}
-                      </span>
-                    ) : null}
-                    <span class="ad-plate-headline">{plate.headline ?? plate.advertiser}</span>
-                    {plate.cta ? (
-                      <a
-                        class="endcap-reset ad-plate-cta"
-                        href={plate.cta.url}
-                        target="_blank"
-                        rel="noopener"
-                        tabIndex={armedPlatePos === imageIndex ? 0 : -1}
-                        onPointerDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                        onClick={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                        onKeyDown={(event) => { if (!plateCanActivate(imageIndex)) event.preventDefault() }}
-                      >{plate.cta.label}</a>
-                    ) : null}
-                  </div>
-                  {photoFrame}
-                </>
-              }
-              return photoFrame
             })}
             {/* The end of the strip: a borderless, full-height faux frame
                 that slides in behind the last photograph, so reaching the

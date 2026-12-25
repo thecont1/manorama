@@ -37,7 +37,7 @@ for (const shell of ['web', 'native', 'desktop'] as const) {
            exemption, data-dark keeps the original dark-chrome backing pin. -->
       <section class="m-sheet m-owner m-dark"><button class="m-btn m-btn--quiet" data-dark-in-sheet>Cancel</button></section>
       <section class="m-owner m-dark"><button class="m-btn m-btn--quiet" data-dark>Cancel</button></section>
-      <section class="viewer-stage bg-none"><div class="viewer-frame"><img data-photo width="1" height="1" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div><div class="viewer-ad-frame"></div><div class="viewer-endcap"></div></section>
+      <section class="viewer-stage bg-none"><div class="viewer-frame"><img data-photo width="1" height="1" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div><div class="viewer-endcap"></div></section>
       <button class="viewer-filmstrip-item" data-photo-box><img width="1" height="1"></button>
       <div class="native-list-card"><button class="lib-th" data-photo-box><img width="1" height="1"></button></div>
       </body></html>`)
@@ -67,7 +67,7 @@ for (const shell of ['web', 'native', 'desktop'] as const) {
       await expect(page.locator('[data-dark]')).toHaveCSS('background-color', 'rgba(22, 22, 22, 0.82)')
       await expect(page.locator('[data-dark-in-sheet]')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
       expect(await page.locator('[data-primary], [data-selected]').evaluateAll(elements => elements.map(el => getComputedStyle(el).backgroundColor))).toEqual(originalStates)
-      for (const selector of ['[data-photo]', '[data-photo-box]', '.viewer-frame', '.viewer-ad-frame', '.viewer-endcap']) {
+      for (const selector of ['[data-photo]', '[data-photo-box]', '.viewer-frame', '.viewer-endcap']) {
         for (const el of await page.locator(selector).all()) {
           expect(await el.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(`rgba(${rgb}, 0.82)`)
           await expect(el).toHaveCSS('opacity', '1')

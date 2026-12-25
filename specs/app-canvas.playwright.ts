@@ -30,7 +30,7 @@ for (const shell of ['native', 'desktop'] as const) {
       ? ['native-welcome m-owner', 'native-list-shell m-owner', 'native-settings m-owner', 'native-global-view', 'native-editor', 'm-screen m-owner']
       : ['desktop-welcome landing-page', 'desktop-shell', 'admin-page']
     await page.goto(base, { waitUntil: 'domcontentloaded' })
-    await page.setContent(`<html><head><link rel="stylesheet" href="${base}/${shell}/styles.css"><link rel="stylesheet" href="${base}/app/styles/canvas.css"></head><body class="manorama-${shell}">${surfaces.map((surface, i) => `<section class="${surface}" data-wall="${i}"></section>`).join('')}<section class="m-sheet m-owner m-dark" data-sheet><button class="m-btn m-btn--primary">Action</button></section><section class="viewer-stage bg-none"><div class="viewer-frame"><img width="1" height="1"></div><div class="viewer-ad-frame"></div></section></body></html>`)
+    await page.setContent(`<html><head><link rel="stylesheet" href="${base}/${shell}/styles.css"><link rel="stylesheet" href="${base}/app/styles/canvas.css"></head><body class="manorama-${shell}">${surfaces.map((surface, i) => `<section class="${surface}" data-wall="${i}"></section>`).join('')}<section class="m-sheet m-owner m-dark" data-sheet><button class="m-btn m-btn--primary">Action</button></section><section class="viewer-stage bg-none"><div class="viewer-frame"><img width="1" height="1"></div><div class="viewer-endcap"></div></section></body></html>`)
     await expect(page.locator('[data-wall]').first()).toHaveCSS('background-image', /app-canvas-dark\.svg/)
     for (const palette of ['dark', 'light'] as const) {
       await page.evaluate(value => document.documentElement.classList.toggle('light', value === 'light'), palette)
@@ -54,7 +54,7 @@ for (const shell of ['native', 'desktop'] as const) {
       /* Floating surfaces stay flat: a sheet or popover overlays content,
          so the artwork never competes with the controls it frames. */
       await expect(page.locator('[data-sheet]')).not.toHaveCSS('background-image', /app-canvas/)
-      for (const selector of ['.viewer-stage', '.viewer-frame', '.viewer-ad-frame', 'img', 'button']) {
+      for (const selector of ['.viewer-stage', '.viewer-frame', '.viewer-endcap', 'img', 'button']) {
         expect(await page.locator(selector).evaluate(el => getComputedStyle(el).backgroundImage)).not.toContain('app-canvas-')
       }
     }
