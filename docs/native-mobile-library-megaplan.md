@@ -68,9 +68,9 @@ pixels. A portrait and a panorama occupy identical slots, not identical ink.
   first-fold ad timing question is closed: remove the slot, do not retune it.
 - The [phone exception](manorama-redesign-decisions.md#080-phone-library-exception-25-december-2026)
   supersedes items 2 and 8 for phones. The product-wide decision supersedes
-  11–11c and the old viewer cadence. Before dependent code, land the
-  standalone documentation amendment replacing [AGENTS](../AGENTS.md)
-  invariant 3. Do not silently bypass its current positive plate tests.
+  11–11c and the old viewer cadence. [PR #329](https://github.com/thecont1/manorama/pull/329)
+  amended [AGENTS](../AGENTS.md) invariant 3 before implementation.
+  Replace positive placement tests with absence and media-continuity tests.
 - Remove advertising without redesigning the tablet, desktop, web or visitor
   interfaces. Picker and Global View retain their own matrix contracts.
 - Preserve pinned strips **and** home entries, hidden-gallery protection,
@@ -153,9 +153,9 @@ scripts/test-playwright.sh --fixture-only --workers=1 \
   -g 'Library uses honest compact covers|Library and an open add draft|account controls stay off'
 ```
 
-The old tests positively assert sponsorship and variable masonry. Replace
-ad assertions across platforms with absence checks and phone masonry
-assertions with equal-slot checks. Retain hinge, draft, honest-pixel, strip and navigation
+The original tests asserted sponsorship and variable masonry. Keep the
+ad-absence checks and replace phone masonry assertions with equal-slot
+checks. Retain hinge, draft, honest-pixel, strip and navigation
 assertions. The homepage band is not a native wall fixture. These browser
 captures do not establish physical-device timings, missing-media recovery,
 VoiceOver or TalkBack behaviour. The device comparisons above remain open.
@@ -165,11 +165,17 @@ VoiceOver or TalkBack behaviour. The device comparisons above remain open.
 Deliver this separately from the wall geometry. Hiding the slots with
 CSS or turning off a remote switch is not completion.
 
-- [ ] **Library and welcome.** Remove `accountAdLoader`, `accountAdAside`,
+Implementation record: [web and compatibility](https://github.com/thecont1/manorama/pull/331),
+[mobile SDK](https://github.com/thecont1/manorama/pull/335) and
+[native and desktop shells](https://github.com/thecont1/manorama/pull/337).
+The shared Viewer cleanup retires the insertion engine and bundled artwork.
+Implementation checks below do not substitute for the release matrix in §4.
+
+- [x] **Library and welcome.** Remove `accountAdLoader`, `accountAdAside`,
   `cloudAdBreaks` and their equivalents in web and desktop shells. Trace
   the signed-out `Welcome` prop, native overlays, repeated breaks and
   column foot. Remove reserved tracks, separators and focus stops in all poses.
-- [ ] **Gallery viewer.** Remove house and paid frames, seeded insertion,
+- [x] **Gallery viewer.** Remove house and paid frames, seeded insertion,
   cadence, targeting, visibility requests, click handlers and impression
   events. Preserve actual media order, captions, original indices, deep
   links, rewind and the end card. Never rewrite a manifest to remove a
