@@ -16,7 +16,7 @@ export type FoldRuntimeEnvironment = {
   cssValue(name: string): string
   safeAreaInsets: FoldInsets
   ios?: IOSLayoutRuntime
-  native?: { segments: readonly FoldSegment[] }
+  native?: FoldDetectionInput['native']
 }
 
 const readPixels = (value: string): number => {
@@ -148,19 +148,20 @@ export const readRuntimeFoldLayout = (): FoldLayout => {
   }))
 }
 
-export const subscribeToRuntimeFoldLayout = (onChange: (layout: FoldLayout) => void): (() => void) => {
+export const subscribeToRuntimeFoldLayout = (onChange: (layout: FoldLayout) => void, nativeDeps?: { bridge?: FoldPluginBridge; platform?: string }): (() => void) => {
   if (typeof window === 'undefined') return () => undefined
   let frame: number | null = null
+  let disposed = false
   const sync = () => {
+    if (disposed) return
     if (frame !== null) cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
       frame = null
-      onChange(readRuntimeFoldLayout())
+      if (!disposed) onChange(readRuntimeFoldLayout())
     })
   }
-  // Android's native fold source (P3-4): the plugin's events re-resolve the
-  // layout through the same path as the web media queries.
-  void subscribeNativeFold(sync)
+  const lifetime = new AbortController()
+  void subscribeNativeFold(sync, { ...nativeDeps, signal: lifetime.signal })
   const horizontalMedia = window.matchMedia?.('(horizontal-viewport-segments: 2)')
   const verticalMedia = window.matchMedia?.('(vertical-viewport-segments: 2)')
   window.addEventListener('resize', sync)
@@ -169,6 +170,8 @@ export const subscribeToRuntimeFoldLayout = (onChange: (layout: FoldLayout) => v
   horizontalMedia?.addEventListener?.('change', sync)
   verticalMedia?.addEventListener?.('change', sync)
   return () => {
+    disposed = true
+    lifetime.abort()
     window.removeEventListener('resize', sync)
     window.removeEventListener('orientationchange', sync)
     window.removeEventListener('manorama:layout', sync)
@@ -187,11 +190,6 @@ declare global {
 
 export const __private__ = { readPixels, segmentFromCss }
 
-/** P3-4: the native fold source (Android WindowManager via FoldPlugin). The
- *  WebView exposes no viewport segments on Android, so the plugin's
- *  FoldingFeature becomes a second, validated source. The core still demands
- *  exactly two non-overlapping segments spanning the viewport with a gap — a
- *  continuous flex fold (zero-width hinge) fails that and stays single-pane. */
 export type NativeFoldReading = {
   none: boolean
   state?: 'FLAT' | 'HALF_OPENED'
@@ -202,53 +200,109 @@ export type NativeFoldReading = {
 
 export type FoldPluginBridge = {
   current(): Promise<NativeFoldReading>
-  addListener(event: 'fold', listener: (reading: NativeFoldReading) => void): Promise<{ remove(): void }>
+  addListener(event: 'fold', listener: (reading: NativeFoldReading) => void): Promise<{ remove(): void | Promise<void> }>
 }
 
-/** Two candidate segments from a hinge: the regions either side of it. The
- *  core validates them; a zero-width/height hinge yields touching segments
- *  that fail the gap rule, which is the fail-closed path for flex folds. */
 export const segmentsFromFold = (reading: NativeFoldReading, viewport: { width: number; height: number }): readonly FoldSegment[] => {
-  if (reading.none || !reading.bounds) return []
+  if (reading.none || !reading.bounds || !['FLAT', 'HALF_OPENED'].includes(reading.state ?? '')) return []
   const b = reading.bounds
+  if (![b.left, b.top, b.right, b.bottom, viewport.width, viewport.height].every(Number.isFinite) || viewport.width <= 0 || viewport.height <= 0) return []
+  // FoldPlugin divides physical bounds by density. Only the outer span is
+  // compared to an integer DOM dimension; never quantise the crease itself.
   if (reading.orientation === 'VERTICAL') {
+    if (b.top !== 0 || Math.round(b.bottom) !== viewport.height || b.left <= 0 || b.right < b.left || b.right >= viewport.width) return []
     return [
       { x: 0, y: 0, width: b.left, height: viewport.height },
       { x: b.right, y: 0, width: viewport.width - b.right, height: viewport.height },
     ]
   }
+  if (reading.orientation !== 'HORIZONTAL' || b.left !== 0 || Math.round(b.right) !== viewport.width || b.top <= 0 || b.bottom < b.top || b.bottom >= viewport.height) return []
   return [
     { x: 0, y: 0, width: viewport.width, height: b.top },
     { x: 0, y: b.bottom, width: viewport.width, height: viewport.height - b.bottom },
   ]
 }
 
-let latestNative: NativeFoldReading = { none: true }
-let subscribed = false
-
-/** Subscribe once to the plugin; every reading updates the shared source and
- *  notifies the caller (the viewer re-resolves). Android-only; elsewhere the
- *  web/iOS sources stand alone. */
-export const subscribeNativeFold = async (
-  onChange: () => void,
-  deps: { bridge?: FoldPluginBridge; platform?: string } = {},
-): Promise<() => void> => {
-  const platform = deps.platform ?? Capacitor.getPlatform()
-  if (platform !== 'android') return () => {}
-  const bridge = deps.bridge ?? registerPlugin<FoldPluginBridge>('Fold')
-  latestNative = await bridge.current().catch(() => ({ none: true }))
-  if (!subscribed) {
-    subscribed = true
-    await bridge.addListener('fold', (reading) => {
-      latestNative = reading
-      onChange()
-    }).catch(() => { subscribed = false })
-  }
-  onChange()
-  return () => {}
+type NativeFoldWatch = {
+  active: boolean
+  sequence: number
+  subscribers: Set<() => void>
+  handle?: { remove(): void | Promise<void> }
+  ready: Promise<void>
 }
 
-export const nativeFoldInput = (viewport: { width: number; height: number }) => {
-  const segments = segmentsFromFold(latestNative, viewport)
-  return segments.length ? { segments } : undefined
+let latestNative: NativeFoldReading = { none: true }
+let nativeWatch: NativeFoldWatch | undefined
+// Capacitor registrations live for the process, listeners only for a mount.
+let registeredBridge: FoldPluginBridge | undefined
+
+const removeListener = async (handle?: NativeFoldWatch['handle']) => {
+  try { await handle?.remove() } catch { /* A destroyed bridge may already be gone. */ }
+}
+
+export const subscribeNativeFold = async (
+  onChange: () => void,
+  deps: { bridge?: FoldPluginBridge; platform?: string; signal?: AbortSignal } = {},
+): Promise<() => void> => {
+  const platform = deps.platform ?? Capacitor.getPlatform()
+  if (platform !== 'android' || deps.signal?.aborted) return () => {}
+  const notify = () => onChange()
+  let watch = nativeWatch
+  if (!watch) {
+    const current: NativeFoldWatch = { active: true, sequence: 0, subscribers: new Set([notify]), ready: Promise.resolve() }
+    watch = current
+    nativeWatch = current
+    const bridge = deps.bridge ?? (registeredBridge ??= registerPlugin<FoldPluginBridge>('Fold'))
+    const initial = (async () => bridge.current())().then(reading => {
+      // A late cold read must not overwrite a newer event.
+      if (current.active && current.sequence === 0) latestNative = reading
+    }).catch(() => {})
+    const listener = (async () => bridge.addListener('fold', reading => {
+      if (!current.active) return
+      current.sequence += 1
+      latestNative = reading
+      for (const subscriber of current.subscribers) subscriber()
+    }))().then(handle => {
+      if (current.active) current.handle = handle
+      else void removeListener(handle)
+    }).catch(() => {
+      // A failed registration is not a usable watch. Do not strand later
+      // subscribers on it or trust a cold reading we can no longer update.
+      current.active = false
+      if (nativeWatch === current) {
+        nativeWatch = undefined
+        latestNative = { none: true }
+      }
+    })
+    current.ready = Promise.all([initial, listener]).then(() => {})
+  } else {
+    watch.subscribers.add(notify)
+  }
+  const current = watch
+  const unsubscribe = () => {
+    deps.signal?.removeEventListener('abort', unsubscribe)
+    if (!current.subscribers.delete(notify) || current.subscribers.size) return
+    current.active = false
+    if (nativeWatch === current) {
+      nativeWatch = undefined
+      latestNative = { none: true }
+    }
+    void removeListener(current.handle)
+  }
+  // A pending cold read must never keep the native listener alive after
+  // its last view unmounts. A late handle is retired by the handler above.
+  deps.signal?.addEventListener('abort', unsubscribe, { once: true })
+  await current.ready
+  if (current.subscribers.has(notify)) notify()
+  return unsubscribe
+}
+
+export const nativeFoldInput = (viewport: { width: number; height: number }, platform = Capacitor.getPlatform()): FoldDetectionInput['native'] => {
+  if (platform !== 'android') return undefined
+  return {
+    none: latestNative.none,
+    segments: segmentsFromFold(latestNative, viewport),
+    orientation: latestNative.orientation,
+    state: latestNative.state,
+  }
 }

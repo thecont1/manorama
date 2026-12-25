@@ -21,8 +21,8 @@ for (const mode of ['web', 'native'] as const) {
       await expect(page.locator('[data-admin-ready]')).toBeVisible()
     } else {
       expect((await request.get(`${capture}/state/3`)).ok()).toBe(true)
-      // ?tier= feeds the harness's billing seam — the sponsored slot only
-      // renders for a resolved entitlement.
+      // Match the legacy suppression endpoint without relying on a live Worker.
+      await page.route('**/api/ads/visibility', route => route.fulfill({ json: { show: false } }))
       await page.goto(`${capture}?tier=free`, { waitUntil: 'domcontentloaded' })
       // The rebuilt Library carries the class on both the cloud container
       // and the Local section — the account surface is the cloud one.
@@ -37,8 +37,8 @@ for (const mode of ['web', 'native'] as const) {
       expect(await main.getAttribute('data-library-divided')).not.toBeNull()
     }
     // The Library's own panels must not straddle the hinge.
-    if (mode === 'web') await expect(page.locator('.account-ad')).toHaveCount(0)
-    const panel = page.locator(mode === 'web' ? '.admin-rail' : '.native-account-ad')
+    await expect(page.locator('.account-ad, .native-account-ad')).toHaveCount(0)
+    const panel = page.locator(mode === 'web' ? '.admin-rail' : '.native-library-rail')
     await expect(panel).toBeVisible()
     const box = (await panel.boundingBox())!
     expect(box.x + box.width <= 520 || box.x >= 580).toBe(true)

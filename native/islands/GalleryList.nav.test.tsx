@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { render } from 'hono/jsx/dom'
+import { unmountTracker } from '../../test/unmount'
 import { App } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
-import GalleryList from './GalleryList'
+import GalleryList, { loadedGallery } from './GalleryList'
 
 /** The hardware-back chain registers only on Android, so getPlatform is
  *  patched on the plain singleton; the App plugin proxy itself is left real
@@ -19,6 +19,18 @@ import GalleryList from './GalleryList'
  *  surface is the library. */
 
 const globals = globalThis as Record<string, unknown>
+const mounts = unmountTracker()
+
+test('a pending selection cannot relabel the loaded gallery preference', () => {
+  const manifest = { slug: 'one', title: 'One', caption: '', date: '', images: [] }
+  const selection = { owner: 'first', slug: 'one' }
+  const displayed = loadedGallery(manifest, selection)
+  Object.assign(selection, { owner: 'second', slug: 'two' })
+  expect(displayed.manifest).toBe(manifest)
+  expect(displayed.scope).toBe(JSON.stringify(['published', 'first', 'one']))
+  expect(loadedGallery(manifest, { owner: 'second' }).scope).not.toBe(displayed.scope)
+  expect(loadedGallery(manifest, { localId: 'one' }).scope).toBe(JSON.stringify(['local', 'one']))
+})
 let dom: Window
 let prev: Record<string, unknown>
 
@@ -62,6 +74,7 @@ beforeAll(() => {
 })
 
 afterAll(() => {
+  mounts.unmountAll()
   globals.window = prev.window
   globals.document = prev.document
   globals.requestAnimationFrame = prev.raf
@@ -71,13 +84,12 @@ afterAll(() => {
 })
 
 const mount = async (props: Record<string, unknown> = {}) => {
-  // Earlier mounts are never unmounted, so their backButton callbacks stay in
-  // the plugin's shared listener store — clear it or stale mounts still
-  // decide 'exit' when notifyListeners fires everything.
+  // Let GalleryList release its fold subscription as well as its back handler.
+  mounts.unmountAll()
   await (App as unknown as { removeAllListeners(): Promise<void> }).removeAllListeners()
   const container = dom.document.createElement('div')
   dom.document.body.appendChild(container)
-  render(<GalleryList apiBase="http://api.test" owner="" slug="" {...props} />, container as unknown as HTMLElement)
+  mounts.mount(<GalleryList apiBase="http://api.test" owner="" slug="" {...props} />, container as unknown as HTMLElement)
   await settle()
   return container
 }

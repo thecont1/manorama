@@ -50,6 +50,9 @@ export type FoldDetectionInput = {
    *  geometry validates. Preferred over chromium when both are present. */
   native?: {
     segments: readonly FoldSegment[]
+    none?: boolean
+    orientation?: 'VERTICAL' | 'HORIZONTAL'
+    state?: 'FLAT' | 'HALF_OPENED'
   }
   ios?: {
     horizontalSizeClass: FoldSizeClass
@@ -65,6 +68,8 @@ export type FoldSource = 'chromium' | 'ios' | 'native' | 'fallback'
 export type FoldLayout = {
   mode: 'single' | 'diptych'
   source: FoldSource
+  /** Unverified geometry cannot establish a pose entry or exit. */
+  bookPose?: boolean
   viewport: FoldViewport
   horizontalSizeClass: FoldSizeClass
   verticalSizeClass: FoldSizeClass
@@ -126,6 +131,17 @@ const chromiumSegmentPair = (segments: readonly FoldSegment[], viewport: FoldVie
     first.width === viewport.width && second.width === viewport.width &&
     second.y > first.y + first.height
   return sideBySide || stacked ? pair : null
+}
+
+const nativeSegmentPair = (native: NonNullable<FoldDetectionInput['native']>, viewport: FoldViewport): readonly [FoldSegment, FoldSegment] | null => {
+  if (native.none || native.orientation !== 'VERTICAL' || !['FLAT', 'HALF_OPENED'].includes(native.state ?? '')) return null
+  const pair = orderedPair(native.segments, viewport)
+  if (!pair) return null
+  const [first, second] = pair
+  return first.x === 0 && first.y === 0 && second.y === 0 &&
+    first.height === viewport.height && second.height === viewport.height &&
+    second.x >= first.x + first.width && second.x + second.width === viewport.width
+    ? pair : null
 }
 
 const intersection = (a: FoldSegment, b: FoldSegment): FoldSegment => {
@@ -240,14 +256,19 @@ export const resolveFoldLayout = (input: FoldDetectionInput): FoldLayout => {
     if (divisions.length === 1) {
       const segments = divisions[0] ? segmentsFromDivision(viewport, divisions[0]) : null
       const pair = segments ? orderedPair(segments, viewport) : null
-      if (pair) return layout('diptych', 'ios', viewport, pair, input.ios)
+      if (pair) return { ...layout('diptych', 'ios', viewport, pair, input.ios), bookPose: pair[0].x !== pair[1].x }
     }
-    return singleLayout(viewport, 'ios', input.ios)
+    return { ...singleLayout(viewport, 'ios', input.ios), ...(divisions.length === 0 ? { bookPose: false } : {}) }
   }
 
-  const nativeFoldPair = input.native ? chromiumSegmentPair(input.native.segments, viewport) : null
-  if (nativeFoldPair) {
-    return layout('diptych', 'native', viewport, nativeFoldPair, undefined, input.safeAreaInsets)
+  if (input.native) {
+    const pair = nativeSegmentPair(input.native, viewport)
+    if (pair) return {
+      ...layout('diptych', 'native', viewport, pair, undefined, input.safeAreaInsets),
+      bookPose: input.native.state === 'HALF_OPENED',
+    }
+    const exited = input.native.none === true || input.native.orientation === 'HORIZONTAL' || input.native.state === 'FLAT'
+    return { ...singleLayout(viewport, 'native', undefined, input.safeAreaInsets), ...(exited ? { bookPose: false } : {}) }
   }
 
   const chromiumFoldPair = input.chromium?.mediaQueryMatches
