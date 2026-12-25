@@ -484,7 +484,7 @@ describeNative('Duo responsive Spread', () => {
             covers: tiles.map(tile => tile.querySelector('.native-library-cover-slot')!.getBoundingClientRect().toJSON()),
           }
         })
-        expect(metrics.columns).toBe(3)
+        expect(metrics.columns).toBe(2)
         expect(metrics.columnGap).toBe('2px')
         expect(metrics.order).toEqual(galleries.map(gallery => gallery.slug))
         const firstSlot = metrics.boxes[0]!
@@ -493,8 +493,8 @@ describeNative('Duo responsive Spread', () => {
           expect(Math.abs(box.height - firstSlot.height)).toBeLessThanOrEqual(1)
           expect(Math.abs(box.width - firstSlot.width)).toBeLessThanOrEqual(1)
           expect(Math.abs(cover.width - cover.height)).toBeLessThanOrEqual(1)
-          expect(Math.abs(box.x - firstSlot.x - (index % 3) * (firstSlot.width + 2))).toBeLessThanOrEqual(1)
-          expect(Math.abs(box.y - firstSlot.y - Math.floor(index / 3) * (firstSlot.height + 2))).toBeLessThanOrEqual(1)
+          expect(Math.abs(box.x - firstSlot.x - (index % 2) * (firstSlot.width + 2))).toBeLessThanOrEqual(1)
+          expect(Math.abs(box.y - firstSlot.y - Math.floor(index / 2) * (firstSlot.height + 2))).toBeLessThanOrEqual(1)
         }
         // The menu belongs in the title band, not on the photograph.
         const firstTile = compactGrid.locator(':scope > li').first()

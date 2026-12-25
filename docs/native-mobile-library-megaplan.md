@@ -212,14 +212,14 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   rules with both Local paths rather than just changing the Cloud grid.
   Keep newest-first
   data order, DOM order, visual order and focus order aligned within sections.
-- [ ] Start with three equal columns, 2 CSS px internal gaps and zero outer
+- [ ] Use two equal columns on phones (owner decision), 2 CSS px internal gaps and zero outer
   gallery gutters. Keep headings and touch controls inside safe insets.
   Measure the usable pane, not `100vw`. Check the existing 560px boundary,
   compact folded landscape exception and divided layouts separately.
 - [ ] Start with a square cover viewport plus a shared two-line title band
   at least 44 CSS px high. For usable width `W`, gap `g` and column count `n`,
   `side = (W - (n - 1) * g) / n`; tile height is `side + band`. At 390px
-  with no side insets this gives about 128.7px per side before rounding.
+  with no side insets this gives 194px per side.
   Short titles reserve the same band. A partial last row never stretches.
 - [ ] Reserve the frame before decoding. For actual decoded pixel dimensions
   `w,h`, effective pixel ratio `d` and available frame `Wf,Hf`, fit using

@@ -73,7 +73,7 @@ describe('native platform adaptations', () => {
     expect(phoneStart).toBeGreaterThan(threeUp)
     const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)
     const phone = css.slice(phoneStart, phoneEnd)
-    expect(phone).toContain('repeat(3, minmax(0, 1fr))')
+    expect(phone).toContain('repeat(2, minmax(0, 1fr))')
     expect(phone).toContain('gap: 2px')
     expect(phone).toContain('grid-auto-flow: row')
     expect(phone).toContain('aspect-ratio: 1')
