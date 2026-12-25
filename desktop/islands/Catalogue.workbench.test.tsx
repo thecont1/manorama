@@ -4567,19 +4567,20 @@ describe('desktop catalogue workbench', () => {
       const container = dom.document.createElement('div') as unknown as HTMLElement
       dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
       mounts.mount(<Catalogue apiBase="https://manorama.xyz" />, container)
-      await settle()
-
-      // The badge is the saved-copy record surfacing on the card.
-      const card = container.querySelector('[data-gallery-card="saved-album"]')
-      expect(card?.querySelector('.desktop-badge-saved')).not.toBeNull()
+      // Vault reads are asynchronous; a fixed number of frames does not
+      // establish that the account card has acquired its saved copy.
+      const badge = await waitFor(() => container.querySelector('[data-gallery-card="saved-album"] .desktop-badge-saved'))
+      expect(badge).not.toBeNull()
+      const card = badge!.closest('[data-gallery-card]')
 
       calls.length = 0
+      blobUrls = 0
       card!.querySelector<HTMLAnchorElement>('a.lib-compact-cover')!.click()
-      await settle()
 
       // The viewer mounted, vault bytes were materialized as object URLs,
       // and not one API call — manifest or media — left the device.
-      expect(container.querySelector('.viewer-stage')).not.toBeNull()
+      expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
+      await settle()
       expect(calls.filter((url) => url.includes('/api/'))).toEqual([])
       expect(blobUrls).toBeGreaterThan(0)
     } finally {
