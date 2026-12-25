@@ -562,7 +562,6 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [onlineChosen, setOnlineChosen] = useState(false)
   const [offlineResult, setOfflineResult] = useState<OfflineUnlockResult | null>(null)
-  const [offlineSigningOut, setOfflineSigningOut] = useState(false)
   // Going online suspends rather than destroys the unlocked scope: only a
   // completed verification ends it, so a transient network failure can hand
   // the user back to their offline Library without the password again. The
@@ -679,47 +678,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
   }, [updateOfflineTransition])
 
-  const signOutOffline = useCallback(() => {
-    const active = offlineResult
-    if (!active || offlineSigningOut) return
-    // Close the viewer before any storage work starts. The native revocation
-    // and session-file deletion then serialize inside clearSession; until
-    // they finish the only surface is this progress state, so a retry or a
-    // new enrollment cannot race a half-cleared sign-out.
-    offlineAuthorized.current = false
-    active.scope.lock()
-    setOfflineSigningOut(true)
-    void (async () => {
-      try {
-        await clearSession({
-          beforeDelete: async () => {
-            await revokeDesktopOfflineLibrary()
-            await invoke('library_online', { online: false })
-          },
-        })
-        setHasSession(false)
-        setOnlineChosen(true)
-      } catch {
-        setInspection({ kind: 'repair' })
-        setOnlineChosen(false)
-      } finally {
-        setOfflineSigningOut(false)
-      }
-    })()
-  }, [offlineResult, offlineSigningOut])
-
-  if (offlineSigningOut) {
-    return <main class="desktop-shell library-lock-shell">
-      <div class="desktop-titlebar" data-tauri-drag-region />
-      <p role="status" class="desktop-notice">Signing out…</p>
-    </main>
-  }
   if (offlineResult) {
-    return <OfflineLibrary
-      result={offlineResult}
-      onGoOnline={chooseOnline}
-      onSignOut={signOutOffline}
-    />
+    return <OfflineLibrary result={offlineResult} onGoOnline={chooseOnline} />
   }
   if (!onlineChosen) {
     return <LibraryUnlock
