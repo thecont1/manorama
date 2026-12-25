@@ -7,8 +7,9 @@ created: 2026-10-28T00:05:27Z
 
 For the 0.8.0 phone Library, follow the [mobile wall plan](native-mobile-library-megaplan.md)
 and [phone exception](manorama-redesign-decisions.md#080-phone-library-exception-25-december-2026).
-They supersede the historical Library strip and sponsorship directions on
-phones only. The viewer, including its plate rules, is unchanged.
+The wall layout is phone-specific. The [no advertising decision](manorama-redesign-decisions.md#no-advertising-anywhere-25-december-2026)
+is product-wide and supersedes all advertising directions below, including
+Library slots and viewer plates on every platform and plan.
 
 Implement the approved photography-first design across native, desktop, and web through phased PRs, preserving media integrity and existing platform capabilities, then prepare one coordinated release.
 

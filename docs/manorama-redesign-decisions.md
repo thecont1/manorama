@@ -18,10 +18,27 @@ manorama turns a folder you already share into a quiet, full-screen gallery at y
 
 ## Answers to the brief's questions
 
+### No advertising anywhere (25 December 2026)
+
+**Settled owner decision for 0.8.0:** manorama carries no advertising.
+This applies to Free and Visionary alike, signed in or out, on the web
+and in every app. No Library placements, no ads embedded in galleries,
+no sponsored photographs, house promotions, paid banners or reserved
+slots. A visitor opening a public link sees the same uninterrupted work
+as the photographer. No sponsorship exception or future inventory.
+
+This supersedes items 11 through 11c, earlier placement and cadence
+instructions, and the former phone-only exception. Historical descriptions
+below are not implementation requirements. Account and billing controls
+remain functional; do not turn a removed placement into an upgrade pitch.
+Record the corresponding standalone amendment to AGENTS invariant 3
+before changing runtime behaviour. The decision is settled, not a feature
+flag or a claim that already-distributed clients have changed.
+
 ### 0.8.0 phone Library exception (25 December 2026)
 
 For the iPhone and Android phone Library, the following decisions supersede
-items 2, 8 and 11 through 11c below. The original brief remains a record
+items 2 and 8 below. The original brief remains a record
 of the prototype, not a second set of requirements.
 
 - **2.** The home entry is an equal-size tile, newest first within its
@@ -31,11 +48,6 @@ of the prototype, not a second set of requirements.
 - **8.** Retain the 0.7.0 account status, position and actions. Give them
   less visual prominence than photographs. Counts are informational, never
   allowances. Access to existing galleries survives a change of plan.
-- **11–11c.** Retire the phone Library placement until a separate sponsorship
-  decision. No first slot, repeated breaks, column-foot fallback, reserved
-  space, house creative or placement-only requests, including after rotation
-  or folding. Do not change viewer plates, shared visibility controls or
-  tablet, desktop and web layouts.
 
 See the [mobile Library execution plan](native-mobile-library-megaplan.md).
 These are design decisions, not a claim that the UI has shipped.
