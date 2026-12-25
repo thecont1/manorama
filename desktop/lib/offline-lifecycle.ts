@@ -1,3 +1,4 @@
+import { meetsLibraryPasswordMinimum } from './library-password-policy'
 import { invoke } from '@tauri-apps/api/core'
 import {
   libraryLockErrorKind,
@@ -147,7 +148,7 @@ const requirePinnedSnapshot = async (documents: PrivateDocuments, digest: string
 }
 
 const requireNewPassword = (password: string): void => {
-  if (typeof password !== 'string' || Array.from(password.normalize('NFKC')).length < 4) invalid()
+  if (!meetsLibraryPasswordMinimum(password)) invalid()
 }
 
 const requireMatchingMaterial = (
@@ -376,7 +377,7 @@ export const changeOfflineLibraryPassword = async (
     .catch(() => invalid())
   const verified = await io.verifyNative(initial.slot, currentKeys.verifier)
     .catch((error: unknown) => transitionFailure(error))
-  if (!verified.accepted) {
+  if (!verified.accepted || !meetsLibraryPasswordMinimum(input.currentPassword)) {
     throw new OfflineLifecycleError('incorrect-password', 'Incorrect Library password')
   }
   const before = requireMatchingMaterial(await readMaterial(io), input.session)
@@ -541,7 +542,7 @@ export const refreshOfflineLibrary = async (
     .catch(() => invalid())
   const verified = await io.verifyNative(initial.slot, keys.verifier)
     .catch((error: unknown) => transitionFailure(error))
-  if (!verified.accepted) {
+  if (!verified.accepted || !meetsLibraryPasswordMinimum(input.password)) {
     throw new OfflineLifecycleError('incorrect-password', 'Incorrect Library password')
   }
 

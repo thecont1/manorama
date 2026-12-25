@@ -147,6 +147,16 @@ test('an authorization already lost before enrollment writes nothing', async () 
   expect(f.nativeMaterial()).toBeNull()
 })
 
+test('enrollment counts six normalized code points before touching storage', async () => {
+  const f = fixture()
+  // Six code points before normalization, five after composition.
+  await expect(enrollOfflineLibrary({ ...f.input, password: 'abcde\u0301' }, f.io))
+    .rejects.toMatchObject({ kind: 'invalid-input' })
+  expect(f.events).toEqual([])
+  await expect(enrollOfflineLibrary({ ...f.input, password: 'abcdef' }, f.io))
+    .resolves.toEqual({ slot, rows: 1 })
+})
+
 test('fresh enrollment orders envelope, native commit and preferences activation exactly', async () => {
   const before = await legacyPrefs()
   const f = fixture({ prefs: before })

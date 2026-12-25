@@ -1,3 +1,4 @@
+import { meetsLibraryPasswordMinimum } from './library-password-policy'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import {
   attemptLibraryLock,
@@ -123,7 +124,7 @@ const grantFor = (material: LibraryLockMaterial): GrantClock => ({
  *  backoff, expiry, clock-rollback refusal and compare-and-swap. The AES-GCM
  *  snapshot key stays in this process. A wrong password is therefore a
  *  durable native failure even when it is shorter than the enrollment floor;
- *  the minimum length is a password-setting policy, not a verification
+ *  check the minimum after that attempt, never as a verification
  *  shortcut. */
 export const unlockOfflineLibrary = async (
   input: UnlockOfflineLibraryInput,
@@ -153,13 +154,13 @@ export const unlockOfflineLibrary = async (
   }
 
   // Verification accepts arbitrary strings so every plausible wrong answer
-  // reaches the persistent native counter. The four-character floor applies
-  // only when a password is being enrolled, changed or reset.
+  // reaches the persistent native counter. A short password cannot unlock
+  // even if an earlier build enrolled it.
   const { verifier, key } = await deriveLibraryKeys(input.password, material.kdf, { enforceMinimum: false })
     .catch(() => invalid())
   const attempt = await io.attemptNative(material.slot, verifier)
     .catch((error: unknown) => attemptFailure(error))
-  if (!attempt.accepted) {
+  if (!attempt.accepted || !meetsLibraryPasswordMinimum(input.password)) {
     throw new OfflineUnlockError('incorrect-password', 'Incorrect Library password')
   }
 
@@ -284,7 +285,7 @@ export const verifyOfflineLibraryPassword = async (
     .catch(() => invalid())
   const attempt = await io.verifyNative(material.slot, verifier)
     .catch((error: unknown) => attemptFailure(error))
-  if (!attempt.accepted) {
+  if (!attempt.accepted || !meetsLibraryPasswordMinimum(input.password)) {
     throw new OfflineUnlockError('incorrect-password', 'Incorrect Library password')
   }
   return { revision: attempt.slot }

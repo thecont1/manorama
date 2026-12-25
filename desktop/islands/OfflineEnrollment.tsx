@@ -1,3 +1,4 @@
+import { libraryPasswordError, libraryPasswordHint, meetsLibraryPasswordMinimum } from '../lib/library-password-policy'
 import { useEffect, useId, useRef, useState } from 'hono/jsx'
 import Sheet from '../../app/components/ui/Sheet'
 import Button from '../../app/components/ui/Button'
@@ -56,7 +57,6 @@ const productionOperations: OfflineEnrollmentOperations = {
 export const offlineBackendForDevice = (kind: DeviceKind): OfflineCredentialBackend =>
   kind === 'windows' ? 'windows-native' : kind === 'linux' ? 'sync-secret-service' : 'macos-keychain'
 
-const passwordLength = (password: string) => Array.from(password.normalize('NFKC')).length
 
 type ErrorField = 'password' | 'repeat'
 
@@ -405,8 +405,8 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, authorize
           return
         }
       } else {
-        if (passwordLength(password) < 4) {
-          failValidation('password', 'Use at least 4 characters.')
+        if (!meetsLibraryPasswordMinimum(password)) {
+          failValidation('password', `${libraryPasswordError}.`)
           return
         }
         if (password !== repeat) {
@@ -506,7 +506,7 @@ export function OfflineEnrollmentSheet({ apiBase, session, deviceKind, authorize
               eyeLabel="Library password"
               onInput={(value) => { setPassword(value); clearError() }}
             />
-            <small id={passwordHintId}>{mode === 'refresh' ? 'The password already protecting this device. It is not changed.' : 'At least 4 characters.'}</small>
+            <small id={passwordHintId}>{mode === 'refresh' ? 'The password already protecting this device. It is not changed.' : libraryPasswordHint}</small>
           </div>
           {mode !== 'refresh' ? (
           <div class="m-field">

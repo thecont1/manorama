@@ -1,3 +1,4 @@
+import { libraryPasswordError, meetsLibraryPasswordMinimum } from './library-password-policy'
 import { requireLibraryPrefs, serializeLibraryPrefs, verifyPassword } from './library-prefs'
 import { validOfflineGrantExpiry } from './offline-grant'
 
@@ -41,7 +42,11 @@ export const deriveLibraryKeys = async (password: string, spec: PasswordSpec, op
       Object.entries(parameters).some(([k, v]) => spec[k as keyof PasswordSpec] !== v)) throw Error('Unsupported password policy')
   const salt = decode(spec.salt, 16)
   const normalized = password.normalize('NFKC')
-  if (options.enforceMinimum !== false && Array.from(normalized).length < 4) throw Error('Use at least 4 characters')
+  // Owner-approved usability floor, not a strength guarantee. Native backoff
+  // limits attempts through the app only. A copied offline-library.json has
+  // no retry budget: its protection depends on password strength and the
+  // fixed v1 derivation cost. Attempt paths check length after native accounting.
+  if (options.enforceMinimum !== false && !meetsLibraryPasswordMinimum(password)) throw Error(libraryPasswordError)
   const input = utf8.encode(normalized)
   try {
     const base = await crypto.subtle.importKey('raw', input, 'PBKDF2', false, ['deriveBits'])

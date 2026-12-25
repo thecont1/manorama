@@ -61,9 +61,9 @@ for (const engine of ['chromium', 'webkit'] as const) {
 
         // Validation happens before any network or native work: a short
         // new password errors out with zero fixture calls.
-        await fillChange(page, 'correct horse battery', 'abc')
+        await fillChange(page, 'correct horse battery', 'abcde')
         await page.getByRole('button', { name: 'Change password', exact: true }).click()
-        await expect(page.getByText('Use at least 4 characters.', { exact: true })).toBeVisible()
+        await expect(page.getByText('Use at least 6 characters.', { exact: true })).toBeVisible()
         expect(await harnessCalls(page)).toEqual({ proofs: [], changes: [], resets: [], ceremonies: [] })
         expect(external).toEqual([])
       })

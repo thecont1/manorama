@@ -1,3 +1,4 @@
+import { libraryPasswordError, libraryPasswordHint, meetsLibraryPasswordMinimum } from '../lib/library-password-policy'
 import { useEffect, useId, useRef, useState } from 'hono/jsx'
 import Sheet from '../../app/components/ui/Sheet'
 import Button from '../../app/components/ui/Button'
@@ -63,7 +64,6 @@ const productionOperations: OfflineSecurityOperations = {
   readRevision: readDesktopOfflineLibraryRevision,
 }
 
-const passwordLength = (password: string) => Array.from(password.normalize('NFKC')).length
 
 type Mode = 'change' | 'reset'
 type ResetStep = 'explain' | 'awaiting' | 'password'
@@ -248,8 +248,8 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
       failValidation('current', 'Enter the current Library password.')
       return false
     }
-    if (passwordLength(password) < 4) {
-      failValidation('password', 'Use at least 4 characters.')
+    if (!meetsLibraryPasswordMinimum(password)) {
+      failValidation('password', `${libraryPasswordError}.`)
       return false
     }
     if (password !== repeat) {
@@ -558,7 +558,7 @@ export function OfflineLibrarySecurity({ apiBase, session, expectedAccount, expe
           eyeLabel={(requireCurrent ? 'new ' : '') + 'Library password'}
           onInput={(value) => { setPassword(value); clearError() }}
         />
-        <small id={passwordHintId}>At least 4 characters.</small>
+        <small id={passwordHintId}>{libraryPasswordHint}</small>
       </div>
       <div class="m-field">
         <label for={repeatId}>Repeat {requireCurrent ? 'new' : ''} Library password</label>

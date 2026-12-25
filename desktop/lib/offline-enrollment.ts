@@ -1,3 +1,4 @@
+import { meetsLibraryPasswordMinimum } from './library-password-policy'
 import { invoke } from '@tauri-apps/api/core'
 import { fetchAccountGalleries, fetchAccountGallery, fetchDeviceGalleries } from './account'
 import {
@@ -191,6 +192,7 @@ export const enrollOfflineLibrary = async (
     throw new OfflineEnrollmentError('authorization-lost', 'Offline Library authorization was lost')
   }
 
+  if (!meetsLibraryPasswordMinimum(input.password)) invalid()
   let nativeBefore: LibraryLockMaterial | null = null
   try {
     nativeBefore = await io.readNativeMaterial()
@@ -225,7 +227,6 @@ export const enrollOfflineLibrary = async (
     if (error instanceof OfflineEnrollmentError) throw error
     invalid()
   }
-  if (typeof input.password !== 'string' || Array.from(input.password.normalize('NFKC')).length < 4) invalid()
   let device = ''
   try {
     device = await io.deviceId()

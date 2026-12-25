@@ -184,8 +184,20 @@ test('a wrong password reaches the persistent native attempt and is not a local 
   expect(f.events.some(event => event === 'read:offline-library.json')).toBe(false)
 })
 
+test('a native match from a four-character enrollment cannot open the Library or Hidden galleries', async () => {
+  const f = await makeIO()
+  const matched = async () => ({ slot: slotB, accepted: true })
+  await expect(unlockOfflineLibrary({
+    password: 'abcd', environment: environment(), nowSeconds: 150,
+  }, { ...f.io, attemptNative: matched })).rejects.toMatchObject({ kind: 'incorrect-password' })
+  expect(f.events).not.toContain('read:offline-library.json')
+  await expect(verifyOfflineLibraryPassword({ password: 'abcd', nowSeconds: 150 }, {
+    readNativeMaterial: f.io.readNativeMaterial, verifyNative: matched,
+  })).rejects.toMatchObject({ kind: 'incorrect-password' })
+})
+
 test('even a sub-minimum wrong password derives a candidate and consumes a native attempt', async () => {
-  // '123' is below the four-character enrollment floor: if the minimum ever
+  // '123' is below the six-character enrollment floor: if the minimum ever
   // leaked into verification, this attempt would die before the native
   // counter — a local verifier bypass. Verification deliberately disables
   // enforcement so every plausible wrong answer stays a durable failure.

@@ -512,7 +512,10 @@ test('older issuance, account mismatch and malformed rows fail before native wor
 test('short replacement passwords are rejected before the old password is consumed', async () => {
   const { native, docs, password } = await fixture()
   await expect(changeOfflineLibraryPassword({
-    session: session(), currentPassword: password, newPassword: 'abc', nowSeconds: 150,
+    session: session(), currentPassword: password, newPassword: 'abcde', nowSeconds: 150,
+  }, { documents: docs, ...native.io() })).rejects.toMatchObject({ kind: 'invalid-input' })
+  await expect(resetOfflineLibraryPassword({
+    session: session(), newPassword: 'abcde', rows: [row()], nowSeconds: 150,
   }, { documents: docs, ...native.io() })).rejects.toMatchObject({ kind: 'invalid-input' })
   expect(native.calls).toEqual([])
 })
