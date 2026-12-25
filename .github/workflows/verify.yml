@@ -85,6 +85,17 @@ jobs:
         if: steps.event-sources.outputs.present == 'true'
         run: cargo test --locked -p event-clustering --features '${{ matrix.features }}'
 
+  # Host build only: the shipped macOS shell is Swift, not Tauri.
+  macos-rust-check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Check Tauri library without a Windows or Linux credential backend
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --lib
+
   macos-boundary:
     name: Swift engine and macOS boundary
     runs-on: xcode-27

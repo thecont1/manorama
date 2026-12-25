@@ -1,7 +1,12 @@
 mod event_clustering;
+// The macOS app uses Swift. Only the Windows and Linux shells own a keyring.
+#[cfg(any(target_os = "linux", windows))]
 mod library_commands;
+#[cfg(any(target_os = "linux", windows))]
 mod library_probe;
+#[cfg(any(target_os = "linux", windows))]
 mod library_record;
+#[cfg(any(target_os = "linux", windows))]
 mod library_transition;
 mod local_gallery_probe;
 mod private_store;
@@ -443,6 +448,7 @@ const VAULT_DIR_NAME: &str = "manorama-vault-v1";
 /// Without them the ciphertext is dead bytes — that, not file permissions,
 /// is what keeps the vault readable only through this app. Entries are
 /// addressed by the vault's own names, so only vault keys are ever touched.
+#[cfg(any(target_os = "linux", windows))]
 const VAULT_KEYCHAIN_SERVICE: &str = "in.thecontrarian.manorama.vault";
 
 /// The vault's root under the app's own local-data directory — every vault
@@ -646,6 +652,7 @@ async fn vault_log(app: AppHandle, line: String) -> Result<(), String> {
 }
 
 /// Reject a missing or locked Secret Service before invoking keyring.
+#[cfg(any(target_os = "linux", windows))]
 fn vault_key_entry(name: &str) -> Result<keyring::Entry, String> {
     if name.starts_with("manorama.library-lock.v1") {
         return Err("Reserved credential".into());
@@ -659,6 +666,7 @@ fn vault_key_entry(name: &str) -> Result<keyring::Entry, String> {
 /// catalogue reset or reinstall stops orphaning the device's own synced
 /// rows as un-openable mirrors. It is not a serial, MAC address or
 /// hardware UUID: the privacy rule `device_label` documents stays true.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn device_id() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -678,6 +686,7 @@ async fn device_id() -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn vault_key_get_strict(name: String) -> Result<Option<String>, String> {
     vault_key_get(name).await
@@ -686,6 +695,7 @@ async fn vault_key_get_strict(name: String) -> Result<Option<String>, String> {
 /// Fetch one gallery key. Absent and "could not read" are deliberately
 /// different answers: the vault treats absent as a clean miss but a storage
 /// error must surface, never read back as a deleted key.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn vault_key_get(name: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || match vault_key_entry(&name)?.get_password() {
@@ -699,6 +709,7 @@ async fn vault_key_get(name: String) -> Result<Option<String>, String> {
 
 /// Store one gallery key — the only write the Keychain ever sees from this
 /// app, under the vault's own service.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn vault_key_set(name: String, value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -712,6 +723,7 @@ async fn vault_key_set(name: String, value: String) -> Result<(), String> {
 
 /// A key that survives removal must fail loudly — a verified purge depends on
 /// knowing the ciphertext really is unreachable. "Already absent" passes.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn vault_key_remove(name: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -876,6 +888,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             device_label,
             device_kind,
+            #[cfg(any(target_os = "linux", windows))]
             device_id,
             pick_gallery_root,
             register_saved_gallery_roots,
@@ -902,23 +915,41 @@ pub fn run() {
             vault_move,
             vault_remove,
             vault_list,
+            #[cfg(any(target_os = "linux", windows))]
             vault_key_get,
+            #[cfg(any(target_os = "linux", windows))]
             vault_key_get_strict,
+            #[cfg(any(target_os = "linux", windows))]
             library_probe::vault_key_selftest,
+            #[cfg(any(target_os = "linux", windows))]
             library_probe::library_lock_inventory,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_material,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_enroll,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_attempt,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_block,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_verify_password,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_rebind,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_reactivate,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_rotate_password,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_reset_password,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_refresh,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_revoke,
+            #[cfg(any(target_os = "linux", windows))]
             library_commands::library_lock_recover,
+            #[cfg(any(target_os = "linux", windows))]
             vault_key_set,
+            #[cfg(any(target_os = "linux", windows))]
             vault_key_remove,
             vault_log,
         ])
