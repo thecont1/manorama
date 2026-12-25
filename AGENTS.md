@@ -59,22 +59,18 @@ exactly as before.
    on pixels floats smaller and centred at its honest size. ICC profiles and C2PA manifests
    pass through as part of the image bytes. This is the reason the project exists; treat it
    as load-bearing.
-3. **Ads obey the ten plate rules** in `docs/native-launch-plan.md` §B and issue #19,
-   enforced by the browser suite — house plates on a seeded ~25-image cadence that
-   re-rolls per gallery per UTC day, never first or last or adjacent, never written
-   into `imagesJson`, never counted in the position readout, dressed like the
-   "The End." card, never stretched or cropped, each CTA tappable only while its
-   own plate is centred and the strip is at rest, house-only for pro, suppressed
-   for everyone by the master per-day/per-region switch. **Interim house-creative
-   period (amended 2026-12-10):** plates appear in any gallery of **4+
-   photographs** — galleries under 4 carry none. Long galleries (at or past the
-   first cadence window, around the 21st photograph) follow the seeded ~25±4
-   cadence as specified; cadence always. Galleries too short for the cadence carry
-   exactly **one** plate, seeded per gallery per UTC day, placed after the first
-   third of the strip and never first or last: a seeded insertion index in
-   `[max(1, ceil(n/3)), n-2]` for `n` photographs (0-based, the plate sits before
-   the photograph at that index). The click-safety rule is a policy and
-   account-suspension risk, not polish.
+3. **No advertising anywhere (owner amendment, 2026-12-25, 0.8.0).**
+   Free and Visionary, owner and visitor, signed in or out: every Library,
+   welcome screen and gallery is ad-free on web, desktop and mobile.
+   No paid or house ads, sponsorship, reserved inventory, replacement
+   upsells, ad requests, ad SDK initialization or ad tracking. Keep actual
+   gallery media in source order with honest counts, positions, deep links
+   and uninterrupted playback. Do not modify stored manifests to remove
+   display-only insertions. Ordinary account and billing actions remain.
+   An older client may need a compatibility response that suppresses ads;
+   never fail open by removing that endpoint prematurely. Verify absence
+   in rendering and network tests. This supersedes the historical plate
+   rules in native-launch-plan §B and issues #19 and #23.
 4. **No private Apple APIs.** Any WebKit `_features` frame-rate trick is an automatic App
    Store rejection. The supported lever is `CADisableMinimumFrameDurationOnPhone` in
    `Info.plist`.
@@ -126,7 +122,7 @@ app/islands/         Viewer.tsx (the stage), Admin.tsx (dashboard), VideoSlide.t
 app/lib/             Worker-side: provider scanners, OAuth, session, repositories, OG cards.
                      Also thin re-export shims for everything moved to packages/core.
 app/api.ts           Session-gated API surface
-native/              (being built) client-only SPA entry, Capacitor shells, vault, billing, ads
+native/              (being built) client-only SPA entry, Capacitor shells, vault, billing
 desktop/             shared desktop web bundle hosted by the macOS and Windows shells
 macos/               SwiftUI macOS shell (ManoramaMac) + boundary tests — the only macOS code
 src-tauri/           Tauri shell — the Windows and Linux builds; retired for macOS
@@ -267,7 +263,7 @@ waiting longer for `npx cap sync` is the wrong trade.
 | Issue | Why it needs Ultra |
 |---|---|
 | #24, #25 | Vault crypto — AES-256-GCM, Keychain/Keystore handling, proving no plaintext temp file survives. Mistakes here are silent. |
-| #19 | The plate composer touches `BundledSource` and needs the inert-while-moving state machine exactly right. Getting it wrong risks an AdMob suspension. |
+| #19 (retired) | Removing legacy plates touches shared viewer positions. Preserve media identity across navigation, folds and deep links. |
 | #13 | Lifting stage geometry out of `Viewer.tsx`, the largest island, with no behaviour change. |
 | #33, #35 | Diptych and Duo geometry — sustained reasoning over visual and structured layout. |
 | #20 | The `setUserTier` webhook seam, where an idempotency bug corrupts paying accounts. |
@@ -310,15 +306,12 @@ Body explains why, not what. No agent attribution or tool signatures in commit m
 upgrades, no reformatting, no "while I was in here". If you spot a real problem outside
 scope, open an issue.
 
-**Tests.** New behaviour ships with a test. Ad behaviour in particular is enforced by tests,
-not convention (#23). Do not weaken or skip an existing test to make a change pass — if a
+**Tests.** New behaviour ships with a test. Replace obsolete positive ad
+expectations with absence and media-continuity assertions. Do not weaken or skip an existing test to make a change pass — if a
 test is genuinely wrong, say so explicitly in the PR and explain why.
 
 **Dependencies.** Prefer first-party Capacitor plugins, then actively maintained community
-ones. Note that `@capacitor-community/admob` does **not** support native advanced ads; the
-`AdFrame` interface in `packages/core/adframe.ts` exists so that gap can be filled later
-without touching the viewer. Do not add a second Google Mobile Ads dependency — the plugin
-already ships the SDK.
+ones. Do not introduce an advertising SDK or ad delivery dependency.
 
 `@protontech/drive-sdk` is pinned at **0.23.0** (with `@protontech/crypto` 2.2.0, its raw-TS
 peer). The crypto package is GPL-3.0 and ships inside the Proton island chunk — that licensing
@@ -331,7 +324,7 @@ architecture test enforces it).
 
 **Secrets.** Never commit them. Server-side secrets live in Worker bindings:
 `HOST_API_JWT_SECRET`, `DROPBOX_APP_KEY`/`SECRET`, `GOOGLE_DRIVE_API_KEY`. Native builds
-carry RevenueCat and AdMob public app IDs only.
+carry public RevenueCat app IDs only.
 
 **Comments** explain why a non-obvious decision was made. The existing codebase does this
 well — match its voice: plain, specific, no cheerleading.
