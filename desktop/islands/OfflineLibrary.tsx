@@ -104,16 +104,14 @@ function OfflineCardDetailLine({ detailFor, rowId }: {
   return <span class="lib-card-sub offline-library-card-sub">{count}</span>
 }
 
-function OfflineActions({ onGoOnline, onSignOut, onLock }: {
+function OfflineActions({ onGoOnline, onSignOut }: {
   onGoOnline: () => void
   onSignOut: () => void
-  onLock: () => void
 }) {
   return <div class="offline-library-actions" data-offline-actions>
     <span class="offline-status">Offline</span>
     <button type="button" class="m-btn m-btn--primary" onClick={onGoOnline}>Go online</button>
     <button type="button" class="m-btn m-btn--secondary" onClick={onSignOut}>Sign out</button>
-    <button type="button" class="m-btn m-btn--secondary" onClick={onLock}>Lock</button>
   </div>
 }
 
@@ -122,10 +120,9 @@ function OfflineActions({ onGoOnline, onSignOut, onLock }: {
  *  by stable snapshot id through the scope itself, and the mounted Viewer
  *  gets no owner panel, edit store, bearer or API base — read-only is a
  *  property of the wiring, not merely of the visible chrome. */
-export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
+export default function OfflineLibrary({ result, onGoOnline }: {
   result: OfflineUnlockResult
   onGoOnline: () => void
-  onSignOut: () => void
 }) {
   const [rows, setRows] = useState<{ id: string; title: string }[] | null>(null)
   const [hiddenCount, setHiddenCount] = useState(0)
@@ -319,7 +316,7 @@ export default function OfflineLibrary({ result, onGoOnline, onSignOut }: {
         <p class="library-lock-kicker">Offline</p>
         <h1>Library</h1>
       </div>
-      <OfflineActions onGoOnline={onGoOnline} onSignOut={onSignOut} onLock={() => result.scope.lock()} />
+      <OfflineActions onGoOnline={onGoOnline} onSignOut={() => result.scope.lock()} />
     </header>
     {openError ? <p class="offline-library-error" role="alert">{openError}</p> : null}
     {rows === null ? <p role="status" class="desktop-notice">Opening saved galleries…</p> :

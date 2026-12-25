@@ -119,7 +119,7 @@ const resultFor = (behavior: ScopeBehavior, spies: {
 const mount = async (result: OfflineUnlockResult, props: Partial<Parameters<typeof OfflineLibrary>[0]> = {}) => {
   const container = dom.document.createElement('div')
   dom.document.body.appendChild(container)
-  mounts.mount(<OfflineLibrary result={result} onGoOnline={() => {}} onSignOut={() => {}} {...props} />, container as unknown as HTMLElement)
+  mounts.mount(<OfflineLibrary result={result} onGoOnline={() => {}} {...props} />, container as unknown as HTMLElement)
   await settle()
   return container as unknown as HTMLElement
 }
@@ -187,9 +187,15 @@ describe('OfflineLibrary', () => {
     expect(row).not.toBeNull()
     expect(row?.getAttribute('type')).toBe('button')
     expect(container.querySelector('.lib-compact-grid')).not.toBeNull()
-    expect(buttonByText(container, 'Go online')).not.toBeNull()
-    expect(buttonByText(container, 'Sign out')).not.toBeNull()
-    expect(buttonByText(container, 'Lock')).not.toBeNull()
+    const actions = container.querySelectorAll('[data-offline-actions] button')
+    expect([...actions].map(button => button.textContent?.trim())).toEqual(['Go online', 'Sign out'])
+  })
+
+  test('Sign out locks the offline viewing scope', async () => {
+    const { result, calls } = resultFor({ rows: [] })
+    const container = await mount(result)
+    buttonByText(container, 'Sign out')!.click()
+    expect(calls.locks).toBe(1)
   })
 
   test('rows wear the compact-grid anatomy and probe one scoped cover each', async () => {
@@ -279,7 +285,7 @@ describe('OfflineLibrary', () => {
     // Session verbs are Library-level (owner decision, 24 Dec 2026): the
     // viewer's temporary chrome answers only what can be done with the
     // photograph, so no accessory rides the top bar — the Library capsule
-    // is the only pill up there, and Go online, Sign out, Lock and the
+    // is the only pill up there, and Go online, Sign out and the
     // Offline chip wait one click away on the Library screen.
     expect(container.querySelector('[data-offline-actions]')).toBeNull()
     const topChrome = container.querySelector('[data-chrome-top]')

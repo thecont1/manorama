@@ -1405,8 +1405,7 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
       expect(container.querySelector('.gallery-shell')).not.toBeNull()
       expect(container.querySelector('[data-settings-role]')).toBeNull()
-      // The scoped viewer carries no session chrome — Go online, Sign out,
-      // Lock and the Offline chip are Library-level surfaces only.
+      // Go online, Sign out and the Offline chip belong only on the Library.
       expect(container.textContent).not.toContain('Offline')
       for (const label of ['Go online', 'Sign out']) {
         expect(container.textContent).not.toContain(label)
@@ -1562,7 +1561,7 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
       expect(accountCalls).toHaveLength(1)
 
-      byText(container, 'Lock')!.click()
+      byText(container, 'Sign out')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.admin-page')).toBeNull()
       expect(accountCalls).toHaveLength(1)
@@ -1607,7 +1606,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('offline sign-out revokes the grant and clears the session without network verification', async () => {
+  test('offline sign-out preserves the session and expiry and allows a fresh unlock without network', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1620,10 +1619,10 @@ describe('desktop catalogue workbench', () => {
     lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
     lockVerifier = sealed.verifier
     const defaultFetch = globals.fetch
-    const accountCalls: string[] = []
+    const networkCalls: string[] = []
     globals.fetch = (async (url: string, init?: RequestInit) => {
       const path = String(url)
-      if (path.endsWith('/api/account')) accountCalls.push(path)
+      networkCalls.push(path)
       return (defaultFetch as typeof fetch)(url, init)
     }) as unknown as typeof fetch
     try {
@@ -1632,14 +1631,26 @@ describe('desktop catalogue workbench', () => {
       await settle()
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-      expect(accountCalls).toEqual([])
+      expect(networkCalls).toEqual([])
 
+      const session = files['session.json']
+      expect(session).toBeDefined()
+      const expiry = lockMaterial.exp
       byText(container, 'Sign out')!.click()
-      expect(await waitFor(() => container.querySelector('.desktop-welcome'))).not.toBeNull()
-      expect(files['session.json']).toBeUndefined()
-      expect(lockMaterial?.state).toBe('revoked')
+      const gate = await waitFor(() => container.querySelector<HTMLInputElement>('#library-password'))
+      expect(gate?.value).toBe('')
       expect(container.querySelector('.offline-library-shell')).toBeNull()
-      expect(accountCalls).toEqual([])
+      expect(files['session.json']).toBe(session)
+      expect(lockMaterial?.state).toBe('active')
+      expect(lockMaterial?.exp).toBe(expiry)
+      expect(invokeCalls.some(call => call.command === 'library_lock_revoke')).toBe(false)
+
+      setInput(gate!, password)
+      await settle()
+      container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+      expect(lockMaterial?.exp).toBe(expiry)
+      expect(networkCalls).toEqual([])
     } finally {
       globals.fetch = defaultFetch
     }
@@ -1670,7 +1681,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('locking the offline Library returns to the password gate without network use', async () => {
+  test('signing out of the offline Library returns to the password gate without network use', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1696,7 +1707,7 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
-      byText(container, 'Lock')!.click()
+      byText(container, 'Sign out')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.offline-library-shell')).toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
