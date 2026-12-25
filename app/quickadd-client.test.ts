@@ -103,36 +103,21 @@ describe('createGallery limit handling', () => {
       stub.restore()
     }
   })
+})
 
-  test('a GALLERY_LIMIT response sends the visitor to their dashboard', async () => {
-    const stub = stubBrowser(async () => new Response(JSON.stringify({
-      code: 'GALLERY_LIMIT',
-      error: 'Visionary accounts can have up to 99 galleries. Remove a gallery before adding another.',
-      dashboardUrl: '/test-owner',
-    }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
-    try {
-      await createGallery('https://dropbox.com/sh/example/folder', root())
-      expect(stub.navigated).toEqual(['/test-owner'])
-      expect(stub.status.textContent).toBe('')
-    } finally {
-      stub.restore()
-    }
-  })
-
-  test('a GALLERY_LIMIT response without a usable target falls back to a generic note', async () => {
-    const stub = stubBrowser(async () => new Response(JSON.stringify({
-      code: 'GALLERY_LIMIT',
-      error: 'Visionary accounts can have up to 99 galleries. Remove a gallery before adding another.',
-      dashboardUrl: 'https://evil.example.com/steal',
-    }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
-    try {
-      await createGallery('https://dropbox.com/sh/example/folder', root())
-      expect(stub.navigated).toEqual([])
-      expect(stub.status.textContent).toBe('Open your dashboard to continue.')
-    } finally {
-      stub.restore()
-    }
-  })
+describe('createGallery policy handling', () => {
+  for (const dashboardUrl of ['/test-owner', 'https://evil.example.com/steal']) {
+    test('refusals display their message without redirecting to ' + dashboardUrl, async () => {
+      const stub = stubBrowser(async () => new Response(JSON.stringify({
+        error: 'Cannot add this gallery.', dashboardUrl,
+      }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
+      try {
+        await createGallery('https://dropbox.com/sh/example/folder', { dataset: {} } as HTMLElement)
+        expect(stub.navigated).toEqual([])
+        expect(stub.status.textContent).toBe('Cannot add this gallery.')
+      } finally { stub.restore() }
+    })
+  }
 })
 
 describe('createGallery duplicate responses', () => {

@@ -68,7 +68,7 @@ export function LibraryModeToggle({ client, native, mode, onMode, cameraRollAllo
   return <div class="library-mode-toggle" role="group" aria-label="Library mode">
     <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
       onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
-    <button type="button" disabled={!cameraRollAllowed} title={!cameraRollAllowed ? 'Camera Roll: Visionary, with a one-month trial from sign-up' : undefined} aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
+    <button type="button" disabled={!cameraRollAllowed} title={!cameraRollAllowed ? 'Explore Camera Roll' : undefined} aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
       onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
   </div>
 }

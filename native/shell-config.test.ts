@@ -106,12 +106,10 @@ describe('native platform adaptations', () => {
     expect(config).toContain("backgroundColor: '#0a0a0a'")
   })
 
-  test('the Welcome logo anchors its domain suffix to the mark, not the viewport', () => {
+  test('the Welcome wordmark is centred and keeps its intrinsic proportions', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
-    const rule = css.match(/\.native-welcome-logo \{[^}]*\}/)?.[0] ?? ''
-    expect(rule).toContain('position: relative')
-    expect(rule).toContain('display: inline-flex')
-    expect(rule).toContain('justify-self: start')
+    expect(css).toMatch(/\.native-welcome-focal \{[^}]*justify-items: center/)
+    expect(css).toMatch(/\.native-welcome-logo img \{[^}]*height: auto/)
   })
 
   test('status-bar content follows the owner theme', () => {

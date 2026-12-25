@@ -60,7 +60,7 @@ describe('fetchDeviceGalleries', () => {
 })
 
 test('creation preflight carries intent only and preserves typed cap/trial errors', async () => {
-  for (const code of ['GALLERY_LIMIT', 'CAMERA_ROLL_REQUIRED']) {
+  for (const code of ['CAMERA_ROLL_REQUIRED']) {
     const { calls, fetcher } = captureFetch(() => new Response(JSON.stringify({ code, error: 'Upgrade to continue' }), { status: 403 }))
     await expect(requireCreationAccess('https://manorama.xyz/', 'token', true, fetcher)).rejects.toMatchObject({ status: 403, code })
     expect(calls[0].url).toBe('https://manorama.xyz/api/galleries/creation-access')
@@ -68,30 +68,30 @@ test('creation preflight carries intent only and preserves typed cap/trial error
   }
 })
 
-test('batch creation preflight sends the requested count, never local paths', async () => {
+test('ordinary creation does not make an entitlement request', async () => {
   const { calls, fetcher } = captureFetch(() => new Response(JSON.stringify({ ok: true })))
-  await requireCreationAccess('https://manorama.xyz', 'token', false, fetcher, 2)
-  expect(JSON.parse(String(calls[0].init?.body))).toEqual({ cameraRoll: false, count: 2 })
+  await requireCreationAccess('https://manorama.xyz', 'token', false, fetcher)
+  expect(calls).toHaveLength(0)
 })
 
 describe('fetchAccountProfile', () => {
   test('keeps the shared count and trial answer verbatim, including revocation', async () => {
     for (const trialEndsAt of ['2026-12-31T00:00:00Z', null]) {
-      const profile = { ownerSlug: 'owner', tier: 'free', trialEndsAt, galleryCount: 9, galleryLimit: 9 }
+      const profile = { ownerSlug: 'owner', tier: 'free', trialEndsAt, galleryCount: 9 }
       const { fetcher } = captureFetch(() => new Response(JSON.stringify(profile)))
       expect(await fetchAccountProfile('https://manorama.xyz', 'token', fetcher)).toEqual(profile)
     }
   })
   test('GETs /api/account with the bearer token and returns the fresh slug and tier', async () => {
     const { calls, fetcher } = captureFetch(() => new Response(JSON.stringify({ ownerSlug: 'fresh-name', tier: 'pro' }), { status: 200 }))
-    await expect(fetchAccountProfile('https://manorama.xyz', 'token-value', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name', tier: 'pro', trialEndsAt: null, galleryCount: 0, galleryLimit: 99 })
+    await expect(fetchAccountProfile('https://manorama.xyz', 'token-value', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name', tier: 'pro', trialEndsAt: null, galleryCount: 0 })
     expect(calls[0]!.url).toBe('https://manorama.xyz/api/account')
     expect((calls[0]!.init?.headers as Record<string, string>).Authorization).toBe('Bearer token-value')
   })
 
   test('a legacy payload with no tier leaves it unset rather than guessing', async () => {
     const { fetcher } = captureFetch(() => new Response(JSON.stringify({ ownerSlug: 'fresh-name' }), { status: 200 }))
-    await expect(fetchAccountProfile('https://manorama.xyz', 'token', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name', trialEndsAt: null, galleryCount: 0, galleryLimit: 9 })
+    await expect(fetchAccountProfile('https://manorama.xyz', 'token', fetcher)).resolves.toEqual({ ownerSlug: 'fresh-name', trialEndsAt: null, galleryCount: 0 })
   })
 
   test('rejects an incomplete account response', async () => {

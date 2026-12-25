@@ -75,7 +75,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
           paragraph: {
             parts: [
               t(
-                'Sign in with Apple, Google, or Dropbox. We keep your account ID, name, email (which may be an Apple private-relay address), public address, plan, and the details needed to show your galleries. You can link more than one sign-in method to the same account. We never see your sign-in password or keep the provider’s sign-in token. Photos stay at the source; deleting a gallery here never deletes the originals. We also note the country your most recent signed-in visit came from, as our host Cloudflare reports it, so we can see where Manorama is used. We also keep a short record of the days you were signed in and the kind of app you used — website, iPhone, iPad, Android, Mac, Windows or Linux — and of account events: creating or deleting a gallery, copying or sharing a gallery’s link, a source that could not be read, reaching your gallery limit, and plan changes. These records never include a gallery’s link, title, caption or photographs. If you signed up from a link on someone’s gallery, we note that, and whose gallery it was. Sign-in days are kept for about 13 months; the rest stays until you delete your account, which removes all of it. We don’t keep your IP address or city.',
+                'Sign in with Apple, Google, or Dropbox. We keep your account ID, name, email (which may be an Apple private-relay address), public address, plan, and the details needed to show your galleries. You can link more than one sign-in method to the same account. We never see your sign-in password or keep the provider’s sign-in token. Photos stay at the source; deleting a gallery here never deletes the originals. We also note the country your most recent signed-in visit came from, as our host Cloudflare reports it, so we can see where Manorama is used. We also keep a short record of the days you were signed in and the kind of app you used — website, iPhone, iPad, Android, Mac, Windows or Linux — and of account events: creating or deleting a gallery, copying or sharing a gallery’s link, a source that could not be read, starting a Camera Roll trial, and plan changes. These records never include a gallery’s link, title, caption or photographs. If you signed up from a link on someone’s gallery, we note that, and whose gallery it was. Sign-in days are kept for about 13 months; the rest stays until you delete your account, which removes all of it. We don’t keep your IP address or city.',
               ),
             ],
           },
@@ -86,7 +86,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
           paragraph: {
             parts: [
               t(
-                'Paid plans use the same account data. On mobile, RevenueCat and your app store handle purchases; on the web, Stripe does. Manorama receives plan status, not card details. You can keep more galleries and a larger device vault. You may still see Manorama’s own labeled placements, but not third-party ad-network placements.',
+                'Paid plans use the same account data. On mobile, RevenueCat and your app store handle purchases; on the web, Stripe does. Manorama receives plan status, not card details. Both plans allow unlimited galleries and offer the same device Vault sizes. You may still see Manorama’s own labeled placements, but not third-party ad-network placements.',
               ),
             ],
           },
@@ -220,7 +220,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'An owner’s account and gallery details remain until deleted; galleries never expire. Free includes 9 galleries and Visionary includes 99, counting Cloud galleries and each Local device mirror together. On downgrade, galleries beyond the oldest 9 become read-only, remain publicly viewable, and return to full control on upgrade. You can delete an editable Cloud gallery from your dashboard; an editable Local mirror is deleted in the desktop app. Either removal deletes only its Manorama record, never the source files.',
+              'An owner’s account and gallery details remain until deleted. Galleries never expire. Neither plan limits the number of Cloud or Local galleries. Changing plans never affects your ability to open or edit existing galleries, including those made with Camera Roll. Creating a new gallery through Camera Roll requires Visionary or an active Camera Roll trial. Removing a linked gallery removes its Manorama record, not the original photographs. On mobile, removing a copy gallery also deletes the copies Manorama extracted into the app. On desktop, copied files remain in their folder. Manorama never deletes the source files.',
             ),
           ],
         },

@@ -2,14 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import type { GalleryImage, GalleryManifest } from '../../app/lib/imagesource'
 import { defaultGallerySettings } from '../../app/lib/gallery-settings'
 import { EncryptedOfflineGalleryStore } from './offline-gallery'
-import type { NativeTier } from './billing'
+import { DEFAULT_VAULT_CAP_BYTES } from './vault'
 import {
   GALLERY_STREAM_ONLY_KEY,
   galleryPolicyKey, loadGalleryStreamOnly, saveGalleryStreamOnly,
   applyVaultCap,
-  assertCapAllowed,
   createVaultSettingsController,
-  FREE_VAULT_CAP_BYTES,
   loadVaultCapPreference,
   loadVaultLoadPolicy,
   resolveVaultCap,
@@ -65,7 +63,6 @@ const makeStore = (vault: EncryptedVault) => new EncryptedOfflineGalleryStore({
 })
 
 const makeController = (options: {
-  tier?: () => NativeTier | undefined
   persistence?: MemoryPersistence
   vault?: EncryptedVault
 } = {}) => {
@@ -75,7 +72,6 @@ const makeController = (options: {
   const controller = createVaultSettingsController({
     vault,
     store,
-    tier: options.tier ?? (() => 'free'),
     persistence,
   })
   return { controller, vault, store, persistence }
@@ -95,30 +91,11 @@ const manifest: GalleryManifest = {
 }
 
 describe('vault cap policy', () => {
-  test('defaults to the 256 MiB Free ceiling with no stored preference', () => {
-    expect(resolveVaultCap('free', undefined)).toBe(FREE_VAULT_CAP_BYTES)
-    expect(resolveVaultCap('pro', undefined)).toBe(FREE_VAULT_CAP_BYTES)
-    expect(resolveVaultCap(undefined, undefined)).toBe(FREE_VAULT_CAP_BYTES)
-  })
-
-  test('clamps stored caps to the Free ceiling and leaves Pro untouched', () => {
-    expect(resolveVaultCap('free', 128 * 1024 * 1024)).toBe(128 * 1024 * 1024)
-    expect(resolveVaultCap('free', 1024 * 1024 * 1024)).toBe(FREE_VAULT_CAP_BYTES)
-    expect(resolveVaultCap('pro', 1024 * 1024 * 1024)).toBe(1024 * 1024 * 1024)
-    expect(resolveVaultCap('pro', null)).toBeNull()
-    // Unlimited stored under Pro collapses to the Free ceiling on downgrade;
-    // the stored choice itself is untouched, so re-upgrade restores it.
-    expect(resolveVaultCap('free', null)).toBe(FREE_VAULT_CAP_BYTES)
-    expect(resolveVaultCap(undefined, 1024 * 1024 * 1024)).toBe(FREE_VAULT_CAP_BYTES)
-  })
-
-  test('rejects over-ceiling choices for non-Pro callers', () => {
-    expect(() => assertCapAllowed('free', FREE_VAULT_CAP_BYTES)).not.toThrow()
-    expect(() => assertCapAllowed('free', null)).toThrow('requires manorama Visionary')
-    expect(() => assertCapAllowed('free', FREE_VAULT_CAP_BYTES + 1)).toThrow('requires manorama Visionary')
-    expect(() => assertCapAllowed(undefined, FREE_VAULT_CAP_BYTES + 1)).toThrow('requires manorama Visionary')
-    expect(() => assertCapAllowed('pro', null)).not.toThrow()
-    expect(() => assertCapAllowed('pro', 8 * 1024 * 1024 * 1024)).not.toThrow()
+  test('the default applies only when a device has no valid preference', () => {
+    expect(resolveVaultCap(undefined)).toBe(DEFAULT_VAULT_CAP_BYTES)
+    expect(resolveVaultCap(128 * 1024 * 1024)).toBe(128 * 1024 * 1024)
+    expect(resolveVaultCap(1024 * 1024 * 1024)).toBe(1024 * 1024 * 1024)
+    expect(resolveVaultCap(null)).toBeNull()
   })
 
   test('persists and validates the stored preference', async () => {
@@ -151,7 +128,7 @@ describe('vault cap policy', () => {
 
 describe('vault settings controller', () => {
   test('snapshot applies the resolved cap and reports the vault cap in force', async () => {
-    const { controller, vault, store, persistence } = makeController({ tier: () => 'pro' })
+    const { controller, vault, store, persistence } = makeController()
     await saveVaultCapPreference(512 * 1024 * 1024, persistence)
     await store.cache({ owner: 'photographer', slug: 'quiet-light' }, {
       manifest,
@@ -163,24 +140,17 @@ describe('vault settings controller', () => {
     expect(snapshot.preference).toBe(512 * 1024 * 1024)
     expect(snapshot.galleries).toHaveLength(1)
     expect(snapshot.usage.measuredBytes).toBeGreaterThan(0)
-    // The stored Pro cap is applied on read: writes after this point evict
+    // The stored device cap is applied on read: writes after this point evict
     // under 512 MiB, not the stale default.
     expect(vault.cap).toBe(512 * 1024 * 1024)
   })
 
-  test('a later snapshot re-applies the cap when the entitlement changes', async () => {
-    let tier: NativeTier | undefined = 'pro'
-    const { controller, vault, persistence } = makeController({ tier: () => tier })
+  test('reopening Settings never clamps a large stored preference', async () => {
+    const { controller, vault, persistence } = makeController()
     await saveVaultCapPreference(512 * 1024 * 1024, persistence)
     await controller.snapshot()
+    expect((await controller.snapshot()).cap).toBe(512 * 1024 * 1024)
     expect(vault.cap).toBe(512 * 1024 * 1024)
-
-    // Downgrade to free: the next read narrows the applied cap to the Free
-    // ceiling without evicting existing copies.
-    tier = 'free'
-    const snapshot = await controller.snapshot()
-    expect(snapshot.cap).toBe(FREE_VAULT_CAP_BYTES)
-    expect(vault.cap).toBe(FREE_VAULT_CAP_BYTES)
   })
 
   test('selectCap persists the choice, applies it and evicts immediately', async () => {
@@ -198,12 +168,12 @@ describe('vault settings controller', () => {
     expect(vault.cap).toBe(before - 1)
   })
 
-  test('selectCap refuses a Pro-only cap while Free without persisting it', async () => {
-    const { controller, vault, persistence } = makeController({ tier: () => 'free' })
-
-    await expect(controller.selectCap(null)).rejects.toThrow('requires manorama Visionary')
-    expect(persistence.values.has(VAULT_CAP_PREFERENCE_KEY)).toBe(false)
-    expect(vault.cap).toBe(FREE_VAULT_CAP_BYTES)
+  test('unlimited persists without billing and invalid values cannot overwrite it', async () => {
+    const { controller, vault, persistence } = makeController()
+    await controller.selectCap(null)
+    expect(vault.cap).toBeNull()
+    await expect(controller.selectCap(-1)).rejects.toThrow()
+    expect(await loadVaultCapPreference(persistence)).toBeNull()
   })
 
   test('purgeGallery and forgetEverything delegate to the store boundary', async () => {
@@ -221,16 +191,14 @@ describe('vault settings controller', () => {
     expect(await store.listGalleries()).toEqual([])
   })
 
-  test('applyVaultCap narrows the cap on downgrade without evicting', async () => {
+  test('applyVaultCap restores a large device choice without evicting', async () => {
     const vault = makeVault()
     const big = new TextEncoder().encode('x'.repeat(64))
     await vault.write('gallery-a', 'one', big)
     const before = (await vault.usage()).indexedBytes
 
-    const applied = applyVaultCap(vault, 'free', 1024 * 1024 * 1024)
-    expect(applied).toBe(FREE_VAULT_CAP_BYTES)
-    // Tier-driven application never evicts: the stored bytes survive until a
-    // write or an explicit eviction decides otherwise.
+    const applied = applyVaultCap(vault, 1024 * 1024 * 1024)
+    expect(applied).toBe(1024 * 1024 * 1024)
     expect((await vault.usage()).indexedBytes).toBe(before)
   })
 })

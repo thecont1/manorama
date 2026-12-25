@@ -50,12 +50,21 @@ test('read-only guards every local managed field but permits pins', () => {
   expect(() => assertCatalogueMutation(revived, catalogue([{ ...locked, readOnly: false, title: 'Changed' }]))).not.toThrow()
 })
 
-test('Camera Roll origin survives the codec and only its tag joins the metadata projection', () => {
+test('legacy catalogue locks retire before sync, without resetting later server observations', () => {
+  const original = record({ hiddenAt: 'today', hiddenEditGeneration: 9 })
+  const legacy = catalogue([{ ...original, readOnly: true, readOnlyObservedAt: 10, readOnlyObservedGeneration: 7 }])
+  const migrated = deserializeLocalCatalogue(JSON.stringify(legacy))!
+  expect(migrated.galleries).toEqual([original])
+  expect(deserializeLocalCatalogue(serializeLocalCatalogue(migrated))).toEqual(migrated)
+  expect(deserializeLocalCatalogue(serializeLocalCatalogue(legacy))).toEqual(legacy)
+})
+
+test('Camera Roll origin stays local: a mirror is not a new creation request', () => {
   const local = record({ creationSource: 'camera-roll', readOnly: true, createdAt: '2026-10-01T00:00:00Z' })
   const parsed = deserializeLocalCatalogue(serializeLocalCatalogue(catalogue([local])))!
   expect(parsed.galleries[0]).toEqual(local)
   const wire = deviceGalleryInput(local, parsed)
-  expect(wire.creationSource).toBe('camera-roll')
+  expect(wire).not.toHaveProperty('creationSource')
   expect(JSON.stringify(wire)).not.toContain('/Volumes')
   expect(JSON.stringify(wire)).not.toContain('.jpg')
   expect(JSON.stringify(wire)).not.toContain('readOnly')

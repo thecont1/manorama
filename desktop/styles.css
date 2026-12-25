@@ -77,28 +77,22 @@ body.manorama-desktop {
   text-align: center;
 }
 .desktop-welcome-header { display: grid; place-items: center; }
-.desktop-welcome-header .landing-brand-mark { width: clamp(300px, 32vw, 520px); max-width: 100%; }
+.desktop-welcome-header .landing-brand-mark { width: min(42vw, 216px); max-width: 100%; }
 .desktop-welcome h1 {
-  margin: clamp(26px, 4vh, 48px) auto 0;
+  margin: 12px auto 0;
   font-family: 'Bricolage Grotesque', 'Manrope', ui-sans-serif, system-ui, sans-serif;
-  font-size: clamp(30px, 4.6vw, 46px);
+  font-size: min(6.2vw, 40px);
   font-weight: 700;
   letter-spacing: -.03em;
   line-height: 1.12;
 }
-.desktop-welcome-h1-line { display: block; }
+.desktop-welcome-h1-line { display: block; text-wrap: balance; }
 .desktop-welcome h1 em {
   font-family: inherit;
   font-style: italic;
   font-weight: 560;
   letter-spacing: -.01em;
   color: var(--m-data);
-}
-.desktop-welcome .landing-brand-intro {
-  max-width: 38rem;
-  margin: 18px auto 0;
-  font-size: clamp(15px, 1.35vw, 20px);
-  line-height: 1.45;
 }
 /* Two chooser presentations share the .desktop-signin container: the icon
    row for every shell, and under the SwiftUI shell's data-macos-shell
@@ -176,6 +170,26 @@ body.manorama-desktop {
 }
 .desktop-signin-button svg { width: 20px; height: 20px; flex: none; }
 .desktop-signin-button:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; }
+@media (min-width: 760px) and (orientation: landscape) {
+  .desktop-welcome {
+    padding: var(--desktop-safe-top) 32px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: 1fr auto auto auto 1fr;
+    column-gap: 64px;
+  }
+  .desktop-welcome-inner { display: contents; }
+  .desktop-welcome-header { grid-area: 2 / 1; }
+  .desktop-welcome-header .landing-brand-mark { width: min(19vw, 216px); }
+  .desktop-welcome h1 { grid-area: 3 / 1; font-size: min(3vw, 40px); }
+  .desktop-welcome .site-footer { grid-area: 4 / 1; margin: 0; padding: clamp(24px, 7dvh, 36px) 0 0; }
+  .desktop-welcome-inner > .desktop-signin,
+  :root[data-macos-shell] .desktop-welcome-inner > .desktop-signin {
+    grid-area: 1 / 2 / -1 / 3;
+    width: min(100%, 420px);
+    margin-top: 0;
+  }
+  .desktop-welcome-inner > :not(.desktop-welcome-header, h1, .desktop-signin) { grid-column: 2; }
+}
 .desktop-welcome .landing-note { color: rgba(var(--ink), .7); }
 .desktop-verify-actions {
   margin-top: 14px;
@@ -511,12 +525,6 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   box-shadow: var(--glass-rim), var(--glass-shadow);
 }
 
-/* The welcome footer's quiet ink sinks into the artwork — a stronger
-   alpha lifts both lines off the tile with no backing surface, and the
-   link's canvas tile goes so the text truly sits bare. */
-:root[data-macos-shell] body.manorama-desktop .landing-page.desktop-welcome .site-footer :is(.site-footer-link, .site-footer-copy, .site-footer-copy a) {
-  color: rgba(var(--ink), .62);
-}
 :root[data-macos-shell] body.manorama-desktop .landing-page.desktop-welcome .site-footer .site-footer-link {
   background: transparent;
 }
@@ -1139,42 +1147,22 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .library-lock-actions .m-btn { min-height: 48px; }
 .library-lock-actions .m-btn--secondary { border: 1px solid var(--m-meta); }
 
-.offline-library-shell {
-  min-height: 100svh;
-}
-/* The body opts out of the viewer's global overflow:hidden for exactly as
-   long as the library surface is mounted — the same escape the online
-   catalogue gets through body:has(.admin-page). When a gallery opens the
-   shell unmounts rather than stacking beneath the viewer, so the viewer's
-   own scroll lock never has to win a specificity tie. */
-body:has(.offline-library-shell) { overflow: auto; overflow-x: clip; }
-.offline-library-header {
+.library-account-host, .library-saved-host { display: contents; }
+.library-device-actions {
   display: flex;
-  align-items: end;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: clamp(28px, 6vh, 56px);
-}
-.offline-library-header h1 {
-  margin: 0;
-  font-family: var(--m-font);
-  font-size: clamp(30px, 4vw, 44px);
-  letter-spacing: -.025em;
-  line-height: 1.05;
-}
-.offline-library-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 10px;
-  justify-content: end;
+  flex-wrap: wrap;
+  margin-top: 18px;
 }
-.offline-status {
-  color: var(--m-meta);
-  font-family: 'DM Mono', ui-monospace, monospace;
-  font-size: 11px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
+.library-recovery { width: 100%; }
+.library-recovery summary {
+  cursor: pointer;
+  padding-block: 10px;
+  font: inherit;
+}
+.library-recovery summary:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 2px;
 }
 .offline-library-grid { margin-top: 8px; }
 /* The whole card is the one control — open is the only verb a read-only
@@ -1231,42 +1219,15 @@ body:has(.offline-library-shell) { overflow: auto; overflow-x: clip; }
   text-transform: uppercase;
 }
 .offline-hidden-section { margin-top: 26px; }
-.offline-hidden-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  border: 0;
-  background: none;
-  color: rgb(var(--ink));
-  font: inherit;
-  font-size: 15px;
-  cursor: pointer;
-}
 .offline-hidden-toggle:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; border-radius: 4px; }
-.offline-hidden-chevron {
-  display: inline-block;
-  transition: transform .16s ease;
-  color: rgba(var(--ink), .55);
-}
-.offline-hidden-chevron--open { transform: rotate(90deg); }
-.offline-hidden-count { color: rgba(var(--ink), .55); }
 .offline-hidden-form { display: flex; flex-direction: column; gap: 12px; }
 .offline-hidden-note { color: var(--m-negative); margin: 0; font-size: 14px; }
-@media (prefers-reduced-motion: reduce) {
-  .offline-hidden-chevron { transition: none; }
-}
 .offline-library-error {
   max-width: 44rem;
   margin: -12px 0 18px;
   color: var(--m-negative);
   font-size: 14px;
   line-height: 1.45;
-}
-
-@media (max-width: 560px) {
-  .offline-library-header { align-items: stretch; flex-direction: column; }
-  .offline-library-actions { justify-content: start; }
 }
 
 .offline-settings-row-focus:focus-visible {

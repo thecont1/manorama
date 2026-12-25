@@ -553,6 +553,24 @@ describe('EncryptedOfflineGalleryStore', () => {
     expect(await vault.read(galleryId, localComputeEntryId('stable-two'))).toBeUndefined()
   })
 
+  test('a smaller device cap refuses a refresh without invalidating the kept copy', async () => {
+    const { store, vault, requested } = makeHarness()
+    await store.cache(selection, gallery)
+    const id = await offlineGalleryId(selection)
+    const commit = await vault.read(id, __private__.METADATA_ENTRY_ID)
+    expect(commit).toBeDefined()
+    requested.length = 0
+    vault.setCap(1)
+    expect(await store.cache(selection, gallery)).toEqual({ status: 'over-cap', images: 0 })
+    expect(requested).toHaveLength(0)
+    expect(await vault.read(id, __private__.METADATA_ENTRY_ID)).toEqual(commit)
+    const kept = await store.open(selection, { readOnly: true })
+    expect(kept).toBeDefined()
+    kept?.dispose()
+    vault.setCap(null)
+    expect((await store.cache(selection, gallery)).status).toBe('complete')
+  })
+
   test('reports over-cap and leaves no commit record when a fill evicts its own entries', async () => {
     // ~60 bytes covers exactly one encrypted record (~19 bytes plaintext +
     // ~40 bytes envelope). The second image's write evicts the first.

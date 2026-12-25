@@ -4,8 +4,8 @@ import { isVideoItem, mediaCountOf, type GalleryMediaItem, type GalleryManifest 
 import { getUserByAccountId } from './user-repository'
 import { clearDeviceGalleryLink, memoryDeviceGalleries, renameMemoryDeviceGalleryLink } from './device-gallery-repository'
 import { deleteGalleryKey } from './key-vault-repository'
-import { assertGalleryEditable, cameraRollRequiredError, GalleryPolicyError, galleryLimitError } from './gallery-policy'
-import { canCreateGallery, canUseCameraRoll, galleryLimit, trialEndsAtFor, type AccountTier } from '../../packages/core/account'
+import { assertGalleryEditable, cameraRollRequiredError, GalleryPolicyError } from './gallery-policy'
+import { canUseCameraRoll, trialEndsAtFor, type AccountTier } from '../../packages/core/account'
 import { eventProviderFor, noteOwnerEvent } from './owner-events'
 
 /**
@@ -78,6 +78,9 @@ const ownerStore = (ownerId: string) => {
   }
   return store
 }
+
+// Legacy fixtures can model pre-0033 rows without making tier changes mutate them.
+export const memoryGalleries = ownerStore
 
 const normalizeRecord = (gallery: GalleryRecord): GalleryRecord => ({
   ...gallery,
@@ -221,53 +224,37 @@ const galleryMutationMiss = async (ownerId: string, slug: string, env?: GalleryE
   return null
 }
 
-export type CreateWithinLimitResult =
+export type CreationResult =
   | { readonly ok: true; readonly gallery: GalleryRecord }
-  | { readonly ok: false; readonly reason: 'limit' | 'conflict' | 'duplicate-source' }
+  | { readonly ok: false; readonly reason: 'conflict' | 'duplicate-source' }
 
-/** The same preflight serves every cloud and local creation path. Updates
- *  never consume another slot. Camera Roll is checked only on graduation. */
+/** Only Camera Roll graduation needs an entitlement. */
 export const assertAccountGalleryCreation = async (
   ownerId: string,
   env?: GalleryEnv,
-  options?: { cameraRoll?: boolean; count?: number; onLimit?: () => void },
+  options?: { cameraRoll?: boolean },
 ): Promise<void> => {
+  if (!options?.cameraRoll) return
   const user = await getUserByAccountId(ownerId, env)
   const tier = user?.tier ?? 'free'
-  const trialEndsAt = user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.createdAt)
+  const trialEndsAt = user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.cameraRollTrialStartedAt)
   if (options?.cameraRoll && !canUseCameraRoll(tier, trialEndsAt)) throw cameraRollRequiredError()
-  if (!canCreateGallery(tier, await countGalleries(ownerId, env), options?.count ?? 1)) {
-    // Only real creation attempts pass onLimit — the allowance probe must
-    // not mint cap_reached events for owners who never tried to create.
-    options?.onLimit?.()
-    throw galleryLimitError(tier)
-  }
 }
 
-/** Check-then-act is deliberate: a racing insertion survives, with overflow
- *  reconciled to read-only rather than rejecting a completed sync write. */
-export const createGalleryWithinLimit = async (
+export const insertGallery = async (
   ownerId: string,
   gallery: GalleryRecord,
   env?: GalleryEnv,
   executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void },
-): Promise<CreateWithinLimitResult> => {
+): Promise<CreationResult> => {
   const row = recordToRow(gallery)
-  try {
-    await assertAccountGalleryCreation(ownerId, env, {
-      onLimit: () => noteOwnerEvent({ accountId: ownerId, kind: 'cap_reached', detail: 'limit' }, env, executionCtx),
-    })
-  } catch (error) {
-    if (error instanceof GalleryPolicyError && error.code === 'GALLERY_LIMIT') return { ok: false, reason: 'limit' }
-    throw error
-  }
   if (d1Configured(env)) {
     try {
       const insert = env.DB.prepare(
         `INSERT INTO galleries (id, manifest_version, slug, owner_id, title, caption, date, source_url, images_json, created_at, read_only)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
       ).bind(row.id, row.manifest_version, row.slug, ownerId, row.title, row.caption, row.date, row.source_url, row.images_json, row.created_at)
-      await env.DB.batch([insert, ...accountGalleryReconciliationStatements(ownerId, env.DB)])
+      await insert.run()
     } catch (error) {
       const message = String(error)
       if (message.includes('galleries.owner_id, galleries.source_url')) return { ok: false, reason: 'duplicate-source' }
@@ -282,7 +269,6 @@ export const createGalleryWithinLimit = async (
       ...gallery, id: row.id, manifestVersion: row.manifest_version,
       sourceUrl: row.source_url ?? undefined, createdAt: row.created_at, readOnly: false,
     }))
-    await reconcileAccountGalleries(ownerId, env)
   }
   const inserted = await getStoredGalleryById(ownerId, row.id, env)
   if (!inserted) throw new Error('That gallery could not be stored')
@@ -296,9 +282,8 @@ export const createGalleryWithinLimit = async (
 }
 
 export const createGallery = async (ownerId: string, gallery: GalleryRecord, env?: GalleryEnv): Promise<GalleryRecord> => {
-  const result = await createGalleryWithinLimit(ownerId, gallery, env)
+  const result = await insertGallery(ownerId, gallery, env)
   if (result.ok) return result.gallery
-  if (result.reason === 'limit') throw galleryLimitError((await getUserByAccountId(ownerId, env))?.tier ?? 'free')
   if (result.reason === 'duplicate-source') throw new Error('A gallery from that link already exists')
   throw new Error('That gallery URL is already in use')
 }
@@ -701,7 +686,6 @@ export const deleteGallery = async (ownerId: string, slug: string, env?: Gallery
     const [result] = await env.DB.batch([
       deletion,
       clearDeviceGalleryLink(env.DB, ownerId, slug),
-      ...accountGalleryReconciliationStatements(ownerId, env.DB),
     ])
     const removed = (result.meta.changes ?? 0) > 0
     // Its escrowed key is ciphertext nobody can open for a row that no
@@ -721,7 +705,6 @@ export const deleteGallery = async (ownerId: string, slug: string, env?: Gallery
   const removed = ownerStore(ownerId).delete(slug)
   if (removed) renameMemoryDeviceGalleryLink(ownerId, slug, undefined)
   if (removed && galleryId) await deleteGalleryKey(ownerId, galleryId, env).catch(() => undefined)
-  if (removed) await reconcileAccountGalleries(ownerId, env)
   if (removed) {
     noteOwnerEvent({
       accountId: ownerId, kind: 'gallery_deleted',
@@ -741,65 +724,6 @@ export const countGalleries = async (ownerId: string, env?: GalleryEnv): Promise
     return row?.count ?? 0
   }
   return ownerStore(ownerId).size + memoryDeviceGalleries(ownerId).size
-}
-
-/** Internal batch builder shared with setUserTier. When a target tier is
- *  supplied, run these BEFORE the tier UPDATE in the same D1 batch. That
- *  keeps the billing freshness predicate intact for every statement, so
- *  even a replay racing a newer event cannot mutate gallery permissions. */
-export const accountGalleryReconciliationStatements = (
-  ownerId: string,
-  db: D1Database,
-  transition?: { tier: AccountTier; billingEvent?: { timestampMs: number; eventId: string } },
-): D1PreparedStatement[] => {
-  const event = transition?.billingEvent
-  const guard = event ? ` AND EXISTS (SELECT 1 FROM users WHERE account_id = ? AND (
-    billing_event_timestamp_ms IS NULL OR billing_event_timestamp_ms < ? OR
-    (billing_event_timestamp_ms = ? AND COALESCE(billing_event_id, '') < ?)))` : ''
-  const guardBinds = event ? [ownerId, event.timestampMs, event.timestampMs, event.eventId] : []
-  const limit = transition ? String(galleryLimit(transition.tier))
-    : `CASE WHEN (SELECT tier FROM users WHERE account_id = ?) = 'pro' THEN ${galleryLimit('pro')} ELSE ${galleryLimit('free')} END`
-  // Applying the paid tier clears ALL flags, including a rare over-99 race
-  // straggler. Repeating the tier application must not undo that revival.
-  const revive = transition?.tier === 'pro' ? '1' : '0'
-  return (['cloud', 'device'] as const).map((type) => {
-    const table = type === 'cloud' ? 'galleries' : 'device_galleries'
-    const key = type === 'cloud' ? 'slug' : 'id'
-    return db.prepare(`WITH ranked AS (
-      SELECT kind, row_key, ROW_NUMBER() OVER (ORDER BY COALESCE(julianday(created_at), 0), kind, stable_id, row_key) AS rank
-      FROM (
-        SELECT 'cloud' AS kind, slug AS row_key, COALESCE(id, slug) AS stable_id, created_at FROM galleries WHERE owner_id = ?
-        UNION ALL
-        SELECT 'device', id, id, COALESCE(NULLIF(created_at, ''), updated_at) FROM device_galleries WHERE owner_id = ?
-      )
-    ) UPDATE ${table} SET read_only = CASE WHEN ${revive} THEN 0 ELSE
-      (SELECT rank FROM ranked WHERE kind = '${type}' AND row_key = ${table}.${key}) > ${limit} END
-      WHERE owner_id = ?${guard}`)
-      .bind(ownerId, ownerId, ...(transition ? [] : [ownerId]), ownerId, ...guardBinds)
-  })
-}
-
-/** Synchronous counterpart for the dev store: tier and flags move without
- *  an await boundary, matching the D1 batch's all-or-nothing visibility. */
-export const reconcileMemoryAccountGalleries = (ownerId: string, tier: AccountTier, revive = false): void => {
-  const records = [
-    ...[...ownerStore(ownerId).values()].map((row) => ({ row, kind: 'cloud', id: row.id ?? row.slug, key: row.slug })),
-    ...[...memoryDeviceGalleries(ownerId).values()].map((row) => ({ row, kind: 'device', id: row.id, key: row.id })),
-  ]
-  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
-  const timestamp = (value?: string) => value ? Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`) || 0 : 0
-  records.sort((a, b) => timestamp(a.row.createdAt) - timestamp(b.row.createdAt)
-    || compare(a.kind, b.kind) || compare(a.id, b.id) || compare(a.key, b.key))
-  records.forEach(({ row }, index) => { row.readOnly = !revive && index >= galleryLimit(tier) })
-}
-
-export const reconcileAccountGalleries = async (ownerId: string, env?: GalleryEnv): Promise<void> => {
-  if (d1Configured(env)) {
-    await env.DB.batch(accountGalleryReconciliationStatements(ownerId, env.DB))
-    return
-  }
-  const user = await getUserByAccountId(ownerId, env)
-  reconcileMemoryAccountGalleries(ownerId, user?.tier ?? 'free')
 }
 
 export const toSummary = (gallery: GalleryRecord) => {

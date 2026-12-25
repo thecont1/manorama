@@ -11,7 +11,6 @@
  * the handover.
  */
 
-import { LIMITS } from './home-manifest'
 
 export type EntitlementRow = {
   label: string
@@ -28,23 +27,22 @@ export type EntitlementRow = {
 export const ENTITLEMENTS: EntitlementRow[] = [
   {
     label: 'Cloud and Local galleries',
-    free: String(LIMITS.free),
-    visionary: String(LIMITS.visionary),
-    note: 'One shared account-wide count. Each device mirror counts once; hidden galleries count too.',
-    bigCells: true,
-    codeRef: 'packages/core/account.ts (FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT)',
+    free: 'Unlimited',
+    visionary: 'Unlimited',
+    note: 'All your galleries remain editable, even if you change plans.',
+    codeRef: 'AGENTS.md (invariant 12)',
   },
   {
     label: 'Camera Roll in the apps',
-    free: 'One-month trial from sign-up',
+    free: 'One-month trial starting with your first successful scan',
     visionary: 'Included',
     codeRef: 'packages/core/account.ts (Camera Roll tier and trial policy)',
   },
   {
     label: 'Offline copies on iPhone and iPad',
-    free: 'Up to 256 MB',
-    visionary: 'Choose a larger allowance',
-    codeRef: 'native/lib/vault.ts:9; native/lib/vault-settings.ts:14-18,78-88',
+    free: 'Choose any Vault size',
+    visionary: 'Choose any Vault size',
+    codeRef: 'native/lib/vault-settings.ts (resolveVaultCap)',
   },
   {
     label: "Browse everything you've saved on iPhone and iPad",
@@ -64,8 +62,8 @@ export const SHARED_FEATURES: { label: string; href?: string; codeRef: string }[
   { label: 'The same viewing', codeRef: 'app/islands/Viewer.tsx (no tier branch)' },
   { label: 'All supported cloud sources', href: '#unify', codeRef: 'app/lib/sources.ts:22,53; app/lib/proton-client.ts:263-265; app/lib/encrypted-client.ts:26-27' },
   { label: 'Your Library noticing new photographs in editable galleries by itself', codeRef: 'app/lib/source-freshness.ts; app/islands/Admin.tsx:209-264 (Library-load probe)' },
-  { label: 'Saving shared galleries', codeRef: 'app/api.ts:726+ (POST /api/galleries/adopt, createGalleryWithinLimit)' },
-  { label: 'Public sharing, even for read-only galleries', codeRef: 'app/routes/[owner]/[slug].tsx' },
-  { label: 'Editing galleries within your allowance', codeRef: 'app/lib/gallery-policy.ts (assertGalleryEditable)' },
+  { label: 'Saving shared galleries', codeRef: 'app/api.ts:726+ (POST /api/galleries/adopt, insertGallery)' },
+  { label: 'Public sharing', codeRef: 'app/routes/[owner]/[slug].tsx' },
+  { label: 'Editing every gallery', codeRef: 'app/lib/gallery-policy.ts (assertGalleryEditable)' },
   { label: 'Galleries never expire', codeRef: 'packages/core/account.ts' },
 ]

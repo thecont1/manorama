@@ -3710,7 +3710,7 @@ test.describe("per-gallery social cards", () => {
 // slug `retention-qa`, free tier, zero galleries after every reset) so their
 // gallery counts never depend on which MANORAMA_DEV_SOURCE_* vars are set.
 // Galleries are created through the `/.dev-seed/spawn` seam, which goes
-// through the same createGalleryWithinLimit policy as the real API. Tier
+// through the same insertGallery policy as the real API. Tier
 // changes use the real reconciliation seam; galleries never expire.
 // ---------------------------------------------------------------------------
 
@@ -3811,7 +3811,7 @@ const setRetentionTier = async (request: APIRequestContext, tier: "free" | "pro"
 
 const slugs = (...names: string[]) => names.map((slug) => ({ slug }));
 
-test.describe("9/99 gallery policy", () => {
+test.describe("Unlimited gallery policy", () => {
   const downgraded = async (request: APIRequestContext, prefix: string) => {
     await setRetentionTier(request, "pro");
     await spawnGalleries(request, Array.from({ length: 10 }, (_, i) => ({
@@ -3823,29 +3823,27 @@ test.describe("9/99 gallery policy", () => {
     return `${prefix}-9`;
   };
 
-  test("a free account holds nine galleries and refuses a tenth", async ({ playwright }) => {
+  test("Free accepts a tenth gallery", async ({ playwright }) => {
     const request = await retentionApi(playwright);
     const results = await spawnGalleries(request, slugs(...Array.from({ length: 9 }, (_, i) => `free-${i}`)));
     expect(results.every((r) => r.ok)).toBe(true);
     const over = await spawnGalleries(request, slugs("free-9"));
-    expect(over[0]).toMatchObject({ ok: false, reason: "limit" });
+    expect(over[0]).toMatchObject({ ok: true, readOnly: false });
     const listed = (await (await request.get(`${BASE}/api/galleries`)).json()).galleries;
-    expect(listed).toHaveLength(9);
+    expect(listed).toHaveLength(10);
     expect(listed.every((g: { readOnly?: boolean }) => !g.readOnly)).toBe(true);
     await request.dispose();
   });
 
-  test("read-only galleries stay public and pinnable but reject editing and deletion", async ({ playwright }) => {
+  test("downgrade preserves public viewing, pinning, editing and deletion", async ({ playwright }) => {
     const request = await retentionApi(playwright);
     const slug = await downgraded(request, "locked");
     const patch = await request.patch(`${BASE}/api/galleries/${slug}`, { data: { title: "renamed" } });
-    expect(patch.status()).toBe(403);
-    expect((await patch.json()).code).toBe("GALLERY_READ_ONLY");
-    expect((await request.post(`${BASE}/api/galleries/${slug}/refresh`)).status()).toBe(403);
-    expect((await request.delete(`${BASE}/api/galleries/${slug}`)).status()).toBe(403);
-    expect((await request.patch(`${BASE}/api/galleries/${slug}/hide`, { data: { hidden: true } })).status()).toBe(403);
+    expect(patch.status()).toBe(200);
+    expect((await request.patch(`${BASE}/api/galleries/${slug}/hide`, { data: { hidden: true } })).status()).toBe(200);
     expect((await request.patch(`${BASE}/api/galleries/${slug}/pin`, { data: { pinned: true } })).status()).toBe(200);
     expect((await request.get(`${BASE}/${RETENTION_OWNER}/${slug}`)).status()).toBe(200);
+    expect((await request.delete(`${BASE}/api/galleries/${slug}`)).status()).toBe(200);
     await request.dispose();
   });
 
@@ -3875,24 +3873,24 @@ test.describe("9/99 gallery policy", () => {
     await request.dispose();
   });
 
-  test("a paid account stops at ninety-nine galleries", async ({ playwright }) => {
+  test("Visionary accepts a hundredth gallery", async ({ playwright }) => {
     const request = await retentionApi(playwright);
     await setRetentionTier(request, "pro");
     const batch = await spawnGalleries(request, slugs(...Array.from({ length: 99 }, (_, i) => `cap-${i}`)));
     expect(batch.every((r) => r.ok)).toBe(true);
     const over = await spawnGalleries(request, slugs("cap-99"));
-    expect(over[0]).toMatchObject({ ok: false, reason: "limit" });
+    expect(over[0]).toMatchObject({ ok: true, readOnly: false });
     await request.dispose();
   });
 
-  test("read-only photographs remain in full colour for visitors and owners, including edit deep-links", async ({ playwright, browser }) => {
+  test("downgrade keeps photographs in full colour and editing owner-only", async ({ playwright, browser }) => {
     const request = await retentionApi(playwright);
     const slug = await downgraded(request, "view");
     await request.dispose();
     for (const isOwner of [false, true]) {
       const context = await browser.newContext(isOwner ? { extraHTTPHeaders: { Cookie: await sessionCookie(RETENTION_ACCOUNT) } } : {});
       const page = await context.newPage();
-      await dismissCurtain(page, `${BASE}/${RETENTION_OWNER}/${slug}?edit=1`);
+      await dismissCurtain(page, `${BASE}/${RETENTION_OWNER}/${slug}`);
       await expect(page.locator('.viewer-edit-cell')).toHaveCount(0);
       const image = page.locator('[data-stage] img').first();
       await expect(image).toBeVisible();
@@ -3900,13 +3898,13 @@ test.describe("9/99 gallery policy", () => {
       await showChrome(page);
       await page.locator('[data-chrome-position]').click();
       await expect(page.locator('.viewer-filmstrip')).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Switch to Reorder Photos' })).toHaveCount(0);
-      if (isOwner) await expect(page.locator('.viewer-picker-lock')).toContainText('read-only');
+      await expect(page.getByRole('button', { name: 'Switch to Reorder Photos' })).toHaveCount(isOwner ? 1 : 0);
+      await expect(page.locator('.viewer-picker-lock')).toHaveCount(0);
       await context.close();
     }
   });
 
-  test("the dashboard explains read-only state and disables every management action", async ({ playwright, browser }) => {
+  test("downgraded dashboard keeps older and newer gallery actions enabled", async ({ playwright, browser }) => {
     const request = await retentionApi(playwright);
     await downgraded(request, "ui");
     await request.dispose();
@@ -3915,22 +3913,20 @@ test.describe("9/99 gallery policy", () => {
     });
     const page = await context.newPage();
     await page.goto(`${BASE}/${RETENTION_OWNER}`, { waitUntil: "domcontentloaded" });
-    await expect(page.locator('.admin-library-sub')).toContainText('hosting 10 of 9 galleries');
+    await expect(page.locator('.admin-library-sub')).toContainText('hosting 10 galleries');
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(page.locator(".web-settings").getByText(/Cloud and Local galleries share one account-wide allowance/)).toBeVisible();
+    await expect(page.locator(".web-settings").getByText(/Unlimited Cloud and Local galleries/)).toBeVisible();
     await page.locator(".web-settings").getByRole("button", { name: "Back to the library", exact: true }).click();
     const card = page.locator('[data-gallery-card="ui-9"]');
-    await expect(card.locator(".lib-card-sub")).toContainText("Read-only");
-    // Viewing and sharing stay available; every mutation, including removal,
-    // is disabled and the existing upgrade path explains how to restore it.
+    await expect(card.locator(".lib-card-sub")).not.toContainText("Read-only");
     await card.locator(".lib-card-menu").click();
     await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();
     const lockedDetails = page.locator(".m-sheet").last();
-    await expect(lockedDetails.locator(".m-actionrow").filter({ hasText: /^Reorder photographs/ })).toBeDisabled();
+    await expect(lockedDetails.locator(".m-actionrow").filter({ hasText: /^Reorder photographs/ })).toBeEnabled();
     // Reorder is a quick action; removal lives behind More Settings.
     await lockedDetails.getByRole("button", { name: "More Settings", exact: true }).click();
-    await expect(lockedDetails.locator(".m-actionrow").filter({ hasText: /^Remove from Library/ })).toBeDisabled();
-    await expect(lockedDetails.getByRole("link", { name: "Upgrade", exact: true })).toHaveAttribute("href", /^mailto:/);
+    await expect(lockedDetails.locator(".m-actionrow").filter({ hasText: /^Remove from Library/ })).toBeEnabled();
+    await expect(lockedDetails.getByRole("link", { name: "Upgrade", exact: true })).toHaveCount(0);
     await lockedDetails.getByRole("button", { name: "Close", exact: true }).click();
     // From the drilled layer, one dismissal only steps back — Escape again
     // leaves the sheet entirely before the next card's menu can be hit.

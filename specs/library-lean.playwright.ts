@@ -83,7 +83,7 @@ test.describe('the lean Library', () => {
     await context.close()
   })
 
-  test('a downgraded library keeps read-only covers grey and still allows pinning', async ({ browser }) => {
+  test('a downgraded library keeps every cover active and pinnable', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
     const probed: string[] = []
@@ -100,31 +100,31 @@ test.describe('the lean Library', () => {
       await context.request.get(`${base}/.dev-seed/login?account=${freeId}`, { maxRedirects: 0 })
       await page.goto(`${base}/${freeOwner}`, { waitUntil: 'domcontentloaded' })
       await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20_000 })
-      await expect(page.locator('.lib-compact-card[data-read-only="true"]')).toHaveCount(2, { timeout: 3_000 })
+      await expect(page.locator('.lib-compact-card[data-gallery-card^="freeq-"]')).toHaveCount(11, { timeout: 3_000 })
     }).toPass({ timeout: 60_000 })
-    await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
-    const card = page.locator('.lib-compact-card[data-read-only="true"]').first()
+    await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 galleries')
+    const card = page.locator('.lib-compact-card[data-gallery-card="freeq-9"]')
     const slug = (await card.getAttribute('data-gallery-card'))!
-    await expect.poll(() => probed.length).toBe(9)
-    expect(probed.some((url) => url.endsWith(`/freeq-0/probe`) || url.endsWith(`/freeq-1/probe`))).toBe(false)
-    await expect(card).toContainText('Read-only')
-    await expect(card.locator('img')).toHaveCSS('filter', 'grayscale(1)')
+    await expect.poll(() => probed.length).toBe(11)
+    await expect(page.locator('[data-read-only="true"]')).toHaveCount(0)
+    await expect(card).not.toContainText('Read-only')
+    await expect(card.locator('img')).not.toHaveCSS('filter', 'grayscale(1)')
     await expect(card.locator('.lib-card-title')).toHaveCSS('filter', 'none')
     await card.hover()
-    await expect(card.locator('img')).toHaveCSS('filter', 'grayscale(1)')
+    await expect(card.locator('img')).not.toHaveCSS('filter', 'grayscale(1)')
     await card.getByRole('button', { name: /actions$/ }).click()
     await expect(page.getByRole('button', { name: 'Pin gallery', exact: true })).toBeEnabled()
     await page.getByRole('button', { name: 'Pin gallery', exact: true }).click()
     const strip = page.locator(`.lib-card[data-gallery-card="${slug}"]`)
-    await expect(strip).toHaveAttribute('data-read-only', 'true')
-    await expect(strip.locator('img')).toHaveCSS('filter', 'grayscale(1)')
+    await expect(strip).not.toHaveAttribute('data-read-only', 'true')
+    await expect(strip.locator('img')).not.toHaveCSS('filter', 'grayscale(1)')
     await strip.hover()
-    await expect(strip.locator('img')).toHaveCSS('filter', 'grayscale(1)')
-    await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
+    await expect(strip.locator('img')).not.toHaveCSS('filter', 'grayscale(1)')
+    await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 galleries')
     await strip.getByRole('button', { name: /actions$/ }).click()
     await page.getByRole('button', { name: 'Unpin gallery', exact: true }).click()
     await expect(strip).toHaveCount(0)
-    await expect(page.locator(`.lib-compact-card[data-gallery-card="${slug}"]`)).toHaveAttribute('data-read-only', 'true')
+    await expect(page.locator(`.lib-compact-card[data-gallery-card="${slug}"]`)).not.toHaveAttribute('data-read-only', 'true')
     await context.close()
   })
 
@@ -152,12 +152,7 @@ test.describe('the lean Library', () => {
     await context.close()
   })
 
-  // The capacity fixture, shared by the count test and the refusal test:
-  // nine cloud rows put the server itself at the free cap — the refusal is
-  // enforced server-side since b4a48327, and the routed mirrors exist only
-  // in the browser, so seven rows would leave the server honest room to
-  // create. The sub-line count is the point: 9 cloud (hidden included) +
-  // 2 mirrors = 11.
+  // Nine Cloud rows including a hidden gallery, plus two local mirrors.
   const seedAtCapacity = async (context: BrowserContext, page: Page) => {
     await page.route('**/api/device-galleries', (route) => route.fulfill({ json: { galleries: [
       { id: 'mirror-a', deviceId: 'device-a', title: 'Local A', itemCount: 1, publicGallerySlug: 'count-0', hidden: false },
@@ -170,7 +165,7 @@ test.describe('the lean Library', () => {
       await context.request.patch(`${base}/api/galleries/count-1/hide`, { data: { hidden: true } })
       await page.goto(`${base}/${freeOwner}`, { waitUntil: 'domcontentloaded' })
       await expect(page.locator('[data-admin-ready="true"]')).toBeVisible()
-      await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 of 9 galleries')
+      await expect(page.locator('.admin-library-sub')).toContainText('hosting 11 galleries')
     }).toPass({ timeout: 60_000 })
   }
 
@@ -183,9 +178,6 @@ test.describe('the lean Library', () => {
     // The upgrade path is a permanent fixture of the Free dashboard sub-line.
     await expect(page.getByRole('link', { name: 'Upgrade to Visionary?' })).toBeVisible()
     await page.getByRole('button', { name: 'Add Gallery', exact: true }).click()
-    // b4a48327 retired the client-side capacity refusal — the mirror count
-    // made the client tally unreliable, so the sheet always opens and the
-    // server refuses on submit, surfaced as an in-sheet alert.
     const sheet = page.getByRole('dialog', { name: 'Add a gallery' })
     await expect(sheet).toBeVisible()
     // Sheets close on Escape — there is no explicit close button.
@@ -196,10 +188,7 @@ test.describe('the lean Library', () => {
     await context.close()
   })
 
-  test('at capacity the server refuses a further source in-sheet', async ({ browser }) => {
-    // The scan must succeed before the limit preflight runs, and only the
-    // seeded live source scans in dev — a duplicate is fine because the
-    // limit preflight precedes duplicate detection inside createGallery.
+  test('Free can submit another source beyond nine galleries', async ({ browser }) => {
     // Fixture-only lanes have no scannable source, so the submission is
     // live-lane coverage; everything else in the file runs fixture-only.
     const scanUrl = process.env.MANORAMA_DEV_SOURCE_DROPBOX
@@ -213,7 +202,7 @@ test.describe('the lean Library', () => {
     await expect(sheet).toBeVisible()
     await sheet.getByLabel(/^Shared folder or album link/).fill(scanUrl)
     await sheet.getByRole('button', { name: 'Create gallery' }).click()
-    await expect(sheet.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries')
+    await expect(sheet).toHaveCount(0, { timeout: 60_000 })
     await context.close()
   })
 

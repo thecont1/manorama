@@ -69,6 +69,36 @@ test('a folder detail vaults under the record scope lane-1 covers use', async ()
   expect(read).toEqual(folderDetail)
 })
 
+test('pending registration preserves only a verified badge, not an old cover or count', async () => {
+  const { store } = storeFor()
+  const row = localRow()
+  const device = { label: 'Mac 2', colour: 3 }
+  await vaultOfflineCardDetail({ store, row, detail: { ...detail, device, coverItemId: 'old' } })
+  await vaultOfflineCardDetail({ store, row, pendingDevice: true, detail: {
+    stills: 12, hidden: 0, videos: 0, device: { label: 'This Mac', colour: null }, coverItemId: 'current',
+  } })
+  expect(await readOfflineCardDetail(store, row)).toEqual({ stills: 12, hidden: 0, videos: 0, device, coverItemId: 'current' })
+})
+
+test('a slow provisional write cannot overwrite a later registration', async () => {
+  const { store } = storeFor()
+  const row = localRow()
+  const save = store.ensureCoverBytes
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  store.ensureCoverBytes = async options => {
+    if (options.identity?.includes('This Mac')) await gate
+    return save(options)
+  }
+  const first = vaultOfflineCardDetail({ store, row, detail: { ...detail, device: { label: 'This Mac', colour: null } } })
+  const device = { label: 'Mac', colour: 0 }
+  const second = vaultOfflineCardDetail({ store, row, detail: { ...detail, device } })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  release()
+  await Promise.all([first, second])
+  expect((await readOfflineCardDetail(store, row))?.device).toEqual(device)
+})
+
 test('the cloud write lands in the owner/slug gallery scope', async () => {
   const { store, writes } = storeFor()
   await vaultOfflineCardDetail({ store, row: cloudRow(), detail })

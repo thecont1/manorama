@@ -364,7 +364,7 @@ describe('fetchAccountProfile', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0].url).toBe('https://manorama.xyz/api/account')
     expect((calls[0].init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token-1')
-    expect(tier).toMatchObject({ tier: 'pro', trialEndsAt: null, galleryCount: 0, galleryLimit: 99 })
+    expect(tier).toMatchObject({ tier: 'pro', trialEndsAt: null, galleryCount: 0 })
   })
 
   test('returns undefined when the record carries no recognizable tier — unanswered, not free', async () => {

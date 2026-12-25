@@ -49,7 +49,7 @@
             }
           }
         },
-        "description": "Account policy refused the operation: GALLERY_LIMIT at the shared Cloud/Local cap (9 Free, 99 Visionary), GALLERY_READ_ONLY for an over-cap gallery, or CAMERA_ROLL_REQUIRED when the sign-up trial has ended"
+        "description": "Camera Roll access required, or the requested operation is not permitted"
       },
       "Unprocessable": {
         "content": {
@@ -431,15 +431,10 @@
             "enum": [
               "CAMERA_ROLL_REQUIRED",
               "CLIENT_SCAN_REQUIRED",
-              "GALLERY_LIMIT",
               "GALLERY_READ_ONLY",
               "MANIFEST_TOO_LARGE",
               "PARTIAL_SCAN"
             ],
-            "type": "string"
-          },
-          "dashboardUrl": {
-            "description": "Owner dashboard path to redirect to on GALLERY_LIMIT",
             "type": "string"
           },
           "error": {
@@ -1064,9 +1059,28 @@
         ]
       }
     },
+    "/api/account/camera-roll-trial": {
+      "post": {
+        "summary": "Start the one-time Camera Roll month after an opted-in usable index",
+        "operationId": "startCameraRollTrial",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["indexed"], "additionalProperties": false,
+          "properties": { "indexed": { "type": "boolean", "enum": [true] } }
+        } } } },
+        "responses": {
+          "200": { "description": "Original deadline, unchanged on retry", "content": { "application/json": { "schema": {
+            "type": "object", "required": ["trialEndsAt"], "properties": { "trialEndsAt": { "type": "string", "format": "date-time" } }
+          } } } },
+          "400": { "description": "Missing confirmation or unexpected data" },
+          "401": { "description": "App sign-in required" },
+          "403": { "description": "Trial not available" },
+          "503": { "description": "Could not confirm activation" }
+        }
+      }
+    },
     "/api/account": {
       "get": {
-        "summary": "Read account gallery allowance and Camera Roll trial",
+        "summary": "Read the gallery total and Camera Roll eligibility",
         "operationId": "getAccount",
         "responses": {
           "200": {
@@ -1075,13 +1089,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["ownerSlug", "tier", "trialEndsAt", "galleryCount", "galleryLimit"],
+                  "required": ["ownerSlug", "tier", "trialEndsAt", "galleryCount", "cameraRollTrialAvailable"],
                   "properties": {
                     "ownerSlug": { "type": "string" },
                     "tier": { "type": "string", "enum": ["free", "pro"] },
                     "trialEndsAt": { "type": ["string", "null"], "format": "date-time" },
-                    "galleryCount": { "type": "integer", "minimum": 0 },
-                    "galleryLimit": { "type": "integer", "enum": [9, 99] }
+                    "cameraRollTrialAvailable": { "type": "boolean", "description": "True only for an unused, non-revoked Free trial." },
+                    "galleryCount": { "type": "integer", "minimum": 0 }
                   }
                 }
               }
@@ -1094,7 +1108,7 @@
     },
     "/api/galleries/creation-access": {
       "post": {
-        "summary": "Check the shared gallery cap before on-device creation",
+        "summary": "Check Camera Roll eligibility before on-device creation",
         "operationId": "checkGalleryCreationAccess",
         "requestBody": {
           "required": true,
@@ -1104,7 +1118,7 @@
                 "type": "object",
                 "properties": {
                   "cameraRoll": { "type": "boolean" },
-                  "count": { "type": "integer", "minimum": 1, "maximum": 99, "default": 1, "description": "Number of new galleries this batch will create" }
+                  "count": { "type": "integer", "minimum": 1, "deprecated": true, "description": "Ignored legacy batch size" }
                 }
               }
             }

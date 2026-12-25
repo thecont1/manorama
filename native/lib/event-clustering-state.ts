@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import type { RawDumpScanResult, RawDumpStatus } from '../../packages/core/event-clustering'
-import { eventClusteringClient, isEventClusteringAvailable, type EventClusteringClient } from './event-clustering'
+import { eventClusteringClient, type EventClusteringClient } from './event-clustering'
 
 /** Mounted only while the Library's Camera Roll mode is active.
  * One generation owns all pick/scan continuations, including a clear racing
@@ -22,13 +22,20 @@ export function useEventClustering(injected?: EventClusteringClient) {
     try {
       const next = await client.status()
       if (!mounted.current || token !== generation.current) return
+      if (!next) throw new Error('Camera Roll status unavailable')
       setStatus(next)
-      if (!next?.configured || !next.isAvailable) { setScan(null); return }
+      if (!next.configured || !next.isAvailable) { setScan(null); return }
       const result = await client.scan(force)
       if (!mounted.current || token !== generation.current) return
-      setScan(result)
       const indexed = await client.status()
-      if (mounted.current && token === generation.current) setStatus(indexed)
+      if (!mounted.current || token !== generation.current) return
+      if (!indexed) {
+        setStatus(null)
+        setScan(null)
+        throw new Error('Camera Roll status unavailable after scan')
+      }
+      setStatus(indexed)
+      setScan(indexed.configured && indexed.isAvailable ? result : null)
     } catch {
       if (mounted.current && token === generation.current) setError('Events could not be read. Try again.')
     } finally {
@@ -38,15 +45,22 @@ export function useEventClustering(injected?: EventClusteringClient) {
   useEffect(() => {
     mounted.current = true
     let listener: { remove(): Promise<void> } | undefined
-    void isEventClusteringAvailable(injected).then(async (available) => {
-      if (!mounted.current || !available) return
+    // The Library already checked support. Subscribe once per mount, before
+    // status reads, so a transient read failure cannot disable notifications.
+    let live = true
+    void (async () => {
       try {
-        listener = await client.changes(() => { setSourceRevision((value) => value + 1); void refresh() })
-        if (!mounted.current) { await listener.remove(); return }
+        listener = await client.changes(() => {
+          if (!live) return
+          setSourceRevision((value) => value + 1)
+          void refresh()
+        })
+        if (!live) { await listener.remove(); return }
       } catch { /* Older shells can still answer commands without notifications. */ }
-      if (mounted.current) await refresh()
-    })
+      if (live) await refresh()
+    })()
     return () => {
+      live = false
       mounted.current = false
       generation.current++
       void listener?.remove()

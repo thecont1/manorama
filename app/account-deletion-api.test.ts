@@ -260,9 +260,7 @@ describe('DELETE /api/account', () => {
   test('GET /api/account answers the owner slug and tier so a client can recover both', async () => {
     const response = await api.request('/api/account', { headers: { Cookie: cookie } }, env)
     expect(response.status).toBe(200)
-    const { trialEndsAtFor } = await import('../packages/core/account')
-    const user = (await getUserByAccountId(TEST_OWNER.accountId))!
-    expect(await response.json()).toEqual({ ownerSlug, tier: 'free', trialEndsAt: trialEndsAtFor(user.createdAt), galleryCount: 0, galleryLimit: 9 })
+    expect(await response.json()).toEqual({ ownerSlug, tier: 'free', trialEndsAt: null, cameraRollTrialAvailable: true, galleryCount: 0 })
   })
 
   test('deletes the account, expires the session cookie, and invalidates it', async () => {

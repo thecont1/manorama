@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { flushSync, render } from 'hono/jsx/dom'
 import VaultSettings from './VaultSettings'
-import { FREE_VAULT_CAP_BYTES } from '../lib/vault-settings'
+import { DEFAULT_VAULT_CAP_BYTES } from '../lib/vault'
 import type { VaultCapPreference, VaultSettingsController, VaultSettingsSnapshot } from '../lib/vault-settings'
 import type { OfflineGallerySummary } from '../lib/offline-gallery'
 import type { VaultUsage } from '../lib/vault'
@@ -98,7 +98,7 @@ const makeController = (snapshot?: Partial<VaultSettingsSnapshot>): FakeControll
     failNextPurge: false,
     failNextSnapshot: false,
     snapshotValue: {
-      cap: FREE_VAULT_CAP_BYTES,
+      cap: DEFAULT_VAULT_CAP_BYTES,
       preference: undefined,
       usage: usage(),
       galleries: [...summaries],
@@ -137,7 +137,7 @@ const makeController = (snapshot?: Partial<VaultSettingsSnapshot>): FakeControll
 const mount = (controller: FakeController, tier?: 'free' | 'pro', props?: { usageBreakdown?: boolean }) => {
   const container = dom.document.createElement('div') as unknown as HTMLElement
   dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
-  render(<VaultSettings controller={controller} tier={tier} usageBreakdown={props?.usageBreakdown} />, container)
+  render(<VaultSettings controller={controller} usageBreakdown={props?.usageBreakdown} />, container)
   return container
 }
 
@@ -189,17 +189,18 @@ describe('VaultSettings island', () => {
     }
   })
 
-  test('free tier caps at 256 MiB with no unlimited option; pro offers it', async () => {
+  test('the same size choices including unlimited are available without a tier', async () => {
     const free = mount(makeController(), 'free')
     await settle()
     const freeOptions = [...free.querySelectorAll('option')].map((option) => option.getAttribute('value'))
-    expect(freeOptions).not.toContain('unlimited')
-    expect(freeOptions).toContain(String(FREE_VAULT_CAP_BYTES))
+    expect(freeOptions).toContain('unlimited')
+    expect(freeOptions).toContain(String(DEFAULT_VAULT_CAP_BYTES))
 
     const pro = mount(makeController({ cap: null, preference: null }), 'pro')
     await settle()
     const proOptions = [...pro.querySelectorAll('option')].map((option) => option.getAttribute('value'))
     expect(proOptions).toContain('unlimited')
+    expect(proOptions).toEqual(freeOptions)
     const select = pro.querySelector('select') as HTMLSelectElement | null
     expect(select?.value).toBe('unlimited')
   })

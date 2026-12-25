@@ -30,7 +30,6 @@ type Props = {
   tier: NativeTier | undefined
   cameraRollAllowed?: boolean
   galleryCount: number
-  galleryLimit: number
   controller: VaultSettingsController
   globalViewEnabled: boolean | null
   globalViewBusy: boolean
@@ -72,7 +71,7 @@ const providerName = (provider: string) => ({ apple: 'Apple', google: 'Google', 
  * The groups follow the prototype: Account, Allowance, This iPhone, About. */
 export default function Settings(props: Props) {
   const {
-    accountName, ownerSlugDraft, identities, identityNote, tier, galleryCount, galleryLimit,
+    accountName, ownerSlugDraft, identities, identityNote, tier, galleryCount,
     globalViewEnabled, devices, deviceId, theme, houseCards,
     deleteConfirming, deleting, deleteError,
   } = props
@@ -124,26 +123,16 @@ export default function Settings(props: Props) {
         {identities !== null ? <p class="m-note m-panel-note">Keep at least one way to sign in.</p> : null}
       </ActionGroup>
 
-      <ActionGroup label="Allowance">
+      <ActionGroup label="Plan">
         <div class="m-settings-plan">
-          <div class="m-settings-usage"><b>{tier === 'pro' ? 'Visionary' : 'Free User'}</b><span>{galleryCount} of {galleryLimit} galleries</span></div>
-          {/* The pink data hue marks the count; the bar itself is the
-              measure, so it carries the progressbar role. */}
-          <span
-            class="m-meter-track"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={galleryLimit}
-            aria-valuenow={Math.min(galleryCount, galleryLimit)}
-            aria-label={`${galleryCount} of ${galleryLimit} galleries in use`}
-          ><i class="m-meter-fill" style={{ width: `${Math.min(100, (galleryCount / Math.max(1, galleryLimit)) * 100)}%` }} /></span>
-          <p class="m-note">Visionary keeps up to 99 galleries and gives more room on {nativeDeviceLabel()}.</p>
+          <div class="m-settings-usage"><b>{tier === 'pro' ? 'Visionary' : 'Free User'}</b><span>{galleryCount} galleries</span></div>
+          <p class="m-note">Unlimited Cloud and Local galleries on both plans.</p>
           {tier === 'pro' ? (
             <Button variant="secondary" block onClick={props.onOpenVisionary}>Manage Visionary</Button>
           ) : (
             /* Lane D: the quiet desktop upgrade affordance, not a block pill —
                Settings already carries the plan facts above this line. */
-            <button type="button" class="admin-upgrade-link" onClick={props.onOpenVisionary}><span class="admin-upgrade-label">Upgrade to Visionary?</span></button>
+            <button type="button" class="admin-upgrade-link" onClick={props.onOpenVisionary}><span class="admin-upgrade-label">Explore Visionary</span></button>
           )}
         </div>
       </ActionGroup>
@@ -163,11 +152,11 @@ export default function Settings(props: Props) {
           control={<Switch checked={globalViewEnabled === true} label={`Let galleries show photographs already saved on ${nativeDeviceLabel()}`} disabled={props.globalViewBusy || globalViewEnabled === null} onChange={props.onGlobalView} />}
         />
         {globalViewEnabled ? <ActionRow label="Open photo picker" onClick={props.onOpenPicker} /> : null}
-        {props.cameraRollAllowed ? <CameraRollFolderAction /> : <p class="m-note">Camera Roll is included with Visionary, with a one-month trial from sign-up.</p>}
+        {props.cameraRollAllowed ? <CameraRollFolderAction /> : <p class="m-note">Explore Visionary to try Camera Roll with sample photographs.</p>}
         <p class="m-note m-panel-note">The picker lets galleries show photographs already saved on {nativeDeviceLabel()}.</p>
       </ActionGroup>
       <ActionGroup label="Vault" note="Everything stays encrypted and on the device.">
-        <VaultSettings controller={props.controller} tier={tier} embedded />
+        <VaultSettings controller={props.controller} embedded />
       </ActionGroup>
 
       {/* The account's device list. Local galleries now live in the

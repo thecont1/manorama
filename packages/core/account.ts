@@ -94,22 +94,11 @@ export const unlinkIdentityPolicy = (
   return { ok: true, remaining }
 }
 
-export const FREE_GALLERY_LIMIT = 9
-export const PAID_GALLERY_LIMIT = 99
-export const GALLERY_READ_ONLY_MESSAGE = 'This gallery is read-only because your account is over its gallery limit. Upgrade to Visionary to make changes. Everyone can still view it.'
+export const GALLERY_READ_ONLY_MESSAGE = 'This gallery is read-only. Sync your Library to refresh its permissions.'
 
-export const galleryLimit = (tier: AccountTier): number =>
-  tier === 'pro' ? PAID_GALLERY_LIMIT : FREE_GALLERY_LIMIT
-
-export const canCreateGallery = (tier: AccountTier, count: number, creating = 1): boolean => count + creating <= galleryLimit(tier)
-
-export const galleryLimitMessage = (tier: AccountTier): string => tier === 'pro'
-  ? 'Visionary accounts can have up to 99 galleries. Remove a gallery before adding another.'
-  : 'Free accounts can have up to 9 galleries. Remove a gallery or upgrade to Visionary to add another.'
-
-export const trialEndsAtFor = (createdAt: string | undefined): string | null => {
-  if (!createdAt) return null
-  const start = new Date(createdAt.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/, '$1T$2Z'))
+export const trialEndsAtFor = (startedAt: string | undefined): string | null => {
+  if (!startedAt) return null
+  const start = new Date(startedAt.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/, '$1T$2Z'))
   if (!Number.isFinite(start.getTime())) return null
   const end = new Date(start)
   end.setUTCDate(1)
@@ -131,8 +120,6 @@ export type TierTransitionImpact = {
   from: AccountTier
   to: AccountTier
   kind: TierTransitionKind
-  galleryLimitBefore: number
-  galleryLimitAfter: number
   destructive: false
   note: string
 }
@@ -141,12 +128,10 @@ export const tierTransitionImpact = (from: AccountTier, to: AccountTier): TierTr
   from,
   to,
   kind: from === to ? 'no-change' : to === 'pro' ? 'upgrade' : 'downgrade',
-  galleryLimitBefore: galleryLimit(from),
-  galleryLimitAfter: galleryLimit(to),
   destructive: false,
   note: from === to
     ? 'Tier unchanged.'
     : to === 'pro'
-      ? 'Visionary restores control of every read-only gallery and includes up to 99 galleries across Cloud and Local.'
-      : 'Your oldest 9 galleries stay editable; the rest become read-only. All galleries remain viewable and nothing is deleted. Camera Roll access ends at the next sync.',
+      ? 'Visionary includes Camera Roll. All galleries stay editable.'
+      : 'All galleries stay editable. Camera Roll access ends at the next sync. Existing Vault contents are kept.',
 })

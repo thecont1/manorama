@@ -17,9 +17,6 @@ type Props = {
   mediaCount: MediaCount
   sourceLabel: string
   readOnly?: boolean
-  /** Web-only: the Stripe upgrade href shown under the read-only notice.
-   *  Native surfaces the visionary sheet instead, so they never pass it. */
-  upgradeHref?: string
   editable: boolean
   busy?: boolean
   note?: string | null
@@ -114,7 +111,6 @@ export function GalleryDetailsView({
   mediaCount,
   sourceLabel,
   readOnly = false,
-  upgradeHref,
   editable,
   busy = false,
   note,
@@ -173,7 +169,7 @@ export function GalleryDetailsView({
 
         <div class="d-groups">
           {readOnly ? (
-            <p class="m-note d-upgrade-note">{GALLERY_READ_ONLY_MESSAGE}{upgradeHref ? <> <a href={upgradeHref}>Upgrade</a></> : null}</p>
+            <p class="m-note">{GALLERY_READ_ONLY_MESSAGE}</p>
           ) : null}
           {platform === 'native' ? (
             <>

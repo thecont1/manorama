@@ -637,7 +637,7 @@ const manoramaDevSeed = (): Plugin => {
               }] as unknown as GalleryRecord['images']
             : (Array.isArray(entry.images) ? entry.images : [DEV_SPAWN_IMAGE]) as GalleryRecord['images']
           const durable = (entry as { durable?: unknown }).durable === true
-          const result = await galleries.createGalleryWithinLimit(accountId, {
+          const result = await galleries.insertGallery(accountId, {
             slug: entry.slug,
             title: entry.slug,
             caption: '',

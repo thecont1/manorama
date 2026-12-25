@@ -4,7 +4,8 @@ import { createManoramaApi } from './api'
 import { createGallery, getStoredGallery, listGalleries, resetGalleryStore } from './lib/gallery-repository'
 import { getUserByAccountId, resetUserStore, setUserTier } from './lib/user-repository'
 import { seedTestUser, sessionCookieFor, TEST_OWNER, TEST_SESSION_SECRET } from './lib/test-fixtures'
-import { galleryLimitMessage, GALLERY_READ_ONLY_MESSAGE, trialEndsAtFor } from '../packages/core/account'
+import { GALLERY_READ_ONLY_MESSAGE } from '../packages/core/account'
+import { memoryGalleries } from './lib/gallery-repository'
 import type { GalleryImage } from './lib/imagesource'
 
 const env = { HOST_API_JWT_SECRET: TEST_SESSION_SECRET, PUBLIC_HOST: 'manorama.xyz' }
@@ -42,6 +43,8 @@ const seedGalleries = async () => {
     slug: 'empty', title: 'Empty', caption: '', date: '', images: [], createdAt: '2020-03-01T00:00:00.000Z',
   })
   await setUserTier(TEST_OWNER.accountId, 'free')
+  // Exercise compatibility with a pre-migration row, not a plan restriction.
+  memoryGalleries(TEST_OWNER.accountId).get('locked')!.readOnly = true
 }
 
 const mutate = (path: string, method: string, body?: unknown) => api.request(path, {
@@ -63,7 +66,7 @@ const withoutProviderAccess = async (run: () => Promise<void>) => {
   expect(calls).toBe(0)
 }
 
-describe('downgraded galleries remain viewable but cannot be managed', () => {
+describe('legacy read-only rows remain protected until migration', () => {
   test('every PATCH payload is refused without changing stored state', async () => {
     await seedGalleries()
     const before = await getStoredGallery(TEST_OWNER.accountId, 'locked')
@@ -77,7 +80,7 @@ describe('downgraded galleries remain viewable but cannot be managed', () => {
     const response = await api.request('/api/galleries', { headers: { Cookie: cookie } }, env)
     const { galleries } = await response.json() as { galleries: { slug: string; readOnly: boolean }[] }
     expect(galleries).toHaveLength(11)
-    expect(galleries.filter((gallery) => !gallery.readOnly)).toHaveLength(9)
+    expect(galleries.filter((gallery) => !gallery.readOnly)).toHaveLength(10)
     expect(galleries.find((gallery) => gallery.slug === 'locked')?.readOnly).toBe(true)
     expect(galleries.every((gallery) => !('retention' in gallery) && !('expiresAt' in gallery))).toBe(true)
   })
@@ -120,7 +123,7 @@ describe('downgraded galleries remain viewable but cannot be managed', () => {
       expect(stored?.images).toEqual(before?.images)
       expect(stored?.createdAt).toBe(before?.createdAt)
       const account = await api.request('/api/account', { headers: { Cookie: cookie } }, env)
-      expect(await account.json()).toMatchObject({ galleryCount: 11, galleryLimit: 9 })
+      expect(await account.json()).toMatchObject({ galleryCount: 11 })
     }
   })
 
@@ -145,8 +148,9 @@ describe('downgraded galleries remain viewable but cannot be managed', () => {
     expect(await ownerResponse.json()).toMatchObject({ gallery: { title: 'Locked', readOnly: true } })
   })
 
-  test('re-upgrading revives the exact manifest and owner management', async () => {
+  test('a plan change does not rewrite permissions; a migrated gallery stays manageable', async () => {
     await seedGalleries()
+    memoryGalleries(TEST_OWNER.accountId).get('locked')!.readOnly = false
     const before = await getStoredGallery(TEST_OWNER.accountId, 'locked')
     await setUserTier(TEST_OWNER.accountId, 'pro')
     expect(await getStoredGallery(TEST_OWNER.accountId, 'locked')).toMatchObject({ ...before, readOnly: false })
@@ -160,19 +164,14 @@ describe('downgraded galleries remain viewable but cannot be managed', () => {
 
 describe('account creation allowance', () => {
   for (const [tier, limit] of [['free', 9], ['pro', 99]] as const) {
-    test(`${tier} refuses gallery ${limit + 1} before scanning`, async () => {
+    test(`${tier} can add past the former limit`, async () => {
       await setUserTier(TEST_OWNER.accountId, tier)
       for (let index = 0; index < limit; index++) {
         await createGallery(TEST_OWNER.accountId, { slug: `full-${index}`, title: 'Full', caption: '', date: '', images: [] })
       }
-      await withoutProviderAccess(async () => {
-        const response = await mutate('/api/galleries', 'POST', { url: 'https://www.dropbox.com/scl/fo/new-album' })
-        expect(response.status).toBe(403)
-        expect(await response.json()).toEqual({ code: 'GALLERY_LIMIT', error: galleryLimitMessage(tier), dashboardUrl: `/${ownerSlug}` })
-        const access = await mutate('/api/galleries/creation-access', 'POST', {})
-        expect(access.status).toBe(403)
-        expect(await access.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
-      })
+      expect((await mutate('/api/galleries/creation-access', 'POST', {})).status).toBe(200)
+      await createGallery(TEST_OWNER.accountId, { slug: 'another', title: 'Another', caption: '', date: '', images: [] })
+      expect(await listGalleries(TEST_OWNER.accountId)).toHaveLength(limit + 1)
     })
   }
 
@@ -209,7 +208,7 @@ describe('account creation allowance', () => {
     }
   })
 
-  test('adopting a gallery uses the same cap, without affecting its original owner', async () => {
+  test('adoption is uncapped and leaves the source unchanged', async () => {
     const sourceOwner = await seedTestUser({ accountId: 'dbid:AAATESTcopy-source', displayName: 'Copy Source' })
     await createGallery(sourceOwner.accountId, {
       slug: 'original', title: 'Original', caption: 'Keep this', date: '', sourceUrl: 'https://www.dropbox.com/scl/fo/copy-source', images: [image('original')],
@@ -220,37 +219,33 @@ describe('account creation allowance', () => {
     const before = await getStoredGallery(sourceOwner.accountId, 'original')
     await withoutProviderAccess(async () => {
       const response = await mutate('/api/galleries/adopt', 'POST', { owner: sourceOwner.ownerSlug, slug: 'original' })
-      expect(response.status).toBe(403)
-      expect(await response.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
+      expect(response.status).toBe(201)
     })
     expect(await getStoredGallery(sourceOwner.accountId, 'original')).toEqual(before)
-    expect(await getStoredGallery(TEST_OWNER.accountId, 'original')).toBeNull()
+    expect(await getStoredGallery(TEST_OWNER.accountId, 'original')).not.toBeNull()
   })
 
-  test('account returns the shared allowance and a sign-up anchored trial', async () => {
+  test('account returns the shared allowance and an unused Camera Roll trial', async () => {
     await createGallery(TEST_OWNER.accountId, { slug: 'one', title: 'One', caption: '', date: '', images: [] })
     const response = await api.request('/api/account', { headers: { Cookie: cookie } }, env)
     expect(response.status).toBe(200)
-    const user = (await getUserByAccountId(TEST_OWNER.accountId))!
-    expect(await response.json()).toEqual({ ownerSlug, tier: 'free', trialEndsAt: trialEndsAtFor(user.createdAt), galleryCount: 1, galleryLimit: 9 })
+    expect(await response.json()).toEqual({ ownerSlug, tier: 'free', trialEndsAt: null, cameraRollTrialAvailable: true, galleryCount: 1 })
     expect(await (await mutate('/api/galleries/creation-access', 'POST', {})).json()).toEqual({ ok: true })
   })
 
   test('creation-access validates the request and requires a full session', async () => {
     expect((await api.request('/api/galleries/creation-access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, env)).status).toBe(401)
-    for (const body of [null, [], 1, { cameraRoll: 'yes' }, { count: 0 }, { count: 1.5 }, { count: 100 }]) {
+    for (const body of [null, [], 1, { cameraRoll: 'yes' }, { count: 0 }, { count: 1.5 }]) {
       expect((await mutate('/api/galleries/creation-access', 'POST', body)).status).toBe(400)
     }
   })
 
-  test('batch preflight counts all requested galleries', async () => {
+  test('legacy batch size is not a quota', async () => {
     for (let index = 0; index < 8; index++) {
       await createGallery(TEST_OWNER.accountId, { slug: `batch-${index}`, title: 'Batch', caption: '', date: '', images: [] })
     }
     expect((await mutate('/api/galleries/creation-access', 'POST', { count: 1 })).status).toBe(200)
-    const refused = await mutate('/api/galleries/creation-access', 'POST', { count: 2 })
-    expect(refused.status).toBe(403)
-    expect(await refused.json()).toMatchObject({ code: 'GALLERY_LIMIT' })
+    expect((await mutate('/api/galleries/creation-access', 'POST', { count: 100 })).status).toBe(200)
     expect(await listGalleries(TEST_OWNER.accountId)).toHaveLength(8)
   })
 })

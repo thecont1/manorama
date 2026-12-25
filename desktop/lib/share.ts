@@ -1,6 +1,6 @@
 import { deviceGalleryInput, type LocalCatalogue, type LocalGalleryRecord } from './catalogue'
 import { baseName } from './local-scan'
-import { fetchDeviceGalleries, refreshAccountGallery, requireCreationAccess } from './account'
+import { fetchDeviceGalleries, refreshAccountGallery } from './account'
 import { GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { normalizeApiBase } from './session'
 import type { ReadFileBytes, UploadFile, UploadProgress, UploadProvider } from './providers/types'
@@ -212,13 +212,24 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
     const mirrors = await fetchDeviceGalleries(deps.apiBase, deps.token, deps.fetcher ?? fetch)
     const mirror = mirrors.find((gallery) => gallery.id === latest.id)
     if ((mirror?.readOnly ?? latest.readOnly) === true) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    if (!mirror && latest.creationSource === 'camera-roll') {
+      // Resolve a missing mirror before touching the provider. Registration
+      // uses the same ordinary metadata projection as background sync.
+      const response = await (deps.fetcher ?? fetch)(`${normalizeApiBase(deps.apiBase)}/api/device-galleries/${latest.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${deps.token}` },
+        body: JSON.stringify(deviceGalleryInput(latest, deps.catalogue)),
+      })
+      const body = response.ok ? await response.json() as { gallery?: { id?: string; readOnly?: boolean } } : null
+      if (body?.gallery?.id !== latest.id) throw new Error('The gallery could not be synced before sharing.')
+      if (body.gallery.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    }
     const album = { name: sanitizeUploadName(deps.record.title), id: deps.record.id, files: uploadFilesFor(deps.record) }
     const existingShareUrl = await deps.provider.existingShareUrl?.(album)
     let shareUrl: string
     let published: { slug: string; galleryUrl: string; readOnly: boolean }
     if (existingShareUrl) {
-      // Resolve a retry or re-share before repairing partial uploads. The
-      // Worker accepts the existing gallery even when the account is at cap.
+      // Resolve a retry before repairing a partial upload.
       shareUrl = existingShareUrl
       published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)
       if (published.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
@@ -226,7 +237,6 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
       if (repaired.shareUrl !== existingShareUrl) throw new Error('The repaired gallery link does not match the original gallery.')
       await refreshAccountGallery(deps.apiBase, deps.token, published.slug, { method: 'POST' }, deps.fetcher ?? fetch)
     } else {
-      await requireCreationAccess(deps.apiBase, deps.token, latest.creationSource === 'camera-roll', deps.fetcher ?? fetch)
       const uploaded = await deps.provider.uploadAlbum(album, deps.readFile, deps.onProgress)
       shareUrl = uploaded.shareUrl
       published = await createGalleryFromShareLink(deps.apiBase, deps.token, shareUrl, deps.fetcher ?? fetch)

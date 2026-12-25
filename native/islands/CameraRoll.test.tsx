@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { Window } from 'happy-dom'
+import { Capacitor } from '@capacitor/core'
 import { useState } from 'hono/jsx'
 import { render } from 'hono/jsx/dom'
 import { closeTopOverlay, overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
@@ -106,8 +107,8 @@ afterEach(async () => {
   }
 })
 
-const mountMode = async (deps: ReturnType<typeof fake>, _onClose = () => {}, onOpenSettings = () => {}) => {
-  render(<CameraRoll client={deps.client} presentation={{ locale: 'en-GB', calendar: 'gregory' }} onOpenSettings={onOpenSettings} />, root)
+const mountMode = async (deps: ReturnType<typeof fake>, _onClose = () => {}) => {
+  render(<CameraRoll client={deps.client} presentation={{ locale: 'en-GB', calendar: 'gregory' }} />, root)
   await until(() => !!root.querySelector('[data-camera-roll-mode]'))
 }
 
@@ -192,7 +193,7 @@ describe('Camera Roll Library mode', () => {
   test('the row actions re-scan and re-pick the folder through the mode controller', async () => {
     const deps = fake()
     const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null } = { current: null }
-    render(<CameraRoll client={deps.client} presentation={{ locale: 'en-GB', calendar: 'gregory' }} actionsRef={actionsRef} onOpenSettings={() => {}} />, root)
+    render(<CameraRoll client={deps.client} presentation={{ locale: 'en-GB', calendar: 'gregory' }} actionsRef={actionsRef} />, root)
     await until(() => !!root.querySelector('.event-card-open'))
     expect(actionsRef.current).not.toBeNull()
     const baseline = deps.scans
@@ -225,17 +226,83 @@ describe('Camera Roll Library mode', () => {
     expect(deps.requests).toHaveLength(0)
   })
 
-  test('an unconfigured mode asks Settings for a folder and performs no scan', async () => {
+  for (const failure of ['initial', 'after scan']) test(`retry after ${failure} status failure retains photo change notifications`, async () => {
+    let reads = 0
+    const deps = fake({ getRawDumpStatus: async () => {
+      reads++
+      if (failure === 'initial' && reads === 1) throw new Error('temporary read failure')
+      if (failure === 'after scan' && reads === 2) return null
+      return { configured: true, authorization: 'authorized', label: 'Camera Roll', isAvailable: true,
+        lastIndexedAt: null, eventCount: 2, selectedPhotoCount: 1203, downloadCloudOnOpen: false }
+    } })
+    await mountMode(deps)
+    await until(() => !!button('Try again'))
+    const initialScans = failure === 'initial' ? 0 : 1
+    expect(deps.scans).toBe(initialScans)
+    expect(root.querySelector('.event-card')).toBeNull()
+    const listener = deps.listeners.get('eventLibraryChanged')
+    expect(listener).toBeDefined()
+    button('Try again').click()
+    await until(() => root.querySelectorAll('.event-card').length === 2)
+    expect(deps.picks).toBe(0)
+    expect(deps.scans).toBe(initialScans + 1)
+    expect(deps.listeners.get('eventLibraryChanged')).toBe(listener)
+    listener!({})
+    await until(() => deps.scans === initialScans + 2)
+    expect(root.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  test('an unconfigured folder source picks directly without leaving Camera Roll', async () => {
     const deps = fake()
     deps.undeclare()
-    let opened = false
-    await mountMode(deps, () => {}, () => { opened = true })
+    await mountMode(deps)
     await until(() => !!button('Choose folder'))
     expect(deps.scans).toBe(0)
     expect(deps.requests).toHaveLength(0)
     button('Choose folder').click()
-    expect(opened).toBe(true)
+    await until(() => deps.scans === 1)
+    expect(deps.picks).toBe(1)
     expect(overlayDepth()).toBe(0)
+  })
+
+  test('iOS offers Photos in place, without a folder picker or automatic permission request', async () => {
+    const platform = Capacitor.getPlatform
+    Capacitor.getPlatform = () => 'ios'
+    try {
+      const deps = fake()
+      deps.undeclare()
+      deps.permission('notDetermined')
+      await mountMode(deps)
+      await until(() => !!button('Allow Photos access'))
+      expect(root.textContent).not.toMatch(/folder|settings/i)
+      expect(deps.picks).toBe(0)
+      button('Allow Photos access').click()
+      await until(() => deps.picks === 1)
+      deps.permission('limited')
+      await until(() => !!button('Choose photos'))
+      expect(deps.scans).toBe(1)
+    } finally { Capacitor.getPlatform = platform }
+  })
+
+  test('denied iOS Photos access opens system settings only on explicit request and supports retry', async () => {
+    const platform = Capacitor.getPlatform
+    Capacitor.getPlatform = () => 'ios'
+    try {
+      let opens = 0
+      const deps = fake({ openEventPhotosSettings: async () => { opens++; return null } })
+      deps.undeclare()
+      deps.permission('denied')
+      await mountMode(deps)
+      await until(() => !!button('Photos settings'))
+      expect(opens).toBe(0)
+      expect(deps.scans).toBe(0)
+      button('Photos settings').click()
+      expect(opens).toBe(1)
+      deps.permission('authorized')
+      await until(() => !!button('Connect Photos'))
+      button('Connect Photos').click()
+      await until(() => deps.scans === 1)
+    } finally { Capacitor.getPlatform = platform }
   })
 
   test('opening the mode scans once, lists every event, and the viewer returns to its card', async () => {
@@ -329,7 +396,7 @@ describe('Camera Roll Library mode', () => {
   test('clearing the folder removes the event list without touching a gallery catalogue', async () => {
     const deps = fake()
     function Fixture() {
-      return <><CameraRollFolderAction client={deps.client} /><CameraRoll client={deps.client} onOpenSettings={() => {}} /></>
+      return <><CameraRollFolderAction client={deps.client} /><CameraRoll client={deps.client} /></>
     }
     render(<Fixture />, root)
     await until(() => root.querySelectorAll('.event-card').length === 2)

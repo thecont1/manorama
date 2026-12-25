@@ -185,12 +185,10 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
   return <main class="desktop-shell library-lock-shell">
     <div class="desktop-titlebar" data-tauri-drag-region />
     <section class="library-lock-panel" aria-labelledby="library-lock-title">
-      <p class="library-lock-kicker">Offline Library</p>
+      <p class="library-lock-kicker">manorama</p>
       <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}>Your Library</h1>
       {state === 'active' ? (
         <>
-          <p>Enter your Library password to look at the photographs saved on this device.</p>
-          <p class="library-lock-until">Available offline until {endDate(material.exp)}.</p>
           <form class="library-lock-form" onSubmit={(event) => void submit(event)}>
             <label htmlFor="library-password">Library password</label>
             <input
@@ -207,9 +205,13 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
             {message ? <p id="library-lock-error" class="library-lock-error" role="alert">{message}</p> : null}
             <div class="library-lock-actions">
               <button type="submit" class="m-btn m-btn--primary library-lock-primary" disabled={busy || !password}>
-                {busy ? 'Opening…' : 'Open saved photographs'}
+                {busy ? 'Opening…' : 'Open Library'}
               </button>
-              <button type="button" class="m-btn m-btn--secondary library-lock-secondary" disabled={busy} onClick={onOnline}>{onlineLabel}</button>
+              <details class="library-recovery">
+                <summary>Forgot your password?</summary>
+                <p>Connect to the internet to manage your Library password in Settings.</p>
+                <button type="button" class="m-btn m-btn--secondary library-lock-secondary" disabled={busy} onClick={onOnline}>{onlineLabel}</button>
+              </details>
             </div>
           </form>
         </>

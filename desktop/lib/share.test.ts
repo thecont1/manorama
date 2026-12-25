@@ -180,6 +180,27 @@ describe('shareLocalGallery', () => {
     return { provider, calls }
   }
 
+  for (const accepted of [true, false]) test(`existing Camera Roll gallery registers before upload (accepted: ${accepted})`, async () => {
+    const local = record({ creationSource: 'camera-roll' })
+    const steps: string[] = []
+    const { provider } = providerWith(async () => {
+      steps.push('upload')
+      return { shareUrl: 'https://www.dropbox.com/sh/abc/Trip' }
+    })
+    const { fetcher } = captureFetch((url, init) => {
+      if (url.endsWith('/api/device-galleries')) return Response.json({ galleries: [] })
+      if (url.endsWith('/api/galleries')) return Response.json({ gallery: { slug: 'trip' } })
+      const input = JSON.parse(String(init?.body))
+      steps.push(input.publicGallerySlug ? 'link' : 'register')
+      if (input.creationSource || !accepted) return new Response(null, { status: 403 })
+      return Response.json({ gallery: { id: local.id, readOnly: false } })
+    })
+    const result = await shareLocalGallery({ provider, apiBase: 'https://manorama.xyz', token: 't', record: local,
+      catalogue: catalogue([local]), readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher })
+    expect(result.status).toBe(accepted ? 'published' : 'failed')
+    expect(steps).toEqual(accepted ? ['register', 'upload', 'link'] : ['register'])
+  })
+
   test('a newly read-only mirror blocks publishing before upload despite a stale local flag', async () => {
     const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
     let peeks = 0
@@ -258,19 +279,17 @@ describe('shareLocalGallery', () => {
       slug: 'trip',
       galleryUrl: '/owner/trip',
     })
-    // With no existing link, account flags and creation access are checked
-    // before any upload.
+    // Recheck the mirror before uploading, never the owner's subscription.
     expect(order).toEqual([
       'https://manorama.xyz/api/device-galleries',
       'peek',
-      'https://manorama.xyz/api/galleries/creation-access',
       'upload',
       'https://manorama.xyz/api/galleries',
       'https://manorama.xyz/api/device-galleries/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
     ])
-    const galleriesBody = JSON.parse(calls[2]!.init?.body as string)
+    const galleriesBody = JSON.parse(calls[1]!.init?.body as string)
     expect(Object.keys(galleriesBody)).toEqual(['url'])
-    const putBody = JSON.parse(calls[3]!.init?.body as string)
+    const putBody = JSON.parse(calls[2]!.init?.body as string)
     expect(putBody.publicGallerySlug).toBe('trip')
     expect(uploads).toHaveLength(1)
   })
@@ -417,6 +436,6 @@ describe('shareLocalGallery', () => {
     })
     expect(outcome.status).toBe('failed')
     expect((outcome as { message: string }).message).toBe('provider offline')
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(1)
   })
 })

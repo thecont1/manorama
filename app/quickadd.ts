@@ -223,12 +223,6 @@ export const createGallery = async (sourceUrl: string, root: HTMLElement) => {
   try { sessionStorage.removeItem(LOOP_GUARD_KEY) } catch { /* best effort */ }
   if (response.status === 401) { showSignInPanel(root, sourceUrl); return }
   if (response.status === 403) {
-    if (payload.code === 'GALLERY_LIMIT') {
-      const target = typeof payload.dashboardUrl === 'string' && /^\/[a-z0-9-]+$/.test(payload.dashboardUrl) ? payload.dashboardUrl : null
-      if (target) { location.replace(target); return }
-      setStatus('Open your dashboard to continue.')
-      return
-    }
     setStatus(payload.error || 'Open your dashboard to continue.')
     return
   }

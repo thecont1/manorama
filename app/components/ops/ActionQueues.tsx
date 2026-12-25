@@ -15,7 +15,6 @@ import { QueuesInfo } from './info-copy'
 const QUEUE_DEFS: { key: keyof OpsMetrics['queues']; label: string; draft: (row: OpsMetrics['queues']['stalled'][number]) => OpsDraftKind }[] = [
   { key: 'stalled', label: 'Stalled after signup', draft: () => 'stalled' },
   { key: 'neverShared', label: 'Created, never shared', draft: () => 'neverShared' },
-  { key: 'nearCap', label: 'Near or at cap', draft: (r) => (r.reason.startsWith('At the') ? 'upgradeOffer' : 'nearCap') },
   { key: 'lapsing', label: 'Lapsing', draft: () => 'lapsing' },
   { key: 'sourceTrouble', label: 'Source trouble', draft: () => 'sourceTrouble' },
   { key: 'newPaid', label: 'New paid', draft: () => 'newPaid' },
@@ -91,10 +90,6 @@ export const OpsActionQueues = ({ queues, onOpenAccount, onComp }: {
                     displayName: row.displayName, ownerSlug: row.ownerSlug,
                     galleryCount: row.galleryCount, errorClass: row.errorClass, provider: row.provider,
                   }))}>Open in mail</a>
-                ) : null}
-                {tab === 'nearCap' ? (
-                  <button type="button" class="ops-action ops-action-visionary" title="Comp Visionary via setUserTier"
-                    onClick={() => onComp(row.accountId, row.displayName || row.ownerSlug)}>Comp</button>
                 ) : null}
                 <button type="button" class="ops-action" title="Mark done for this session"
                   onClick={() => setDone((s) => new Set(s).add(`${tab}:${row.accountId}`))}>Done</button>

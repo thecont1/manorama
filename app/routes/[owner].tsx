@@ -23,6 +23,7 @@ export default createRoute(async (c) => {
   const session = await resolveManoramaSession(c.req.raw, accessEnvOf(c))
   if (!session) return c.redirect('/')
   if (session.id !== `account:${user.accountId}`) return c.notFound()
+  c.set('manoramaSession', session)
 
   const galleries = await listGalleries(user.accountId, c.env as GalleryEnv)
   const requestHost = new URL(c.req.url).host

@@ -400,7 +400,11 @@ describe('EncryptedVault settings surface', () => {
     vault.setCap(before - 1)
     // setCap alone never evicts; only an explicit request does.
     expect((await vault.usage()).indexedBytes).toBe(before)
-
+    await expect(vault.write('gallery-d', 'd', bytes('new'))).rejects.toThrow()
+    expect((await vault.usage()).indexedBytes).toBe(before)
+    expect(await vault.read('gallery-a', 'a')).toEqual(bytes('one'))
+    expect(await vault.read('gallery-b', 'b')).toEqual(bytes('two'))
+    expect(await vault.read('gallery-c', 'c')).toEqual(bytes('three'))
     const result = await vault.evictToCap()
     expect(result.removedBytes).toBeGreaterThan(0)
     expect((await vault.usage()).indexedBytes).toBeLessThanOrEqual(before - 1)

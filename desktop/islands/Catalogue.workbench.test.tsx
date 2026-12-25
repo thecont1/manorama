@@ -863,7 +863,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a cancelled Pro vault poll cannot restore unlimited storage over a new Free Library', async () => {
+  test('the unlimited Vault preference survives a change from Visionary to Free', async () => {
     const { desktopVault } = await import('../lib/vault')
     const { desktopVaultPersistence } = await import('../lib/offline-gallery')
     const { resolveVaultCap, saveVaultCapPreference, VAULT_CAP_PREFERENCE_KEY } = await import('../../native/lib/vault-settings')
@@ -880,7 +880,7 @@ describe('desktop catalogue workbench', () => {
     try {
       await saveVaultCapPreference(null, desktopVaultPersistence)
       await mount(true, undefined, 'pro')
-      expect(desktopVault.cap).toBe(resolveVaultCap('pro', null))
+      expect(desktopVault.cap).toBeNull()
       // Only intercept the meter's next tick, not the separate tier effect.
       desktopVaultPersistence.get = async (key) => {
         const value = get(key)
@@ -895,7 +895,7 @@ describe('desktop catalogue workbench', () => {
       expect(held).toBe(true)
       mounts.unmountAll()
       await mount(true, undefined, 'free')
-      const freeCap = resolveVaultCap('free', null)
+      const freeCap = resolveVaultCap(null)
       expect(desktopVault.cap).toBe(freeCap)
       gate.resolve()
       await settle()
@@ -1051,7 +1051,11 @@ describe('desktop catalogue workbench', () => {
       // The preview is painted from the provider once, vaulted under a
       // `cover:` entry, and the cell re-acquires the same bytes locally —
       // the img settles on the vault object URL, not the remote one.
-      expect(card.querySelector('img')?.getAttribute('src')).toMatch(/^blob:/)
+      const localCover = await waitFor(() => {
+        const src = accountSection.querySelector('.lib-compact-card img')?.getAttribute('src')
+        return src?.startsWith('blob:') ? src : undefined
+      })
+      expect(localCover).toMatch(/^blob:/)
       const coverEntries = [...vaultFiles.keys()].filter((path) => vaultFilePathIdentity(path).entryId === 'cover:a')
       expect(coverEntries.length).toBe(1)
       // Common actions live directly in the card menu; source and removal
@@ -1167,9 +1171,11 @@ describe('desktop catalogue workbench', () => {
       // parked under Hidden galleries.
       const localSection = container.querySelector<HTMLElement>('[aria-labelledby="local-galleries-title"]')!
       expect(localSection.querySelector('.lib-hidden-count')?.textContent).toBe('(2)')
+      expect(localSection.textContent).toContain('1 shown here · 1 in Hidden galleries')
       expect(localSection.querySelectorAll('[data-gallery-card]')).toHaveLength(1)
       const cloudSection = container.querySelector<HTMLElement>('[aria-labelledby="lib-compact-title"]')!
       expect(cloudSection.querySelector('.lib-hidden-count')?.textContent).toBe('(2)')
+      expect(cloudSection.textContent).toContain('1 shown here · 1 in Hidden galleries')
       expect(cloudSection.querySelectorAll('[data-gallery-card]')).toHaveLength(1)
       expect(container.querySelector('.lib-hidden-section .lib-hidden-count')?.textContent).toBe('(2)')
     } finally {
@@ -1272,7 +1278,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('an enrolled launch offers offline unlock before any account verification', async () => {
+  for (const action of ['sync', 'settings', 'add']) test(`the password opens the Library before verification and resumes ${action} only on request`, async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const now = Math.floor(Date.now() / 1000)
@@ -1307,12 +1313,33 @@ describe('desktop catalogue workbench', () => {
       const lockForm = container.querySelector('form.library-lock-form')!
       lockForm.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-      expect(container.querySelector('.admin-page')).toBeNull()
+      expect(container.querySelector('[data-admin-ready]')).toBeNull()
+      expect(container.querySelector('.admin-rail')).not.toBeNull()
+      container.querySelector<HTMLButtonElement>('.lib-quiet-toggle')!.click()
+      await settle()
+      expect(container.querySelector('.gallery-list.lib-quiet')).not.toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
-      byText(container, 'Go online')!.click()
+      if (action === 'sync') byText(container, 'Sync Library')!.click()
+      else container.querySelector<HTMLButtonElement>(action === 'settings' ? '.admin-settings-pill' : '.admin-add-pill')!.click()
       expect(await waitFor(() => calls.some((path) => path.endsWith('/api/account')))).toBe(true)
-      expect(await waitFor(() => container.querySelector('.admin-page'))).not.toBeNull()
+      expect(await waitFor(() => container.querySelector('[data-admin-ready]'))).not.toBeNull()
+      if (action === 'settings') expect(await waitFor(() => row(container, 'Offline viewing'))).toBeTruthy()
+      if (action === 'add') expect(await waitFor(() => container.textContent?.includes('A folder on this Mac'))).toBe(true)
+      if (action === 'sync') {
+        expect(container.querySelector('.gallery-list.lib-quiet')).not.toBeNull()
+        const before = files['session.json']
+        expect(before).toBeDefined()
+        byText(container, 'Lock Library')!.click()
+        expect(await waitFor(() => container.querySelector('#library-password'))).toBeTruthy()
+        await settle()
+        expect(container.querySelector('.library-account-host, [data-gallery-card], .admin-rail')).toBeNull()
+        expect(container.querySelector('[data-admin-ready]')).toBeNull()
+        expect(invokeCalls.filter(call => call.command === 'library_online').map(call => call.args?.online)).toEqual([true, false])
+        expect(invokeCalls.some(call => call.command === 'library_lock_revoke')).toBe(false)
+        expect(files['session.json']).toBe(before)
+        expect(lockMaterial?.state).toBe('active')
+      }
     } finally {
       globals.fetch = defaultFetch
     }
@@ -1405,9 +1432,9 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
       expect(container.querySelector('.gallery-shell')).not.toBeNull()
       expect(container.querySelector('[data-settings-role]')).toBeNull()
-      // Go online, Sign out and the Offline chip belong only on the Library.
+      // Sync Library and Lock Library belong only on the Library.
       expect(container.textContent).not.toContain('Offline')
-      for (const label of ['Go online', 'Sign out']) {
+      for (const label of ['Sync Library', 'Lock Library']) {
         expect(container.textContent).not.toContain(label)
       }
       expect(calls).toEqual([])
@@ -1521,7 +1548,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('a transient go-online failure offers return to the still-valid offline Library', async () => {
+  test('a failed sync restores the authorised Library without an extra password or a sign-in detour', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1551,17 +1578,14 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
       expect(accountCalls).toEqual([])
 
-      byText(container, 'Go online')!.click()
-      expect(await waitFor(() => container.textContent?.includes('could not verify your sign-in'))).toBe(true)
-      const back = (await waitFor(() => byText(container, 'Return to offline Library')))!
-      expect(accountCalls).toHaveLength(1)
-      expect(container.querySelector('.offline-library-shell')).toBeNull()
-
-      back.click()
+      byText(container, 'Sync Library')!.click()
+      expect(await waitFor(() => container.textContent?.includes('Could not sync your Library'))).toBe(true)
+      expect(container.querySelector('.desktop-welcome')).toBeNull()
+      expect(container.querySelector('[data-admin-ready]')).toBeNull()
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
       expect(accountCalls).toHaveLength(1)
 
-      byText(container, 'Sign out')!.click()
+      byText(container, 'Lock Library')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.admin-page')).toBeNull()
       expect(accountCalls).toHaveLength(1)
@@ -1595,18 +1619,18 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
-      byText(container, 'Go online')!.click()
+      byText(container, 'Sync Library')!.click()
       expect(await waitFor(() => container.textContent?.includes('no longer valid'))).toBe(true)
       expect(await waitFor(() => lockMaterial?.state === 'revoked')).toBe(true)
       expect(files['session.json']).toBeUndefined()
-      expect(byText(container, 'Return to offline Library')).toBeUndefined()
+      expect(byText(container, 'Back to Library')).toBeUndefined()
       expect(container.querySelector('.offline-library-shell')).toBeNull()
     } finally {
       globals.fetch = defaultFetch
     }
   })
 
-  test('offline sign-out preserves the session and expiry and allows a fresh unlock without network', async () => {
+  test('Lock Library preserves the session and expiry and allows a fresh unlock without network', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1636,7 +1660,7 @@ describe('desktop catalogue workbench', () => {
       const session = files['session.json']
       expect(session).toBeDefined()
       const expiry = lockMaterial.exp
-      byText(container, 'Sign out')!.click()
+      byText(container, 'Lock Library')!.click()
       const gate = await waitFor(() => container.querySelector<HTMLInputElement>('#library-password'))
       expect(gate?.value).toBe('')
       expect(container.querySelector('.offline-library-shell')).toBeNull()
@@ -1681,7 +1705,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('signing out of the offline Library returns to the password gate without network use', async () => {
+  test('locking the Library returns to the password gate without network use', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1707,7 +1731,7 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
-      byText(container, 'Sign out')!.click()
+      byText(container, 'Lock Library')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.offline-library-shell')).toBeNull()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
@@ -1835,7 +1859,7 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
-      byText(container, 'Go online')!.click()
+      byText(container, 'Sync Library')!.click()
       expect(await waitFor(() => container.querySelector('.desktop-welcome'))).not.toBeNull()
       await settle()
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
@@ -2197,12 +2221,12 @@ describe('desktop catalogue workbench', () => {
       expect(lockMaterial!.state).toBe('revoked')
       await waitFor(() => container.querySelector('.m-sheet') === null)
       expect(container.textContent).toContain('Offline viewing is still turned off')
-      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Turned off'))
+      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Disabled'))
 
       const reactivationsBefore = invokeCalls.filter((call) => call.command === 'library_lock_reactivate').length
       byText(row(container, 'Offline viewing')!, 'Turn on')!.click()
       await settle()
-      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Set up'))
+      await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Enabled'))
       expect(invokeCalls.filter((call) => call.command === 'library_lock_reactivate')).toHaveLength(reactivationsBefore + 1)
       expect(lockMaterial!.state).toBe('active')
       expect(byText(row(container, 'Offline viewing')!, 'Update offline Library')).toBeDefined()
@@ -2371,6 +2395,13 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
+  test('Tauri keeps its icon chooser directly after the Library headline', async () => {
+    const container = await mount(false)
+    const heading = container.querySelector('.desktop-welcome h1')
+    expect(heading?.textContent).toBe('Your photographic life. One beautiful Library.')
+    expect(heading?.nextElementSibling?.querySelectorAll('.desktop-signin-icon')).toHaveLength(3)
+  })
+
   test('signed out, the desktop shows the welcome chooser', async () => {
     document.documentElement.dataset.macosShell = '1'
     try {
@@ -2378,6 +2409,8 @@ describe('desktop catalogue workbench', () => {
       expect(container.querySelector('.admin-page')).toBeNull()
       const welcome = container.querySelector('.landing-page.desktop-welcome')!
       expect(welcome.querySelector('.desktop-welcome-header img')).not.toBeNull()
+      expect(welcome.querySelector('h1')?.textContent).toBe('Your photographic life. One beautiful Library.')
+      expect(welcome.querySelector('h1 + .desktop-signin')).not.toBeNull()
       const chooser = [...welcome.querySelectorAll<HTMLButtonElement>('.desktop-signin-button')]
       expect(chooser.map((button) => button.textContent?.trim())).toEqual([
         'Continue with Apple',
@@ -3140,9 +3173,13 @@ describe('desktop catalogue workbench', () => {
     await settle()
     const rail = container.querySelector('.admin-rail')!
     expect(rail.textContent).toContain('Free User')
-    const upgrade = rail.querySelector<HTMLAnchorElement>('a.admin-upgrade-link')
-    expect(upgrade?.textContent).toBe('Upgrade to Visionary?')
-    expect(upgrade?.getAttribute('href')).toBe('mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade')
+    const explore = rail.querySelector<HTMLButtonElement>('button.admin-upgrade-link')!
+    expect(explore.textContent).toBe('Explore Visionary')
+    expect(rail.querySelector('a.admin-upgrade-link')).toBeNull()
+    explore.click()
+    await settle()
+    expect(container.textContent).toContain('Camera Roll · Italy')
+    expect(container.querySelector('a.admin-upgrade-link')?.getAttribute('href')).toBe('mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade')
     expect(rail.textContent).not.toContain('This Mac')
     expect(rail.textContent).not.toContain('Catalogue synced')
     expect(rail.querySelector('.desktop-toast-stack .admin-toast')).toBeNull()
@@ -3175,7 +3212,7 @@ describe('desktop catalogue workbench', () => {
     await settle()
 
     const offlineRow = row(container, 'Offline viewing')
-    expect(offlineRow?.textContent).toContain('Not set up')
+    expect(offlineRow?.textContent).toContain('Not configured')
     const deviceKindCallsBefore = invokeCalls.filter((call) => call.command === 'device_kind').length
     const setup = [...offlineRow!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Set up')!
     setup.click()
@@ -3345,7 +3382,7 @@ describe('desktop catalogue workbench', () => {
     const { container } = await mountEnrolledOnline('correct library password')
     await openSettings(container)
     const offlineRow = row(container, 'Offline viewing')!
-    expect(offlineRow.textContent).toContain('Set up')
+    expect(offlineRow.textContent).toContain('Enabled')
     expect([...offlineRow.querySelectorAll('button')].some((button) => button.textContent === 'Turn off…')).toBe(true)
     const passwordRow = row(container, 'Library password')!
     expect([...passwordRow.querySelectorAll('button')].some((button) => button.textContent === 'Change…')).toBe(true)
@@ -3370,8 +3407,8 @@ describe('desktop catalogue workbench', () => {
     ;[...sheet.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn off')!.click()
     await settle()
     expect(invokeCalls.filter((call) => call.command === 'library_lock_revoke')).toHaveLength(revokesBefore + 1)
-    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Turned off'))
-    expect(offlineRow().textContent).toContain('Turned off')
+    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Disabled'))
+    expect(offlineRow().textContent).toContain('Disabled')
     expect([...offlineRow().querySelectorAll('button')].some((button) => button.textContent === 'Turn on')).toBe(true)
     // Hidden protection is untouched: the verifier and the lock requirement
     // survive the grant revocation exactly as the plan demands.
@@ -3397,11 +3434,11 @@ describe('desktop catalogue workbench', () => {
     const { container } = await mountEnrolledOnline('correct library password', { state: 'revoked' })
     await openSettings(container)
     const offlineRow = () => row(container, 'Offline viewing')!
-    expect(offlineRow().textContent).toContain('Turned off')
+    expect(offlineRow().textContent).toContain('Disabled')
     const accountBefore = invokeCalls.filter((call) => call.command === 'library_lock_reactivate').length
     ;[...offlineRow().querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Turn on')!.click()
     await settle()
-    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Set up'))
+    await waitFor(() => row(container, 'Offline viewing')?.textContent?.includes('Enabled'))
     expect(invokeCalls.filter((call) => call.command === 'library_lock_reactivate')).toHaveLength(accountBefore + 1)
     expect(lockMaterial!.state).toBe('active')
     // The row is whole again: the expiry sentence returns with the grant.
@@ -3522,7 +3559,7 @@ describe('desktop catalogue workbench', () => {
     // The plan group names the tier and the three gallery counts; Temporary
     // galleries are a Free-tier concept and stay off a Visionary sheet.
     expect(screen.textContent).toContain('Visionary')
-    expect(screen.textContent).toContain('Galleries2 of 99')
+    expect(row(screen, 'Galleries')?.querySelector('.m-actionrow-value')?.textContent).toBe('2')
     expect(screen.textContent).toContain('Hidden galleries')
     expect(screen.textContent).not.toContain('Temporary galleries')
     // The byline is gone — the About group carries a plain copyright notice.
@@ -4428,6 +4465,45 @@ describe('desktop catalogue workbench', () => {
     expect(container.querySelector('.admin-page')).not.toBeNull()
   })
 
+  test('locking the Library disposes a saved-only gallery that finishes opening late', async () => {
+    sessionToken = validSessionToken()
+    const sealed = await emptyLockSnapshot()
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    const originalList = desktopOfflineStore.listGridGalleries
+    const originalOpen = desktopOfflineStore.open
+    const pending = deferred()
+    let started = false
+    let disposed = 0
+    desktopOfflineStore.listGridGalleries = async () => [{
+      owner: 'thecontrarian', slug: 'saved-only', galleryId: 'saved-only', title: 'Saved only', frames: [],
+    }]
+    desktopOfflineStore.open = async () => {
+      started = true
+      await pending.promise
+      return { dispose() { disposed++ } } as NonNullable<Awaited<ReturnType<typeof originalOpen>>>
+    }
+    try {
+      const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
+      byText(container, 'Open full Library online')!.click()
+      const cover = await waitFor(() => container.querySelector<HTMLAnchorElement>('[data-gallery-card="saved:saved-only"] .lib-compact-cover'))
+      expect(cover).toBeTruthy()
+      cover!.click()
+      expect(started).toBe(true)
+      byText(container, 'Lock Library')!.click()
+      expect(await waitFor(() => container.querySelector('#library-password'))).toBeTruthy()
+      pending.resolve()
+      await settle()
+      expect(disposed).toBe(1)
+      expect(container.querySelector('.viewer-stage')).toBeNull()
+      expect(container.querySelector('#library-password')).toBeTruthy()
+    } finally {
+      pending.resolve()
+      desktopOfflineStore.open = originalOpen
+      desktopOfflineStore.listGridGalleries = originalList
+    }
+  })
+
   test('a saved gallery opens from the vault — zero bytes over the wire', async () => {
     // Seed a complete saved copy through the real EncryptedVault: two image
     // entries plus the metadata entry that `open` verifies against. mount()
@@ -4902,7 +4978,7 @@ describe('desktop device legend', () => {
       expect(tile.textContent).toContain('Read-only')
       tile.querySelector<HTMLButtonElement>(`[aria-label="${orphanRow.title} actions"]`)!.click()
       await settle()
-      expect(container.textContent).toContain('Forget the device that published it to free its galleries')
+      expect(container.textContent).toContain('Sync your Library to refresh its permissions')
       expect((menuItem(container, 'Remove gallery') as HTMLButtonElement).disabled).toBe(true)
       menuItem(container, 'Forget that device…')!.click()
       await settle()
@@ -5084,7 +5160,7 @@ describe('folder drop add', () => {
     expect(galleryCount()).toBe(1)
   })
 
-  test('a Free folder drop checks the shared cap before scanning or committing', async () => {
+  test('Free folder drops require no quota preflight', async () => {
     const container = await mount(true, undefined, 'free')
     const original = globals.fetch
     globals.fetch = (async (url: string, init?: RequestInit) => String(url).endsWith('/api/galleries/creation-access')
@@ -5094,16 +5170,12 @@ describe('folder drop add', () => {
       dropDirs({ '/drop/a': [jpg('a1.jpg')] })
       emitFoldersDropped(['/drop/a'])
       await settle()
-      expect(toast(container)).toContain('All 9 gallery slots')
-      expect(calls('commit_dropped_roots')).toHaveLength(0)
-      expect(calls('discard_dropped_roots')).toHaveLength(1)
-      expect(galleryCount()).toBe(1)
-      expect(invokeCalls.filter((call) => call.command === 'plugin:fs|read_dir'
-        && (call.args as { path?: string } | undefined)?.path === '/drop/a')).toHaveLength(0)
+      expect(calls('commit_dropped_roots')).toHaveLength(1)
+      expect(galleryCount()).toBe(2)
     } finally { globals.fetch = original }
   })
 
-  test('a two-folder batch at 8 of 9 is refused before copying or persisting', async () => {
+  test('a two-folder batch ignores legacy limits', async () => {
     const container = await mount(true, undefined, 'free')
     const original = globals.fetch
     const requests: unknown[] = []
@@ -5127,10 +5199,10 @@ describe('folder drop add', () => {
         .find((button) => button.textContent?.trim() === 'Add 2 galleries')!
         .click()
       await settle()
-      expect(requests).toEqual([{ cameraRoll: false, count: 2 }])
-      expect(calls('commit_dropped_roots')).toHaveLength(0)
-      expect(galleryCount()).toBe(1)
-      expect(toast(container)).toContain('up to 9 galleries')
+      expect(requests).toEqual([])
+      expect(calls('commit_dropped_roots')).toHaveLength(1)
+      expect(galleryCount()).toBe(3)
+      expect(toast(container)).toContain('2 galleries added.')
     } finally { globals.fetch = original }
   })
 

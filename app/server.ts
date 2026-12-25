@@ -6,6 +6,7 @@ import type { RuntimeEnv } from './api'
 import { injectDevD1 } from './lib/dev-d1'
 import { handleDownloads, isDownloadHost } from './lib/downloads'
 import { signinHostGate } from './lib/signin-host'
+import { sampleServiceTraffic } from './lib/service-samples'
 
 type AppEnv = HonoSessionEnv & { Bindings: SessionEnv & RuntimeEnv }
 
@@ -25,6 +26,7 @@ runtimeProcess?.on?.('uncaughtException', (error) => {
 })
 
 const init = (app: ReturnType<typeof createApp<AppEnv>>) => {
+  app.use('*', sampleServiceTraffic)
   // downloads.manorama.xyz is a public installer host on the same Worker —
   // it short-circuits before the app sees the request.
   app.use('*', async (c, next) => {

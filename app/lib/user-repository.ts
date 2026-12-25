@@ -1,7 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import { isMasterAccountId, type MasterAccountEnv } from './master-accounts'
 import { emptyAccountActivity, summarizeAccountActivity, type AccountActivity } from './admin-account-stats'
-import { accountGalleryReconciliationStatements, countGalleries, reconcileMemoryAccountGalleries } from './gallery-repository'
 import { dropOwnerDeviceGalleries } from './device-gallery-repository'
 import { noteOwnerEvent } from './owner-events'
 
@@ -22,6 +21,7 @@ export type UserRecord = {
   billingEventId?: string
   /** An actual pro → free transition ends any residual Camera Roll trial. */
   cameraRollTrialRevokedAt?: string
+  cameraRollTrialStartedAt?: string
   lastSeenCountry?: string
   /** When the latest signed-in access happened — the datetime behind the
    *  ops table's Last active column. */
@@ -105,6 +105,7 @@ const rowToUser = (row: Record<string, unknown> | null): UserRecord | null => {
     user.sessionsRevokedAt = row.sessions_revoked_at
   }
   if (typeof row.camera_roll_trial_revoked_at === 'string') user.cameraRollTrialRevokedAt = row.camera_roll_trial_revoked_at
+  if (typeof row.camera_roll_trial_started_at === 'string') user.cameraRollTrialStartedAt = row.camera_roll_trial_started_at
   if (typeof row.created_at === 'string') user.createdAt = row.created_at
   if (typeof row.updated_at === 'string') user.updatedAt = row.updated_at
   return user
@@ -250,6 +251,22 @@ export const getUserByAccountId = async (
     return rowToUser(row as Record<string, unknown> | null)
   }
   return users.get(accountId) ?? null
+}
+
+/** First successful index wins across simultaneous devices. Replays can
+ *  recover the original answer but never extend or resurrect a trial. */
+export const startCameraRollTrial = async (accountId: string, env?: UserRepositoryEnv) => {
+  const now = new Date().toISOString()
+  if (d1Configured(env)) {
+    await env.DB.prepare(`UPDATE users SET camera_roll_trial_started_at = ?
+      WHERE account_id = ? AND tier = 'free' AND disabled_at IS NULL
+        AND camera_roll_trial_started_at IS NULL AND camera_roll_trial_revoked_at IS NULL`)
+      .bind(now, accountId).run()
+  } else {
+    const user = users.get(accountId)
+    if (user?.tier === 'free' && !user.disabledAt && !user.cameraRollTrialRevokedAt) user.cameraRollTrialStartedAt ??= now
+  }
+  return getUserByAccountId(accountId, env)
 }
 
 export const getUserByOwnerSlug = async (
@@ -510,9 +527,7 @@ export const setUserDisabled = async (
 
 export class OwnerSlugError extends Error {}
 
-/** The only tier-writing seam. D1 commits the permission reconciliation and
- *  tier together; no observer sees one without the other. Billing freshness
- *  guards every statement, including promotions, not just the users row. */
+/** Tier and billing event are ordered together. Neither touches a gallery. */
 export const setUserTier = async (
   accountId: string,
   tier: 'free' | 'pro',
@@ -549,27 +564,8 @@ export const setUserTier = async (
       `evt_${crypto.randomUUID()}`, accountId, tier, billingEvent ? 'webhook' : 'admin', now,
       accountId, tier, ...guardBinds,
     )
-    // A pro→free demotion past the free cap is also a cap_reached moment —
-    // the reconciliation flips the overflow read-only in this same batch.
-    const capEvent = tier === 'free'
-      ? env.DB.prepare(
-        `INSERT INTO owner_events (id, account_id, kind, detail, at)
-         SELECT ?, ?, 'cap_reached', 'demotion', ?
-         WHERE (SELECT COUNT(*) FROM galleries WHERE owner_id = ?)
-             + (SELECT COUNT(*) FROM device_galleries WHERE owner_id = ?) > 9
-           AND EXISTS (SELECT 1 FROM users WHERE account_id = ? AND tier = 'pro'${guard})`,
-      ).bind(
-        `evt_${crypto.randomUUID()}`, accountId, now,
-        accountId, accountId, accountId, ...guardBinds,
-      )
-      : null
-    // Tier is written last so the reconciliation statements share the exact
-    // same pre-transition event guard. A duplicate arriving between preflight
-    // and batch execution therefore changes neither tier nor gallery flags.
     const results = await env.DB.batch([
-      ...accountGalleryReconciliationStatements(accountId, env.DB, { tier, billingEvent }),
       tierEvent,
-      ...(capEvent ? [capEvent] : []),
       env.DB.prepare(`UPDATE users SET
         camera_roll_trial_revoked_at = CASE WHEN tier = 'pro' AND ? = 'free'
           THEN COALESCE(camera_roll_trial_revoked_at, ?) ELSE camera_roll_trial_revoked_at END,
@@ -581,31 +577,19 @@ export const setUserTier = async (
     if (!results[results.length - 1].meta.changes) return null
     return getUserByAccountId(accountId, env)
   }
-  // No await below here: the live memory record and both catalogues change
-  // in one turn, including a race with another billing notification.
   const fromTier = current.tier
-  const revive = tier === 'pro'
   if (fromTier === 'pro' && tier === 'free') current.cameraRollTrialRevokedAt ??= now
   if (billingEvent) {
     current.billingEventTimestampMs = billingEvent.timestampMs
     current.billingEventId = billingEvent.eventId
   }
-  reconcileMemoryAccountGalleries(accountId, tier, revive)
   current.tier = tier
   current.updatedAt = now
-  // Same events as the D1 batch, recorded directly — the memory store has
-  // no transaction to ride. The cap check resolves after the mutation;
-  // a missed event in dev is a nuisance, never a wrong tier.
   if (fromTier !== tier) {
     noteOwnerEvent({
       accountId, kind: 'tier_changed',
       detail: `${fromTier}->${tier}:${billingEvent ? 'webhook' : 'admin'}`, at: now,
     }, env)
-  }
-  if (fromTier === 'pro' && tier === 'free') {
-    void countGalleries(accountId, env).then((count) => {
-      if (count > 9) noteOwnerEvent({ accountId, kind: 'cap_reached', detail: 'demotion', at: now }, env)
-    })
   }
   return { ...current }
 }

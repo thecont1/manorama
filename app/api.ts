@@ -8,11 +8,11 @@ import { fetchICloudCkImage, fetchICloudCkVideo, fetchICloudImage, fetchICloudVi
 import { canonicalGPhotosUrl, extractGPhotosShare, fetchGPhotosImage, resolveGPhotosShare } from './lib/gphotos-shared'
 import { canonicalSourceMatches, detectSource, scanSource, UNRECOGNIZED_LINK_MESSAGE } from './lib/sources'
 import { localSourcesEnabled, serveLocalMedia } from './lib/local-source'
-import { assertAccountGalleryCreation, countGalleries, createGalleryWithinLimit, deleteGallery, getGallery, getStoredGallery, listGalleries, markGallerySourceChecked, setGalleryHidden, setGalleryPinned, setGalleryPositions, toLibrarySummaries, toSummary, updateGalleryHidden, updateGalleryImages, updateGalleryMetadata, updateGalleryOrder, updateGalleryRecord, updateGallerySlug, type GalleryEnv, type GalleryRecord } from './lib/gallery-repository'
-import { assertGalleryEditable, GalleryPolicyError, galleryLimitError } from './lib/gallery-policy'
-import { galleryLimit, trialEndsAtFor } from '../packages/core/account'
+import { assertAccountGalleryCreation, countGalleries, insertGallery, deleteGallery, getGallery, getStoredGallery, listGalleries, markGallerySourceChecked, setGalleryHidden, setGalleryPinned, setGalleryPositions, toLibrarySummaries, toSummary, updateGalleryHidden, updateGalleryImages, updateGalleryMetadata, updateGalleryOrder, updateGalleryRecord, updateGallerySlug, type GalleryEnv, type GalleryRecord } from './lib/gallery-repository'
+import { assertGalleryEditable, GalleryPolicyError } from './lib/gallery-policy'
+import { trialEndsAtFor } from '../packages/core/account'
 import { createLinkHandoffToken, createSessionToken, privateNoStore, requireMasterSession, requireSession, resolveManoramaSession, SESSION_COOKIE, type HonoSessionEnv, verifyNativeHandoffToken } from './lib/session'
-import { deleteAccount, getUserByAccountId, listUsersForAdmin, OwnerSlugError, setUserDisabled, setUserTier, updateOwnerSlug, getUserByOwnerSlug } from './lib/user-repository'
+import { deleteAccount, getUserByAccountId, listUsersForAdmin, OwnerSlugError, setUserDisabled, setUserTier, updateOwnerSlug, getUserByOwnerSlug, startCameraRollTrial } from './lib/user-repository'
 import { configuredMasterAccountId, grantMasterAccount, isMasterAccountId, revokeMasterAccount } from './lib/master-accounts'
 import { ogCardResponse, ogItemKey } from './lib/og-card'
 import { randomGalleryName } from './lib/gallery-name'
@@ -41,6 +41,7 @@ import { sourceErrorClass } from './lib/source-errors'
 type RequestBody = { url?: string; manifest?: unknown; order?: string[]; quick?: boolean; title?: string; caption?: string }
 
 export type RuntimeEnv = {
+  SERVICE_SAMPLES?: string
   DOWNLOADS?: R2Bucket
   AIRTABLE_PAT?: string
   AIRTABLE_BASE_ID?: string
@@ -515,7 +516,6 @@ export const createManoramaApi = () => {
         })(),
         device: pick('device', ['yes', 'no'] as const),
         source: c.req.query('source')?.trim() || undefined,
-        cap: pick('cap', ['near', 'at'] as const),
         createdWithinDays: num('createdWithin'),
         lastSeenWithinDays: num('lastSeenWithin'),
         lastSeenNever: flag('lastSeenNever') ? true : undefined,
@@ -818,15 +818,15 @@ export const createManoramaApi = () => {
     const payload = await c.req.json<{ cameraRoll?: boolean; count?: number }>().catch(() => null)
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)
       || (payload.cameraRoll !== undefined && typeof payload.cameraRoll !== 'boolean')
-      || (payload.count !== undefined && (!Number.isInteger(payload.count) || payload.count < 1 || payload.count > 99))) {
+      || (payload.count !== undefined && (!Number.isSafeInteger(payload.count) || payload.count < 1))) {
       return c.json({ error: 'Provide a valid gallery creation request' }, 400)
     }
     try {
-      await assertAccountGalleryCreation(session.accountId, dbEnv(c), { cameraRoll: payload.cameraRoll, count: payload.count })
+      await assertAccountGalleryCreation(session.accountId, dbEnv(c), { cameraRoll: payload.cameraRoll })
       return c.json({ ok: true })
     } catch (error) {
       if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
-      return c.json({ error: 'Your gallery allowance is temporarily unavailable' }, 503)
+      return c.json({ error: 'Camera Roll access is temporarily unavailable' }, 503)
     }
   })
 
@@ -869,9 +869,7 @@ export const createManoramaApi = () => {
         return c.json(reply.body, reply.status)
       }
       // A photos.app.goo.gl link carries no album identity until Google
-      // resolves it. Resolve that identity before the cap so pasting the
-      // original short link still reopens the gallery it already created;
-      // a genuinely new album remains subject to the allowance below.
+      // resolves it. Pasting the original short link should reopen its gallery.
       let scanInput = sourceInput
       if (!submitted && extractGPhotosShare(sourceInput)?.kind === 'short') {
         try {
@@ -885,15 +883,10 @@ export const createManoramaApi = () => {
             return c.json(reply.body, reply.status)
           }
         } catch {
-          // Resolution failures are indistinguishable from a new link for
-          // allowance purposes: enforce the cap first, then let scanSource
-          // report the provider failure for an account with room.
+          // Let the scanner report provider errors.
         }
       }
       const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
-      await assertAccountGalleryCreation(session.accountId, dbEnv(c), {
-        onLimit: () => noteOwnerEvent({ accountId: session.accountId, kind: 'cap_reached', detail: 'limit' }, dbEnv(c), executionCtx),
-      })
       const scan: EncryptedManifestInput | Awaited<ReturnType<typeof scanSource>> = submitted ?? await scanSource(scanInput, envOf(c)).catch((error) => {
         noteOwnerEvent({
           accountId: session.accountId, kind: 'source_scan_failed',
@@ -946,7 +939,7 @@ export const createManoramaApi = () => {
       // metadata path — create is just an earlier chance to set it.
       const caption = typeof payload.caption === 'string' ? smartQuotes(payload.caption.trim().slice(0, 500)) : ''
       for (let attempt = 0; ; attempt++) {
-        const result = await createGalleryWithinLimit(session.accountId, {
+        const result = await insertGallery(session.accountId, {
           slug,
           title,
           caption,
@@ -965,11 +958,6 @@ export const createManoramaApi = () => {
           // so truncation is never silent.
           ...(scan.truncated ? { truncated: { kept: orderedImages.length, total: scan.truncated } } : {}),
         }, 201)
-        if (result.reason === 'limit') {
-          const user = await getUserByAccountId(session.accountId, dbEnv(c))
-          const error = galleryLimitError(user?.tier ?? 'free')
-          return c.json({ code: error.code, error: error.message, dashboardUrl: `/${session.ownerSlug}` }, 403)
-        }
         if (result.reason === 'duplicate-source') {
           // Lost the race to a concurrent create of the same link — resolve
           // the winner so this caller still gets somewhere to go.
@@ -982,7 +970,7 @@ export const createManoramaApi = () => {
         suffix += 1
       }
     } catch (error) {
-      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message, ...(error.code === 'GALLERY_LIMIT' ? { dashboardUrl: `/${session.ownerSlug}` } : {}) }, error.code === 'MANIFEST_TOO_LARGE' ? 422 : 403)
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, error.code === 'MANIFEST_TOO_LARGE' ? 422 : 403)
       return c.json({ error: error instanceof Error ? error.message : 'That gallery could not be added' }, 422)
     }
   })
@@ -1027,7 +1015,7 @@ export const createManoramaApi = () => {
       }
       const executionCtx = (() => { try { return c.executionCtx } catch { return undefined } })()
       for (let attempt = 0; ; attempt++) {
-        const result = await createGalleryWithinLimit(session.accountId, {
+        const result = await insertGallery(session.accountId, {
           slug,
           title: source.title,
           caption: source.caption,
@@ -1041,11 +1029,6 @@ export const createManoramaApi = () => {
           gallery: toSummary(result.gallery),
           galleryUrl: galleryUrlFor(session.ownerSlug, result.gallery.slug),
         }, 201)
-        if (result.reason === 'limit') {
-          const user = await getUserByAccountId(session.accountId, dbEnv(c))
-          const error = galleryLimitError(user?.tier ?? 'free')
-          return c.json({ code: error.code, error: error.message, dashboardUrl: `/${session.ownerSlug}` }, 403)
-        }
         if (result.reason === 'duplicate-source') {
           const winner = (await listGalleries(session.accountId, dbEnv(c)))
             .find((item) => item.sourceUrl === source.sourceUrl)
@@ -1059,7 +1042,7 @@ export const createManoramaApi = () => {
         suffix += 1
       }
     } catch (error) {
-      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message, ...(error.code === 'GALLERY_LIMIT' ? { dashboardUrl: `/${session.ownerSlug}` } : {}) }, 403)
+      if (error instanceof GalleryPolicyError) return c.json({ code: error.code, error: error.message }, 403)
       return c.json({ error: 'That gallery could not be added' }, 422)
     }
   })
@@ -1363,9 +1346,9 @@ export const createManoramaApi = () => {
         return c.json({
           ownerSlug: session.ownerSlug,
           tier,
-          trialEndsAt: user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.createdAt),
+          trialEndsAt: user?.cameraRollTrialRevokedAt ? null : trialEndsAtFor(user?.cameraRollTrialStartedAt),
+          cameraRollTrialAvailable: user?.tier === 'free' && !user.cameraRollTrialRevokedAt && !user.cameraRollTrialStartedAt,
           galleryCount,
-          galleryLimit: galleryLimit(tier),
         })
       } catch {
         // Name recovery must not depend on gallery storage. This is still a
@@ -1374,6 +1357,27 @@ export const createManoramaApi = () => {
       }
     } catch {
       return c.json({ error: 'Your account is temporarily unavailable' }, 503)
+    }
+  })
+
+  // A native client reports a successful index only after a deliberate
+  // opt-in. No folder, file, count, identifier or client timestamp travels.
+  api.post('/api/account/camera-roll-trial', async (c) => {
+    if (!c.req.header('Authorization')?.startsWith('Bearer ')) return c.json({ error: 'Sign in from the app.' }, 401)
+    const body = await c.req.json<unknown>().catch(() => null)
+    if (!body || typeof body !== 'object' || Object.keys(body).length !== 1 || !('indexed' in body) || body.indexed !== true) {
+      return c.json({ error: 'A completed Camera Roll index is required.' }, 400)
+    }
+    try {
+      const user = await startCameraRollTrial(c.get('manoramaSession').accountId, dbEnv(c))
+      const trialEndsAt = trialEndsAtFor(user?.cameraRollTrialStartedAt)
+      if (!user || user.disabledAt || user.tier !== 'free' || user.cameraRollTrialRevokedAt ||
+          !trialEndsAt || Date.parse(trialEndsAt) <= Date.now()) {
+        return c.json({ error: 'A Camera Roll trial is not available.' }, 403)
+      }
+      return c.json({ trialEndsAt })
+    } catch {
+      return c.json({ error: 'Could not confirm your trial. Try again.' }, 503)
     }
   })
 

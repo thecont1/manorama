@@ -40,6 +40,71 @@ const openApp = async (page: Page, galleryRequests?: string[]) => {
   await expect(curtain).toBeHidden()
 }
 
+const checkWelcomeHeadline = async (page: Page) => {
+  const lines = page.locator('.native-welcome h1 > span')
+  await expect(lines).toHaveText(['Your photographic life.', 'One beautiful Library.'])
+  await page.evaluate(() => document.fonts.ready)
+  const logo = await page.locator('.native-welcome-logo').boundingBox()
+  const heading = await lines.first().boundingBox()
+  expect(logo!.width).toBeLessThan(heading!.width * 0.75)
+  expect(Math.abs(logo!.x + logo!.width / 2 - heading!.x - heading!.width / 2)).toBeLessThan(2)
+  for (const line of await lines.all()) {
+    const singleLine = await line.evaluate(el =>
+      el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight) + 1 &&
+      el.scrollWidth <= el.clientWidth + 1)
+    expect(singleLine).toBe(true)
+  }
+}
+
+test('portrait sign-in buttons centre in the lower half without overlapping the headline or footer', async ({ page }) => {
+  await page.goto(nativeUrl)
+  const buttons = page.locator('.native-welcome-providers')
+  await expect(buttons.locator('button')).toHaveCount(3)
+  for (const [width, height] of [[320, 568], [375, 812], [390, 844], [430, 932], [408, 997]]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate((notched) => {
+      document.documentElement.style.setProperty('--native-safe-top', notched ? '47px' : '0px')
+      document.documentElement.style.setProperty('--native-safe-bottom', notched ? '34px' : '0px')
+    }, width === 430)
+    await checkWelcomeHeadline(page)
+    const group = await buttons.boundingBox()
+    const heading = await page.locator('.native-welcome h1').boundingBox()
+    const footer = await page.locator('.native-welcome .site-footer').boundingBox()
+    expect(Math.abs(group!.y + group!.height / 2 - height * 0.75), JSON.stringify({width, height, group, heading, footer})).toBeLessThan(2)
+    expect(heading!.y + heading!.height).toBeLessThan(group!.y)
+    expect(group!.y + group!.height).toBeLessThan(footer!.y)
+    if (width === 430) expect(footer!.y + footer!.height).toBeLessThanOrEqual(height - 34)
+  }
+})
+
+test('landscape centres both groups on phones and tablets', async ({ page }) => {
+  await page.goto(nativeUrl)
+  const buttons = page.locator('.native-welcome-providers')
+  await expect(buttons).toBeVisible()
+  for (const [width, height] of [[667, 375], [844, 390], [932, 430], [997, 408], [1376, 1032]]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate((notched) => {
+      document.documentElement.style.setProperty('--native-safe-left', notched ? '59px' : '0px')
+      document.documentElement.style.setProperty('--native-safe-bottom', notched ? '21px' : '0px')
+    }, width === 932)
+    await checkWelcomeHeadline(page)
+    const group = await buttons.boundingBox()
+    const hero = await page.locator('.native-welcome-focal').boundingBox()
+    expect(Math.abs(group!.x + group!.width / 2 - width * 0.75)).toBeLessThan(2)
+    const centre = width === 932 ? (height + 12 - 21) / 2 : height / 2
+    expect(Math.abs(group!.y + group!.height / 2 - centre)).toBeLessThan(2)
+    expect(hero!.x + hero!.width).toBeLessThan(width / 2)
+    const privacy = await page.locator('.site-footer-link').boundingBox()
+    const copyright = await page.locator('.site-footer-copy').boundingBox()
+    expect(privacy!.y).toBeGreaterThan(hero!.y + hero!.height)
+    expect(copyright!.y).toBeGreaterThan(privacy!.y + privacy!.height)
+    expect(Math.abs(copyright!.x + copyright!.width / 2 - privacy!.x - privacy!.width / 2)).toBeLessThan(2)
+    expect(copyright!.x + copyright!.width).toBeLessThan(width / 2)
+    expect(Math.abs((hero!.y + copyright!.y + copyright!.height) / 2 - centre)).toBeLessThan(2)
+    expect(group!.y + group!.height).toBeLessThan(height - 24)
+  }
+})
+
 test('viewer back returns to the library and unmounts the stage', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await openApp(page)

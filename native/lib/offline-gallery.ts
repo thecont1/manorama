@@ -6,7 +6,7 @@ import type { VaultLoadPolicy } from './vault-settings'
 import { coverSourceEntryId, thumbnailEntryId, videoEntryId } from './thumbs'
 import { localComputeEntryId } from './local-compute'
 import type { EncryptedVault, VaultEpoch } from './vault'
-import { productionVault, VaultStaleWriteError } from './vault'
+import { productionVault, VaultEntryTooLargeError, VaultStaleWriteError } from './vault'
 import { EncryptedMediaResolver, type EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError, persistEncryptedSourceForSelection } from './encrypted-gallery'
 import { nativeGalleryKeyStore } from './gallery-key-store'
@@ -720,7 +720,12 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
     // and the record itself goes out through onInvalidated so the caller can
     // restore it if this fill dies before publishing its replacement.
     if (prior.status === 'ready') onInvalidated?.(prior.value, guard.since)
-    await this.vault.remove(galleryId, METADATA_ENTRY_ID)
+    try {
+      await this.vault.remove(galleryId, METADATA_ENTRY_ID, { forReplacement: true })
+    } catch (error) {
+      if (error instanceof VaultEntryTooLargeError) return { status: 'over-cap', images: 0 }
+      throw error
+    }
     const items = gallery.manifest.images
     if (items.length === 0) throw new Error('An empty gallery cannot be cached offline')
     if (new Set(items.map((image) => image.id)).size !== items.length) {

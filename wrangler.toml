@@ -29,6 +29,8 @@ binding = "DOWNLOADS"
 bucket_name = "manorama-downloads"
 
 [vars]
+# The main-branch deployment uses this default Worker, not --env production.
+SERVICE_SAMPLES = "1"
 PUBLIC_HOST = "manorama.xyz"
 SIGNIN_HOST = "signin.manorama.xyz"
 STRIPE_PRO_PAYMENT_LINK = "https://buy.stripe.com/test_6oU3cxafo3TX0PE6lFdjO00"
@@ -66,6 +68,7 @@ binding = "DOWNLOADS"
 bucket_name = "manorama-downloads"
 
 [env.production.vars]
+SERVICE_SAMPLES = "1"
 PUBLIC_HOST = "manorama.xyz"
 SIGNIN_HOST = "signin.manorama.xyz"
 STRIPE_PRO_PAYMENT_LINK = "https://buy.stripe.com/test_6oU3cxafo3TX0PE6lFdjO00"

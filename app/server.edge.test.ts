@@ -5,6 +5,13 @@ describe('the permanent gallery Worker', () => {
   const appSource = readFileSync(new URL('./server.ts', import.meta.url), 'utf8')
   const wrangler = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8')
 
+  test('both production entry points sample service usage but staging does not', () => {
+    const vars = (section: string) => wrangler.split('[' + section + ']')[1]?.split(/^\[/m)[0]
+    expect(vars('vars')).toContain('SERVICE_SAMPLES = "1"')
+    expect(vars('env.production.vars')).toContain('SERVICE_SAMPLES = "1"')
+    expect(vars('env.staging.vars')).not.toContain('SERVICE_SAMPLES')
+  })
+
   test('serves the app without an expiry scheduler', () => {
     expect(appSource).toContain('export default app')
     expect(appSource).not.toContain('scheduled')

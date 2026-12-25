@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types'
+import { loadServiceSamples, type ServiceSample } from './service-samples'
 import { detectSource } from './sources'
 import { summarizeAccountActivity, emptyAccountActivity, type AccountActivity } from './admin-account-stats'
 import { listActivityDaysSince, type ActivityDayRow } from './account-activity'
@@ -20,7 +21,7 @@ import { isDeviceExpired, isDeviceKind, DEVICE_KINDS, type DeviceKind } from '..
  * like admin-account-stats.
  */
 
-export type OpsEnv = { DB?: D1Database } & MasterAccountEnv
+export type OpsEnv = { DB?: D1Database; SERVICE_SAMPLES?: string } & MasterAccountEnv
 
 const d1Configured = (env?: OpsEnv): env is OpsEnv & { DB: D1Database } => Boolean(env?.DB)
 
@@ -47,6 +48,7 @@ export type OpsAccount = {
   galleryCount: number
   localGalleryCount: number
   mediaCount: number
+  manifestBytes?: number
   hiddenGalleryCount: number
   readOnlyGalleryCount: number
   sources: { provider: string; count: number }[]
@@ -56,6 +58,7 @@ export type OpsAccount = {
 }
 
 export type OpsBundle = {
+  serviceSamples?: ServiceSample[] | null
   accounts: OpsAccount[]
   activityDays: ActivityDayRow[]
   events: OwnerEventRow[]
@@ -104,8 +107,6 @@ export type OwnerComputation = {
   active7d: boolean
   active28d: boolean
   paid: boolean
-  atCap: boolean
-  nearCap: boolean
   onNative: boolean
   activated7d: boolean
   shared7d: boolean
@@ -118,7 +119,6 @@ export type OwnerComputation = {
   newPaid: boolean
 }
 
-const FREE_CAP = 9
 
 export const computeOwnerFlags = (
   account: OpsAccount,
@@ -142,8 +142,6 @@ export const computeOwnerFlags = (
   const lapsing = hasDayIn(addDays(today, -27), addDays(today, -14)) && !hasDayIn(addDays(today, -13), today)
 
   const paid = account.tier === 'pro'
-  const atCap = !paid && galleryTotal >= FREE_CAP
-  const nearCap = !paid && galleryTotal >= FREE_CAP - 2 && galleryTotal < FREE_CAP
 
   // Activation is a completed historical fact: prefer the immutable
   // gallery_created event over the earliest surviving gallery, which a
@@ -198,7 +196,7 @@ export const computeOwnerFlags = (
     galleryTotal,
     createdMs,
     cohortWeek: createdDay ? opsWeekStart(createdDay) : null,
-    active7d, active28d, paid, atCap, nearCap,
+    active7d, active28d, paid,
     onNative: account.devices.length > 0,
     activated7d, shared7d, returnedW2, retainedW4,
     lapsing, stalled, neverShared, sourceTrouble, newPaid,
@@ -498,15 +496,10 @@ export const computePlans = (ctx: OpsContext) => {
   const createdInRange = ctx.owners.filter((o) =>
     Number.isFinite(o.createdMs) && o.createdMs >= ctx.rangeStartMs && o.createdMs <= ctx.now).length
   const freeAtStart = Math.max(0, freeNow + promotions.length - demotions.length - createdInRange)
-  const nearCapHist = new Array(FREE_CAP + 1).fill(0) as number[]
-  let atCap = 0
   let readOnlyGalleries = 0
   let readOnlyOwners = 0
   for (const o of ctx.owners) {
     if (o.paid) continue
-    const g = Math.min(o.galleryTotal, FREE_CAP)
-    nearCapHist[g] += 1
-    if (o.atCap) atCap += 1
     if (o.account.readOnlyGalleryCount > 0) {
       readOnlyGalleries += o.account.readOnlyGalleryCount
       readOnlyOwners += 1
@@ -527,8 +520,6 @@ export const computePlans = (ctx: OpsContext) => {
       rate: freeAtStart > 0 ? promotions.length / freeAtStart : null,
       downgradeBySource,
     },
-    nearCapHistogram: nearCapHist,
-    atCap,
     readOnly: { galleries: readOnlyGalleries, owners: readOnlyOwners },
     cameraRollRevocations,
   }
@@ -705,16 +696,6 @@ export const computeQueues = (ctx: OpsContext) => {
         ageHours: Math.max(0, Math.round((ctx.now - opsTimeMs(o.account.firstGalleryAt)) / 3600000)),
       }),
     ),
-    nearCap: queue(
-      (o) => (o.nearCap || o.atCap) && o.account.tier === 'free',
-      (o) => ({
-        accountId: o.account.accountId, ownerSlug: o.account.ownerSlug,
-        displayName: o.account.displayName, email: o.account.email,
-        galleryCount: o.galleryTotal,
-        reason: o.atCap ? `At the free cap (${o.galleryTotal}/${FREE_CAP} galleries)` : `Near the free cap (${o.galleryTotal}/${FREE_CAP} galleries)`,
-        ageHours: 0,
-      }),
-    ),
     lapsing: queue(
       (o) => o.lapsing && o.active28d,
       (o) => ({
@@ -805,7 +786,29 @@ export const computePulse = (ctx: OpsContext) => {
 /* Assembly                                                             */
 /* ------------------------------------------------------------------ */
 
+export const computeServiceUsage = (ctx: OpsContext, samples?: ServiceSample[] | null) => {
+  const start = addDays(ctx.today, 1 - ctx.rangeDays)
+  const traffic = (bucket: ServiceSample['bucket']) => {
+    const row = samples?.find(r => r.bucket === bucket)
+    return row ? { requests: row.requests, samples: row.samples, firstDay: row.firstDay } : null
+  }
+  const plan = (tier: 'free' | 'pro') => {
+    const owners = ctx.owners.filter(o => o.account.tier === tier)
+    let active = 0, manifestBytes = 0
+    for (const owner of owners) {
+      if ([...owner.days].some(day => day >= start && day <= ctx.today)) active++
+      manifestBytes += owner.account.manifestBytes ?? 0
+    }
+    return { accounts: owners.length, active, manifestBytes, traffic: traffic(tier) }
+  }
+  return {
+    available: samples != null, start, end: ctx.today,
+    free: plan('free'), pro: plan('pro'), media: traffic('media'), shared: traffic('shared'),
+  }
+}
+
 export type OpsMetrics = {
+  service: ReturnType<typeof computeServiceUsage>
   generatedAt: string
   range: { days: number }
   includeOperators: boolean
@@ -861,6 +864,7 @@ export const computeOpsMetrics = (bundle: OpsBundle, opts: { rangeDays?: number;
     funnel: computeFunnel(ctx),
     cohorts: computeRetentionCohorts(ctx),
     plans: computePlans(ctx),
+    service: computeServiceUsage(ctx, bundle.serviceSamples),
     sourceHealth: computeSourceHealth(ctx),
     acquisition: computeAcquisition(ctx),
     queues: computeQueues(ctx),
@@ -910,6 +914,7 @@ const loadOpsAccountsD1 = async (env: OpsEnv & { DB: D1Database }, bootstrapAcco
     env.DB.prepare(OPS_USER_SELECT).bind(bootstrapAccountId).all<UserSqlRow>(),
     env.DB.prepare(`
       SELECT owner_id, source_url, read_only, hidden_at, created_at,
+        length(CAST(images_json AS BLOB)) AS manifest_bytes,
         CASE WHEN json_valid(images_json) THEN json_array_length(images_json) ELSE 0 END AS media_count
       FROM galleries`).all<UserSqlRow>(),
     env.DB.prepare(`
@@ -932,8 +937,10 @@ const loadOpsAccountsD1 = async (env: OpsEnv & { DB: D1Database }, bootstrapAcco
     deviceFold.set(ownerId, entry)
   }
   const cloudFirst = new Map<string, string>()
+  const manifestSizes = new Map<string, number>()
   for (const row of galleryRows.results ?? []) {
     const ownerId = str(row.owner_id)
+    if (ownerId) manifestSizes.set(ownerId, (manifestSizes.get(ownerId) ?? 0) + num(row.manifest_bytes))
     const created = str(row.created_at)
     if (ownerId && created && (!cloudFirst.get(ownerId) || created < cloudFirst.get(ownerId)!)) {
       cloudFirst.set(ownerId, created)
@@ -965,6 +972,7 @@ const loadOpsAccountsD1 = async (env: OpsEnv & { DB: D1Database }, bootstrapAcco
       galleryCount: num(row.gallery_count),
       localGalleryCount: num(row.local_gallery_count) || dg?.count || 0,
       mediaCount: act.mediaCount,
+      manifestBytes: manifestSizes.get(accountId) ?? 0,
       hiddenGalleryCount: act.hiddenGalleryCount + (dg?.hidden ?? 0),
       readOnlyGalleryCount: act.readOnlyGalleryCount + (dg?.readOnly ?? 0),
       sources: [
@@ -1029,6 +1037,7 @@ const loadOpsAccountsMemory = async (env: OpsEnv): Promise<OpsAccount[]> => {
       galleryCount: galleries.length,
       localGalleryCount: deviceGalleries.length,
       mediaCount: media,
+      manifestBytes: galleries.reduce((sum, g) => sum + new TextEncoder().encode(JSON.stringify(g.images)).length, 0),
       hiddenGalleryCount: hidden,
       readOnlyGalleryCount: readOnly,
       sources: [...sources.entries()].map(([provider, count]) => ({ provider, count })),
@@ -1100,16 +1109,17 @@ export const loadOpsMetrics = async (
   const now = opts.now ?? Date.now()
   const sinceDay = opsDayString(now - 200 * DAY_MS)
   const sinceIso = new Date(now - opsEventHistoryDays(rangeDays) * DAY_MS).toISOString()
-  const [accounts, activityDays, events, attributions, eventsCollectionStartMs, sharedAccountIds] = await Promise.all([
+  const [accounts, activityDays, events, attributions, eventsCollectionStartMs, sharedAccountIds, serviceSamples] = await Promise.all([
     loadOpsAccounts(env, opts.bootstrapAccountId ?? ''),
     listActivityDaysSince(sinceDay, env),
     listOwnerEventsSince(sinceIso, env),
     listSignupAttributions(env),
     resolveEventsCollectionStartMs(env),
     listSharingAccountIdsSince(sinceIso, env),
+    loadServiceSamples(env, addDays(opsDayString(now), 1 - rangeDays), opsDayString(now), opts.includeOperators ?? false),
   ])
   attachAttributions(accounts, attributions)
-  return computeOpsMetrics({ accounts, activityDays, events, attributions, sharedAccountIds }, {
+  return computeOpsMetrics({ accounts, activityDays, events, attributions, sharedAccountIds, serviceSamples }, {
     rangeDays, includeOperators: opts.includeOperators, now, eventsCollectionStartMs,
   })
 }
@@ -1125,7 +1135,6 @@ export type OpsAccountQuery = {
   country?: string
   device?: 'any' | 'yes' | 'no'
   source?: string
-  cap?: 'near' | 'at'
   createdWithinDays?: number
   lastSeenWithinDays?: number
   lastSeenNever?: boolean
@@ -1156,8 +1165,6 @@ const metricPredicate = (metric: string): ((o: OwnerComputation) => boolean) | n
     case 'retainedW4': return null // range-dependent — refined below
     case 'onNative': return (o) => o.onNative
     case 'paid': return (o) => o.paid
-    case 'nearCap': return (o) => o.nearCap || o.atCap
-    case 'atCap': return (o) => o.atCap
     case 'stalled': return (o) => o.stalled
     case 'neverShared': return (o) => o.neverShared
     case 'lapsing': return (o) => o.lapsing
@@ -1225,9 +1232,6 @@ export const listOpsAccounts = async (
     if (query.device === 'yes' && a.devices.length === 0) return false
     if (query.device === 'no' && a.devices.length > 0) return false
     if (query.source && !a.sources.some((s) => s.provider === query.source)) return false
-    const total = a.galleryCount + a.localGalleryCount
-    if (query.cap === 'at' && !(a.tier === 'free' && total >= FREE_CAP)) return false
-    if (query.cap === 'near' && !(a.tier === 'free' && total >= FREE_CAP - 2 && total < FREE_CAP)) return false
     if (query.createdWithinDays) {
       const ms = opsTimeMs(a.createdAt)
       if (!Number.isFinite(ms) || ms < now - query.createdWithinDays * DAY_MS) return false

@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { WebSettings } from './WebSettings'
-import { galleryLimitMessage } from '../../packages/core/account'
 
 const props = (overrides: Partial<Parameters<typeof WebSettings>[0]> = {}): Parameters<typeof WebSettings>[0] => ({
   ownerName: 'Test Owner',
@@ -13,7 +12,6 @@ const props = (overrides: Partial<Parameters<typeof WebSettings>[0]> = {}): Para
   onUnlinkIdentity: () => {},
   tier: 'free',
   galleryCount: 2,
-  galleryLimit: 9,
   upgradeHref: 'https://buy.stripe.com/example?client_reference_id=646f6964',
   theme: 'dark',
   onTheme: () => {},
@@ -39,7 +37,7 @@ describe('WebSettings', () => {
     expect(html).toContain('href="https://buy.stripe.com/example?client_reference_id=646f6964"')
     expect(html).toContain('Free User')
     expect(html).toContain('Galleries never expire')
-    expect(html).toContain('2 of 9')
+    expect(html).not.toContain('2 of 9')
     expect(html).not.toContain('Temporary galleries')
     expect(html).toContain('© 2026 Mahesh Shantaram / <a href="https://thecontrarian.in"')
     expect(html).toContain('Allowance')
@@ -73,20 +71,19 @@ describe('WebSettings', () => {
     expect(ready).toContain('That URL is taken')
   })
 
-  test('paid settings show the cap warning without a redundant upgrade action', () => {
-    const html = String(WebSettings(props({ tier: 'pro', galleryCount: 99, galleryLimit: 99 })))
+  test('paid settings have no gallery ceiling or redundant upgrade action', () => {
+    const html = String(WebSettings(props({ tier: 'pro', galleryCount: 99 })))
     expect(html).toContain('Visionary')
-    expect(html).toContain('99 of 99')
-    expect(html).toContain(galleryLimitMessage('pro'))
+    expect(html).not.toContain('99 of 99')
     expect(html).not.toContain('buy.stripe.com')
   })
 
-  test('Free counts Local and hidden galleries within the shared nine-gallery cap', () => {
-    const html = String(WebSettings(props({ galleryCount: 9, galleryLimit: 9, localCount: 2, hiddenCount: 1 })))
-    expect(html).toContain('9 of 9')
+  test('Free shows Local and hidden totals without a quota', () => {
+    const html = String(WebSettings(props({ galleryCount: 9, localCount: 2, hiddenCount: 1 })))
+    expect(html).not.toContain('9 of 9')
     expect(html).toContain('Local galleries')
     expect(html).toContain('Hidden galleries')
-    expect(html).toContain(galleryLimitMessage('free'))
+    expect(html).toContain('Unlimited Cloud and Local galleries')
     expect(html).not.toContain('0 of 0')
     expect(html).not.toContain('∞')
   })

@@ -893,19 +893,6 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
   height: auto;
 }
 .landing-brand .brand-mark-wrap { margin-bottom: clamp(32px, 5vw, 56px); }
-.landing-brand-intro {
-  margin: 10px 0 0;
-  font-family: 'Playfair', 'Bricolage Grotesque', 'Manrope', ui-serif, Georgia, serif;
-  font-size: 16px;
-  line-height: 1.5;
-  font-weight: 300;
-  font-style: normal;
-  font-optical-sizing: auto;
-  font-variation-settings: "wdth" 85, "wght" 300;
-  letter-spacing: -.02em;
-  text-transform: none;
-}
-.landing-brand-intro em { font-style: italic; }
 @media (max-width: 520px) {
   .landing-page { padding: 24px; }
   .landing-brand-mark { width: 300px; }
@@ -983,10 +970,6 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
   color: rgba(var(--ink), .46);
   font-size: 12px;
 }
-/* The door stacks centered at every width — the split brand-left /
-   chooser-right layout only made sense when the chooser was a compact
-   icon row; the pill stack belongs under the copy like on the iPad's
-   wide posture. */
 /* Footer: privacy left, copyright right — shared by landing + admin. */
 .site-footer {
   display: flex;
@@ -1011,6 +994,23 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
   transition: color 180ms ease;
 }
 .site-footer-copy { font-style: italic; }
+:is(.native-welcome, .desktop-welcome) .site-footer {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+:is(.native-welcome, .desktop-welcome) .site-footer :is(.site-footer-link, .site-footer-copy, .site-footer-copy a) {
+  font-size: 14px;
+  font-style: normal;
+  line-height: 1.4;
+  letter-spacing: .01em;
+  color: rgba(var(--ink), .84);
+}
+:is(.native-welcome, .desktop-welcome) .site-footer .site-footer-link {
+  font-weight: 600;
+  color: rgb(var(--ink));
+}
 .site-footer-link:hover, .site-footer-link:focus-visible,
 .site-footer-copy a:hover, .site-footer-copy a:focus-visible {
   color: rgba(var(--ink), .6);
@@ -3238,6 +3238,18 @@ html.light {
 .ops-plans-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
 @media (max-width: 860px) { .ops-plans-grid { grid-template-columns: 1fr; } }
 .ops-plan-block { min-width: 0; }
+.ops-cost .ops-plans-grid { margin: 20px 0; }
+.ops-cost h3 { font-size: 16px; margin: 0 0 6px; }
+.ops-cost dl { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 16px 0 0; font-size: 13px; }
+.ops-cost dd { text-align: right; margin: 0; overflow-wrap: anywhere; font: 12px 'DM Mono', monospace; }
+.ops-cost small { display: block; color: rgba(var(--ink), .65); }
+.ops-cost details { border-top: 1px solid rgba(var(--ink), .16); padding-top: 14px; }
+.ops-cost summary, .ops-cost input { min-height: var(--m-touch); }
+.ops-cost summary { cursor: pointer; font-size: 14px; }
+.ops-cost-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 12px; margin: 12px 0; }
+.ops-cost-fields label { display: grid; gap: 5px; font-size: 12px; }
+.ops-cost input { min-width: 0; color: inherit; background: transparent; font: 14px 'DM Mono', monospace; padding: 9px; border: 1px solid rgba(var(--ink), .3); border-radius: 4px; }
+.ops-cost .ops-action { margin-top: 12px; }
 .ops-plan-line { margin: 10px 0 0; font-size: 13px; color: rgba(var(--ink), .78); }
 .ops-plan-line strong { color: rgb(var(--ink)); font-family: 'DM Mono', ui-monospace, monospace; }
 .ops-plan-sub { margin: 6px 0 0; font-family: 'DM Mono', ui-monospace, monospace; font-size: 9px; color: rgba(var(--ink), .56); }

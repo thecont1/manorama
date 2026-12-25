@@ -246,15 +246,13 @@ test('Account → Settings shows identities/plan/typed-delete; Light persists af
     await expect(identities.getByRole('button', { name: 'Unlink', exact: true })).toBeVisible()
     await expect(identities.getByRole('link', { name: /^Connect / })).toHaveCount(2)
 
-    // Allowance: seeded account is pro → Visionary, and pro galleries are
-    // cloud-hosted so the row reads "Cloud galleries" (d737f03).
+    // The seeded Visionary account has galleries, not a usage quota.
     const plan = settings.locator('h3.m-actiongroup-label', { hasText: /^Allowance$/ })
       .locator('..').locator('.m-actiongroup')
     await expect(plan.getByText('Visionary', { exact: true })).toBeVisible()
-    // The row is the shared account-wide count — Cloud and Local share one
-    // allowance — so its label is the unqualified Galleries.
-    await expect(plan.getByText('Galleries', { exact: true })).toBeVisible()
-    await expect(plan.locator('.m-actionrow-value').nth(1)).toHaveText(/\d+ of \d+/)
+    const galleries = plan.locator('.m-actionrow').filter({ has: page.getByText('Galleries', { exact: true }) })
+    await expect(galleries).toBeVisible()
+    await expect(galleries.locator('.m-actionrow-value')).toHaveText(/^[1-9]\d*$/)
 
     // Typed-delete: the panel stays behind its destructive row until the
     // owner asks, and arms only on the exact owner slug. Never submit.

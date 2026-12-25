@@ -94,16 +94,6 @@ export const OPS_METRIC_DEFS: Record<string, OpsMetricDef> = {
     definition: 'Paid owners as a share of owners active in the last 28 days.',
     source: 'users.tier + account_activity_days', unit: 'ratio',
   },
-  nearCap: {
-    key: 'nearCap', label: 'Near cap',
-    definition: 'Free owners with 7–9 galleries account-wide.',
-    source: 'galleries + device_galleries', unit: 'count',
-  },
-  atCap: {
-    key: 'atCap', label: 'At cap',
-    definition: 'Free owners at the 9-gallery account-wide cap.',
-    source: 'galleries + device_galleries', unit: 'count',
-  },
   readOnly: {
     key: 'readOnly', label: 'Read-only galleries',
     definition: 'Galleries with read_only = 1, and the owners they belong to.',

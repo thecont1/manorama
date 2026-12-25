@@ -517,7 +517,7 @@ export const fetchAccountOwnerSlug = async (apiBase: string): Promise<string | u
  *  for them. The server omits the field when its account lookup fails, and
  *  undefined means the same here: unanswered, not free — the caller keeps
  *  its other tier source rather than demoting the session. */
-export type NativeAccount = { tier?: AccountTier; trialEndsAt: string | null; galleryCount: number; galleryLimit: number }
+export type NativeAccount = { tier?: AccountTier; cameraRollTrialAvailable?: boolean; trialEndsAt: string | null; galleryCount: number }
 export const fetchAccountProfile = async (apiBase: string, signal?: AbortSignal): Promise<NativeAccount> => {
   const response = await fetch(`${normalizeApiBase(apiBase)}/api/account`, {
     headers: await bearerHeaders(),
@@ -527,8 +527,8 @@ export const fetchAccountProfile = async (apiBase: string, signal?: AbortSignal)
   if (!response.ok) throw new NativeGalleryHttpError(response.status, payload.error || `Account request failed (${response.status})`)
   return {
     tier: payload.tier === 'pro' || payload.tier === 'free' ? payload.tier : undefined,
+    ...(payload.cameraRollTrialAvailable === true ? { cameraRollTrialAvailable: true } : {}),
     trialEndsAt: typeof payload.trialEndsAt === 'string' ? payload.trialEndsAt : null,
     galleryCount: typeof payload.galleryCount === 'number' ? payload.galleryCount : 0,
-    galleryLimit: typeof payload.galleryLimit === 'number' ? payload.galleryLimit : payload.tier === 'pro' ? 99 : 9,
   }
 }

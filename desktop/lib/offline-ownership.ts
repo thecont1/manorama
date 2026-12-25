@@ -1,4 +1,5 @@
 import type { GallerySummary } from '../../app/lib/gallery-repository'
+import { homeCardOrder } from '../../packages/core/library-layout'
 import type { GalleryManifest } from '../../app/lib/imagesource'
 import type { NativeGalleryResponse } from '../../native/lib/api'
 import {
@@ -354,7 +355,12 @@ export const buildCloudOwnershipSnapshot = async (
     })
   }
 
-  return { rows, exclusions }
+  // Only order already-proven cards. Keep the Hidden sequence intact and
+  // never put presentation ranks into the authenticated row format.
+  const rank = new Map(homeCardOrder(summaries).map((summary, index) => [summary.slug, index]))
+  const visible = rows.filter(row => !row.hidden).sort((a, b) => rank.get(a.slug)! - rank.get(b.slug)!)
+  let next = 0
+  return { rows: rows.map(row => row.hidden ? row : visible[next++]!), exclusions }
 }
 
 /** Current custody evidence for the rows already inside an authenticated

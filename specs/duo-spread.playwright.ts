@@ -47,6 +47,33 @@ const photoBoxes = async (page: Page) => {
 describeNative('Duo responsive Spread', () => {
   test.use({ viewport: { width: 951, height: 669 } })
 
+  test('Duo welcome keeps branding and sign-in clear of the hinge across poses', async ({ page }) => {
+    await page.addInitScript((layout) => { Object.assign(window, { __MANORAMA_IOS_LAYOUT__: layout }) }, snapshot(951, 669, 'flat'))
+    await page.goto(nativeUrl!)
+    const providers = page.locator('.native-welcome-providers')
+    await expect(providers.locator('button')).toHaveCount(3)
+    for (const state of ['flat', 'book', 'laptop', 'closed', 'flat'] as const) {
+      const layout = state === 'closed' ? snapshot(382, 580, state) : snapshot(951, 669, state)
+      await pose(page, layout)
+      const hinge = layout.regions[0]?.frame
+      await expect(page.locator('.native-welcome-pane')).toHaveCount(hinge ? 2 : 0)
+      const hero = await page.locator('.native-welcome-focal').boundingBox()
+      const group = await providers.boundingBox()
+      const footer = await page.locator('.site-footer').boundingBox()
+      if (state === 'book') {
+        expect(Math.max(hero!.x + hero!.width, footer!.x + footer!.width)).toBeLessThan(hinge.x)
+        expect(group!.x).toBeGreaterThan(hinge.x + hinge.width)
+      } else if (state === 'laptop') {
+        expect(footer!.y + footer!.height).toBeLessThan(hinge.y)
+        expect(group!.y).toBeGreaterThan(hinge.y + hinge.height)
+      } else if (state === 'flat') {
+        expect(Math.abs(group!.y + group!.height / 2 - 669 / 2)).toBeLessThan(2)
+      } else {
+        expect(group!.y).toBeGreaterThan(hero!.y + hero!.height)
+      }
+    }
+  })
+
   test('flat pairs share the largest honest height with a small gutter', async ({ page }) => {
     await openGallery(page)
     for (const start of [0, 2, 4]) {

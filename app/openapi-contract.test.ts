@@ -38,7 +38,7 @@ describe('OpenAPI contract: static spec', () => {
     expect(operationIds().sort()).toEqual([
       'checkGalleryCreationAccess', 'create_gallery', 'delete_gallery', 'getAccount', 'get_drive_file', 'get_drive_thumbnail',
       'get_dropbox_file', 'get_dropbox_thumbnail', 'get_icloud_image',
-      'list_galleries', 'migrate_gallery', 'pin_gallery', 'probe_gallery', 'refresh_gallery', 'scan_gallery_source', 'update_gallery',
+      'list_galleries', 'migrate_gallery', 'pin_gallery', 'probe_gallery', 'refresh_gallery', 'scan_gallery_source', 'startCameraRollTrial', 'update_gallery',
     ])
   })
 
@@ -75,8 +75,8 @@ describe('OpenAPI contract: static spec', () => {
     }
     const account = spec.paths['/api/account'].get as Operation
     const schema = account.responses['200'].content!['application/json'].schema
-    expect(schema.required).toEqual(['ownerSlug', 'tier', 'trialEndsAt', 'galleryCount', 'galleryLimit'])
-    expect(schema.properties.galleryLimit.enum).toEqual([9, 99])
+    expect(schema.required).toEqual(['ownerSlug', 'tier', 'trialEndsAt', 'galleryCount', 'cameraRollTrialAvailable'])
+    expect(schema.properties).not.toHaveProperty('galleryLimit')
     expect(schema.properties.trialEndsAt.type).toEqual(['string', 'null'])
     expect(account.responses['503'].$ref).toBe('#/components/responses/Unavailable')
     const access = spec.paths['/api/galleries/creation-access'].post as Operation
@@ -86,13 +86,13 @@ describe('OpenAPI contract: static spec', () => {
     expect(access.responses['503'].$ref).toBe('#/components/responses/Unavailable')
   })
 
-  test('the Error schema carries the refusal codes and dashboardUrl', () => {
+  test('the Error schema no longer advertises quota redirects', () => {
     const error = spec.components.schemas.Error as { properties: Record<string, Record<string, unknown>> }
     expect(error.properties.code.enum).toEqual([
-      'CAMERA_ROLL_REQUIRED', 'CLIENT_SCAN_REQUIRED', 'GALLERY_LIMIT', 'GALLERY_READ_ONLY',
+      'CAMERA_ROLL_REQUIRED', 'CLIENT_SCAN_REQUIRED', 'GALLERY_READ_ONLY',
       'MANIFEST_TOO_LARGE', 'PARTIAL_SCAN',
     ])
-    expect(error.properties.dashboardUrl.type).toBe('string')
+    expect(error.properties).not.toHaveProperty('dashboardUrl')
   })
 
   test('create accepts either an unencrypted url or an encrypted manifest, never both required', () => {
@@ -270,7 +270,7 @@ describe('OpenAPI contract: runtime behavior', () => {
     // Every operation the spec declares must match an implemented route shape.
     const specPaths = Object.keys(spec.paths).sort()
     expect(specPaths).toEqual([
-      '/api/account', '/api/drive/file', '/api/drive/thumbnail', '/api/dropbox/file', '/api/dropbox/thumbnail',
+      '/api/account', '/api/account/camera-roll-trial', '/api/drive/file', '/api/drive/thumbnail', '/api/dropbox/file', '/api/dropbox/thumbnail',
       '/api/galleries', '/api/galleries/creation-access', '/api/galleries/scan', '/api/galleries/{slug}',
       '/api/galleries/{slug}/migrate', '/api/galleries/{slug}/pin', '/api/galleries/{slug}/probe',
       '/api/galleries/{slug}/refresh', '/api/icloud/image',

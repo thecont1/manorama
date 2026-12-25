@@ -1,4 +1,3 @@
-import { FREE_GALLERY_LIMIT, PAID_GALLERY_LIMIT } from '../../../packages/core/account'
 
 /**
  * The single source of truth for the marketing homepage.
@@ -31,11 +30,6 @@ export const PRICING = {
   yearly: '$20',
 }
 
-/** The allowance, in the words the page uses. */
-export const LIMITS = {
-  free: FREE_GALLERY_LIMIT,
-  visionary: PAID_GALLERY_LIMIT,
-}
 
 /**
  * Footer links that only exist once the owner approves them (plan D8).

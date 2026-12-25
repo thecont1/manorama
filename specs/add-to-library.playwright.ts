@@ -88,15 +88,15 @@ test.describe("the role rows in the Settings popover", () => {
     await expect(owned.getByRole("button", { name: "Add to Library" })).toHaveCount(0);
   });
 
-  test("a gallery-cap refusal explains the limit and links to the existing allowance and upgrade surface", async ({ page }) => {
+  test("an adoption refusal explains the error without a quota upsell", async ({ page }) => {
     await page.route('**/api/galleries/adopt', (route) => route.fulfill({ status: 403, json: {
-      code: 'GALLERY_LIMIT', error: 'Free accounts can have up to 9 galleries. Remove a gallery or upgrade to Visionary to add another.',
+      error: 'This gallery cannot be added.',
     } }));
     await enter(page);
     const popover = await openSettings(page);
     await popover.getByRole('button', { name: 'Add to Library', exact: true }).click();
-    await expect(popover.getByRole('alert')).toContainText('Free accounts can have up to 9 galleries');
-    await expect(popover.getByRole('link', { name: 'View allowance' })).toHaveAttribute('href', '/retention-qa?settings=1');
+    await expect(popover.getByRole('alert')).toContainText('This gallery cannot be added.')
+    await expect(popover.getByRole('link', { name: 'View allowance' })).toHaveCount(0)
     await expect(page).toHaveURL(GALLERY);
   });
 

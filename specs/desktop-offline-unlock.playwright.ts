@@ -217,11 +217,11 @@ for (const theme of ['dark', 'light'] as const) {
     else await expect(page.locator('html')).not.toHaveClass(/light/)
 
     const input = page.getByLabel('Library password')
-    const unlock = page.getByRole('button', { name: 'Open saved photographs', exact: true })
+    const unlock = page.getByRole('button', { name: 'Open Library', exact: true })
     const online = page.getByRole('button', { name: 'Open full Library online', exact: true })
     await expect(page.getByRole('heading', { name: 'Your Library', exact: true })).toBeVisible()
-    await expect(page.locator('.library-lock-panel')).toContainText('Enter your Library password to look at the photographs saved on this device.')
-    await expect(page.locator('.library-lock-panel')).toContainText('Available offline until')
+    await expect(online).toBeHidden()
+    await expect(page.locator('.library-lock-panel')).not.toContainText('Offline Library')
     await expect(input).toBeFocused()
     await expect(input).toHaveAttribute('type', 'password')
     await expect(input).toHaveAttribute('autocomplete', 'current-password')
@@ -230,7 +230,12 @@ for (const theme of ['dark', 'light'] as const) {
     expect((await new AxeBuilder({ page }).include('main').analyze()).violations).toEqual([])
 
     await page.keyboard.press('Tab')
+    await expect(page.locator('.library-recovery summary')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Tab')
     await expect(online).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Enter')
     await page.keyboard.press('Shift+Tab')
     await expect(input).toBeFocused()
     await input.fill('wrong library password')
@@ -249,6 +254,8 @@ for (const theme of ['dark', 'light'] as const) {
 test('the active Library lock keeps every control reachable at narrow and zoomed sizes', async ({ page }) => {
   await openActiveLock(page)
   await page.getByLabel('Library password').fill('correct library password')
+  await page.locator('.library-recovery summary').click()
+  await expect(page.locator('.library-recovery button')).toBeVisible()
 
   for (const size of [
     { width: 360, height: 320 },

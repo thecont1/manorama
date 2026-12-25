@@ -17,7 +17,7 @@ import { OfflineLibrarySecurity } from './OfflineLibrarySecurity'
 import { OfflineLifecycleError, reactivateDesktopOfflineLibrary, syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
 import { reconcileDesktopOfflineLibrary, OfflineReconciliationError, type OfflineUpdateNotice } from '../lib/offline-reconciliation'
 import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, type LibraryPrefs } from '../lib/library-prefs'
-import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
+import { canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
 import {
   classifyRoot,
@@ -59,6 +59,7 @@ import { graduateReferencedRecord } from '../lib/event-graduation'
 import { galleryFolderNameForTitle } from '../../packages/core/event-clustering'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
 import { eventClusteringClient, getRawDumpStatus } from '../lib/event-clustering'
+import { confirmIndex, ExploreVisionary, tryCameraRoll } from '../../app/components/events/ExploreVisionary'
 import { assetUrl, commitDroppedRoots, discardDroppedRoots, isDesktopRuntime, onFolderDrop, pathExists, pickGalleryFolder, readDirEntries, readFileBytes, readFileRange, registerSavedGalleryRoots, revealGalleryRoot, sharePost } from '../lib/tauri'
 import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
 import { invoke } from '@tauri-apps/api/core'
@@ -90,8 +91,8 @@ import LocalGalleryDetails from './LocalGalleryDetails'
 import CameraRoll, { CameraRollFolderAction, LibraryModeToggle, type EventViewerOpenChange } from './EventClusters'
 import { DropFoldersSheet, DropVeil } from './DropFoldersSheet'
 import { Sheet } from '../../app/components/ui/Sheet'
-import { QuietIcon, SettingsIcon, LinkIcon, SourceIcon, RefreshIcon, FolderIcon } from '../../app/components/admin-icons'
-import { syncQuietFade } from '../../app/components/library/quiet'
+import { LinkIcon, SourceIcon, RefreshIcon, FolderIcon } from '../../app/components/admin-icons'
+import { LibraryActions, LibraryRail, LibrarySettingsButton, LibraryTitle, type LibraryRequest } from './LibraryRail'
 import { AddGallerySheet } from '../../app/components/AddGallerySheet'
 import OwnerGalleryPanel from '../../app/components/viewer/OwnerGalleryPanel'
 import type { PickerEditItem } from '../../app/components/viewer/PickerEditor'
@@ -151,10 +152,6 @@ const resolveDeviceLabel = () => invoke<string>('device_label').then((label) => 
 const resolveDeviceKind = () => invoke<string>('device_kind')
   .then((kind) => isDeviceKind(kind) ? kind : 'mac')
   .catch(() => 'mac' as DeviceKind)
-
-// The build tag under the rail mark — injected by vite's define, 'dev' under
-// tests and scripts which never see it.
-const buildCommit = typeof __MANORAMA_COMMIT__ === 'string' ? __MANORAMA_COMMIT__ : 'dev'
 
 /** The device indicator that never lies. A registered device wears its pill;
  *  this Mac falls back to its own name while registration is in flight; any
@@ -555,12 +552,18 @@ type OfflineTransition = {
 }
 
 /** The verification outcomes the online surface reports upward. */
-type SessionVerificationOutcome = 'checking' | 'verified' | 'rejected' | 'unreachable'
+type SessionVerificationOutcome = 'checking' | 'verified' | 'rejected' | 'unreachable' | 'connection-failed'
 
 export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [inspection, setInspection] = useState<OfflineLaunchInspection | null>(null)
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [onlineChosen, setOnlineChosen] = useState(false)
+  // This owner outlives the renderer subtree. Even a delayed effect from a
+  // previous account view must see that its particular visit has ended.
+  const accountVisit = useRef(new AbortController())
+  const [request, setRequest] = useState<LibraryRequest>('sync')
+  const [connectionFailed, setConnectionFailed] = useState(false)
+  const [quiet, setQuiet] = useState(false)
   const [offlineResult, setOfflineResult] = useState<OfflineUnlockResult | null>(null)
   // Going online suspends rather than destroys the unlocked scope: only a
   // completed verification ends it, so a transient network failure can hand
@@ -574,6 +577,30 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     setOfflineTransition(next)
   }, [])
   const offlineAuthorized = useRef(false)
+  const [locking, setLocking] = useState(false)
+  const lockAccountView = useCallback(() => {
+    accountVisit.current.abort()
+    // Remove the account UI immediately. Do not let another unlock race the
+    // native release of folder grants, event leases and the Camera Roll watch.
+    setLocking(true)
+    setOnlineChosen(false)
+    setConnectionFailed(false)
+    publishAddGallery(() => undefined)
+    publishAddFolder(() => undefined)
+    publishClose(() => undefined)
+    void (async () => {
+      try {
+        await invoke('library_online', { online: false })
+        const next = await inspectDesktopOfflineLaunch()
+        setInspection(next.kind === 'unenrolled' ? { kind: 'repair' } : next)
+        setHasSession(true)
+      } catch {
+        setInspection({ kind: 'repair' })
+      } finally {
+        setLocking(false)
+      }
+    })()
+  }, [])
   const inbox = useRef<AuthInbox>({ queued: [] }).current
   useEffect(() => {
     let alive = true
@@ -605,7 +632,12 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
   }, [apiBase])
 
-  const chooseOnline = useCallback(() => {
+  const chooseOnline = useCallback((action: LibraryRequest = 'sync') => {
+    if (offlineResult && (!offlineAuthorized.current || offlineTransitionRef.current)) return
+    accountVisit.current.abort()
+    accountVisit.current = new AbortController()
+    setRequest(action)
+    setConnectionFailed(false)
     const active = offlineResult
     if (active) {
       // Suspend, never lock: the scope survives a verification that cannot
@@ -613,6 +645,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       // nothing stays decrypted in memory while the online surface is up —
       // while the scope itself remains valid for a possible return.
       active.scope.close()
+      active.scope.conceal()
       updateOfflineTransition({ result: active, status: 'checking' })
       setOfflineResult(null)
     }
@@ -624,6 +657,16 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!transition) return
     if (outcome === 'checking') {
       if (transition.status !== 'checking') updateOfflineTransition({ ...transition, status: 'checking' })
+      return
+    }
+    if (outcome === 'connection-failed') {
+      accountVisit.current.abort()
+      // The server never verified or rejected the account. Keep the same
+      // authorised scope, not a sign-in screen, underneath the failed action.
+      updateOfflineTransition(null)
+      setConnectionFailed(true)
+      setOnlineChosen(false)
+      setOfflineResult(transition.result)
       return
     }
     if (outcome === 'unreachable') {
@@ -643,6 +686,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     // is in flight — a retry flips the status back to checking first, which
     // is what keeps a stale outcome from locking a resumed scope.
     if (!transition || transition.status !== 'unreachable') return
+    accountVisit.current.abort()
     updateOfflineTransition(null)
     setOnlineChosen(false)
     setOfflineResult(transition.result)
@@ -657,6 +701,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       resumeOffline()
       return
     }
+    accountVisit.current.abort()
     setOnlineChosen(false)
   }, [resumeOffline])
 
@@ -668,6 +713,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         authorized: () => offlineAuthorized.current,
         onLock: () => {
           offlineAuthorized.current = false
+          setConnectionFailed(false)
           setOfflineResult(null)
           updateOfflineTransition(null)
         },
@@ -678,21 +724,33 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
   }, [updateOfflineTransition])
 
+  if (locking) return <main class="desktop-shell library-lock-shell"><p role="status">Locking Library…</p></main>
   if (offlineResult) {
-    return <OfflineLibrary result={offlineResult} onGoOnline={chooseOnline} />
+    return <div class="library-saved-host" key="saved">
+      <OfflineLibrary result={offlineResult} onRequest={chooseOnline} quiet={quiet}
+        failedRequest={connectionFailed ? request : null} onQuiet={() => setQuiet(value => !value)} />
+    </div>
   }
   if (!onlineChosen) {
     return <LibraryUnlock
       inspection={inspection}
       hasSession={hasSession}
-      onOnline={chooseOnline}
+      onOnline={() => chooseOnline()}
       onOffline={setOfflineResult}
       onInspection={setInspection}
       unlock={unlockOffline}
     />
   }
   const restricted = inspection?.kind !== 'unenrolled' && inspection?.kind !== 'enrolled'
-  return <OnlineCatalogue
+  // A pending catalogue render can finish while the lock gate mounts. Keep
+  // all account DOM under one disposable host so even a late child commit
+  // cannot append a gallery beside the password field.
+  return <div class="library-account-host" key="account"><OnlineCatalogue
+    visit={accountVisit.current.signal}
+    onLockLibrary={lockAccountView}
+    request={request}
+    quiet={quiet}
+    onQuiet={() => setQuiet(value => !value)}
     apiBase={apiBase}
     inbox={inbox}
     restricted={restricted}
@@ -701,7 +759,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     offlineResume={offlineTransition?.status === 'unreachable' ? { onReturn: resumeOffline } : null}
     onSessionVerification={handleSessionVerification}
     onReturnToOffline={returnToSavedOffline}
-  />
+  /></div>
 }
 
 /** Medium date + short time in the user's locale — the same treatment the
@@ -709,7 +767,12 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 const offlineEndDate = (seconds: number) =>
   new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(seconds * 1000))
 
-function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection, offlineResume, onSessionVerification, onReturnToOffline }: {
+function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection, offlineResume, onSessionVerification, onReturnToOffline, request, quiet, onQuiet, onLockLibrary, visit }: {
+  visit: AbortSignal
+  onLockLibrary: () => void
+  request: LibraryRequest
+  quiet: boolean
+  onQuiet: () => void
   apiBase: string
   inbox: AuthInbox
   restricted: boolean
@@ -753,6 +816,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // open, and which photograph it is on. Both calls are no-ops without a
   // shell, so the Tauri build is unaffected.
   useEffect(() => {
+    if (visit.aborted) return
     publishNavigation(navigationRef)
     publishChrome(chromeRef)
     // The shell's Gallery menu has a Close Gallery item; the page owns
@@ -765,10 +829,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     // The native menu's "Add Gallery…" opens the chooser when signed in;
     // "Open Folder…" runs the Library's direct folder flow.
     publishAddGallery(() => {
+      if (visit.aborted) return
       if (session) setAddChooserOpen(true)
       else void addFolder()
     })
-    publishAddFolder(() => { void addFolder() })
+    publishAddFolder(() => { if (!visit.aborted) void addFolder() })
   })
 
   useEffect(() => {
@@ -876,6 +941,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // The account's device list — anonymous ids, kinds, numbers and pill
   // colours. This Mac's own row is the one whose id matches the catalogue.
   const [devices, setDevices] = useState<Device[]>([])
+  const [registeredDeviceId, setRegisteredDeviceId] = useState<string | null>(null)
   // What this shell reports it is (Mac, Windows, Linux). Used only for the
   // fallback wording before the device list lands.
   const [deviceKind, setDeviceKind] = useState<DeviceKind>('mac')
@@ -962,7 +1028,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // Quiet view: sinks the gallery list's words to a whisper so only the
   // photographs remain. Session-level — a launch always opens with the
   // words on.
-  const [quiet, setQuiet] = useState(false)
   // The card menu's own confirmations and sub-surfaces — the web keeps
   // the same range: pin, share, settings, reorder, source, rescan, remove.
   const [menuRemove, setMenuRemove] = useState(false)
@@ -1043,7 +1108,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // The shell reports folder drags and drops as events — the webview claims
   // file-URL drags before WebKit can turn them into a navigation. Under
   // Tauri these events never fire and the subscription is inert.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (visit.aborted) return
     let alive = true
     let unlisten: (() => void) | null = null
     void onFolderDrop({
@@ -1054,7 +1120,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       },
       onDragLeave: () => { if (alive) setDropVeil(null) },
       onDrop: (paths, _files, drop) => {
-        if (!alive) return
+        if (!alive || visit.aborted) return
         setDropVeil(null)
         dropHandlerRef.current(paths, drop)
       },
@@ -1063,7 +1129,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       else void release()
     })
     return () => { alive = false; void unlisten?.() }
-  }, [])
+  }, [visit])
   // Catalogue writes serialize through one queue: each task merges onto the
   // catalogue as it stands when the task RUNS, so a slow folder scan or
   // dims backfill can't be overwritten by a snapshot built before it
@@ -1125,21 +1191,36 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // reversible read-only flag onto each local catalogue record.
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
   const [accountRevision, setAccountRevision] = useState(0)
+  const activationGeneration = useRef(0)
   const previousSyncState = useRef<SyncState>('idle')
   useEffect(() => {
     const refresh = () => { if (document.visibilityState !== 'hidden') setAccountRevision((revision) => revision + 1) }
     document.addEventListener('visibilitychange', refresh)
     return () => document.removeEventListener('visibilitychange', refresh)
   }, [])
-  const accountTier = session?.tier ?? 'free'
+  const accountTier = accountProfile?.tier ?? session?.tier ?? 'free'
+  const [exploring, setExploring] = useState(false)
+  const [, tickTrial] = useState(0)
+  useEffect(() => {
+    const end = Date.parse(accountProfile?.trialEndsAt ?? '')
+    if (!Number.isFinite(end) || end <= Date.now()) return
+    let timer: ReturnType<typeof setTimeout>
+    const arm = () => {
+      const remaining = end - Date.now()
+      if (remaining <= 0) tickTrial(n => n + 1)
+      else timer = setTimeout(arm, Math.min(remaining, 2_147_483_647))
+    }
+    arm()
+    return () => clearTimeout(timer)
+  }, [accountProfile?.trialEndsAt])
   const cameraRollAllowed = accountProfile !== null && canUseCameraRoll(accountProfile.tier ?? 'free', accountProfile.trialEndsAt)
   useEffect(() => {
     if (!cameraRollAllowed) setCameraRollOpen(false)
   }, [cameraRollAllowed])
-  const checkCreation = async (cameraRoll = false, count = 1) => {
+  const checkCreation = async (cameraRoll = false) => {
     const active = sessionRef.current
     if (!active) throw new Error('Sign in to add a gallery')
-    await requireCreationAccess(base, active.token, cameraRoll, fetch, count)
+    await requireCreationAccess(base, active.token, cameraRoll)
   }
   const accountReadOnly = (gallery: GallerySummary) => (accountGalleries?.find((item) => item.slug === gallery.slug) ?? gallery).readOnly === true
   const localReadOnly = (id: string) => (catalogueRef.current ?? catalogue)?.galleries.find((record) => record.id === id)?.readOnly === true
@@ -1148,14 +1229,14 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   }
 
   // What a drop is allowed to do right now: nothing while a viewer or the
-  // loading shell owns the surface; creation checks the shared cap. Assigned
+  // loading shell owns the surface. Assigned
   // during render so the mount-stable subscription always reads the live
   // answer.
   dropContextRef.current = {
     blocked: Boolean(viewerState || accountViewer || eventViewerOpen) || catalogue === null,
   }
 
-  // A seeded add waits for sign-in so the server can check the shared cap.
+  // A seeded add waits for the correct account.
   useEffect(() => {
     if (!catalogue || !session) return
     const asked = (window as unknown as { __manoramaSeedRequested?: boolean }).__manoramaSeedRequested
@@ -1212,7 +1293,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // simply never reads what was warmed. Fire-and-forget throughout: a
   // detail is recognition, not evidence, and no failure is surfaced.
   useEffect(() => {
-    if (!session) return
+    if (!session || visit.aborted) return
     const owner = ownerSlug ?? session.ownerSlug
     if (accountGalleries) {
       for (const gallery of accountGalleries) {
@@ -1238,6 +1319,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       void vaultOfflineCardDetail({
         store: desktopOfflineStore,
         row: { kind: 'local', id: record.id },
+        signal: visit,
+        pendingDevice: !selfDevice && registeredDeviceId !== catalogue?.deviceId,
         detail: {
           stills: record.itemCount,
           videos: 0,
@@ -1266,7 +1349,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         },
       })
     }
-  }, [session, ownerSlug, accountGalleries, catalogue, deviceRows, devices, deviceKind])
+  }, [session, ownerSlug, accountGalleries, catalogue, deviceRows, devices, deviceKind, registeredDeviceId, visit])
 
   // The vault's persisted preferences and saved index load once; the cap
   // re-applies on every tier change because Free and Visionary resolve
@@ -1282,9 +1365,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   useEffect(() => {
     if (!session || !catalogue) return
     void loadVaultCapPreference(desktopVaultPersistence)
-      .then((preference) => applyVaultCap(desktopVault, accountTier, preference))
+      .then((preference) => applyVaultCap(desktopVault, preference))
       .catch(() => {})
-  }, [accountTier, session?.token, !!catalogue])
+  }, [session?.token, !!catalogue])
   // The rail tracker re-reads the vault on a short beat: a background fill
   // grows usage between renders and Settings can change the cap at any time,
   // so no state transition is a reliable refresh point. Each beat re-applies
@@ -1299,7 +1382,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       void loadVaultCapPreference(desktopVaultPersistence)
         .then(async (preference) => {
           if (cancelled) return
-          applyVaultCap(desktopVault, accountTier, preference)
+          applyVaultCap(desktopVault, preference)
           const usage = await desktopVault.usage()
           if (!cancelled) setVaultSpace({ measuredBytes: usage.measuredBytes, cap: desktopVault.cap })
         })
@@ -1308,7 +1391,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     tick()
     const timer = window.setInterval(tick, 2500)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [accountTier, savedGalleries, session?.token, !!catalogue])
+  }, [savedGalleries, session?.token, !!catalogue])
   // The settings sheet's own vault card writes the same persistence this
   // state reads — closing it is the moment to re-pull policy and saved list.
   useEffect(() => {
@@ -1781,6 +1864,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   }, [])
 
   const verifyStoredSession = useCallback(async (candidate: DesktopSession, alive: () => boolean = () => true): Promise<boolean> => {
+    if (visit.aborted) return false
     const run = ++sessionVerificationRun.current
     sessionRef.current = null
     verifiedOfflineAccountRef.current = null
@@ -1799,7 +1883,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     // the ordinary path, where the server's answer decides.
     const boundMaterial = offlineInspectionRef.current?.kind === 'enrolled' ? offlineInspectionRef.current.material : null
     if (boundMaterial && await matchesExpiredBoundToken(candidate.token, boundMaterial).catch(() => false)) {
-      if (!(alive() && sessionVerificationRun.current === run)) return false
+      if (visit.aborted || !(alive() && sessionVerificationRun.current === run)) return false
       setSessionResolved(true)
       setUnverifiedSession(null)
       setSessionVerification('signed-out')
@@ -1818,7 +1902,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     }
     const proof = await checkDesktopAccount(base, candidate.token)
     const outcome = proof.status
-    const current = () => alive() && sessionVerificationRun.current === run
+    const current = () => !visit.aborted && alive() && sessionVerificationRun.current === run
     if (!current()) return false
     setSessionResolved(true)
     if (proof.status === 'verified') {
@@ -1835,7 +1919,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           await syncDesktopOfflineLibrarySession({ session: offlineProof })
           // A rebind advances the native slot — the launch-time inspection
           // every slot-guarded operation reads from is stale past this point.
-          void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
+          void inspectDesktopOfflineLaunch().then(next => { if (current()) onOfflineInspection(next) }).catch(() => undefined)
         } catch {
           if (current()) setRepair(true)
         }
@@ -1870,9 +1954,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setUnverifiedSession(candidate)
     setSessionVerification('unreachable')
     setAuthError('manorama could not verify your sign-in. Check your connection, or try again in a moment.')
-    onSessionVerification('unreachable')
+    onSessionVerification('connection-failed')
     return false
-  }, [base, revokeOfflineAccess, runSync, onSessionVerification, onOfflineInspection])
+  }, [base, revokeOfflineAccess, runSync, onSessionVerification, onOfflineInspection, visit])
 
   // The dims backfill runs after the Library is up — catalogues scanned
   // before the shell reported image dims carry nothing but the 1200×800
@@ -1925,6 +2009,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
 
   const [repair, setRepair] = useState(false)
   useEffect(() => {
+    if (visit.aborted) return
     let active = true
     const initialRun = sessionVerificationRun.current
     inbox.callbacks = {
@@ -1950,7 +2035,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     for (const deliver of inbox.queued.splice(0)) deliver()
     void (async () => {
       const stored = await getSession()
-      if (!active || sessionVerificationRun.current !== initialRun) return
+      if (!active || visit.aborted || sessionVerificationRun.current !== initialRun) return
       if (stored) await verifyStoredSession(stored, () => active)
       else {
         setSessionVerification('signed-out')
@@ -1965,9 +2050,13 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     })()
     return () => {
       active = false
+      sessionVerificationRun.current += 1
+      sessionRef.current = null
+      for (const url of savedThumbsRef.current.values()) URL.revokeObjectURL(url)
+      savedThumbsRef.current = new Map()
       inbox.callbacks = undefined
     }
-  }, [base, verifyStoredSession])
+  }, [base, verifyStoredSession, visit])
 
   // A failed launch check must not probe folders, mint a device ID or
   // rewrite the catalogue. A successful retry enters this effect once.
@@ -2102,6 +2191,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       setAccountGalleries(null)
       setDeviceRows([])
       setDevices([])
+      setRegisteredDeviceId(null)
       setGalleriesFailed(false)
       setDevicesFailed(false)
       setSlugFailed(false)
@@ -2135,11 +2225,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     )
     void fetchDevices(base, session.token, fetch, controller.signal).then(
       (rows) => { if (alive()) setDevices(rows) },
-      () => { if (alive()) setDevices([]) },
+      () => { /* A transient outage is not evidence that a device was removed. */ },
     )
+    const generation = activationGeneration.current
     void fetchAccountProfile(base, session.token, fetch, controller.signal).then(
       (account) => {
-        if (!alive()) return
+        if (!alive() || generation !== activationGeneration.current) return
         setAccountProfile(account)
         setOwnerSlug(account.ownerSlug)
         setSlugFailed(false)
@@ -2155,7 +2246,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           if (catalogueRef.current) void runSync(catalogueRef.current, refreshed)
         }
       },
-      () => { if (alive()) setSlugFailed(true) },
+      () => { if (alive() && generation === activationGeneration.current) setSlugFailed(true) },
     )
     return () => controller.abort()
   }, [base, session, syncState, runSync, accountRevision])
@@ -2231,7 +2322,10 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       await registerDevice(base, session.token, deviceId, kind).catch(() => null)
       if (!active) return
       const rows = await fetchDevices(base, session.token).catch(() => null)
-      if (active && rows) setDevices(rows)
+      if (active && rows) {
+        setDevices(rows)
+        setRegisteredDeviceId(deviceId)
+      }
     })()
     return () => { active = false }
   }, [base, session?.token, deviceId])
@@ -2595,7 +2689,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     if (!selected.length) return
     setDropCommitting(true)
     try {
-      await checkCreation(false, selected.length)
+      await checkCreation()
       const committed = await commitDroppedRoots(selected.map((c) => c.path), seq)
       const committedPaths = new Set(committed.map(normalizeRootPath))
       // Whatever the shell still holds of THIS drop — deselected rows,
@@ -3195,7 +3289,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       ?? catalogue?.galleries.find((gallery) => gallery.id === id)
     if (!record) return
     if (!isReferencedRecord(record)) {
-      void checkCreation(record.creationSource === 'camera-roll').then(() => presentShare(id)).catch((error) => setNotice(error.message))
+      void checkCreation().then(() => presentShare(id)).catch((error) => setNotice(error.message))
       return
     }
     // Graduation is the product's own rule: publishing needs bytes the
@@ -3203,7 +3297,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     // gallery, same id, new storage truth.
     void (async () => {
       try {
-        await checkCreation(true)
+        await checkCreation()
         requireLocalEdit(id)
         const parentPath = await pickGalleryFolder()
         if (!parentPath) return
@@ -3390,6 +3484,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     void verifyStoredSession(unverifiedSession)
   }
 
+  const lockLibrary = () => {
+    if (!sessionRef.current || offlineMaterial?.state !== 'active' || offlineSnapshotInconsistent) return
+    sessionRef.current = null
+    sessionVerificationRun.current += 1
+    inbox.queued.length = 0
+    vaultOpenAbortRef.current?.abort()
+    disposeOpenLease()
+    onLockLibrary()
+  }
+
   const signOut = () => {
     sessionRef.current = null
     inbox.queued.length = 0
@@ -3452,6 +3556,17 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       )
     }
   }
+
+  // Carry only a destination across verification. Never queue a write,
+  // picker, or upload; the user chooses again inside the authenticated UI.
+  const initialRequest = useRef(request)
+  useEffect(() => {
+    if (visit.aborted || !session || !catalogue || session !== sessionRef.current) return
+    const destination = initialRequest.current
+    initialRequest.current = 'sync'
+    if (destination === 'settings') openSettings()
+    if (destination === 'add') setAddChooserOpen(true)
+  }, [session, catalogue, visit])
 
   // One explicit step at a time, with the stop check between steps: macOS
   // may ask permission once for each older copy, so the owner must be able
@@ -3824,8 +3939,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
    *  row required. The lease's materialized object URLs stay leased to the
    *  viewer until the next open or close releases them. */
   const openSavedGallery = async (saved: OfflineGridGallery) => {
+    vaultOpenAbortRef.current?.abort()
+    const abort = new AbortController()
+    vaultOpenAbortRef.current = abort
     try {
       const lease = await desktopOfflineStore.open({ owner: saved.owner, slug: saved.slug, galleryId: saved.galleryId })
+      if (abort.signal.aborted) { lease?.dispose(); return }
       if (!lease) throw new Error('missing lease')
       disposeOpenLease()
       openLeaseRef.current = lease
@@ -3837,7 +3956,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         ...(lease.encryptedResolver ? { encryptedResolver: lease.encryptedResolver } : {}),
       })
     } catch {
-      setNotice('That saved copy could not be opened — remove it from Settings')
+      if (!abort.signal.aborted) setNotice('That saved copy could not be opened — remove it from Settings')
     }
   }
 
@@ -4262,42 +4381,33 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 <img src="/manorama-merged-logo.png" alt="manorama" class="landing-brand-mark" />
               </span>
             </header>
-            {/* The door-style welcome is macOS-shell presentation: the
-                marker is stamped by the SwiftUI shell's user script, so
-                Windows/Linux Tauri builds keep the icon chooser and copy. */}
+            <h1><span class="desktop-welcome-h1-line">Your <em>photographic</em> life.</span> <span class="desktop-welcome-h1-line">One beautiful <em>Library</em>.</span></h1>
+            {/* SwiftUI uses labelled buttons; Tauri keeps the icon chooser. */}
             {hasMacosShell() ? (
-              <>
-                <h1><span class="desktop-welcome-h1-line">Your <em>photographic</em> life.</span> <span class="desktop-welcome-h1-line">One beautiful <em>Library</em>.</span></h1>
-                <p class="landing-brand-intro">Pick a folder on this Mac. Or paste a Dropbox, Google Drive, iCloud or MEGA public shared folder. manorama turns it into a full-screen gallery that you can add to your Library and even share with others.</p>
-                <div class="desktop-signin">
+              <div class="desktop-signin">
+                {[...SIGN_IN_PROVIDERS]
+                  .sort((a, b) => (a.id === 'apple' ? -1 : b.id === 'apple' ? 1 : 0))
+                  .map(({ id, label, Glyph }) => (
+                    <button type="button" class={`desktop-signin-button desktop-signin-button--${id}`} key={id} onClick={() => signIn(id)}>
+                      <Glyph />
+                      <span>Continue with {label}</span>
+                    </button>
+                  ))}
+              </div>
+            ) : (
+              <div class="desktop-signin">
+                <span class="desktop-signin-lead">Continue with</span>
+                <div class="desktop-signin-icons">
                   {[...SIGN_IN_PROVIDERS]
                     .sort((a, b) => (a.id === 'apple' ? -1 : b.id === 'apple' ? 1 : 0))
                     .map(({ id, label, Glyph }) => (
-                      <button type="button" class={`desktop-signin-button desktop-signin-button--${id}`} key={id} onClick={() => signIn(id)}>
+                      <button type="button" class="desktop-signin-icon" key={id} aria-label={`Continue with ${label}`} onClick={() => signIn(id)}>
                         <Glyph />
-                        <span>Continue with {label}</span>
+                        <span class="desktop-signin-label">{label}</span>
                       </button>
                     ))}
                 </div>
-              </>
-            ) : (
-              <>
-                <h1>Your shared folders, shown properly</h1>
-                <p class="landing-brand-intro">Pick a folder on this Mac, or paste a shared Dropbox, Google Drive, iCloud or MEGA album link. manorama turns it into a quiet, full-screen gallery at your own address.</p>
-                <div class="desktop-signin">
-                  <span class="desktop-signin-lead">Continue with</span>
-                  <div class="desktop-signin-icons">
-                    {[...SIGN_IN_PROVIDERS]
-                      .sort((a, b) => (a.id === 'apple' ? -1 : b.id === 'apple' ? 1 : 0))
-                      .map(({ id, label, Glyph }) => (
-                        <button type="button" class="desktop-signin-icon" key={id} aria-label={`Continue with ${label}`} onClick={() => signIn(id)}>
-                          <Glyph />
-                          <span class="desktop-signin-label">{label}</span>
-                        </button>
-                      ))}
-                  </div>
-                </div>
-              </>
+              </div>
             )}
             {authError ? <p class="landing-note" role="alert">{authError}</p> : null}
             {unverifiedSession ? (
@@ -4313,7 +4423,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               // the unlocked scope without a password re-entry matters.
               <div class="desktop-verify-actions">
                 <button type="button" class="desktop-verify-retry" onClick={offlineResume.onReturn}>
-                  Return to offline Library
+                  Back to Library
                 </button>
               </div>
             ) : null}
@@ -4567,7 +4677,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     return !(accountGalleries ?? []).some((gallery) => gallery.slug === saved.slug)
   })
   const galleryCount = accountProfile?.galleryCount ?? ((accountGalleries?.length ?? 0) + deviceRows.length)
-  const accountGalleryLimit = accountProfile?.galleryLimit ?? galleryLimit(accountTier)
 
   const localStripCard = (record: LocalGalleryRecord) => {
     const state = availability[record.id] ?? 'available'
@@ -4734,6 +4843,22 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     <main class="admin-page admin-page--selector desktop-catalogue" data-admin-ready="true">
       <div class="desktop-titlebar" data-tauri-drag-region />
 
+      {exploring && session ? <ExploreVisionary key={session.ownerSlug} onClose={() => setExploring(false)}
+        start={accountProfile?.cameraRollTrialAvailable ? current => tryCameraRoll(eventClusteringClient(),
+          () => confirmIndex(base, session.token), () => current() && sessionRef.current?.token === session.token) : undefined}
+        onStarted={trialEndsAt => {
+          if (sessionRef.current?.token !== session.token) return
+          activationGeneration.current += 1
+          setAccountRevision(n => n + 1)
+          setAccountProfile(profile => profile && ({ ...profile, cameraRollTrialAvailable: false, trialEndsAt }))
+          setExploring(false)
+          setCameraRollOpen(true)
+        }}>
+        <div onClick={interceptSettingsLink}>
+          <UpgradeLink apiBase={base} sessionToken={session.token} className="admin-upgrade-link" onUpgraded={() => { setExploring(false); setAccountRevision(n => n + 1) }} />
+        </div>
+      </ExploreVisionary> : null}
+
       <div class="admin-content">
         {/* The same two-column anatomy as the web Library: the rail carries
             mark + build tag, the heading's actions (Add, Sync, Settings —
@@ -4741,21 +4866,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             copyright; the cards scroll beside it. */}
         {/* Anchors in the rail (the Free tier's upgrade mailto) open in the
             system browser — the same interception the Settings surface uses. */}
-        <aside class={quietActive ? 'admin-rail lib-quiet-rail' : 'admin-rail'} onClick={interceptSettingsLink}>
-          <div class="admin-brand">
-            <img class="admin-brand-mark" src="/manorama-merged-logo.png" alt="manorama" width="280" height="94" />
-            <p class="admin-version">version {buildCommit}</p>
-          </div>
+        <LibraryRail quiet={quietActive} onClick={interceptSettingsLink}>
           <div class="admin-library-heading">
-            <div class="admin-library-titlebar">
-              <h1 class="admin-galleries-heading" id="galleries-heading">Library</h1>
-            </div>
+            <LibraryTitle />
             {/* The Library is one product with two mutually exclusive modes
                 — the toggle answers the title directly beneath it, a breath
                 of air, then the row carrying the active mode's actions. */}
             <div class="admin-library-mode-row">
-              <LibraryModeToggle cameraRollAllowed={cameraRollAllowed} mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
+              <LibraryModeToggle cameraRollAllowed={cameraRollAllowed || !!session} mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
                 cameraRollTriggerRef.current = trigger
+                if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
                 if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
                 else closeCameraRoll()
               }} />
@@ -4763,15 +4883,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             <div class="admin-heading-actions">
               {/* Settings leads either mode's row — the one action both
                   modes share — and the mode's own actions follow it. */}
-              <button
-                type="button"
-                class="admin-button admin-settings-pill"
-                aria-label="Settings"
-                aria-expanded={settingsOpen ? 'true' : 'false'}
-                onClick={() => { (settingsOpen || settingsClosing) ? requestCloseSettings() : openSettings() }}
-              >
-                <SettingsIcon />
-              </button>
+              <LibrarySettingsButton open={settingsOpen} onClick={() => { (settingsOpen || settingsClosing) ? requestCloseSettings() : openSettings() }} />
               {cameraRollOpen ? <>
                 {/* The Camera Roll's row: the folder the mode reads, then a
                     fresh scan on demand — new photographs land in the folder
@@ -4799,30 +4911,21 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                     void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
                   }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>}
               </> : <>
-                {/* Quiet view: sinks every word in the gallery list to a
-                    whisper so only the photographs remain. The rail dims to
-                    half — the toggle stays the way back. */}
-                <button
-                  type="button"
-                  class="admin-button lib-quiet-toggle"
-                  aria-pressed={quiet ? 'true' : 'false'}
-                  aria-label={quiet ? 'Show the words' : 'Quiet view — hide the words'}
-                  title={quiet ? 'Show the words' : 'Quiet view — hide the words'}
-                  onClick={() => { syncQuietFade(document.querySelector('.gallery-list')); setQuiet((on) => !on) }}
-                >
-                  <QuietIcon />
-                </button>
-                <button type="button" class="admin-button admin-button--solid admin-add-pill" onClick={() => setAddChooserOpen(true)} disabled={busy}><span aria-hidden="true">+</span> Add Gallery</button>
+                <LibraryActions quiet={quiet} onQuiet={onQuiet} onAdd={() => setAddChooserOpen(true)} busy={busy} />
               </>}
             </div>
           </div>
           {session ? (
             <p class="admin-library-sub">
               You are a manorama <strong>{accountTier === 'pro' ? 'Visionary' : 'Free User'}</strong> hosting{' '}
-              <strong>{galleryCount}</strong> of {accountGalleryLimit} galleries.
-              {accountTier === 'free' ? <> <UpgradeLink apiBase={base} sessionToken={session.token} className="admin-upgrade-link" onUpgraded={() => setAccountRevision((revision) => revision + 1)} /></> : null}
+              <strong>{galleryCount}</strong> {galleryCount === 1 ? 'gallery' : 'galleries'}.
+              {accountTier === 'free' ? <> <button type="button" class="admin-upgrade-link" onClick={() => setExploring(true)}>Explore Visionary</button></> : null}
             </p>
           ) : null}
+          {offlineMaterial?.state === 'active' && !offlineSnapshotInconsistent && !cameraRollOpen ?
+            <div class="library-device-actions">
+              <button type="button" class="admin-button" disabled={busy || offlineActionBusy} onClick={lockLibrary}>Lock Library</button>
+            </div> : null}
           {/* The rail's one photograph gets the visual beat right after
               the account line — vault and devices trail it so the ad
               never drops below the fold on a short window. */}
@@ -4873,7 +4976,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             onForgetPending={busy}
           />
           <p class="admin-copyright">© 2026 Mahesh Shantaram / <a {...externalAnchor(AUTHOR_URL)}>thecontrarian.in</a><br />Photographs in galleries belong to their respective owners.</p>
-        </aside>
+        </LibraryRail>
         <section class={quietActive ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
           {cameraRollOpen && cameraRollAllowed && !settingsOpen && !settingsClosing ? (
             <CameraRoll
@@ -4999,7 +5102,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 type="button"
                 id="local-galleries-title"
                 class="lib-section-title lib-hidden-toggle"
-                aria-expanded={localOpen}
+                aria-expanded={localOpen ? 'true' : 'false'}
                 onClick={() => setLocalOpen((open) => !open)}
               >
                 <SectionChevron open={localOpen} />
@@ -5010,7 +5113,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               </button>
               {localOpen ? (
                 <>
-                  <p class="lib-section-sub">Folders on your devices — the originals stay where they are, referenced in place. This Mac’s folders show covers; the others list a count and their pill.</p>
+                  <p class="lib-section-sub">
+                    {hiddenDeviceGalleries.length + hiddenLocalGalleries.length > 0
+                      ? `${visibleDeviceGalleries.length + compactLocalGalleries.length} shown here · ${hiddenDeviceGalleries.length + hiddenLocalGalleries.length} in Hidden galleries. `
+                      : null}
+                    Originals stay in their folders. Covers appear for folders on this Mac.
+                  </p>
                   {ghostDeviceGalleries.length ? (
                     <ul class="lib-list">
                       {ghostDeviceGalleries.map(deviceGhostCard)}
@@ -5034,16 +5142,21 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 type="button"
                 id="lib-compact-title"
                 class="lib-section-title lib-compact-title lib-hidden-toggle"
-                aria-expanded={cloudOpen}
+                aria-expanded={cloudOpen ? 'true' : 'false'}
                 onClick={() => setCloudOpen((open) => !open)}
               >
                 <SectionChevron open={cloudOpen} />
                 Cloud galleries <span class="lib-hidden-count">({compactAccountGalleries.length + hiddenAccountGalleries.length})</span>
               </button>
               {cloudOpen ? (
-                <ul class="lib-compact-grid" ref={accountGridRef} onPointerDown={beginCardDrag('cloud')}>
-                  {compactAccountGalleries.map(accountCompactCard)}
-                </ul>
+                <>
+                  {hiddenAccountGalleries.length ? <p class="lib-section-sub">
+                    {compactAccountGalleries.length} shown here · {hiddenAccountGalleries.length} in Hidden galleries.
+                  </p> : null}
+                  <ul class="lib-compact-grid" ref={accountGridRef} onPointerDown={beginCardDrag('cloud')}>
+                    {compactAccountGalleries.map(accountCompactCard)}
+                  </ul>
+                </>
               ) : null}
             </section>
           ) : null}
@@ -5137,7 +5250,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               onUnlinkIdentity={(provider) => void unlinkIdentity(provider)}
               tier={accountTier}
               galleryCount={galleryCount}
-              galleryLimit={accountGalleryLimit}
               localCount={galleries.length + remoteDeviceGalleries.length}
               hiddenCount={hiddenCount}
               upgradeHref="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade"
@@ -5158,7 +5270,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 <>
                   <ActionGroup label="This Mac">
                     <ActionRow label="Device" value={catalogue?.deviceLabel} chevron={false} />
-                    {/* Local mirrors share the account allowance on both tiers. */}
                     {session ? (
                       <>
                         <ActionRow
@@ -5188,8 +5299,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                             label="Offline viewing"
                             value={offlineMaterial
                               ? offlineSnapshotInconsistent ? 'Needs repair'
-                                : offlineMaterial.state === 'revoked' ? 'Turned off' : 'Set up'
-                              : offlineInspection?.kind === 'unenrolled' ? 'Not set up'
+                                : offlineMaterial.state === 'revoked' ? 'Disabled'
+                                : offlineMaterial.exp <= Math.floor(Date.now() / 1000) ? 'Expired' : 'Enabled'
+                              : offlineInspection?.kind === 'unenrolled' ? 'Not configured'
                               : offlineInspection?.kind === 'unavailable' ? 'Unavailable'
                               : offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered ? 'Setup incomplete'
                               : offlineInspection ? 'Needs repair' : 'Checking…'}
@@ -5337,13 +5449,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                       </>
                     ) : null}
                   </ActionGroup>
-                  {cameraRollAllowed ? <CameraRollFolderAction /> : <p class="m-note">Camera Roll is included with Visionary, with a one-month trial from sign-up.</p>}
-                  {/* The same vault card the iOS Settings hosts: usage, cap,
-                      load policy, per-gallery purge, Forget everything. The
-                      controller resolves the live tier on every call. */}
+                  {cameraRollAllowed ? <CameraRollFolderAction /> : <p class="m-note">Explore Visionary to try Camera Roll with sample photographs.</p>}
                   <VaultSettings
-                    controller={createDesktopVaultSettings(() => accountTier, libraryLoader)}
-                    tier={accountTier}
+                    controller={createDesktopVaultSettings(libraryLoader)}
                     embedded
                     usageBreakdown={false}
                   />
@@ -5431,7 +5539,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               onRefresh={isReferencedRecord(detailsRecord) ? undefined : () => rescan(detailsRecord)}
               onRemove={() => remove(detailsRecord)}
               onRevealFolder={isReferencedRecord(detailsRecord) ? undefined : () => { void revealFolder(detailsRecord) }}
-              upgrade={session ? { apiBase: base, sessionToken: session.token, onUpgraded: () => setAccountRevision((revision) => revision + 1) } : undefined}
             />
           </div>
         </Sheet>
@@ -5490,7 +5597,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                   device-level forget is the documented exception, so the note
                   names the way out instead of leaving a dead button. */}
               {cardMenu.gallery.readOnly ? (
-                <p>Read-only while the account is over its gallery limit. Forget the device that published it to free its galleries — or upgrade to Visionary.</p>
+                <p>{GALLERY_READ_ONLY_MESSAGE}</p>
               ) : null}
               {session ? (
                 <button type="button" disabled={busy || cardMenu.gallery.readOnly} onClick={() => { void setGalleryHidden(cardMenu, !cardMenu.gallery.hidden) }}>
@@ -5622,7 +5729,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               sourceUrl={galSettingsGallery.sourceUrl}
               readOnly={isLocked(galSettingsGallery)}
               mediaCount={summaryMediaCount(galSettingsGallery)}
-              upgradeHref="mailto:mahesh@thecontrarian.in?subject=Manorama%20upgrade"
               onOpen={() => { const g = galSettingsGallery; setGalSettingsSlug(null); void openAccountGallery(g, 0) }}
               onReorder={() => { const g = galSettingsGallery; setGalSettingsSlug(null); void openAccountGallery(g, 0, true) }}
               currentPhotoId={() => ''}

@@ -27,12 +27,11 @@ export const QueuesInfo = () => (
     <ul>
       <li><strong>Stalled after signup</strong> — they signed up more than two days ago and still have not made a gallery. The window in which a nudge works is short.</li>
       <li><strong>Created, never shared</strong> — they did the work of making a gallery but never sent the link to anyone. Often that means confusion at the last step, or they never understood that sharing is the point.</li>
-      <li><strong>Near or at cap</strong> — free owners approaching the 9-gallery limit. Your warmest upgrade prospects: they are clearly getting value and are about to hit a wall.</li>
       <li><strong>Lapsing</strong> — people who were active and then went quiet for a fortnight. One "anything I can help with?" now is worth ten apologies later.</li>
       <li><strong>Source trouble</strong> — their cloud folder is failing to scan. Usually fixable in a minute, but only if someone tells them.</li>
       <li><strong>New paid</strong> — people who started paying in the last week. A thank-you costs nothing and is remembered.</li>
     </ul>
-    <p>Nothing here sends itself. <strong>Copy draft</strong> puts a pre-written personal note on your clipboard; <strong>Open in mail</strong> starts an email with the same words filled in; <strong>Done</strong> only hides the row until you reload. The Comp button on the near-cap tab gifts Visionary free of charge.</p>
+    <p>Nothing here sends itself. <strong>Copy draft</strong> puts a pre-written personal note on your clipboard; <strong>Open in mail</strong> starts an email with the same words filled in; <strong>Done</strong> only hides the row until you reload.</p>
     <p>The deeper learning is in which tabs fill up. Stalled growing means the first-run experience confuses people. Never-shared growing means the product does not explain its own purpose. Source trouble growing means a provider has probably changed or broken something. Lapsing growing means people are not finding a reason to come back.</p>
   </>
 )
@@ -62,7 +61,7 @@ export const CohortsInfo = () => (
 export const PlansInfo = () => (
   <>
     <p>Three small panels about money and its pressure points. <strong>Tier split</strong> is the simple census — how many owners are free and how many pay for Visionary. <strong>Conversions</strong> counts upgrades and downgrades in the selected period; the percentage is upgrades as a share of the free owners who were around when the period began. The downgrade breakdown matters more than the total: webhook downgrades come straight from the app store — a cancellation, an expiry, a failed payment — while admin downgrades mean a human did it deliberately. Different problems entirely.</p>
-    <p><strong>Gallery pressure</strong> is the one to build intuition for. The histogram shows how many free owners sit at each gallery count — the bars at 7, 8 and 9 are people approaching or at the free cap. They are simultaneously your best upgrade prospects and a quiet warning: if owners pile up at the cap and stall rather than upgrade, the limit is costing you customers instead of converting them. Read-only galleries belong to owners who dropped back to free with more galleries than the cap allows — nothing is deleted, but those galleries freeze until the owner upgrades again, so the count measures how much pain the cap is causing right now. Camera-roll revocations count owners who withdrew the app's photo-library permission in the period — a privacy-trust signal that should stay near zero.</p>
+    <p>Changing plans affects access to Camera Roll. Gallery permissions, saved copies and Vault settings stay the same. A legacy read-only count after migration needs investigation.</p>
   </>
 )
 
@@ -85,7 +84,7 @@ export const AcquisitionInfo = () => (
 export const DirectoryInfo = () => (
   <>
     <p>The full roster — every person who has ever signed up, fifty rows at a time. This is where the rest of the page becomes people: the tiles on the first card are buttons, and clicking one brings you here filtered to exactly the owners behind that number.</p>
-    <p>Read a row as a short biography: their plan, how many galleries they have made against their cap, which cloud providers they pull from, whether they use the native apps or only the web, when they were last active and in which country, when they joined, and how they found you. Click anywhere on a row for the full dossier — activity history, galleries, devices — plus the few account actions that exist, such as disabling sign-in or upgrading someone to Visionary.</p>
+    <p>Read a row as a short biography: their plan, how many galleries they have made, which cloud providers they pull from, whether they use the native apps or only the web, when they were last active and in which country, when they joined, and how they found you. Click anywhere on a row for the full dossier — activity history, galleries, devices — plus the few account actions that exist, such as disabling sign-in or upgrading someone to Visionary.</p>
     <p>Two habits worth forming. First: when a number elsewhere surprises you, do not theorise — drill in and look at the actual rows. Ten real accounts teach more than an hour of staring at percentages. Second: keep an eye on the count beside Filters. A searched or filtered list can look emptier than reality, and the number in brackets on that button is the only reminder that you are looking at a slice rather than the whole roster.</p>
   </>
 )

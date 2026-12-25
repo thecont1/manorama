@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'hono/jsx'
-import type { NativeTier } from '../lib/billing'
 import type { OfflineGallerySummary } from '../lib/offline-gallery'
 import type { VaultCapPreference, VaultSettingsController, VaultSettingsSnapshot } from '../lib/vault-settings'
-import { FREE_VAULT_CAP_BYTES } from '../lib/vault-settings'
+import { DEFAULT_VAULT_CAP_BYTES } from '../lib/vault'
 import '../styles/vault-settings.css'
 
 type Props = {
   controller: VaultSettingsController
-  tier?: NativeTier
   onClose?: () => void
   /** Settings embeds the same live storage controls without a second shell. */
   embedded?: boolean
@@ -30,8 +28,7 @@ export const formatBytes = (bytes: number): string => {
 const formatCap = (cap: number | null): string =>
   cap === null ? 'Unlimited' : formatBytes(cap)
 
-const FREE_CAP_CHOICES = [64, 128, 256].map((mib) => mib * MIB)
-const PRO_CAP_CHOICES = [512, 1024, 2048].map((mib) => mib * MIB)
+const capChoices = [64, 128, 256, 512, 1024, 2048].map(mib => mib * MIB)
 
 type PendingAction =
   | { kind: 'cap' }
@@ -42,8 +39,7 @@ type PendingAction =
  *  destructive per-gallery / whole-vault purges behind explicit confirmation.
  *  Nothing here touches the server or a provider — every byte lives only on
  *  this device. */
-export default function VaultSettings({ controller, tier, onClose, embedded = false, usageBreakdown = true }: Props) {
-  const isPro = tier === 'pro'
+export default function VaultSettings({ controller, onClose, embedded = false, usageBreakdown = true }: Props) {
   const [snapshot, setSnapshot] = useState<VaultSettingsSnapshot | null>(null)
   const [pending, setPending] = useState<PendingAction | null>(null)
   const [armed, setArmed] = useState<PendingAction | null>(null)
@@ -103,8 +99,7 @@ export default function VaultSettings({ controller, tier, onClose, embedded = fa
     void run(action, () => controller.forgetEverything())
   }
 
-  const capChoices = isPro ? [...FREE_CAP_CHOICES, ...PRO_CAP_CHOICES] : FREE_CAP_CHOICES
-  const currentCapValue = snapshot?.cap === null ? 'unlimited' : String(snapshot?.cap ?? FREE_VAULT_CAP_BYTES)
+  const currentCapValue = snapshot?.cap === null ? 'unlimited' : String(snapshot?.cap ?? DEFAULT_VAULT_CAP_BYTES)
 
   const galleryLabel = (gallery: OfflineGallerySummary): string =>
     gallery.status === 'cached' ? gallery.title : 'Unreadable cache'
@@ -176,14 +171,13 @@ export default function VaultSettings({ controller, tier, onClose, embedded = fa
               {capChoices.map((bytes) => (
                 <option key={bytes} value={String(bytes)}>{formatBytes(bytes)}</option>
               ))}
-              {isPro ? <option value="unlimited">Unlimited</option> : null}
+              <option value="unlimited">Unlimited</option>
             </select>
             <SelectChevron />
           </span>
         </label>
         <p class="native-vault-note">
           The limit is an upper bound, not reserved space — the vault still needs free disk to write.
-          {!isPro ? ` Larger limits and unlimited storage come with manorama Visionary.` : ''}
         </p>
 
         <h2>Cached galleries</h2>

@@ -5,7 +5,6 @@ import { Segmented } from './ui/Segmented'
 import { TopBar } from './ui/TopBar'
 import type { AuthProvider } from '../lib/identity-repository'
 import type { Theme } from '../lib/owner-theme'
-import { galleryLimitMessage } from '../../packages/core/account'
 
 export type AccountIdentityWeb = { provider: AuthProvider; displayName?: string; email?: string }
 
@@ -31,7 +30,6 @@ type Props = {
   tier: 'free' | 'pro'
   /** Account-wide total, including hidden galleries and every device mirror. */
   galleryCount: number
-  galleryLimit: number
   /** Hidden galleries are the concealment set across cloud, local, and
    *  device galleries — only native shells pass this. */
   hiddenCount?: number
@@ -146,16 +144,13 @@ export function WebSettings(props: Props) {
 
       <ActionGroup
         label="Allowance"
-        note="Cloud and Local galleries share one account-wide allowance. Hidden galleries and each device mirror count; pinning adds no extra count. Galleries never expire."
+        note="Unlimited Cloud and Local galleries. Galleries never expire and stay editable on either plan."
       >
         <ActionRow label="Plan" value={props.tier === 'pro' ? 'Visionary' : 'Free User'} chevron={false} />
-        <ActionRow label="Galleries" value={`${props.galleryCount} of ${props.galleryLimit}`} chevron={false} />
+        <ActionRow label="Galleries" value={`${props.galleryCount}`} chevron={false} />
         {props.localCount != null ? <ActionRow label="Local galleries" value={props.localCount} chevron={false} /> : null}
         {props.hiddenCount != null ? <ActionRow label="Hidden galleries" value={props.hiddenCount} chevron={false} /> : null}
         {props.tier === 'free' ? <ActionRow label="Upgrade" href={props.upgradeHref} /> : null}
-        {props.galleryCount >= props.galleryLimit ? (
-          <p class="m-note m-panel-note" role="status">{galleryLimitMessage(props.tier)}</p>
-        ) : null}
       </ActionGroup>
 
       <ActionGroup label="Appearance">

@@ -405,7 +405,7 @@ export const blockProductionApi = async (page: Pick<Page, 'route'>): Promise<{ c
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ ownerSlug: 'thecontrarian', tier: 'pro', trialEndsAt: null, galleryCount: 2, galleryLimit: 99 }),
+      body: JSON.stringify({ ownerSlug: 'thecontrarian', tier: 'pro', trialEndsAt: null, galleryCount: 2, cameraRollTrialAvailable: false }),
     }))
   // The app-freshness check would otherwise hit the live release feed and
   // insert the update banner mid-test — a real release once published

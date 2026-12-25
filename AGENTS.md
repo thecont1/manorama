@@ -78,11 +78,12 @@ exactly as before.
 4. **No private Apple APIs.** Any WebKit `_features` frame-rate trick is an automatic App
    Store rejection. The supported lever is `CADisableMinimumFrameDurationOnPhone` in
    `Info.plist`.
-5. **Tier changes go through `setUserTier`.** It writes the tier *and* reconciles every
-   gallery's state in one idempotent, ordered batch: on demotion, the account's galleries
-   beyond the new cap — counted chronologically, oldest first — become read-only; on
-   promotion, every read-only gallery returns to full life in the same batch. A bare
-   `tier` UPDATE strands galleries in the wrong state in both directions.
+5. **Tier changes go through `setUserTier` (owner amendment, 2026-12-25, 0.7.0).**
+   Apply billing events idempotently and in order. Change capability entitlements
+   only, never gallery state. A lapse does not restrict existing work or purge
+   Vault contents. Vault storage is not an entitlement (owner amendment,
+   2026-12-25): both plans have the same device settings, including unlimited.
+   Never change a storage preference or evict a copy because of a plan change.
 6. **No ambient surfaces.** No screensaver, widget, Lock Screen, StandBy, Apple TV, or
    Vision Pro work. manorama is a place people come to with the intent to look at
    photographs. Permanently out of scope unless the owner says otherwise.
@@ -101,12 +102,11 @@ exactly as before.
     "Cloud galleries" or "Local galleries" — any gallery can be pinned, and pinning or
     unpinning touches nothing else, because galleries carry no lifecycle state at all:
     they are permanent until the owner deletes them.
-12. **Local galleries draw from the same account-wide count as Cloud galleries —
-    9 for Free, 99 for Visionary — each mirror counting once per device.** The
-    synced rows are only mirrors of catalogues that live on the devices, so they
-    are never deleted on demotion: they reconcile to read-only like every other
-    gallery and revive on return, while the devices' own catalogues stay theirs.
-    We take no responsibility for the local catalogue itself.
+12. **Unlimited Cloud and Local galleries on both plans (owner amendment,
+    2026-12-25, 0.7.0).** Retire 9/99. No gallery count, device mirror, age,
+    visibility or creation source may limit gallery creation or management.
+    Camera Roll is a capability; galleries made with it remain ordinary,
+    fully editable galleries after expiry. Local catalogues belong to devices.
 13. **Pixelated images are anathema.** Never render a bitmap larger than its
     intrinsic pixel dimensions — thumbnails, compact covers, strips included.
     If a provider cannot offer a larger rendition, the surface shrinks to the

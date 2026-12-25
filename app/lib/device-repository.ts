@@ -8,7 +8,6 @@ import {
   type Device,
   type DeviceKind,
 } from '../../packages/core/devices'
-import { accountGalleryReconciliationStatements } from './gallery-repository'
 import { noteOwnerEvent } from './owner-events'
 
 export type DeviceEnv = { DB?: D1Database }
@@ -135,7 +134,6 @@ export const forgetDevice = async (ownerId: string, id: string, env?: DeviceEnv)
   const results = await db.batch([
     db.prepare('DELETE FROM device_galleries WHERE owner_id = ? AND device_id = ?').bind(ownerId, id),
     db.prepare('DELETE FROM devices WHERE owner_id = ? AND id = ?').bind(ownerId, id),
-    ...accountGalleryReconciliationStatements(ownerId, db),
   ])
   return ((results[0]?.meta.changes ?? 0) > 0) || ((results[1]?.meta.changes ?? 0) > 0)
 }

@@ -1,13 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import {
   AUTH_PROVIDERS,
-  canCreateGallery,
   canUseCameraRoll,
-  FREE_GALLERY_LIMIT,
-  PAID_GALLERY_LIMIT,
   GALLERY_READ_ONLY_MESSAGE,
-  galleryLimit,
-  galleryLimitMessage,
   trialEndsAtFor,
   normalizeSlug,
   tierTransitionImpact,
@@ -95,44 +90,11 @@ describe('unlinkIdentityPolicy', () => {
   })
 })
 
-describe('account-wide gallery caps', () => {
-  test('Free gets 9 galleries and Visionary gets 99', () => {
-    expect(FREE_GALLERY_LIMIT).toBe(9)
-    expect(PAID_GALLERY_LIMIT).toBe(99)
-    expect(galleryLimit('free')).toBe(9)
-    expect(galleryLimit('pro')).toBe(99)
-  })
-
-  test('creation is permitted below the cap and refused at or above it', () => {
-    for (const tier of ['free', 'pro'] as const) {
-      const cap = galleryLimit(tier)
-      for (let count = 0; count < cap; count++) expect(canCreateGallery(tier, count)).toBe(true)
-      for (const count of [cap, cap + 1, 200]) expect(canCreateGallery(tier, count)).toBe(false)
-    }
-  })
-
-  test('batch admission counts every requested gallery', () => {
-    expect(canCreateGallery('free', 8)).toBe(true)
-    expect(canCreateGallery('free', 8, 2)).toBe(false)
-    expect(canCreateGallery('free', 0, 9)).toBe(true)
-    expect(canCreateGallery('free', 0, 10)).toBe(false)
-    expect(canCreateGallery('pro', 98, 1)).toBe(true)
-    expect(canCreateGallery('pro', 98, 2)).toBe(false)
-  })
-
-  test('refusal copy explains the limit without an expiry or retention promise', () => {
-    expect(galleryLimitMessage('free')).toContain('9 galleries')
-    expect(galleryLimitMessage('free')).toContain('upgrade to Visionary')
-    expect(galleryLimitMessage('pro')).toContain('99 galleries')
-    expect(GALLERY_READ_ONLY_MESSAGE).toContain('read-only')
-    expect(GALLERY_READ_ONLY_MESSAGE).toContain('Everyone can still view it')
-    for (const message of [galleryLimitMessage('free'), galleryLimitMessage('pro'), GALLERY_READ_ONLY_MESSAGE]) {
-      expect(message).not.toMatch(/temporary|retained|expires|30 days/i)
-    }
-  })
+test('legacy read-only notices never suggest payment', () => {
+  expect(GALLERY_READ_ONLY_MESSAGE).not.toMatch(/upgrade|Visionary|limit/i)
 })
 
-describe('Camera Roll sign-up trial', () => {
+describe('Camera Roll activation trial', () => {
   test('adds a calendar month, clamps month ends, and preserves the UTC time', () => {
     for (const [start, end] of [
       ['2026-01-31T12:34:56.789Z', '2026-02-28T12:34:56.789Z'],
@@ -234,16 +196,15 @@ describe('URL slug validation', () => {
 describe('tier transitions', () => {
   test('upgrade restores control without destroying anything', () => {
     const impact = tierTransitionImpact('free', 'pro')
-    expect(impact).toMatchObject({ from: 'free', to: 'pro', kind: 'upgrade', galleryLimitBefore: 9, galleryLimitAfter: 99, destructive: false })
-    expect(impact.note).toContain('every read-only gallery')
+    expect(impact).toMatchObject({ from: 'free', to: 'pro', kind: 'upgrade', destructive: false })
+    expect(impact.note).toContain('All galleries stay editable')
   })
 
-  test('downgrade narrows the cap but preserves every public gallery', () => {
+  test('downgrade changes capabilities without restricting galleries', () => {
     const impact = tierTransitionImpact('pro', 'free')
-    expect(impact).toMatchObject({ from: 'pro', to: 'free', kind: 'downgrade', galleryLimitBefore: 99, galleryLimitAfter: 9, destructive: false })
-    expect(impact.note).toContain('oldest 9')
-    expect(impact.note).toContain('read-only')
-    expect(impact.note).toContain('nothing is deleted')
+    expect(impact).toMatchObject({ from: 'pro', to: 'free', kind: 'downgrade', destructive: false })
+    expect(impact.note).toContain('All galleries stay editable')
+    expect(impact.note).toContain('Vault contents are kept')
     expect(impact.note).toContain('Camera Roll')
     expect(impact.note).not.toContain('30 days')
   })
@@ -252,8 +213,6 @@ describe('tier transitions', () => {
     for (const tier of ['free', 'pro'] as const) {
       const impact = tierTransitionImpact(tier, tier)
       expect(impact.kind).toBe('no-change')
-      expect(impact.galleryLimitBefore).toBe(galleryLimit(tier))
-      expect(impact.galleryLimitBefore).toBe(impact.galleryLimitAfter)
       expect(impact.destructive).toBe(false)
     }
   })

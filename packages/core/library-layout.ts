@@ -16,6 +16,13 @@ type LibraryLayoutEntry = {
   position?: number | null
 }
 
+/** Pin positions belong to the strip, never the home grid. Equal ranks
+ *  keep arrival order. This is display order, not a membership decision. */
+export const homeCardOrder = <T extends Pick<LibraryLayoutEntry, 'position' | 'pinnedAt'>>(entries: readonly T[]): T[] => {
+  const rank = (entry: T) => entry.pinnedAt ? Infinity : entry.position ?? Infinity
+  return entries.slice().sort((a, b) => rank(a) - rank(b))
+}
+
 /** Which of the owner's galleries render as full photo strips and which
  *  collapse to compact cover cards. `entries` must arrive newest-first,
  *  the same order listGalleries/sortRecent produce; both output lists
@@ -43,13 +50,7 @@ export const libraryLayout = (
   // strip reorder leak into the owner's own arrangement. Ties fall back
   // to arrival order, so the pinned card sits exactly where it would if
   // it were not pinned.
-  const homeRank = (entry: LibraryLayoutEntry) =>
-    entry.pinnedAt ? Number.POSITIVE_INFINITY : rank(entry)
-  // Array.prototype.sort is stable, so entries sharing a rank — every
-  // unpositioned and every pinned one — keep their arrival order.
-  const compact = entries
-    .slice()
-    .sort((a, b) => homeRank(a) - homeRank(b))
+  const compact = homeCardOrder(entries)
   return {
     strips: pinned.map((entry) => entry.slug),
     compact: compact.map((entry) => entry.slug),

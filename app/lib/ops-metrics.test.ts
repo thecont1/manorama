@@ -41,6 +41,29 @@ const bundle = (over: Partial<OpsBundle> = {}): OpsBundle => ({
 })
 
 describe('computeOpsMetrics', () => {
+  test('cost cohorts deduplicate active days and omit operators and disabled accounts', () => {
+    const data = bundle({
+      accounts: [account({ manifestBytes: 123 }), account({ accountId: 'b', tier: 'pro' }),
+        account({ accountId: 'c', isMaster: true }), account({ accountId: 'd', disabledAt: iso(NOW) })],
+      activityDays: [
+        { accountId: 'a1', day: day(NOW), surface: 'web' },
+        { accountId: 'a1', day: day(NOW), surface: 'ios' },
+        { accountId: 'b', day: day(NOW - 7 * DAY), surface: 'mac' },
+        { accountId: 'c', day: day(NOW), surface: 'web' },
+      ],
+      serviceSamples: [{ bucket: 'media', requests: 200, samples: 10, firstDay: day(NOW) }],
+    })
+    const result = computeOpsMetrics(data, { now: NOW, rangeDays: 7 }).service
+    expect(result.free).toEqual({ accounts: 1, active: 1, manifestBytes: 123, traffic: null })
+    expect(result.pro.active).toBe(0)
+    expect(result.media?.requests).toBe(200)
+    expect(result.shared).toBeNull()
+    const all = computeOpsMetrics(data, { now: NOW, rangeDays: 28, includeOperators: true }).service
+    expect(all.pro.active).toBe(1)
+    expect(all.free.active).toBe(2)
+    expect(all.free.accounts).toBe(2)
+  })
+
   test('folds accounts, activity days, events and attributions into one payload', () => {
     const created = NOW - 40 * DAY
     const accounts = [
@@ -115,7 +138,7 @@ describe('computeOpsMetrics', () => {
 
     // Queues: never-shared fires only for the post-floor account; the
     // source trouble row carries provider + class.
-    for (const kind of ['stalled', 'neverShared', 'nearCap', 'lapsing', 'sourceTrouble', 'newPaid'] as const) {
+    for (const kind of ['stalled', 'neverShared', 'lapsing', 'sourceTrouble', 'newPaid'] as const) {
       expect(metrics.queues[kind]).toBeDefined()
     }
     expect(metrics.queues.neverShared.map((r) => r.accountId)).toEqual(['stalled-never-shared'])
@@ -132,15 +155,14 @@ describe('computeOpsMetrics', () => {
     expect(metrics.acquisition.topReferrers[0]).toEqual({ ownerSlug: 'healthy', signups: 1 })
   })
 
-  test('stalled queue needs 48h and zero galleries; nearCap respects the free cap', () => {
+  test('stalled queue needs 48h and zero galleries; gallery counts never trigger upsells', () => {
     const fresh = account({ accountId: 'fresh', ownerSlug: 'fresh', createdAt: iso(NOW - DAY), galleryCount: 0, firstGalleryAt: undefined })
     const emptyOld = account({ accountId: 'empty', ownerSlug: 'empty', createdAt: iso(NOW - 4 * DAY), galleryCount: 0 })
     const nearCap = account({ accountId: 'near', ownerSlug: 'near', createdAt: iso(NOW - 30 * DAY), galleryCount: 8, firstGalleryAt: iso(NOW - 29 * DAY) })
     const m = computeOpsMetrics(bundle({ accounts: [fresh, emptyOld, nearCap] }), { now: NOW })
     const stalled = m.queues.stalled.map((r) => r.accountId)
     expect(stalled).toEqual(['empty'])
-    const near = m.queues.nearCap.map((r) => r.accountId)
-    expect(near).toEqual(['near'])
+    expect(m.queues).not.toHaveProperty('nearCap')
   })
 
   test('operators toggle and disabled accounts are excluded from every fold', () => {

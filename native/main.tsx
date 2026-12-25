@@ -3,6 +3,8 @@ import { render } from 'hono/jsx/dom'
 import { SplashScreen } from '@capacitor/splash-screen'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import GalleryList from './islands/GalleryList'
+import { productionVault } from './lib/vault'
+import { applyVaultCap, loadVaultCapPreference } from './lib/vault-settings'
 import { RevenueCatBilling, type BillingState } from './lib/billing'
 import { authErrorMessage, beginProviderSignIn, getSessionAppUserId, installNativeAuth, type AuthProvider, type NativeGallerySelection } from './lib/session'
 import { applyTheme, readStoredTheme, storeTheme, type Theme } from '../app/lib/owner-theme'
@@ -68,7 +70,11 @@ function NativeApp() {
   return <GalleryList apiBase={apiBase} billing={billing} billingState={billingState} ownerTheme={ownerTheme} onOwnerThemeChange={setOwnerTheme} authError={authError} linkConflict={linkConflict} onClearLinkConflict={() => setLinkConflict(null)} deepLinkSelection={deepLinkSelection} onSignIn={signIn} />
 }
 
-render(<NativeApp />, root)
+// Apply the device choice before any thumbnail or offline cache can write.
+void loadVaultCapPreference()
+  .then(preference => applyVaultCap(productionVault, preference))
+  .catch(() => { /* An unreadable preference leaves the device default intact. */ })
+  .then(() => render(<NativeApp />, root))
 
 const configureNativeChrome = async (theme: Theme) => {
   try {
