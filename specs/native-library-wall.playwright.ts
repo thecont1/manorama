@@ -6,7 +6,7 @@ const device = {
   firstSeenAt: '2026-10-01T00:00:00.000Z', lastSeenAt: '2026-10-02T00:00:00.000Z',
 }
 
-async function openWall(page: Page, count: number, tier: 'free' | 'pro') {
+async function openWall(page: Page, count: number, tier: 'free' | 'pro', encrypted = false) {
   const galleries = Array.from({ length: count }, (_, index) => ({
     slug: 'study-' + index, title: index === 1 ? 'Unbroken'.repeat(12) : 'Study ' + index,
     imageCount: 1, caption: '', date: '', pinnedAt: null, readOnly: false,
@@ -14,7 +14,8 @@ async function openWall(page: Page, count: number, tier: 'free' | 'pro') {
     // tell us the pixel ceiling, and every slot must exist before it arrives.
     images: index === 3 ? [] : [{
       id: 'photo-' + index, filename: index + '.jpg', width: 3000, height: 2000,
-      src: origin + '/wall-fixture/' + index, alt: '', c2pa: false, placeholder: '',
+      src: encrypted ? '' : origin + '/wall-fixture/' + index, alt: '', c2pa: false, placeholder: '',
+      ...(encrypted ? { media: { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'fixture', nodeId: 'photo' } } : {}),
     }],
   }))
   await page.addInitScript(plan => {
@@ -42,6 +43,26 @@ async function openWall(page: Page, count: number, tier: 'free' | 'pro') {
 test.describe('phone Library wall', () => {
   test.skip(!origin, 'Requires the native fixture')
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })
+
+  test('locked galleries use the artwork edge to edge without a broken image or label', async ({ page }) => {
+    const tiles = await openWall(page, 3, 'free', true)
+    await expect(page.locator('.native-library-layout')).toHaveCSS('background-image', /app-canvas-/)
+    await expect(tiles.locator('.native-cover-doodle')).toHaveCount(3)
+    await expect(tiles.locator('.native-cover-note')).toHaveCount(0)
+    const sizes = await tiles.locator('.native-cover-doodle').evaluateAll(nodes => nodes.map(node => {
+      const svg = node as SVGSVGElement
+      const box = svg.getBBox()
+      const scale = svg.getScreenCTM()!.a
+      const stroke = parseFloat(getComputedStyle(svg).strokeWidth)
+      const slot = svg.closest('.native-library-cover-slot')!.getBoundingClientRect()
+      return { drawn: (Math.max(box.width, box.height) + stroke) * scale, edge: slot.width,
+        border: getComputedStyle(svg.parentElement!).borderWidth }
+    }))
+    for (const { drawn, edge, border } of sizes) {
+      expect(Math.abs(drawn - edge)).toBeLessThan(1)
+      expect(border).toBe('0px')
+    }
+  })
 
   test('delayed covers stay inside fixed slots and actions never open the gallery', async ({ page }) => {
     let release!: () => void

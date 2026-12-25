@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'hono/jsx'
 import type { JSX } from 'hono/jsx'
 import { enqueueHeicObjectUrl, isHeicFilename } from '../../lib/heic'
 import type { MediaReference } from '../../../packages/core/encrypted-source'
-import { acquireEncryptedDisplay } from '../../lib/encrypted-display'
+import { acquireEncryptedDisplay, MissingDisplayKey } from '../../lib/encrypted-display'
 import type { EncryptedMediaResolver } from '../../lib/encrypted-resolver'
 
 /** An <img> that renders HEIC originals. Browsers can't decode HEIC, so a
@@ -31,9 +31,10 @@ type Props = JSX.HTMLAttributes & {
    *  it here. `preview` is false for original-grade sources so the host can
    *  skip bytes too large — or too unrenderable — to serve as a cover. */
   onResolvedUrl?: (url: string, preview: boolean) => void
+  onMissingKey?: () => void
 }
 
-export function HeicImg({ src, preview, media, previewMedia, encryptedResolver = null, galleryId, filename, onError, onResolvedUrl, ...rest }: Props) {
+export function HeicImg({ src, preview, media, previewMedia, encryptedResolver = null, galleryId, filename, onError, onResolvedUrl, onMissingKey, ...rest }: Props) {
   const hasPreview = Boolean(preview || previewMedia)
   // A `preview` string can carry a placeholder-grade stand-in (MEGA writes an
   // SVG data URL into `placeholder`) — never a real rendition when `media`
@@ -90,13 +91,14 @@ export function HeicImg({ src, preview, media, previewMedia, encryptedResolver =
       if (cancelled) { release(); return }
       encryptedRelease.current = release
       setEncrypted({ url, preview: previewRequest, ref: reference })
-    }).catch(() => {
+    }).catch((error: unknown) => {
       // A keyless rail keeps its dimensions and stays blank. It must never
       // fall back to a legacy keyed URL or server-side decryptor — but the
       // blank is still a failed paint: without the signal the cell's
       // settlement never fires, and the vault-share measurement counts the
       // tile as forever-pending. The successful path is untouched — it
       // settles through the <img>'s own load.
+      if (!cancelled && error instanceof MissingDisplayKey) onMissingKey?.()
       if (!cancelled) onError?.(new Event('error'))
     })
     return () => {

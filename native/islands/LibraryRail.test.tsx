@@ -3,7 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { Window } from 'happy-dom'
 import { flushSync, render } from 'hono/jsx/dom'
 import { useState } from 'hono/jsx'
-import { LibraryCover, LibraryRail } from './LibraryRail'
+import { coverDrawing, LibraryCover, LibraryRail } from './LibraryRail'
 import { LibraryDeviceStatus } from './GalleryList'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import type { LibraryMediaCell, LibraryMediaLease } from '../lib/library-media'
@@ -106,6 +106,26 @@ const recordedLoader = (): RecordedLoader => {
   }
   return recorded
 }
+
+test('unavailable encrypted covers draw a stable borderless motif without a visible error label', async () => {
+  const host = dom.document.createElement('div') as unknown as HTMLElement
+  dom.document.body.appendChild(host as never)
+  const recorded = recordedLoader()
+  const media = { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'folder', nodeId: 'photo' } as const
+  const id = 'offline-gallery:v1:00000007'
+  const image = { ...images(1)[0], src: '', media }
+  try {
+    render(<LibraryCover galleryId={id} images={[image]} loader={recorded.loader as never} title="Album" onOpen={() => {}} />, host)
+    await settle()
+    await settle()
+    expect(host.querySelector('.native-doodle-cover svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(host.querySelector('.native-doodle-cover path')?.getAttribute('d')).toBe(coverDrawing(id).paths[0])
+    expect(coverDrawing(id).id).not.toBe(coverDrawing('offline-gallery:v1:00000008').id)
+    expect(host.textContent).not.toContain('Preview unavailable')
+    expect(host.querySelector('.native-cover-note')).toBeNull()
+    expect(recorded.cells.every(cell => cell.remote === undefined)).toBe(true)
+  } finally { render(null, host); host.remove() }
+})
 
 const mount = async (options: {
   count?: number

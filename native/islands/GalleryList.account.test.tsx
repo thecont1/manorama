@@ -1277,8 +1277,8 @@ describe('signed-in account area', () => {
     })
 
     const openLocalTile = async (container: HTMLElement, title: string) => {
-      const opener = [...container.querySelectorAll<HTMLButtonElement>('.lib-device-open')]
-        .find((button) => button.textContent === title)
+      const opener = [...container.querySelectorAll<HTMLButtonElement>('[data-local-galleries] .native-tile-open')]
+        .find((button) => button.getAttribute('aria-label') === 'Open ' + title)
       expect(opener).not.toBeUndefined()
       opener!.click()
       await settle()
@@ -2717,7 +2717,8 @@ describe('signed-in account area', () => {
     expect(container.querySelector('.native-list-card')?.classList.contains('lib-quiet')).toBe(true)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(container.querySelector('.native-library-rail')?.classList.contains('lib-quiet')).toBe(false)
-    expect(container.querySelectorAll('.native-library-cover-slot .lib-th').length).toBe(1)
+    expect(container.querySelectorAll('#native-cloud-list .native-library-cover-slot .lib-th').length).toBe(1)
+    expect(container.querySelectorAll('[data-local-galleries] .native-folder-card .lib-th').length).toBe(2)
 
     toggle.click()
     await settle()

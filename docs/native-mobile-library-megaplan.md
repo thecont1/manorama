@@ -194,9 +194,9 @@ Visionary and visitor paths online, offline where supported, and on reconnect.
   Use secondary text and a quiet action rather than a competing raised panel.
   Preserve Settings, Explore Visionary, save progress and actionable
   storage, billing or genuine legacy warnings. Never show quota pressure.
-- [ ] Isolate Library styles from viewer wallpaper. Use the flat owner ground
-  (`#0a0a0a` dark, `#f3f0e8` light), square photographs and restrained rules.
-  No decorative texture, repeated card shadows, faux glass or entrance motion.
+- [ ] Retain the shared light and dark doodle canvas behind the Library,
+  including phones and compact folds. Keep photographs unobstructed and
+  floating sheets flat. No repeated card shadows, faux glass or entrance motion.
   Keep pink for existing data and selection semantics.
 
 **Exit:** no sponsored text, focus stop, request solely for a removed slot,
