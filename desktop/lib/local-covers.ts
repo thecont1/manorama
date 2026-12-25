@@ -1,5 +1,6 @@
 import { enqueueHeicObjectUrl, isHeicFilename } from '../../app/lib/heic'
 import { coverSourceEntryId } from '../../native/lib/thumbs'
+import { readLibraryRecord, writeLibraryRecord, type LibraryVault } from '../../native/lib/library-record'
 
 /**
  * Vaulted covers for local galleries.
@@ -190,6 +191,7 @@ export const deriveLocalCover: LocalCoverDeriver = (input) =>
   serialized(() => deriveLocalCoverCore(input))
 
 export type LocalCoverStore = {
+  libraryVault?: LibraryVault
   ensureCoverBytes?(options: {
     galleryId: string
     entryId: string
@@ -221,7 +223,19 @@ export const vaultLocalCover = async (options: {
   if (!store.ensureCoverBytes || !recordId || !item.id) return
   const readBytes = options.readBytes
   const derive = options.derive ?? deriveLocalCoverCore
-  await store.ensureCoverBytes({
+  const ensure: NonNullable<LocalCoverStore['ensureCoverBytes']> = async options => {
+    const vault = store.libraryVault
+    if (!vault || !options.identity) return store.ensureCoverBytes!(options)
+    const since = vault.epoch()
+    const hit = await readLibraryRecord(vault, options.galleryId, options.identity)
+    if (hit) { hit.fill(0); return }
+    const bytes = await options.load()
+    if (!bytes) return
+    try {
+      await writeLibraryRecord(vault, options.galleryId, options.identity, bytes, since)
+    } finally { bytes.fill(0) }
+  }
+  await ensure({
     galleryId: localCoverGalleryId(recordId),
     entryId: LOCAL_COVER_ENTRY_ID,
     itemId: item.id,
@@ -258,7 +272,7 @@ export const vaultLocalCover = async (options: {
  *  the vault's intended eviction fodder — untouched entries yield first,
  *  ahead of any kept gallery's bytes. */
 export const probeLocalCover = async (options: {
-  store: Pick<LocalCoverStore, 'readThumbnail'> & {
+  store: Pick<LocalCoverStore, 'readThumbnail' | 'libraryVault'> & {
     readThumbnail(galleryId: string, entryId: string, options?: { readOnly?: boolean }): Promise<Uint8Array | undefined>
   }
   recordId: string
@@ -266,6 +280,10 @@ export const probeLocalCover = async (options: {
 }): Promise<Uint8Array | undefined> => {
   const { store, recordId, itemId } = options
   const galleryId = localCoverGalleryId(recordId)
+  if (store.libraryVault) {
+    const current = await readLibraryRecord(store.libraryVault, galleryId, localCoverIdentity(itemId)).catch(() => undefined)
+    if (current) return current
+  }
   const [bytes, stamp] = await Promise.all([
     store.readThumbnail(galleryId, LOCAL_COVER_ENTRY_ID, { readOnly: true }).catch(() => undefined),
     store.readThumbnail(galleryId, coverSourceEntryId(LOCAL_COVER_ENTRY_ID), { readOnly: true }).catch(() => undefined),

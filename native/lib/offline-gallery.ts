@@ -415,6 +415,7 @@ const throwIfAborted = (signal?: AbortSignal): void => {
 }
 
 export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, OfflineCopyInspector {
+  get libraryVault() { return this.vault }
   private readonly vault: OfflineVault
   private readonly fetchImage: OfflineImageFetch
   private readonly openEncrypted?: (selection: GallerySelection) => Promise<EncryptedClientSession>
