@@ -86,7 +86,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
           paragraph: {
             parts: [
               t(
-                'Paid plans use the same account data. On mobile, RevenueCat and your app store handle purchases; on the web, Stripe does. Manorama receives plan status, not card details. Gallery creation and device vault size are independent of your plan. You may still see Manorama’s own labeled placements, but not third-party ad-network placements.',
+                'Paid plans use the same account data. On mobile, RevenueCat and your app store handle purchases; on the web, Stripe does. Manorama receives plan status, not card details. Both plans allow unlimited galleries and offer the same device Vault sizes. You may still see Manorama’s own labeled placements, but not third-party ad-network placements.',
               ),
             ],
           },
