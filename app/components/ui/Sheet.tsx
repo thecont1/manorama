@@ -40,6 +40,11 @@ export function Sheet({ open, onClose, title, children, footer, size = 'auto', d
   // pushed exactly once per open, so the effect never depends on them.
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+  // Escape is registered once when the overlay activates; consult the live
+  // prop at keypress time so an async sheet that becomes non-dismissible
+  // cannot still be closed through the stale first-render value.
+  const dismissibleRef = useRef(dismissible)
+  dismissibleRef.current = dismissible
   const [kb, setKb] = useState(false)
   const [entered, setEntered] = useState(false)
   // The open lifecycle is guarded by this ref rather than effect deps or
@@ -84,7 +89,7 @@ export function Sheet({ open, onClose, title, children, footer, size = 'auto', d
       if (!activation.current || overlayRelease || !host.isConnected) return
       overlayRelease = pushOverlay({
         host,
-        onEscape: dismissible ? close : undefined,
+        onEscape: () => { if (dismissibleRef.current) close() },
         returnFocus,
       })
       const unwatch = watchVisualViewport(host)
@@ -142,8 +147,11 @@ export function Sheet({ open, onClose, title, children, footer, size = 'auto', d
     entered ? '' : 'm-sheet--entering',
   ].filter(Boolean).join(' ')
 
+  // The host is programmatically focusable so the Tab trap has somewhere to
+  // land if a non-dismissible commit has temporarily disabled every control
+  // inside the sheet.
   return (
-    <div ref={hostRef} class="m-sheet-host">
+    <div ref={hostRef} class="m-sheet-host" tabIndex={-1}>
       <div
         class={`m-scrim ${popover ? 'm-scrim--ghost' : ''} ${entered ? 'm-scrim--open' : ''}`}
         onClick={() => { if (dismissible) close() }}

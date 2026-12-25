@@ -6,16 +6,16 @@ import type { VaultLoadPolicy } from './vault-settings'
 import { coverSourceEntryId, thumbnailEntryId, videoEntryId } from './thumbs'
 import { localComputeEntryId } from './local-compute'
 import type { EncryptedVault, VaultEpoch } from './vault'
-import { productionVault } from './vault'
+import { productionVault, VaultStaleWriteError } from './vault'
 import { EncryptedMediaResolver, type EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError, persistEncryptedSourceForSelection } from './encrypted-gallery'
 import { nativeGalleryKeyStore } from './gallery-key-store'
 import type { CacheFillItem } from './cache-fill'
 import { cacheFillRegistry } from './cache-fill'
-import { keylessSourceUrl, manifestIsEncryptedSource, type MediaReference } from '../../packages/core/encrypted-source'
+import { isEncryptedSourceUrl, keylessSourceUrl, manifestIsEncryptedSource, type MediaReference } from '../../packages/core/encrypted-source'
 
 const METADATA_VERSION = 1
-const METADATA_ENTRY_ID = 'offline-gallery:metadata:v1'
+export const METADATA_ENTRY_ID = 'offline-gallery:metadata:v1'
 /** Marks a vault scope that holds Library covers but no committed gallery —
  *  its presence distinguishes a cover cache from a corrupt kept gallery. */
 const COVER_ENTRY_ID = 'offline-gallery:cover:v1'
@@ -38,6 +38,34 @@ export type OfflineCacheItemReady = CacheFillItem
 export type OfflineCacheInspection =
   | { status: 'complete'; images: number }
   | { status: 'missing' | 'incomplete' | 'corrupt'; images: 0 }
+
+/** Custody evidence for one committed Vault copy. Unlike `inspect`, this is
+ *  purely descriptive: it never repairs or reorders the Vault, and a copy
+ *  whose manifest carries owner-hidden items still describes that custody.
+ *  `corrupt` names an unreadable or identity-mismatched commit record;
+ *  `incomplete` names a readable commit whose media entries are absent. */
+export type OfflineCopyInspection =
+  | { status: 'missing' | 'corrupt' | 'incomplete' }
+  | {
+    status: 'complete'
+    owner: string
+    slug: string
+    galleryId: string
+    manifest: GalleryManifest
+    settings: GallerySettings
+    /** The verified association the copy was committed with — the only
+     *  identity ownership evidence may key on. Absent on copies cached
+     *  before the caller supplied one; those copies cannot prove custody. */
+    association?: OfflineSourceAssociation
+    sourceDigest?: string
+  }
+
+/** Kept separate from `OfflineGalleryStore`: that interface is implemented
+ *  by several test doubles which only need the viewing/cache surface, while
+ *  ownership evidence needs the concrete non-mutating custody probe. */
+export interface OfflineCopyInspector {
+  inspectCopy(selection: GallerySelection): Promise<OfflineCopyInspection>
+}
 
 export type OfflineGalleryLease = NativeGalleryResponse & {
   source: 'offline'
@@ -86,7 +114,7 @@ export type OfflineGridGallery = {
 export interface OfflineGalleryStore {
   cache(selection: GallerySelection, gallery: NativeGalleryResponse, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, encryptedSession?: EncryptedClientSession): Promise<OfflineCacheResult>
   inspect(selection: GallerySelection): Promise<OfflineCacheInspection>
-  open(selection: GallerySelection): Promise<OfflineGalleryLease | undefined>
+  open(selection: GallerySelection, options?: { readOnly?: boolean; expectedSourceDigest?: string }): Promise<OfflineGalleryLease | undefined>
   invalidate(selection: GallerySelection): Promise<void>
   /** Every gallery the vault knows about, including ones whose metadata is
    *  missing or unreadable — those are listed as corrupt so they stay purgeable. */
@@ -100,7 +128,7 @@ export interface OfflineGalleryStore {
   /** Decrypted thumbnail bytes for one frame. Reads do not touch the LRU:
    *  scanning the grid visits every gallery, and counting that as use would
    *  flush the eviction signal a purge-cap decision relies on. */
-  readThumbnail(galleryId: string, entryId: string): Promise<Uint8Array | undefined>
+  readThumbnail(galleryId: string, entryId: string, options?: { readOnly?: boolean }): Promise<Uint8Array | undefined>
   /** Vault a Library cover/preview under a `cover:` entry when one remote
    *  fetch can buy every later visit an offline render. Opportunistic:
    *  skipped silently when the entry exists, the vault has no headroom, or
@@ -147,6 +175,10 @@ type OfflineMetadata = {
   manifest: GalleryManifest
   settings: GallerySettings
   images: CachedImage[]
+  /** Verified ownership association, present only on copies committed by a
+   *  caller that supplied the stable id and source. Security-critical
+   *  encrypted metadata — ownership digests derive from it alone. */
+  association?: OfflineSourceAssociation
 }
 
 type MetadataRead =
@@ -173,6 +205,53 @@ export const offlineGalleryId = async (selection: GallerySelection): Promise<str
   const { owner, slug } = requireSelection(selection)
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${owner}\u0000${slug}`)))
   return `offline-gallery:v1:${[...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+/** The verified ownership association persisted inside encrypted Vault
+ *  metadata: the server's immutable gallery id plus the provider source it
+ *  was published from. The public manifest endpoint supplies neither for
+ *  ordinary providers, so these fields come from the caller-verified
+ *  selection at cache-commit time — never from the fetched manifest, which
+ *  is display data a relinked or re-shared source could rewrite. */
+export type OfflineSourceAssociation = { id: string; sourceUrl: string }
+
+/** Derive the association encrypted metadata may carry. Both inputs are the
+ *  verified values desktop callers already pass in `GallerySelection`
+ *  (`galleryId: gallery.id`, `sourceUrl: gallery.sourceUrl`). An encrypted
+ *  provider URL is persisted keyless — its fragment is the gallery key and
+ *  must never enter metadata, so a canonicalization failure omits the whole
+ *  association rather than risking a secret. An ordinary provider URL is
+ *  the exact trimmed verified string: fragments there are legitimate share
+ *  content (iCloud tokens live in them), never to be stripped. When either
+ *  input is absent the copy is simply under-associated — it can cache and
+ *  open, but it can never prove ownership. */
+export const offlineSourceAssociation = (id: string | undefined, sourceUrl: string | undefined): OfflineSourceAssociation | undefined => {
+  if (typeof id !== 'string' || typeof sourceUrl !== 'string') return undefined
+  const trimmedId = id.trim()
+  const trimmedUrl = sourceUrl.trim()
+  if (!trimmedId || !trimmedUrl) return undefined
+  if (isEncryptedSourceUrl(trimmedUrl)) {
+    try {
+      return { id: trimmedId, sourceUrl: keylessSourceUrl(trimmedUrl) }
+    } catch {
+      return undefined
+    }
+  }
+  return { id: trimmedId, sourceUrl: trimmedUrl }
+}
+
+/** Digest of the exact committed manifest and source association a scoped
+ *  lease may be pinned to. The association is explicit — the committed
+ *  manifest's own id/sourceUrl fields are never consulted, because the
+ *  manifest is fetched display data while the association is the verified
+ *  custody fact encrypted metadata was committed with. */
+export const offlineSourceDigest = async (manifest: GalleryManifest, association: OfflineSourceAssociation | undefined): Promise<string | undefined> => {
+  if (!association) return undefined
+  const { id, sourceUrl } = association
+  if (typeof id !== 'string' || id.trim().length === 0 || typeof sourceUrl !== 'string' || sourceUrl.trim().length === 0) return undefined
+  const input = encoder.encode(JSON.stringify([id, sourceUrl, manifest]))
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input))
+  return Array.from(hash, n => n.toString(16).padStart(2, '0')).join('')
 }
 
 export const openNativeEncryptedSession = async (selection: GallerySelection, compareWith?: string): Promise<EncryptedClientSession> => {
@@ -246,6 +325,17 @@ const isSettings = (value: unknown): value is GallerySettings => {
     isStringRecord(value.imageCaptions) && isStringRecord(value.imageAlts)
 }
 
+/** The association is exactly two nonempty string fields or absent entirely.
+ *  Anything in between — an extra key, an empty id, a missing source — is a
+ *  corrupt commit record, never a quietly ignored ownership claim. */
+const isAssociation = (value: unknown): value is OfflineSourceAssociation => {
+  if (!isRecord(value)) return false
+  const keys = Object.keys(value)
+  return keys.length === 2 && keys.every((key) => key === 'id' || key === 'sourceUrl') &&
+    typeof value.id === 'string' && value.id.trim().length > 0 &&
+    typeof value.sourceUrl === 'string' && value.sourceUrl.trim().length > 0
+}
+
 /** Structural validation without a claimed identity: the catalog reads owner
  *  and slug out of the encrypted record rather than comparing against one. */
 const isMetadataRecord = (value: unknown): value is OfflineMetadata => {
@@ -255,6 +345,7 @@ const isMetadataRecord = (value: unknown): value is OfflineMetadata => {
   const manifest = value.manifest
   if (!isManifest(manifest) || !isSettings(value.settings) || !Array.isArray(value.images) ||
     value.images.length !== manifest.images.length) return false
+  if (value.association !== undefined && !isAssociation(value.association)) return false
   return value.images.every((candidate, index) => {
     if (!isRecord(candidate)) return false
     const manifestImage = manifest.images[index]
@@ -323,7 +414,7 @@ const throwIfAborted = (signal?: AbortSignal): void => {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
 }
 
-export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
+export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, OfflineCopyInspector {
   private readonly vault: OfflineVault
   private readonly fetchImage: OfflineImageFetch
   private readonly openEncrypted?: (selection: GallerySelection) => Promise<EncryptedClientSession>
@@ -332,10 +423,23 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
    *  copy held by an open lease. */
   private readonly liveResolvers = new Map<string, Set<EncryptedMediaResolver>>()
   private readonly fillOwners = new Map<string, object>()
+  /** Same-gallery fills are strictly ordered. The vault serializes individual
+   *  operations, but a fill is a multi-step transaction: without this queue an
+   *  older fill's rollback could run in the gap before a newer fill has even
+   *  resolved the gallery id and claimed ownership. */
+  private readonly fillSerials = new Map<string, Promise<void>>()
   /** Cover fills join in flight and attempt once per entry per session — a
    *  dead remote or a full vault is answered by the preview, not retries. */
   private readonly coverFills = new Map<string, Promise<void>>()
-  private readonly coverAttempts = new Set<string>()
+  /** One attempt per session per entry-and-identity — but keyed so a NEW
+   *  identity is always a new attempt, and an identity reverted after an
+   *  intervening change is one too. A plain set of composite keys strands
+   *  the revert: first content writes, a change overwrites it, and the
+   *  reverted write — whose key the set already holds — never runs, so
+   *  the entry serves the intervening content for the rest of the
+   *  session. The map remembers only the latest identity attempted per
+   *  entry; anything different from exactly that proceeds. */
+  private readonly coverAttempts = new Map<string, string>()
   /** Bytes reserved by in-flight cover writes — priced into every later
    *  cap check so concurrent fills cannot overdraw the vault together. */
   private coverReservedBytes = 0
@@ -382,16 +486,16 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     }
   }
 
-  private async readMetadata(selection: GallerySelection, galleryId: string, touch = true): Promise<MetadataRead> {
-    const bytes = await this.vault.read(galleryId, METADATA_ENTRY_ID, { touch })
+  private async readMetadata(selection: GallerySelection, galleryId: string, touch = true, readOnly = false): Promise<MetadataRead> {
+    const bytes = await this.vault.read(galleryId, METADATA_ENTRY_ID, readOnly ? { readOnly } : { touch })
     if (!bytes) return { status: 'missing' }
     try {
       const value: unknown = JSON.parse(decoder.decode(bytes))
       if (isMetadata(value, selection)) return { status: 'ready', value }
-      await this.vault.remove(galleryId, METADATA_ENTRY_ID)
+      if (!readOnly) await this.vault.remove(galleryId, METADATA_ENTRY_ID)
       return { status: 'corrupt' }
     } catch {
-      await this.vault.remove(galleryId, METADATA_ENTRY_ID)
+      if (!readOnly) await this.vault.remove(galleryId, METADATA_ENTRY_ID)
       return { status: 'corrupt' }
     } finally {
       bytes.fill(0)
@@ -413,11 +517,37 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     }
   }
 
+  private async serialGalleryFill<T>(selection: GallerySelection, operation: () => Promise<T>): Promise<T> {
+    const key = `${selection.owner}\u0000${selection.slug}`
+    const previous = this.fillSerials.get(key) ?? Promise.resolve()
+    const run = previous.then(operation)
+    const tail = run.then(() => undefined, () => undefined)
+    this.fillSerials.set(key, tail)
+    try {
+      return await run
+    } finally {
+      if (this.fillSerials.get(key) === tail) this.fillSerials.delete(key)
+    }
+  }
+
   async cache(rawSelection: GallerySelection, gallery: NativeGalleryResponse, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, sharedSession?: EncryptedClientSession): Promise<OfflineCacheResult> {
+    const selection = requireSelection(rawSelection)
+    // The epoch is captured before the fill queues: a purge landing while
+    // this fill waits its turn must still be fatal to it — capturing inside
+    // the serialized boundary would adopt the post-purge epoch and let the
+    // fill repopulate a vault the purge already confirmed empty.
+    const since = this.vault.epoch()
+    return this.serialGalleryFill(selection, () => this.cacheFillTransaction(selection, gallery, since, signal, onProgress, onItemReady, sharedSession))
+  }
+
+  private async cacheFillTransaction(selection: GallerySelection, gallery: NativeGalleryResponse, since: VaultEpoch, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, sharedSession?: EncryptedClientSession): Promise<OfflineCacheResult> {
+    throwIfAborted(signal)
+    const current = this.vault.epoch()
+    if (since.clear !== current.clear || since.mutation !== current.mutation) throw new VaultStaleWriteError()
     let sessionPromise: Promise<EncryptedClientSession> | undefined
     const openSession = () => {
       if (sharedSession) return Promise.resolve(sharedSession)
-      sessionPromise ??= this.openEncryptedSession(rawSelection)
+      sessionPromise ??= this.openEncryptedSession(selection)
       return sessionPromise
     }
     // The fill invalidates the commit record before writing a byte; it
@@ -431,8 +561,21 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     // registers inside the fill (after its own id resolution) so the
     // synchronous epoch capture below keeps happening at call time.
     const owner: { token: object; galleryId?: string } = { token: {} }
+    // Entries the fill wrote while the prior commit still advertised them.
+    // The attestation pins the metadata, and the metadata names entries by
+    // stable id — so restored old metadata over replacement bytes would pass
+    // the digest pin while serving content the attested snapshot never
+    // covered. Whether the old bytes were already absent makes no difference:
+    // the new write is still not the content that commit attested. The
+    // rollback therefore strips every written advertised entry before
+    // restoring the record: the copy degrades to honestly incomplete —
+    // open() refuses on the missing entries and inspectCopy reports the
+    // custody fact — rather than mixed. The next successful refresh
+    // re-downloads exactly those frames; every unreplaced entry is still
+    // reused through the restored record.
+    const replaced: { entries: string[] } = { entries: [] }
     try {
-      const result = await this.cacheFill(rawSelection, gallery, openSession, signal, onProgress, onItemReady, (metadata, since) => { stashed.current = { metadata, since } }, owner)
+      const result = await this.cacheFill(selection, gallery, since, openSession, signal, onProgress, onItemReady, (metadata, since) => { stashed.current = { metadata, since } }, owner, replaced)
       stashed.current = null
       return result
     } catch (error) {
@@ -442,11 +585,23 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
       // so an authoritative removal can never be quietly resurrected; a
       // newer fill's uncommitted state is safe because it owns the vault.
       if (owner.galleryId && stashed.current && this.fillOwners.get(owner.galleryId) === owner.token) {
-        const priorBytes = encoder.encode(JSON.stringify(stashed.current.metadata))
-        try {
-          await this.vault.write(owner.galleryId, METADATA_ENTRY_ID, priorBytes, { since: stashed.current.since })
-        } catch { /* a purge or newer fill owns this vault now */ }
-        finally { priorBytes.fill(0) }
+        // Absence is success in the Vault contract — removing an already
+        // missing indexed entry resolves. A rejection is therefore a real
+        // removal failure, and restoring the old commit would pin metadata
+        // over replacement bytes that are still on disk. Try every entry so
+        // the partial state is as small as possible, but publish the old
+        // record only when every replacement is verifiably gone.
+        let removalFailed = false
+        for (const entryId of replaced.entries) {
+          try { await this.vault.remove(owner.galleryId, entryId) } catch { removalFailed = true }
+        }
+        if (!removalFailed) {
+          const priorBytes = encoder.encode(JSON.stringify(stashed.current.metadata))
+          try {
+            await this.vault.write(owner.galleryId, METADATA_ENTRY_ID, priorBytes, { since: stashed.current.since })
+          } catch { /* a purge or newer fill owns this vault now */ }
+          finally { priorBytes.fill(0) }
+        }
       }
       throw error
     } finally {
@@ -514,14 +669,21 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     return true
   }
 
-  private async cacheFill(rawSelection: GallerySelection, gallery: NativeGalleryResponse, openSession: () => Promise<EncryptedClientSession>, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, onInvalidated?: (prior: OfflineMetadata, since: VaultEpoch) => void, owner?: { token: object; galleryId?: string }): Promise<OfflineCacheResult> {
-    // Captured synchronously at call time, before the gallery ID resolves: a
-    // purge bumps the vault's mutation epoch inside its serialized boundary,
-    // and every write below hands back the epoch this fill started under. A
-    // confirmed purge can never be followed by a stale fill quietly
-    // repopulating the vault — the fill dies on its next write instead.
-    const guard = { since: this.vault.epoch() }
+  private async cacheFill(rawSelection: GallerySelection, gallery: NativeGalleryResponse, since: VaultEpoch, openSession: () => Promise<EncryptedClientSession>, signal?: AbortSignal, onProgress?: (progress: OfflineCacheProgress) => void, onItemReady?: (item: OfflineCacheItemReady) => void, onInvalidated?: (prior: OfflineMetadata, since: VaultEpoch) => void, owner?: { token: object; galleryId?: string }, replaced?: { entries: string[] }): Promise<OfflineCacheResult> {
+    // The epoch arrived from the cache() call itself, captured before this
+    // fill even queued: a purge bumps the vault's mutation epoch inside its
+    // serialized boundary, and every write below hands back the epoch this
+    // fill started under. A confirmed purge can never be followed by a stale
+    // fill quietly repopulating the vault — the fill dies on its next write
+    // instead, and a purge that landed while it queued already killed it at
+    // the transaction boundary.
+    const guard = { since }
     const selection = requireSelection(rawSelection)
+    // The ownership association is a fact of the verified selection, fixed
+    // for the whole fill: the unchanged-commit refresh and the full-fill
+    // commit write it identically, an under-associated selection writes
+    // none, and the manifest itself is never mutated to carry one.
+    const association = offlineSourceAssociation(selection.galleryId, selection.sourceUrl)
     // A *legacy* encrypted manifest names an encrypted source but carries
     // only server-mediated refs — the web handles those galleries, and a
     // fill starting here would fail after the commit record was removed
@@ -587,6 +749,15 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
         }
         // No progress emit here: nothing downloaded, so a foreground meter
         // would flash a fake "N of N" — the result itself reports complete.
+        // Positional srcIdentity equality is exactly the proof that this
+        // copy is byte-for-byte the committed one — so a fill selection
+        // carrying only the stable id retains the committed association:
+        // it still describes the copy truthfully. Any drift falls to the
+        // full-fill path, where the evidence chain is re-established by a
+        // source-carrying selection or the copy is honestly
+        // under-associated — never a stale source claim pinned to a
+        // changed manifest.
+        const retained = association ?? (prior.status === 'ready' ? prior.value.association : undefined)
         const metadataBytes = encoder.encode(JSON.stringify({
           version: METADATA_VERSION,
           owner: selection.owner,
@@ -594,6 +765,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
           manifest: gallery.manifest,
           settings: gallery.settings,
           images: priorImages,
+          ...(retained ? { association: retained } : {}),
         } satisfies OfflineMetadata))
         try {
           // The commit record still refreshes: title or settings edits land
@@ -668,6 +840,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
         try {
           throwIfAborted(signal)
           if (posterBytes.length === 0) throw new Error('Offline image response was empty')
+          if (priorCachedById.has(image.id)) replaced?.entries.push(entryId)
           await this.vault.write(galleryId, entryId, posterBytes, guard)
           await this.vault.remove(galleryId, localComputeEntryId(image.id))
         } finally {
@@ -679,6 +852,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
         try {
           throwIfAborted(signal)
           if (videoBytes.length === 0) throw new Error('Offline video response was empty')
+          if (priorCachedById.has(image.id)) replaced?.entries.push(videoEntry)
           await this.vault.write(galleryId, videoEntry, videoBytes, guard)
         } finally {
           videoBytes.fill(0)
@@ -704,6 +878,10 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
       try {
         throwIfAborted(signal)
         if (bytes.length === 0) throw new Error('Offline image response was empty')
+        // Any write under an id the prior commit advertises is one a
+        // rollback cannot undo: record it so the restore strips the entry
+        // rather than let old pinned metadata serve new bytes.
+        if (priorCachedById.has(image.id)) replaced?.entries.push(entryId)
         await this.vault.write(galleryId, entryId, bytes, guard)
         // A stable thumbnail entry can now contain different bytes. Do not
         // let a version/image-ID-only feature record survive that replacement.
@@ -734,6 +912,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
       manifest: gallery.manifest,
       settings: gallery.settings,
       images: cachedImages,
+      ...(association ? { association } : {}),
     }
     const metadataBytes = encoder.encode(JSON.stringify(metadata))
     try {
@@ -772,6 +951,33 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     return { status: 'complete', images: metadata.value.images.length }
   }
 
+  /** Ownership-evidence probe. Every Vault operation is read-only: corrupt
+   *  metadata is reported rather than repaired, presence is established with
+   *  the read-only touch path, no byte is fetched or adopted, and the LRU is
+   *  never rewritten. Hidden manifest items are custody facts here, not a
+   *  reason to disown the copy — the scoped viewer remains responsible for
+   *  refusing them. */
+  async inspectCopy(rawSelection: GallerySelection): Promise<OfflineCopyInspection> {
+    const selection = requireSelection(rawSelection)
+    const galleryId = await offlineGalleryId(selection)
+    const metadata = await this.readMetadata(selection, galleryId, false, true)
+    if (metadata.status !== 'ready') return { status: metadata.status }
+    const entryIds = metadata.value.images.flatMap((image) => image.videoEntryId ? [image.entryId, image.videoEntryId] : [image.entryId])
+    const missing = await this.vault.touch(galleryId, entryIds, { readOnly: true })
+    if (missing.length > 0) return { status: 'incomplete' }
+    const sourceDigest = await offlineSourceDigest(metadata.value.manifest, metadata.value.association)
+    return {
+      status: 'complete',
+      owner: metadata.value.owner,
+      slug: metadata.value.slug,
+      galleryId,
+      manifest: metadata.value.manifest,
+      settings: metadata.value.settings,
+      ...(metadata.value.association === undefined ? {} : { association: metadata.value.association }),
+      ...(sourceDigest === undefined ? {} : { sourceDigest }),
+    }
+  }
+
   async invalidate(rawSelection: GallerySelection): Promise<void> {
     const selection = requireSelection(rawSelection)
     const galleryId = await offlineGalleryId(selection)
@@ -779,19 +985,29 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     this.releaseResolvers(galleryId)
   }
 
-  async open(rawSelection: GallerySelection): Promise<OfflineGalleryLease | undefined> {
+  async open(rawSelection: GallerySelection, { readOnly = false, expectedSourceDigest }: { readOnly?: boolean; expectedSourceDigest?: string } = {}): Promise<OfflineGalleryLease | undefined> {
     const selection = requireSelection(rawSelection)
     const galleryId = await offlineGalleryId(selection)
-    const metadata = await this.readMetadata(selection, galleryId)
+    const metadata = await this.readMetadata(selection, galleryId, !readOnly, readOnly)
     if (metadata.status !== 'ready') return undefined
+    if (expectedSourceDigest !== undefined) {
+      if (!readOnly) return undefined
+      // Fails closed when the commit carries no association: a copy that
+      // cannot prove its verified source is never a digest-pinned lease,
+      // whatever id/sourceUrl fields the fetched manifest itself claims.
+      const sourceDigest = await offlineSourceDigest(metadata.value.manifest, metadata.value.association)
+      if (!sourceDigest || sourceDigest !== expectedSourceDigest) return undefined
+    }
+    if (readOnly && metadata.value.manifest.images.some(item => item.hidden !== undefined && item.hidden !== false)) return undefined
 
     // Completeness without a decrypt: `touch` probes index membership and,
     // when the storage provider can list, the files themselves — one walk
     // answers every entry. The plaintext itself only materializes later,
     // inside the viewer's preload window.
     const entryIds = metadata.value.images.flatMap((image) => image.videoEntryId ? [image.entryId, image.videoEntryId] : [image.entryId])
-    if ((await this.vault.touch(galleryId, entryIds)).length > 0) {
-      await this.vault.remove(galleryId, METADATA_ENTRY_ID)
+    const missing = readOnly ? await this.vault.touch(galleryId, entryIds, { readOnly }) : await this.vault.touch(galleryId, entryIds)
+    if (missing.length > 0) {
+      if (!readOnly) await this.vault.remove(galleryId, METADATA_ENTRY_ID)
       return undefined
     }
 
@@ -806,7 +1022,8 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
       materialize: async (reference, _preview, signal) => {
         if (reference.kind !== 'encrypted' || reference.provider !== 'vault') throw new Error('Unsupported media reference')
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-        const bytes = await this.vault.read(galleryId, reference.entryId)
+        if (readOnly && mimeByEntry.get(reference.entryId) !== reference.mimeType) throw new Error('Unlisted Vault entry')
+        const bytes = readOnly ? await this.vault.read(galleryId, reference.entryId, { readOnly }) : await this.vault.read(galleryId, reference.entryId)
         if (!bytes) throw new Error('Vault entry is missing')
         if (signal?.aborted) {
           bytes.fill(0)
@@ -832,6 +1049,12 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     try {
       const manifest: GalleryManifest = {
         ...metadata.value.manifest,
+        // Server manifests deliberately omit the database id. The verified
+        // commit association is the authenticated identity, so project it
+        // into the lease after digest validation; never trust an id the
+        // fetched display manifest claimed for itself.
+        ...(metadata.value.association ? { id: metadata.value.association.id } : {}),
+        ...(readOnly ? { sourceUrl: undefined } : {}),
         images: metadata.value.manifest.images.map((image, index) => {
           const cached = metadata.value.images[index]
           if (!cached || cached.id !== image.id) throw new Error('Offline gallery cache is incomplete')
@@ -842,35 +1065,41 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
           // not to need. Image-bound srcs take the item's own placeholder
           // so an unresolved frame shows its stand-in, never a dead URL.
           const { media: _media, ...rest } = image as GalleryMediaItem & { media?: unknown }
+          // A provider-controlled placeholder or auxiliary track is still
+          // a network source even when the main media is backed by Vault.
+          const placeholder = readOnly
+            ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+            : image.placeholder
           const variants = image.variants?.map((variant) => {
             const { media: _variantMedia, ...vrest } = variant
             // A still's variants all resolve to the original — the vault
             // stores no rendition — while a video's variants keep no media:
             // its poster is the only still, resolved through poster.media.
-            return { ...vrest, src: image.placeholder, ...(isVideoItem(image) ? {} : { media: stillRef }) }
+            return { ...vrest, src: placeholder, ...(isVideoItem(image) ? {} : { media: stillRef }) }
           })
           if (isVideoItem(image)) {
             if (!cached.videoEntryId) throw new Error('Offline gallery cache is incomplete')
             const { media: _posterMedia, ...posterRest } = image.poster
             return {
               ...rest,
+              ...(readOnly ? { sources: undefined, captions: undefined, placeholder } : {}),
               // The <video> element only mounts inside the stage's mount
               // radius; an empty src errors instantly and recovers the
               // moment the resolver hands the MP4 over.
               src: '',
               media: vaultRef(cached.videoEntryId),
-              poster: { ...posterRest, src: image.placeholder, media: stillRef },
+              poster: { ...posterRest, src: placeholder, media: stillRef },
               variants,
             }
           }
-          return { ...rest, src: image.placeholder, media: stillRef, variants }
+          return { ...rest, placeholder, src: placeholder, media: stillRef, variants }
         }),
       }
       let disposed = false
       return {
         source: 'offline',
         manifest,
-        committedManifest: metadata.value.manifest,
+        committedManifest: readOnly ? manifest : metadata.value.manifest,
         settings: metadata.value.settings,
         encryptedResolver: resolver,
         dispose: () => {
@@ -939,8 +1168,8 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
     return grids
   }
 
-  async readThumbnail(galleryId: string, entryId: string): Promise<Uint8Array | undefined> {
-    return this.vault.read(galleryId, entryId, { touch: false })
+  async readThumbnail(galleryId: string, entryId: string, { readOnly = false } = {}): Promise<Uint8Array | undefined> {
+    return this.vault.read(galleryId, entryId, readOnly ? { readOnly } : { touch: false })
   }
 
   async ensureCover(options: { galleryId: string; entryId: string; remote?: string; mimeType: string; itemId?: string; identity?: string; signal?: AbortSignal }): Promise<void> {
@@ -961,11 +1190,12 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore {
 
   /** One fill in flight and one attempt per session per entry id — shared by
    *  remote-fetched and already-decrypted cover writes. */
-  private runCoverFill(key: string, options: { galleryId: string; entryId: string; mimeType: string; itemId?: string; signal?: AbortSignal }, load: () => Promise<Uint8Array | null>): Promise<void> {
+  private runCoverFill(key: string, options: { galleryId: string; entryId: string; mimeType: string; itemId?: string; identity?: string; signal?: AbortSignal }, load: () => Promise<Uint8Array | null>): Promise<void> {
     const prior = this.coverFills.get(key)
     if (prior) return prior
-    if (this.coverAttempts.has(key)) return Promise.resolve()
-    this.coverAttempts.add(key)
+    const attemptKey = `${options.galleryId} ${options.entryId}`
+    if (this.coverAttempts.get(attemptKey) === (options.identity ?? '')) return Promise.resolve()
+    this.coverAttempts.set(attemptKey, options.identity ?? '')
     const task = this.ensureCoverInner(options, load).catch(() => {})
     this.coverFills.set(key, task)
     return task.finally(() => { this.coverFills.delete(key) })

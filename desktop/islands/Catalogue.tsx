@@ -5,9 +5,18 @@ import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../..
 import EncryptedGallery from '../../app/islands/EncryptedGallery'
 import { defaultGallerySettings, type GallerySettings } from '../../app/lib/gallery-settings'
 import { houseAdFrameFor, type AdFrame } from '../../app/lib/adframe'
+import { announce } from '../../app/lib/announce'
 import type { GalleryManifest } from '../../app/lib/imagesource'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/lib/imagesource'
-import { LIBRARY_PREFS_FILE, hashPassword, newPasswordSalt, parseLibraryPrefs, serializeLibraryPrefs, verifyPassword, type LibraryPrefs } from '../lib/library-prefs'
+import { LibraryUnlock } from './LibraryUnlock'
+import { blockDesktopOfflineGallery, revokeDesktopOfflineLibrary, unlockDesktopOfflineLibrary, type OfflineUnlockResult } from '../lib/offline-access'
+import { inspectDesktopOfflineLaunch, type OfflineLaunchInspection } from '../lib/offline-startup'
+import OfflineLibrary from './OfflineLibrary'
+import { OfflineEnrollmentSheet } from './OfflineEnrollment'
+import { OfflineLibrarySecurity } from './OfflineLibrarySecurity'
+import { OfflineLifecycleError, reactivateDesktopOfflineLibrary, syncDesktopOfflineLibrarySession } from '../lib/offline-lifecycle'
+import { reconcileDesktopOfflineLibrary, OfflineReconciliationError, type OfflineUpdateNotice } from '../lib/offline-reconciliation'
+import { LIBRARY_PREFS_FILE, requireLibraryPrefs, serializeLibraryPrefs, type LibraryPrefs } from '../lib/library-prefs'
 import { galleryLimit, canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE } from '../../packages/core/account'
 import { libraryLayout } from '../../packages/core/library-layout'
 import {
@@ -57,6 +66,7 @@ import { applyCatalogueSync, removeDeviceGallery, syncDeviceGalleries } from '..
 import { copyText } from '../../app/lib/gallery-share'
 import { requireCreationAccess, type AccountProfile, AccountApiError, createAccountGallery, deleteAccount, deleteDeviceGalleryRecord, fetchAccountGalleries, fetchAccountGallery, fetchAccountIdentities, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, forgetDevice, mintLinkHandoff, patchAccountOwnerSlug, probeAccountGallery, refreshAccountGallery, registerDevice, scanGalleryLink, setAccountGalleryHidden, setAccountGalleryPin, setAccountGalleryPositions, setDeviceGalleryHidden, standaloneDeviceGalleries, unlinkAccountIdentity } from '../lib/account'
 import { previewSrcFor, sourceLabelFor, LibraryMediaLoader, mimeTypeForItem, coverSourceIdentity } from '../../native/lib/library-media'
+import { vaultOfflineCardDetail } from '../lib/offline-card-details'
 import { coverEntryId } from '../../native/lib/thumbs'
 import { AccountCellImg } from './LibraryCoverCell'
 import UpgradeLink from './UpgradeLink'
@@ -88,11 +98,13 @@ import type { PickerEditItem } from '../../app/components/viewer/PickerEditor'
 import { HeicImg } from '../../app/components/ui/HeicImg'
 import { useMasonry } from '../../app/components/library/useMasonry'
 import { CompactCoverImg } from '../../app/components/library/CompactCoverImg'
+import { LocalCoverImg } from './LocalCoverImg'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { configureEncryptedDisplayKeyStore } from '../../app/lib/encrypted-display'
 import { desktopKeyStore } from '../lib/key-store'
 import { desktopOfflineStore, desktopVaultPersistence, openDesktopEncryptedSession, createDesktopVaultSettings } from '../lib/offline-gallery'
 import { desktopVault } from '../lib/vault'
+import { runVaultKeyMigration, vaultMigrationStatus } from '../lib/keychain-migration'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../../native/lib/encrypted-gallery'
 import { openGalleryNetworkFirst, offlineGalleryId, OfflineGalleryUnavailableError, type OfflineGallerySummary, type OfflineGridGallery } from '../../native/lib/offline-gallery'
 import { applyVaultCap, galleryPolicyKey, loadGalleryStreamOnly, loadVaultCapPreference, loadVaultLoadPolicy, saveGalleryStreamOnly, type GalleryLoadOverride, type VaultLoadPolicy } from '../../native/lib/vault-settings'
@@ -118,7 +130,10 @@ import {
   linkResultFromDeepLink,
   normalizeApiBase,
   storeSession,
-  verifyDesktopSession,
+  checkDesktopAccount,
+  matchesExpiredBoundToken,
+  offlineSessionProofFromToken,
+  proveOfflineSession,
   type AuthProvider,
   type DesktopSession,
 } from '../lib/session'
@@ -526,7 +541,224 @@ const scrollToGalleryCard = (id: string) => {
  * full width, the account waits in a slide-out pane behind one quiet
  * left-edge tab, and the theme switch lives inside that pane.
  */
+type AuthInbox = {
+  queued: Array<() => void>
+  callbacks?: { signedIn: (s: DesktopSession) => void; error: (s: string) => void; other: (url: string) => void }
+}
+
+/** A go-online attempt in flight or failed-transiently: the scope stays
+ *  valid until verification itself decides — success or rejection ends it,
+ *  an unreachable server offers the way back offline. */
+type OfflineTransition = {
+  result: OfflineUnlockResult
+  status: 'checking' | 'unreachable'
+}
+
+/** The verification outcomes the online surface reports upward. */
+type SessionVerificationOutcome = 'checking' | 'verified' | 'rejected' | 'unreachable'
+
 export default function Catalogue({ apiBase }: { apiBase: string }) {
+  const [inspection, setInspection] = useState<OfflineLaunchInspection | null>(null)
+  const [hasSession, setHasSession] = useState<boolean | null>(null)
+  const [onlineChosen, setOnlineChosen] = useState(false)
+  const [offlineResult, setOfflineResult] = useState<OfflineUnlockResult | null>(null)
+  const [offlineSigningOut, setOfflineSigningOut] = useState(false)
+  // Going online suspends rather than destroys the unlocked scope: only a
+  // completed verification ends it, so a transient network failure can hand
+  // the user back to their offline Library without the password again. The
+  // ref mirror lets verification callbacks read the transition without
+  // depending on render timing.
+  const [offlineTransition, setOfflineTransition] = useState<OfflineTransition | null>(null)
+  const offlineTransitionRef = useRef<OfflineTransition | null>(null)
+  const updateOfflineTransition = useCallback((next: OfflineTransition | null) => {
+    offlineTransitionRef.current = next
+    setOfflineTransition(next)
+  }, [])
+  const offlineAuthorized = useRef(false)
+  const inbox = useRef<AuthInbox>({ queued: [] }).current
+  useEffect(() => {
+    let alive = true
+    const stop = installDesktopAuth(normalizeApiBase(apiBase),
+      signed => { if (alive) inbox.callbacks?.signedIn(signed) },
+      error => { if (alive) inbox.callbacks?.error(error) },
+      url => { if (alive) inbox.callbacks?.other(url) },
+      deliver => {
+        if (!alive) return
+        if (inbox.callbacks) deliver()
+        else if (inbox.queued.length < 16) inbox.queued.push(deliver)
+      }).catch(() => undefined)
+    void Promise.all([
+      inspectDesktopOfflineLaunch(),
+      getSession().then((stored) => stored !== null),
+    ]).then(([next, stored]) => {
+      if (!alive) return
+      setInspection(next)
+      setHasSession(stored)
+      // Only the first confirmed-unenrolled launch inherits the historical
+      // automatic verification path. Recovery later in this run never turns
+      // a repair click into silent network use.
+      if (next.kind === 'unenrolled') setOnlineChosen(true)
+    })
+    return () => {
+      alive = false
+      inbox.queued.length = 0
+      void stop.then(unlisten => unlisten?.())
+    }
+  }, [apiBase])
+
+  const chooseOnline = useCallback(() => {
+    const active = offlineResult
+    if (active) {
+      // Suspend, never lock: the scope survives a verification that cannot
+      // reach the server. close() releases the open lease and its media —
+      // nothing stays decrypted in memory while the online surface is up —
+      // while the scope itself remains valid for a possible return.
+      active.scope.close()
+      updateOfflineTransition({ result: active, status: 'checking' })
+      setOfflineResult(null)
+    }
+    setOnlineChosen(true)
+  }, [offlineResult, updateOfflineTransition])
+
+  const handleSessionVerification = useCallback((outcome: SessionVerificationOutcome) => {
+    const transition = offlineTransitionRef.current
+    if (!transition) return
+    if (outcome === 'checking') {
+      if (transition.status !== 'checking') updateOfflineTransition({ ...transition, status: 'checking' })
+      return
+    }
+    if (outcome === 'unreachable') {
+      updateOfflineTransition({ ...transition, status: 'unreachable' })
+      return
+    }
+    // Verified or rejected: the offline session's reason to exist is decided
+    // either way — online access is restored, or the sign-in (and with it
+    // the grant, revoked inside the verification path) is gone. lock() fires
+    // the scope's onLock, which clears what is left of the transition.
+    transition.result.scope.lock()
+  }, [updateOfflineTransition])
+
+  const resumeOffline = useCallback(() => {
+    const transition = offlineTransitionRef.current
+    // Reachable only from the unreachable state, where no verification run
+    // is in flight — a retry flips the status back to checking first, which
+    // is what keeps a stale outcome from locking a resumed scope.
+    if (!transition || transition.status !== 'unreachable') return
+    updateOfflineTransition(null)
+    setOnlineChosen(false)
+    setOfflineResult(transition.result)
+  }, [updateOfflineTransition])
+
+  // The way back from the expired-bound sign-in routing: a suspended scope
+  // resumes directly; a cold boot that never unlocked returns to the lock
+  // screen, where the still-valid grant opens with its password.
+  const returnToSavedOffline = useCallback(() => {
+    const transition = offlineTransitionRef.current
+    if (transition?.status === 'unreachable') {
+      resumeOffline()
+      return
+    }
+    setOnlineChosen(false)
+  }, [resumeOffline])
+
+  const unlockOffline = useCallback(async (password: string) => {
+    offlineAuthorized.current = true
+    try {
+      return await unlockDesktopOfflineLibrary({
+        password,
+        authorized: () => offlineAuthorized.current,
+        onLock: () => {
+          offlineAuthorized.current = false
+          setOfflineResult(null)
+          updateOfflineTransition(null)
+        },
+      })
+    } catch (error) {
+      offlineAuthorized.current = false
+      throw error
+    }
+  }, [updateOfflineTransition])
+
+  const signOutOffline = useCallback(() => {
+    const active = offlineResult
+    if (!active || offlineSigningOut) return
+    // Close the viewer before any storage work starts. The native revocation
+    // and session-file deletion then serialize inside clearSession; until
+    // they finish the only surface is this progress state, so a retry or a
+    // new enrollment cannot race a half-cleared sign-out.
+    offlineAuthorized.current = false
+    active.scope.lock()
+    setOfflineSigningOut(true)
+    void (async () => {
+      try {
+        await clearSession({
+          beforeDelete: async () => {
+            await revokeDesktopOfflineLibrary()
+            await invoke('library_online', { online: false })
+          },
+        })
+        setHasSession(false)
+        setOnlineChosen(true)
+      } catch {
+        setInspection({ kind: 'repair' })
+        setOnlineChosen(false)
+      } finally {
+        setOfflineSigningOut(false)
+      }
+    })()
+  }, [offlineResult, offlineSigningOut])
+
+  if (offlineSigningOut) {
+    return <main class="desktop-shell library-lock-shell">
+      <div class="desktop-titlebar" data-tauri-drag-region />
+      <p role="status" class="desktop-notice">Signing out…</p>
+    </main>
+  }
+  if (offlineResult) {
+    return <OfflineLibrary
+      result={offlineResult}
+      onGoOnline={chooseOnline}
+      onSignOut={signOutOffline}
+    />
+  }
+  if (!onlineChosen) {
+    return <LibraryUnlock
+      inspection={inspection}
+      hasSession={hasSession}
+      onOnline={chooseOnline}
+      onOffline={setOfflineResult}
+      onInspection={setInspection}
+      unlock={unlockOffline}
+    />
+  }
+  const restricted = inspection?.kind !== 'unenrolled' && inspection?.kind !== 'enrolled'
+  return <OnlineCatalogue
+    apiBase={apiBase}
+    inbox={inbox}
+    restricted={restricted}
+    offlineInspection={inspection}
+    onOfflineInspection={setInspection}
+    offlineResume={offlineTransition?.status === 'unreachable' ? { onReturn: resumeOffline } : null}
+    onSessionVerification={handleSessionVerification}
+    onReturnToOffline={returnToSavedOffline}
+  />
+}
+
+/** Medium date + short time in the user's locale — the same treatment the
+ *  unlock gate gives the same fact. */
+const offlineEndDate = (seconds: number) =>
+  new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(seconds * 1000))
+
+function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection, offlineResume, onSessionVerification, onReturnToOffline }: {
+  apiBase: string
+  inbox: AuthInbox
+  restricted: boolean
+  offlineInspection: OfflineLaunchInspection | null
+  onOfflineInspection: (inspection: OfflineLaunchInspection) => void
+  offlineResume: { onReturn(): void } | null
+  onSessionVerification: (outcome: SessionVerificationOutcome) => void
+  onReturnToOffline: () => void
+}) {
   const base = normalizeApiBase(apiBase)
   const [catalogue, setCatalogue] = useState<LocalCatalogue | null>(null)
   const [availability, setAvailability] = useState<Record<string, GalleryAvailability>>({})
@@ -667,6 +899,15 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [session, setSession] = useState<DesktopSession | null>(null)
   const [sessionVerification, setSessionVerification] = useState<'checking' | 'signed-out' | 'verified' | 'rejected' | 'unreachable'>('checking')
   const [unverifiedSession, setUnverifiedSession] = useState<DesktopSession | null>(null)
+  // Set only by the expired-bound-token bypass: the signed-out screen then
+  // offers the way back to the still-valid offline Library. Never set by
+  // any server answer — a real rejection revokes and offers nothing.
+  const [offlineReturnAvailable, setOfflineReturnAvailable] = useState(false)
+  // verifyStoredSession deliberately does not depend on the inspection prop
+  // — a re-created callback would re-run the launch effect and double the
+  // verification — so the bypass reads the current inspection here.
+  const offlineInspectionRef = useRef(offlineInspection)
+  offlineInspectionRef.current = offlineInspection
   // Resolved once the stored session has been read and, when present, verified
   // — until then "no session" means "still looking", not "signed out".
   const [sessionResolved, setSessionResolved] = useState(false)
@@ -681,12 +922,30 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const [galleriesFailed, setGalleriesFailed] = useState(false)
   const [devicesFailed, setDevicesFailed] = useState(false)
   const [slugFailed, setSlugFailed] = useState(false)
+  const accountNote = galleriesFailed || devicesFailed ? 'Cloud galleries could not be loaded — this Mac’s catalogue is unaffected.' : null
+  const slugNote = slugFailed ? 'Gallery links may open at an older account address — the saved URL name could not be refreshed.' : null
+  const serviceStatusNote = [accountNote, slugNote].filter(Boolean).join(' ')
+  useEffect(() => {
+    if (serviceStatusNote) announce(serviceStatusNote)
+  }, [serviceStatusNote])
   const [ownerSlug, setOwnerSlug] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNoticeState] = useState<string | null>(null)
+  // Visual toasts are conditional, so they are not reliable live regions.
+  // Every transient note goes through the persistent announcer instead; the
+  // toast remains the visual copy of the same message.
+  const setNotice = useCallback((message: string | null) => {
+    setNoticeState(message)
+    if (message) announce(message)
+  }, [])
+  // Per-photograph progress repaints the visual copy only. Announcing every
+  // count would flood a screen reader; completion and failure still use
+  // setNotice and therefore reach the persistent announcer.
+  const setProgressNotice = setNoticeState
   // Toasts retire themselves — a stale confirmation ("…is back in the
   // Library") sitting on screen reads as the result of whatever the user
-  // taps next.
+  // taps next. The derived account/slug warnings are not timed: they stay
+  // up until the underlying failure clears on the next refresh.
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(null), 5000)
@@ -744,11 +1003,6 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // photographs remain. Session-level — a launch always opens with the
   // words on.
   const [quiet, setQuiet] = useState(false)
-  const [hiddenUnlocked, setHiddenUnlocked] = useState(false)
-  const [passwordPrompt, setPasswordPrompt] = useState<'unlock' | 'set' | 'disable' | null>(null)
-  const [passwordDraft, setPasswordDraft] = useState('')
-  const [passwordDraft2, setPasswordDraft2] = useState('')
-  const [passwordNote, setPasswordNote] = useState<string | null>(null)
   // The card menu's own confirmations and sub-surfaces — the web keeps
   // the same range: pin, share, settings, reorder, source, rescan, remove.
   const [menuRemove, setMenuRemove] = useState(false)
@@ -775,6 +1029,28 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Signed-in gear opens the shared WebSettings — the same groups and
   // options the web dashboard shows, fed by bearer-token API calls.
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [offlineEnrollmentOpen, setOfflineEnrollmentOpen] = useState(false)
+  const [offlineEnrollmentMode, setOfflineEnrollmentMode] = useState<'enroll' | 'refresh'>('enroll')
+  const [offlineUpdateNotice, setOfflineUpdateNotice] = useState<OfflineUpdateNotice | null>(null)
+  // The update offer belongs to exactly one toast — the Keep success that
+  // earned it. A later unrelated notice never inherits the action.
+  const [offlineUpdateOffer, setOfflineUpdateOffer] = useState<string | null>(null)
+  const [reconcileTick, setReconcileTick] = useState(0)
+  // Keychain migration is macOS-only: only that shell has the shared
+  // access group the migration copies into. `null` means unknown or
+  // unavailable — the row stays hidden rather than claiming zero.
+  const [migrationRemaining, setMigrationRemaining] = useState<number | null>(null)
+  const [migrationBusy, setMigrationBusy] = useState(false)
+  const migrationStopRef = useRef(false)
+  const migrationRunRef = useRef(0)
+  // The account the current session proof was verified for, captured inside
+  // session verification. Reconciliation only ever runs while this is known
+  // to match the enrolled record's immutable account.
+  const verifiedOfflineAccountRef = useRef<string | null>(null)
+  const [offlineSecurityOpen, setOfflineSecurityOpen] = useState(false)
+  const [offlineDisableOpen, setOfflineDisableOpen] = useState(false)
+  const [offlineActionBusy, setOfflineActionBusy] = useState(false)
+  const offlineRowFocusRef = useRef<HTMLDivElement>(null)
   // The pane's exit is a fade, not a cut — it stays mounted for the
   // length of the animation, then the Library returns in the same commit.
   const [settingsClosing, setSettingsClosing] = useState(false)
@@ -850,14 +1126,6 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     setCatalogue(next)
     return true
   }
-  // Toasts are transient like the web dashboard's — five seconds, then
-  // gone. The derived account/slug warnings are not timed: they stay up
-  // until the underlying failure clears on the next refresh.
-  useEffect(() => {
-    if (!notice) return
-    const timer = setTimeout(() => setNotice(null), 5000)
-    return () => clearTimeout(timer)
-  }, [notice])
   // The interim house plate rides every open gallery, seeded by its id. The
   // master's day/region switch still suppresses it — the same fail-open
   // courtesy as the native viewer: unanswered means show, never a gate.
@@ -879,6 +1147,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // client-side so a midnight straddle cannot hydrate the wrong frame; a
   // failed fetch still means show (suppression is a courtesy, not a gate).
   useEffect(() => {
+    if (!session) return
     let live = true
     setAccountAd(houseAdFrameFor('library'))
     void fetch(`${base}/api/ads/visibility`)
@@ -888,7 +1157,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       })
       .catch(() => { if (live) setAdsShow(true) })
     return () => { live = false }
-  }, [base])
+  }, [base, session?.token])
   // Opening a gallery seeds its own creative up front — otherwise the
   // freshly mounted Viewer keeps wearing the previous gallery's plate for
   // the round-trip until the visibility fetch above answers.
@@ -974,24 +1243,94 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     return () => { active = false }
   }, [session, ownerSlug, accountGalleries])
 
+  // Every card the online Library paints also warms the offline grid's
+  // detail line — the count and provenance the snapshot deliberately does
+  // not carry, vaulted as display cache keyed exactly where the offline
+  // reader looks. The facts are the card's own, so the line offline is
+  // the line online; an unchanged payload never rewrites (the store's
+  // identity stamp dedupes), and a row that never enters the snapshot
+  // simply never reads what was warmed. Fire-and-forget throughout: a
+  // detail is recognition, not evidence, and no failure is surfaced.
+  useEffect(() => {
+    if (!session) return
+    const owner = ownerSlug ?? session.ownerSlug
+    if (accountGalleries) {
+      for (const gallery of accountGalleries) {
+        if (!owner) break
+        const count = summaryMediaCount(gallery)
+        void vaultOfflineCardDetail({
+          store: desktopOfflineStore,
+          row: { kind: 'cloud', owner, slug: gallery.slug },
+          detail: {
+            stills: count.stills,
+            videos: count.videos,
+            hidden: count.hidden,
+            source: sourceLabelFor(gallery.sourceUrl),
+          },
+        })
+      }
+    }
+    const selfDevice = findDevice(devices, catalogue?.deviceId)
+    const selfPill = selfDevice
+      ? { label: deviceShortName(selfDevice, devices), colour: selfDevice.colour }
+      : { label: `This ${DEVICE_KIND_NAME[deviceKind]}`, colour: null }
+    for (const record of catalogue?.galleries ?? []) {
+      void vaultOfflineCardDetail({
+        store: desktopOfflineStore,
+        row: { kind: 'local', id: record.id },
+        detail: {
+          stills: record.itemCount,
+          videos: 0,
+          hidden: 0,
+          device: selfPill,
+          // The first visible item is the cover's only valid source — the
+          // offline resolver refuses any cover whose stamp names another,
+          // so a concealment can never keep its photograph painting.
+          ...(coverItemFor(record) ? { coverItemId: coverItemFor(record)!.id } : {}),
+        },
+      })
+    }
+    for (const gallery of deviceRows) {
+      if (gallery.deviceId === catalogue?.deviceId) continue
+      const device = findDevice(devices, gallery.deviceId)
+      void vaultOfflineCardDetail({
+        store: desktopOfflineStore,
+        row: { kind: 'mirror', id: gallery.id },
+        detail: {
+          stills: gallery.itemCount,
+          videos: 0,
+          hidden: 0,
+          device: device
+            ? { label: deviceShortName(device, devices), colour: device.colour }
+            : { label: UNKNOWN_DEVICE_LABEL, colour: null },
+        },
+      })
+    }
+  }, [session, ownerSlug, accountGalleries, catalogue, deviceRows, devices, deviceKind])
+
   // The vault's persisted preferences and saved index load once; the cap
   // re-applies on every tier change because Free and Visionary resolve
   // different ceilings for the same stored preference.
   useEffect(() => {
+    if (!session || !catalogue) return
+    let live = true
     void loadVaultLoadPolicy(desktopVaultPersistence).then(setVaultLoadPolicy).catch(() => {})
     void loadGalleryStreamOnly(desktopVaultPersistence).then(setStreamOnlyPolicies).catch(() => {})
-    void desktopOfflineStore.listGalleries().then(setSavedGalleries).catch(() => {})
-  }, [])
+    void desktopOfflineStore.listGalleries().then(rows => { if (live) setSavedGalleries(rows) }).catch(() => {})
+    return () => { live = false }
+  }, [session?.token, !!catalogue])
   useEffect(() => {
+    if (!session || !catalogue) return
     void loadVaultCapPreference(desktopVaultPersistence)
       .then((preference) => applyVaultCap(desktopVault, accountTier, preference))
       .catch(() => {})
-  }, [accountTier])
+  }, [accountTier, session?.token, !!catalogue])
   // The rail tracker re-reads the vault on a short beat: a background fill
   // grows usage between renders and Settings can change the cap at any time,
   // so no state transition is a reliable refresh point. Each beat re-applies
   // the resolved cap first, so the figure shown is the cap actually enforced.
   useEffect(() => {
+    if (!session || !catalogue) return
     let cancelled = false
     const tick = () => {
       void loadVaultCapPreference(desktopVaultPersistence)
@@ -1005,14 +1344,14 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     tick()
     const timer = window.setInterval(tick, 2500)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [accountTier, savedGalleries])
+  }, [accountTier, savedGalleries, session?.token, !!catalogue])
   // The settings sheet's own vault card writes the same persistence this
   // state reads — closing it is the moment to re-pull policy and saved list.
   useEffect(() => {
-    if (settingsOpen) return
+    if (settingsOpen || !session || !catalogue) return
     void loadVaultLoadPolicy(desktopVaultPersistence).then(setVaultLoadPolicy).catch(() => {})
     void refreshSavedGalleries()
-  }, [settingsOpen])
+  }, [settingsOpen, session?.token, !!catalogue])
   const openViewer = (galleryId: string, index: number, edit = false) => {
     if (edit && localReadOnly(galleryId)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
     setPlate(houseAdFrameFor(galleryId))
@@ -1171,9 +1510,135 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     [],
   )
 
-  const hiddenPasswordSet = Boolean(prefs.hiddenPassword)
+  const nativeLibraryLock = prefs.lockRequired === true
+
+  const openOfflineEnrollment = async (mode: 'enroll' | 'refresh' = 'enroll') => {
+    // Offline setup saves copies whose keys may still sit in the legacy
+    // keychain. A pending migration does not block setup — copies simply
+    // verify after their keys migrate — but the owner should know why an
+    // older save might not be found yet.
+    if (hasMacosShell()) {
+      void vaultMigrationStatus().then(({ remaining }) => {
+        setMigrationRemaining(remaining)
+      }, () => undefined)
+    }
+    // Settings can open before the asynchronous device registration lane has
+    // learned the shell platform. Enrollment must probe the credential
+    // backend for the real platform, never the Mac fallback used for copy.
+    const kind = await resolveDeviceKind()
+    setDeviceKind(kind)
+    setOfflineEnrollmentMode(mode)
+    setOfflineUpdateOffer(null)
+    setOfflineEnrollmentOpen(true)
+  }
+
+  const completeOfflineEnrollment = (result: { slot: string; rows: number; exclusions: number }) => {
+    const refresh = offlineEnrollmentMode === 'refresh'
+    setOfflineEnrollmentOpen(false)
+    if (refresh || result.rows > 0) {
+      setPrefs((current) => {
+        const { hiddenPassword: _legacy, ...rest } = current
+        return { ...rest, version: 2, lockRequired: true }
+      })
+    }
+    setHiddenOpen(false)
+    void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
+    // A completed refresh rewrote the rows from current custody — reconciling
+    // it against the pre-refresh summary list would re-block the very rows
+    // it just proved. The fresh list is fetched first, and a failed fetch
+    // simply skips this round rather than standing in as deletion evidence.
+    const reconciliationToken = sessionRef.current?.token
+    if (reconciliationToken) {
+      void fetchAccountGalleries(base, reconciliationToken).then(
+        (rows) => {
+          if (sessionRef.current?.token !== reconciliationToken) return
+          setAccountGalleries(rows)
+          setReconcileTick((tick) => tick + 1)
+        },
+        () => undefined,
+      )
+    }
+    requestAnimationFrame(() => offlineRowFocusRef.current?.focus())
+    // The sheet's own persistent completion summary carries the accurate
+    // per-reason exclusion counts; the toast only confirms the outcome.
+    const message = result.rows === 0
+      ? refresh
+        ? 'No saved galleries were ready, so the existing offline Library was left unchanged.'
+        : 'Offline viewing was not set up. No saved galleries are ready yet.'
+      : refresh
+        ? `Offline viewing is updated for ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}.`
+        : `Offline viewing is set up for ${result.rows === 1 ? 'one saved gallery' : `${result.rows} saved galleries`}.`
+    setNotice(message)
+  }
+
+  // The enrolled record, when startup inspection found one: the source of
+  // the immutable account, the grant state and the real expiry the Settings
+  // rows speak about. Presence is not activation — `state` decides that.
+  const offlineMaterial = offlineInspection?.kind === 'enrolled' ? offlineInspection.material : null
+  const offlineSnapshotInconsistent = offlineInspection?.kind === 'enrolled' && offlineInspection.snapshot !== 'consistent'
+
+  const refreshOfflineInspection = () => {
+    void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
+  }
+
+  const turnOffOfflineViewing = async () => {
+    if (offlineActionBusy) return
+    setOfflineActionBusy(true)
+    try {
+      await revokeDesktopOfflineLibrary()
+      setOfflineDisableOpen(false)
+      refreshOfflineInspection()
+      setNotice('Offline viewing is off. Saved photographs stay in the Vault, and hidden galleries stay protected.')
+    } catch {
+      setNotice('Offline viewing could not be turned off. Try again.')
+    } finally {
+      setOfflineActionBusy(false)
+    }
+  }
+
+  const reactivateOfflineViewing = async () => {
+    if (offlineActionBusy || !sessionRef.current) return
+    setOfflineActionBusy(true)
+    try {
+      // Reactivation is explicit user intent, but it still proves the current
+      // sign-in against the server first — the verified online Library around
+      // these settings was checked at launch, not necessarily moments ago.
+      // The session is captured before the first await: the reactivation
+      // commit must not land for a sign-in the owner has since left, and
+      // the transition checks exactly this capture immediately before its
+      // native commit — never a stale closure over a later render.
+      const signing = sessionRef.current
+      const proof = await proveOfflineSession(base, signing.token)
+      if (!proof) {
+        setNotice('Your sign-in could not be verified. Check your connection and try again.')
+        return
+      }
+      await reactivateDesktopOfflineLibrary({
+        session: proof,
+        authorized: () => sessionRef.current === signing,
+      })
+      refreshOfflineInspection()
+      setNotice('Offline viewing is on again.')
+    } catch (error) {
+      setNotice(error instanceof OfflineLifecycleError && error.kind === 'account-mismatch'
+        ? 'Offline viewing on this device belongs to a different account.'
+        : 'Offline viewing could not be turned on. Try again.')
+    } finally {
+      setOfflineActionBusy(false)
+    }
+  }
+
+  const completeOfflineSecurityChange = (message: string) => {
+    setOfflineSecurityOpen(false)
+    // Rotation and reset advance the record generations — the rows speak
+    // from a fresh inspection, never from the stale launch-time one.
+    refreshOfflineInspection()
+    setNotice(message)
+    requestAnimationFrame(() => offlineRowFocusRef.current?.focus())
+  }
 
   const persistPrefs = async (next: LibraryPrefs) => {
+    if (restricted) throw new Error('Secure storage unavailable')
     // The write lands before the state does — a failed save must reach
     // the caller so a password set or removal is not treated as done.
     try {
@@ -1183,6 +1648,26 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       throw error
     }
     setPrefs(next)
+  }
+
+  const protectGalleryMutation = async (id: string | null | undefined) => {
+    await blockDesktopOfflineGallery(typeof id === 'string' ? id : '')
+  }
+
+  /** Protect exactly the mirrors a device deletion is about to sweep. The
+   *  rendered `deviceRows` cache is empty until its first read lands and can
+   *  be stale after a failed refresh, so it must never decide that there is
+   *  nothing to block. The collection read itself is unpaginated; if it or
+   *  any block fails, the caller stops before the destructive DELETE. The
+   *  encrypted snapshot does not carry remote devices at all — its mirror
+   *  rows are exact server mirrors of this device's catalogue — so a fresh
+   *  authoritative collection read is also the complete superset of any
+   *  held mirror id the deletion can affect. */
+  const protectDeviceMirrorsBeforeForget = async (token: string, deviceId: string) => {
+    const rows = await fetchDeviceGalleries(base, token)
+    for (const row of rows.filter((row) => row.deviceId === deviceId)) {
+      await protectGalleryMutation(row.id)
+    }
   }
 
   // Hidden galleries are an ACCOUNT-WIDE display choice, unlike the pin's
@@ -1199,6 +1684,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     setBusy(true)
     let localOnly = false
     try {
+      await protectGalleryMutation(menu.kind === 'account' ? menu.gallery.id : menu.kind === 'device' ? menu.gallery.id : menu.record.id)
       if (menu.kind === 'account') {
         if (!session) return
         await setAccountGalleryHidden(base, session.token, menu.gallery.slug, hidden)
@@ -1252,60 +1738,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
   }
 
-  // The Hidden section opens only after the password clears when one is
-  // set; collapsing re-locks it so a screen left open stays screened.
+  // Collapsed-by-default is the section's whole privacy contract: the
+  // Library's single user already crossed the gate — sign-in online, the
+  // Library password offline — so expanding simply reveals and collapsing
+  // re-screens. (Owner decision, 24 Dec 2026; the web and phone Libraries
+  // always worked this way.)
   const toggleHiddenSection = () => {
-    if (hiddenOpen) {
-      setHiddenOpen(false)
-      setHiddenUnlocked(false)
-      return
-    }
-    if (hiddenPasswordSet && !hiddenUnlocked) {
-      setPasswordPrompt('unlock')
-      setPasswordDraft('')
-      setPasswordNote(null)
-      return
-    }
-    setHiddenOpen(true)
-  }
-
-  const submitPasswordPrompt = async () => {
-    const draft = passwordDraft
-    if (passwordPrompt === 'set') {
-      if (draft.length < 4) { setPasswordNote('At least 4 characters'); return }
-      if (draft !== passwordDraft2) { setPasswordNote('The two entries do not match'); return }
-      const salt = newPasswordSalt()
-      try {
-        await persistPrefs({ ...prefs, hiddenPassword: { salt, hash: await hashPassword(draft, salt) } })
-      } catch {
-        setPasswordNote('The password could not be saved')
-        return
-      }
-      // The gate exists now — a section opened while there was no
-      // password must close and relock rather than stay revealed behind
-      // the Settings sheet.
-      setHiddenOpen(false)
-      setHiddenUnlocked(false)
-      setPasswordPrompt(null)
-      setPasswordDraft(''); setPasswordDraft2('')
-      return
-    }
-    if (!prefs.hiddenPassword) { setPasswordPrompt(null); return }
-    if (!(await verifyPassword(draft, prefs.hiddenPassword))) {
-      setPasswordNote('That password does not match')
-      return
-    }
-    if (passwordPrompt === 'unlock') { setHiddenUnlocked(true); setHiddenOpen(true) }
-    else {
-      try {
-        await persistPrefs({ ...prefs, hiddenPassword: null })
-      } catch {
-        setPasswordNote('The password could not be removed')
-        return
-      }
-    }
-    setPasswordPrompt(null)
-    setPasswordDraft(''); setPasswordNote(null)
+    setHiddenOpen(!hiddenOpen)
   }
 
   const runSync = useCallback(
@@ -1352,16 +1791,100 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     [base],
   )
 
+  // Offline revocation and release of folder/event authority are one local
+  // maintenance transition. The renderer queue orders this behind any earlier
+  // unlock/rebind and before a following sign-in's rebind; the online session
+  // file is cleared only after this promise has run.
+  const revokeOfflineAccess = useCallback(async (): Promise<void> => {
+    let revocationFailed = false
+    let failed = false
+    try {
+      await revokeDesktopOfflineLibrary()
+    } catch {
+      revocationFailed = true
+      failed = true
+    }
+    try {
+      await invoke('library_online', { online: false })
+    } catch {
+      failed = true
+    }
+    if (failed) setRepair(true)
+    // A failed native revocation must stop the session-file deletion: the
+    // grant may still be active, so deleting the credential would leave the
+    // Library unlockable offline after a sign-out the owner explicitly made.
+    if (revocationFailed) throw new Error('Offline revocation could not be confirmed')
+  }, [])
+
   const verifyStoredSession = useCallback(async (candidate: DesktopSession, alive: () => boolean = () => true): Promise<boolean> => {
     const run = ++sessionVerificationRun.current
     sessionRef.current = null
+    verifiedOfflineAccountRef.current = null
     setSession(null)
     setSessionVerification('checking')
     setAuthError(null)
-    const outcome = await verifyDesktopSession(base, candidate.token)
+    onSessionVerification('checking')
+    setOfflineReturnAvailable(false)
+    // A naturally expired online token must not travel: its certain 401
+    // would read as a rejection and revoke an offline grant that outlives
+    // the seven-day online token by design. Exactly one expired bearer is
+    // exempted — the exact token the authenticated native record was bound
+    // to, matched locally by fingerprint and original claims. This is only
+    // ever a routing decision: the claims authorize nothing, the bearer is
+    // never sent, and the grant is left untouched. Any other token follows
+    // the ordinary path, where the server's answer decides.
+    const boundMaterial = offlineInspectionRef.current?.kind === 'enrolled' ? offlineInspectionRef.current.material : null
+    if (boundMaterial && await matchesExpiredBoundToken(candidate.token, boundMaterial).catch(() => false)) {
+      if (!(alive() && sessionVerificationRun.current === run)) return false
+      setSessionResolved(true)
+      setUnverifiedSession(null)
+      setSessionVerification('signed-out')
+      setAuthError(null)
+      const now = Math.floor(Date.now() / 1000)
+      const grantUsable = boundMaterial.state === 'active' && now < boundMaterial.exp && now >= boundMaterial.observedAt
+      setOfflineReturnAvailable(grantUsable)
+      setNotice(grantUsable
+        ? 'Your online sign-in has ended. Sign in again for the full Library — the photographs saved on this device stay available offline.'
+        : 'Your online sign-in has ended. Sign in again to open your Library.')
+      // A suspended offline scope survives this exactly like an
+      // unreachable verification: no server answer ever arrived, so there
+      // is no reason to end what the grant still permits.
+      onSessionVerification('unreachable')
+      return false
+    }
+    const proof = await checkDesktopAccount(base, candidate.token)
+    const outcome = proof.status
     const current = () => alive() && sessionVerificationRun.current === run
     if (!current()) return false
-    if (outcome === 'verified') {
+    setSessionResolved(true)
+    if (proof.status === 'verified') {
+      // Report before the offline-lifecycle sync work: the account is
+      // verified regardless of whether the rebind or the native online
+      // marker lands, and a suspended offline scope must not outlive that
+      // fact. The sync below then rebinds or revokes the grant itself.
+      onSessionVerification('verified')
+      const offlineProof = await offlineSessionProofFromToken(base, candidate.token, proof.ownerSlug)
+        .catch(() => null)
+      verifiedOfflineAccountRef.current = offlineProof?.account ?? null
+      if (offlineProof) {
+        try {
+          await syncDesktopOfflineLibrarySession({ session: offlineProof })
+          // A rebind advances the native slot — the launch-time inspection
+          // every slot-guarded operation reads from is stale past this point.
+          void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
+        } catch {
+          if (current()) setRepair(true)
+        }
+      }
+      if (!current()) return false
+      try {
+        await invoke('library_online', { online: true })
+      } catch {
+        if (current()) setRepair(true)
+        return false
+      }
+      if (!current()) return false
+      candidate = { ...candidate, ownerSlug: proof.ownerSlug }
       setUnverifiedSession(null)
       setSessionVerification('verified')
       sessionRef.current = candidate
@@ -1371,17 +1894,21 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       return true
     }
     if (outcome === 'rejected') {
+      onSessionVerification('rejected')
+      const clearing = clearSession({ beforeDelete: revokeOfflineAccess })
+      if (!current()) return false
       setUnverifiedSession(null)
       setSessionVerification('rejected')
       setAuthError('Your sign-in is no longer valid. Sign in again to open your Library.')
-      await clearSession()
+      await clearing.catch(() => { if (current()) setRepair(true) })
       return false
     }
     setUnverifiedSession(candidate)
     setSessionVerification('unreachable')
     setAuthError('manorama could not verify your sign-in. Check your connection, or try again in a moment.')
+    onSessionVerification('unreachable')
     return false
-  }, [base, runSync])
+  }, [base, revokeOfflineAccess, runSync, onSessionVerification, onOfflineInspection])
 
   // The dims backfill runs after the Library is up — catalogues scanned
   // before the shell reported image dims carry nothing but the 1200×800
@@ -1390,9 +1917,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // not re-probed on every launch; a manual rescan always can. Results
   // merge into whatever the catalogue holds at merge time — owner edits
   // made while a folder scans are never overwritten.
-  const backfillDims = async (cat: LocalCatalogue, avail: Record<string, GalleryAvailability>) => {
+  const backfillDims = async (cat: LocalCatalogue, avail: Record<string, GalleryAvailability>, alive: () => boolean) => {
     let current = cat
-    for (;;) {
+    while (alive()) {
       const record = current.galleries.find((gallery) =>
         !gallery.readOnly && !gallery.dimsScannedAt
         && avail[gallery.id] === 'available'
@@ -1409,6 +1936,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       // move only after the disk write lands. A failed write still advances
       // the loop cursor — the stamp simply isn't persisted.
       const next = await enqueueCatalogueWrite(async () => {
+        if (!alive()) return current
         const latest = catalogueRef.current ?? current
         const merged: LocalCatalogue = {
           ...latest,
@@ -1431,24 +1959,61 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     }
   }
 
-  // Launch: restore and verify the session before the catalogue can surface,
-  // re-grant the runtime scopes for every saved root (both scopes reset each
-  // launch), then probe which sources are still mounted.
+  const [repair, setRepair] = useState(false)
   useEffect(() => {
     let active = true
-    let cleanup: (() => Promise<void>) | undefined
+    const initialRun = sessionVerificationRun.current
+    inbox.callbacks = {
+        signedIn: (signedIn) => { if (active) void verifyStoredSession(signedIn, () => active) },
+        error: setAuthError,
+        // Everything else on our scheme is either an upload-provider OAuth
+        // redirect or a Connect flow's ?linked= result — the first settles
+        // the pending connect, the second refreshes Settings' method list.
+        other: (url) => {
+          if (!sessionRef.current || handleProviderDeepLink(url)) return
+          const result = linkResultFromDeepLink(url)
+          if (!result) return
+          if (result.kind === 'conflict') {
+            setNotice('That sign-in method is already connected to another account.')
+            return
+          }
+          const name = SIGN_IN_PROVIDERS.find((p) => p.id === result.provider)?.name ?? result.provider
+          setNotice(`${name} connected.`)
+          const active = sessionRef.current
+          if (active) void fetchAccountIdentities(base, active.token).then(setIdentities).catch(() => {})
+        },
+    }
+    for (const deliver of inbox.queued.splice(0)) deliver()
     void (async () => {
-      const storedSession = await getSession()
-      if (!active) return
-      let verifiedSession: DesktopSession | null = null
-      if (storedSession) {
-        verifiedSession = await verifyStoredSession(storedSession, () => active) ? storedSession : null
-      } else {
+      const stored = await getSession()
+      if (!active || sessionVerificationRun.current !== initialRun) return
+      if (stored) await verifyStoredSession(stored, () => active)
+      else {
         setSessionVerification('signed-out')
+        // No bearer exists to evaluate, so nothing was verified or rejected
+        // — the exact shape of unreachable for the suspended offline scope:
+        // it stays alive, and the signed-out screen offers the way back.
+        // Without the report the transition waits on a checking state that
+        // never resolves and the owner re-enters the password for no reason.
+        onSessionVerification('unreachable')
       }
-      if (!active) return
-      setSessionResolved(true)
+      if (active) setSessionResolved(true)
+    })()
+    return () => {
+      active = false
+      inbox.callbacks = undefined
+    }
+  }, [base, verifyStoredSession])
+
+  // A failed launch check must not probe folders, mint a device ID or
+  // rewrite the catalogue. A successful retry enters this effect once.
+  useEffect(() => {
+    if (!session || catalogueRef.current) return
+    let active = true
+    const verifiedSession = session
+    void (async () => {
       const deviceLabel = await resolveDeviceLabel()
+      if (!active) return
       // Resolve identity before the catalogue: the hardware-anchored id a
       // shell can offer survives reinstalls, the persisted device.json
       // covers everything else, and a catalogue that already exists
@@ -1460,8 +2025,14 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       const inheritedDeviceId = hardwareDeviceId ?? storedDeviceId ?? crypto.randomUUID()
       let next: LocalCatalogue
       try {
-        next = deserializeLocalCatalogue(await readCatalogueFile()) ?? newCatalogue(inheritedDeviceId, deviceLabel)
-        const parsedPrefs = parseLibraryPrefs(await readPrefsFile().catch(() => null))
+        const contents = await readCatalogueFile()
+        if (!active) return
+        const parsed = contents === null ? newCatalogue(inheritedDeviceId, deviceLabel) : deserializeLocalCatalogue(contents)
+        if (!parsed) throw new Error('Invalid catalogue')
+        next = parsed
+        const parsedPrefs = requireLibraryPrefs(await readPrefsFile())
+        if (!active) return
+        if (restricted && parsedPrefs.hidden?.length) throw new Error('Protected Library requires recovery')
         // The first Hidden galleries build parked hides in this file, device
         // — local. The account-wide flags live elsewhere now: migrate each
         // parked key once, then write the file back holding only the
@@ -1473,6 +2044,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           // silently, so they are retried on a later launch.
           const remaining: string[] = []
           for (const key of parsedPrefs.hidden) {
+            if (!active) return
             const sep = key.indexOf(':')
             const kind = key.slice(0, sep); const id = key.slice(sep + 1)
             if (kind === 'local') {
@@ -1486,19 +2058,27 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               const setter = kind === 'account' ? setAccountGalleryHidden : setDeviceGalleryHidden
               try {
                 await setter(base, verifiedSession.token, id, true)
-              } catch {
-                remaining.push(key)
+              } catch (error) {
+                // A cloud-gallery 404 is not a transient migration failure:
+                // the row the parked key named is already gone, so there is
+                // nothing left to hide and retrying the key would park it
+                // forever. Device mirrors are different — a 404 can still be
+                // a not-yet-resynced ghost — so those keys stay retryable.
+                if (kind !== 'account' || !(error instanceof AccountApiError) || error.status !== 404) remaining.push(key)
               }
             }
           }
-          if (migrated) await writeCatalogueFile(serializeLocalCatalogue(next)).catch(() => {})
+          if (remaining.length || !active) throw new Error('Hidden migration incomplete')
+          if (migrated) await writeCatalogueFile(serializeLocalCatalogue(next))
+          if (!active) return
           const cleaned = { ...parsedPrefs, hidden: remaining }
-          await writePrefsFile(serializeLibraryPrefs(cleaned)).catch(() => {})
+          await writePrefsFile(serializeLibraryPrefs(cleaned))
           parsedPrefs.hidden = remaining
         }
         setPrefs(parsedPrefs)
       } catch {
-        next = newCatalogue(inheritedDeviceId, deviceLabel)
+        if (active) setRepair(true)
+        return
       }
       // A stable identity outranks the catalogue's own: a catalogue written
       // by an earlier generation (or rebuilt after a reset) rejoins this
@@ -1513,7 +2093,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         next = { ...next, deviceLabel }
       }
       await registerSavedGalleryRoots().catch(() => {})
+      if (!active) return
       const avail = await probeAllAvailability(next.galleries, pathExists)
+      if (!active) return
       // Referenced records carry no folder of their own — their
       // availability is the scan's: a gallery of links is present exactly
       // when the Camera Roll it points into can still be reached.
@@ -1530,44 +2112,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       await writeCatalogueFile(serializeLocalCatalogue(next)).catch(() => {})
       // The dims backfill is deliberately detached — the Library is already
       // on screen; folder re-scans must never gate first paint.
-      void backfillDims(next, avail)
+      void backfillDims(next, avail, () => active)
       // Pin the ref before the sync starts — its result lands only while
       // the same account holds the session.
-      if (verifiedSession) { sessionRef.current = verifiedSession; void runSync(next, verifiedSession) }
-      cleanup = await installDesktopAuth(
-        base,
-        (signedIn) => {
-          sessionVerificationRun.current += 1
-          setUnverifiedSession(null)
-          setSessionVerification('verified')
-          setSession(signedIn)
-          setAuthError(null)
-          void runSync(catalogueRef.current ?? next, signedIn)
-        },
-        setAuthError,
-        // Everything else on our scheme is either an upload-provider OAuth
-        // redirect or a Connect flow's ?linked= result — the first settles
-        // the pending connect, the second refreshes Settings' method list.
-        (url) => {
-          if (handleProviderDeepLink(url)) return
-          const result = linkResultFromDeepLink(url)
-          if (!result) return
-          if (result.kind === 'conflict') {
-            setNotice('That sign-in method is already connected to another account.')
-            return
-          }
-          const name = SIGN_IN_PROVIDERS.find((p) => p.id === result.provider)?.name ?? result.provider
-          setNotice(`${name} connected.`)
-          const active = sessionRef.current
-          if (active) void fetchAccountIdentities(base, active.token).then(setIdentities).catch(() => {})
-        },
-      ).catch(() => undefined) ?? undefined
-    })()
-    return () => {
-      active = false
-      void cleanup?.()
-    }
-  }, [base, runSync, verifyStoredSession])
+      if (active) void runSync(next, verifiedSession)
+    })().catch(() => { if (active) setRepair(true) })
+    return () => { active = false }
+  }, [base, session?.token, runSync])
 
   // The account's galleries join the list once a session exists — the iOS
   // Library's feeds, applied as each one lands rather than batched: the cloud
@@ -1597,7 +2148,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const controller = new AbortController()
     const alive = () => !controller.signal.aborted
     void fetchAccountGalleries(base, session.token, fetch, controller.signal).then(
-      (rows) => { if (alive()) { setAccountGalleries(rows); setGalleriesFailed(false) } },
+      (rows) => { if (alive()) { setAccountGalleries(rows); setGalleriesFailed(false); setReconcileTick((tick) => tick + 1) } },
       () => { if (alive()) setGalleriesFailed(true) },
     )
     void fetchDeviceGalleries(base, session.token, fetch, controller.signal).then(
@@ -1644,6 +2195,55 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     )
     return () => controller.abort()
   }, [base, session, syncState, runSync, accountRevision])
+
+  // Offline mutation reconciliation consumes only complete freshly verified
+  // account summaries. It is triggered deliberately — a verified summary
+  // load, a new Keep or a completed refresh — never by arbitrary optimistic
+  // list edits, and it is guarded by the current session and the verified
+  // account both before and after the serialized work. A failed list fetch
+  // leaves the previous state untouched rather than masquerading as
+  // deletion evidence.
+  useEffect(() => {
+    if (!reconcileTick) return
+    const token = session?.token
+    const owner = ownerSlug ?? session?.ownerSlug
+    const account = verifiedOfflineAccountRef.current
+    if (!session || !token || !owner || !account || !accountGalleries) return
+    if (!offlineMaterial || (offlineMaterial.state !== 'active' && offlineMaterial.state !== 'revoked')) return
+    if (offlineInspection?.kind !== 'enrolled' || offlineInspection.snapshot !== 'consistent') return
+    if (offlineMaterial.account !== account) return
+    const summaries = accountGalleries
+    let live = true
+    void reconcileDesktopOfflineLibrary({
+      owner,
+      account,
+      summaries,
+    }).then((result) => {
+      // Post-async guard: the session this reconciliation belonged to must
+      // still be the current one before its counts or blocks mean anything
+      // to this surface.
+      if (!live || sessionRef.current?.token !== token) return
+      if (result.status !== 'reconciled') return
+      setOfflineUpdateNotice(result.notice)
+      if (result.blocked > 0) {
+        // Blocks advance the authenticated slot — slot-guarded operations
+        // like reset must read the current revision, not the launch-time one.
+        void inspectDesktopOfflineLaunch().then(onOfflineInspection).catch(() => undefined)
+      }
+    }).catch((error) => {
+      if (!live || sessionRef.current?.token !== token) return
+      if (error instanceof OfflineReconciliationError && error.kind === 'snapshot-inconsistent') {
+        // The snapshot file alone is inconsistent; the native record and the
+        // verified online Library are not. Re-inspection surfaces the exact
+        // rebuild state in Settings instead of tearing the whole Library down.
+        setOfflineUpdateNotice(null)
+        refreshOfflineInspection()
+        return
+      }
+      setRepair(true)
+    })
+    return () => { live = false }
+  }, [reconcileTick])
 
   // Registering is what earns this Mac its pill ("Mac 1") and colour, and
   // the account's device list is read back so the legend already carries this
@@ -2185,7 +2785,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const refreshAccountGalleries = async (token: string) => {
     const galleries = await fetchAccountGalleries(base, token).catch(() => null)
     if (sessionRef.current?.token !== token) return
-    if (galleries) setAccountGalleries(galleries)
+    if (galleries) { setAccountGalleries(galleries); setReconcileTick((tick) => tick + 1) }
     // Mutations change the shared cloud + mirror count, not merely this list.
     setAccountRevision((revision) => revision + 1)
   }
@@ -2215,6 +2815,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         const outcome = deviceListingOutcome(gallery.images, listing)
         await probeAccountGallery(base, session.token, gallery.slug, { reported: outcome }).catch(() => null)
         if (outcome !== 'changed') return false
+        await protectGalleryMutation(gallery.id)
         await refreshAccountGallery(base, session.token, gallery.slug, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2230,6 +2831,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       if (!probe) return false
       if (probe.status === 'device') return probeEncrypted(gallery)
       if (probe.status !== 'changed') return false
+      await protectGalleryMutation(gallery.id)
       await refreshAccountGallery(
         base, session.token, gallery.slug,
         await refreshRequestInit({ id: gallery.id, sourceUrl: gallery.sourceUrl, keyStore: desktopKeyStore() }),
@@ -2252,12 +2854,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Settings row; dismissal is per-version, so the next release re-arms.
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null)
   useEffect(() => {
+    if (!session || !catalogue) return
     let live = true
     void checkDesktopAppUpdate()
       .then((update) => { if (live) setAppUpdate(update) })
       .catch(() => {})
     return () => { live = false }
-  }, [])
+  }, [session?.token, !!catalogue])
   const pendingUpdate = updateStillPending(appUpdate, prefs.dismissedUpdateVersion)
   const dismissUpdate = () => {
     if (!appUpdate) return
@@ -2339,6 +2942,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!session) return
     setBusy(true)
     try {
+      // The server delete sweeps every mirror the device published, so the
+      // same mutation protection the mirror-menu path applies must land
+      // first, in the same order: a failed block stops the send entirely.
+      await protectDeviceMirrorsBeforeForget(session.token, device.id)
       await forgetDevice(base, session.token, device.id)
       setDevices((current) => current.filter((row) => row.id !== device.id))
       setDeviceRows((current) => current.filter((row) => row.deviceId !== device.id))
@@ -2355,6 +2962,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!session) return
     setBusy(true)
     try {
+      await protectGalleryMutation(gallery.id)
       await deleteDeviceGalleryRecord(base, session.token, gallery.id)
       setDeviceRows((current) => current.filter((row) => row.id !== gallery.id))
       setCardMenu(null)
@@ -2376,6 +2984,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!session) return
     setBusy(true)
     try {
+      await protectDeviceMirrorsBeforeForget(session.token, gallery.deviceId)
       await forgetDevice(base, session.token, gallery.deviceId)
       setDevices((current) => current.filter((row) => row.id !== gallery.deviceId))
       setDeviceRows((current) => current.filter((row) => row.deviceId !== gallery.deviceId))
@@ -2526,6 +3135,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       } else if (session) {
         const gallery = menu.gallery
         setNotice(`Refreshing “${gallery.title || gallery.slug}”…`)
+        await protectGalleryMutation(gallery.id)
         await refreshAccountGallery(base, session.token, gallery.slug, {
           ...(await refreshRequestInit({ id: gallery.id, sourceUrl: gallery.sourceUrl, keyStore: desktopKeyStore() })),
           signal: AbortSignal.timeout(120_000),
@@ -2556,7 +3166,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   const remove = async (record: LocalGalleryRecord) => {
     requireLocalEdit(record.id)
     if (!catalogue) return
-    if (session) await removeDeviceGallery(base, session.token, record)
+    if (session) {
+      await protectGalleryMutation(record.id)
+      await removeDeviceGallery(base, session.token, record)
+    }
     const next = { ...catalogue, galleries: catalogue.galleries.filter((g) => g.id !== record.id) }
     // Persist first: the Library entry only goes once the private store has
     // acknowledged the write — a failed save keeps the record and surfaces the
@@ -2800,12 +3413,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (!url) return
     void completeDesktopSignIn(url, base)
       .then((signedIn) => {
-        sessionVerificationRun.current += 1
-        setUnverifiedSession(null)
-        setSessionVerification('verified')
-        setSession(signedIn)
         setPasteUrl('')
-        if (catalogue) void runSync(catalogue, signedIn)
+        void verifyStoredSession(signedIn)
       })
       .catch((reason: unknown) =>
         setAuthError(reason instanceof Error ? reason.message : 'Sign-in could not be completed. Please try again.'),
@@ -2818,7 +3427,20 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const signOut = () => {
-    void clearSession()
+    sessionRef.current = null
+    inbox.queued.length = 0
+    setHiddenOpen(false)
+    setViewerState(null)
+    setAccountViewer(null)
+    setCameraRollOpen(false)
+    setSavedGalleries([])
+    setSavedGridGalleries([])
+    for (const url of savedThumbsRef.current.values()) URL.revokeObjectURL(url)
+    savedThumbsRef.current = new Map()
+    setSavedThumbs(savedThumbsRef.current)
+    setCatalogue(null)
+    catalogueRef.current = null
+    void clearSession({ beforeDelete: revokeOfflineAccess }).catch(() => setRepair(true))
     // Sign-out releases leases and stops fills, but the vault itself stays:
     // custody is the device's Keychain, not the account — same as iOS,
     // where only "Forget everything" destroys saved copies.
@@ -2856,9 +3478,69 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     setDeleteOpen(false)
     setDeleteConfirm('')
     setSettingsOpen(true)
+    // The migration row's count is a metadata-only inventory — never
+    // names, never values — so refreshing it on every open is cheap and
+    // keeps a resumed migration's remainder honest.
+    if (hasMacosShell()) {
+      void vaultMigrationStatus().then(
+        ({ remaining }) => setMigrationRemaining(remaining),
+        () => setMigrationRemaining(null),
+      )
+    }
+  }
+
+  // One explicit step at a time, with the stop check between steps: macOS
+  // may ask permission once for each older copy, so the owner must be able
+  // to walk away mid-run without losing anything. A refusal — including
+  // the owner declining one of those permission prompts — ends the run
+  // immediately; the same action resumes the rest later because migration
+  // copies rather than moves.
+  // A run ends between items the moment the surface it belongs to goes
+  // away: Settings closing, sign-out, an account change or the component
+  // unmounting all flip the same flag, and the generation token keeps a
+  // superseded run's late result from touching state it no longer owns.
+  const stopKeychainMigration = useCallback(() => {
+    migrationStopRef.current = true
+  }, [])
+  useEffect(() => stopKeychainMigration, [stopKeychainMigration])
+  useEffect(() => {
+    stopKeychainMigration()
+  }, [session?.token, stopKeychainMigration])
+
+  const runKeychainMigration = () => {
+    if (migrationBusy) return
+    migrationStopRef.current = false
+    const run = migrationRunRef.current + 1
+    migrationRunRef.current = run
+    setMigrationBusy(true)
+    void runVaultKeyMigration(
+      () => !migrationStopRef.current,
+      (remaining) => { if (migrationRunRef.current === run) setMigrationRemaining(remaining) },
+    ).then((result) => {
+      if (migrationRunRef.current !== run) return
+      if (result.status === 'completed') {
+        setMigrationRemaining(0)
+        setNotice('Older saved copies are migrated. They now open without asking again.')
+      } else if (result.status === 'stopped') {
+        setNotice('Migration stopped — the rest can be migrated here later.')
+      } else {
+        // Refresh the honest remainder: a partial run may have migrated
+        // items before the step that ended it.
+        void vaultMigrationStatus().then(
+          ({ remaining }) => { if (migrationRunRef.current === run) setMigrationRemaining(remaining) },
+          () => undefined,
+        )
+        setNotice(result.status === 'refused'
+          ? 'Migration paused — macOS needs permission for each older copy, and one was declined. The rest can be migrated here later.'
+          : 'Migration could not continue — secure storage refused a step. Nothing was removed, and you can try again here later.')
+      }
+    }).finally(() => {
+      if (migrationRunRef.current === run) setMigrationBusy(false)
+    })
   }
 
   const requestCloseSettings = () => {
+    stopKeychainMigration()
     if (settingsClosing) {
       // A second click during the fade means "now" — finish the exit
       // immediately instead of reopening or swallowing the press.
@@ -3041,7 +3723,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         fetchOnline: (signal) => fetchAccountGallery(base, owner, gallery.slug, session.token, fetch, signal),
         store: desktopOfflineStore,
         cachePolicy: galleryLoadOverride,
-        onProgress: (progress) => { if (progress.total > 0) setNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`) },
+        onProgress: (progress) => { if (progress.total > 0) setProgressNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`) },
         signal: abort.signal,
         openEncryptedSession: openDesktopEncryptedSession,
       })
@@ -3140,10 +3822,13 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   }
 
   const refreshSavedGalleries = async () => {
+    const run = sessionVerificationRun.current
+    if (!sessionRef.current) return
     const [summaries, grid] = await Promise.all([
       desktopOfflineStore.listGalleries().catch(() => [] as OfflineGallerySummary[]),
       desktopOfflineStore.listGridGalleries().catch(() => [] as OfflineGridGallery[]),
     ])
+    if (run !== sessionVerificationRun.current) return
     setSavedGalleries(summaries)
     setSavedGridGalleries(grid)
     const thumbs = new Map<string, string>()
@@ -3151,6 +3836,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
       const frame = saved.frames.find((item) => !item.video) ?? saved.frames[0]
       if (!frame) continue
       const bytes = await desktopOfflineStore.readThumbnail(saved.galleryId, frame.entryId).catch(() => undefined)
+      if (run !== sessionVerificationRun.current) {
+        for (const url of thumbs.values()) URL.revokeObjectURL(url)
+        return
+      }
       if (bytes) thumbs.set(saved.galleryId, URL.createObjectURL(new Blob([bytes.slice().buffer], { type: frame.mimeType })))
     }
     for (const url of savedThumbsRef.current.values()) URL.revokeObjectURL(url)
@@ -3208,11 +3897,21 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         { owner, slug: gallery.slug, galleryId: gallery.id, sourceUrl: gallery.sourceUrl ?? undefined },
         fetched,
         controller.signal,
-        (progress) => setNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`),
+        (progress) => setProgressNotice(`Saving ${progress.completed} of ${progress.total} photos to your encrypted vault…`),
       )
       if (result.status === 'skipped-encrypted') setNotice('This gallery cannot be saved on this Mac yet — its encrypted form predates the vault.')
       else if (result.status === 'over-cap') setNotice('This gallery is larger than the encrypted vault can hold — raise the limit in Settings.')
-      else setNotice('Saved on this Mac — encrypted, viewable only in manorama.')
+      else {
+        const success = 'Saved on this Mac — encrypted, viewable only in manorama.'
+        setNotice(success)
+        if (offlineMaterial?.state === 'active') {
+          // The offer is bound to this exact toast — a later unrelated
+          // notice must not inherit the update action.
+          setOfflineUpdateOffer(success)
+          // A complete new Keep is exactly what pendingKeeps counts.
+          setReconcileTick((tick) => tick + 1)
+        }
+      }
       await refreshSavedGalleries()
     } catch (error) {
       if (controller.signal.aborted) return
@@ -3378,6 +4077,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     return { record, manifest, settings: defaultGallerySettings(manifest), localEditStore }
   }, [catalogue, viewerState?.galleryId, accountTier])
 
+  if (repair) return <main class="desktop-shell"><p role="alert">Library needs repair. Your files have not been replaced.</p></main>
   if (accountViewer) {
     const summary = accountGalleries?.find((gallery) => gallery.slug === accountViewer.gallery?.slug) ?? accountViewer.gallery
     const viewerProps = {
@@ -3413,6 +4113,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         mediaCount: summaryMediaCount(summary),
       } : undefined,
       shareHref: summary ? `${accountGalleryUrl(summary)}${summary.id ? galleryHashes[summary.id] ?? '' : ''}` : undefined,
+      beforeGalleryMutation: () => protectGalleryMutation(summary?.id),
       onEditSaved: (photoId: string | null) => {
         if (session) void refreshAccountGalleries(session.token)
         // Entered from the card menu, Save lands back on the Library like
@@ -3577,7 +4278,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // Until the catalogue file is read the screen is undecided — greeting a
   // returning owner with the welcome surface would be a flash of the wrong
   // thing. A bare shell keeps the window draggable while the probe runs.
-  if (!catalogue) {
+  if (!catalogue && (!sessionResolved || session)) {
     return (
       <main class="desktop-shell" aria-busy="true">
         <div class="desktop-titlebar" data-tauri-drag-region />
@@ -3586,7 +4287,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     )
   }
 
-  if (desktopScreen({ signedIn: !!session }) === 'welcome') {
+  if (!catalogue || desktopScreen({ signedIn: !!session }) === 'welcome') {
     return (
       <>
         <div class="desktop-titlebar" data-tauri-drag-region />
@@ -3636,9 +4337,28 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
             )}
             {authError ? <p class="landing-note" role="alert">{authError}</p> : null}
             {unverifiedSession ? (
-              <button type="button" class="desktop-verify-retry" onClick={retrySessionVerification} disabled={sessionVerification === 'checking'}>
-                {sessionVerification === 'checking' ? 'Checking…' : 'Try again'}
-              </button>
+              <div class="desktop-verify-actions">
+                <button type="button" class="desktop-verify-retry" onClick={retrySessionVerification} disabled={sessionVerification === 'checking'}>
+                  {sessionVerification === 'checking' ? 'Checking…' : 'Try again'}
+                </button>
+              </div>
+            ) : null}
+            {offlineResume ? (
+              // The way back must not depend on a stored session existing:
+              // the no-session signed-out screen is exactly where resuming
+              // the unlocked scope without a password re-entry matters.
+              <div class="desktop-verify-actions">
+                <button type="button" class="desktop-verify-retry" onClick={offlineResume.onReturn}>
+                  Return to offline Library
+                </button>
+              </div>
+            ) : null}
+            {offlineReturnAvailable && !unverifiedSession ? (
+              <div class="desktop-verify-actions">
+                <button type="button" class="desktop-verify-retry" onClick={onReturnToOffline}>
+                  Return to saved photographs
+                </button>
+              </div>
             ) : null}
             {notice ? <p class="landing-note">{notice}</p> : null}
             {pasteForm}
@@ -3882,8 +4602,6 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     if (accountGalleries === null && !galleriesFailed) return false
     return !(accountGalleries ?? []).some((gallery) => gallery.slug === saved.slug)
   })
-  const accountNote = galleriesFailed || devicesFailed ? 'Cloud galleries could not be loaded — this Mac’s catalogue is unaffected.' : null
-  const slugNote = slugFailed ? 'Gallery links may open at an older account address — the saved URL name could not be refreshed.' : null
   const galleryCount = accountProfile?.galleryCount ?? ((accountGalleries?.length ?? 0) + deviceRows.length)
   const accountGalleryLimit = accountProfile?.galleryLimit ?? galleryLimit(accountTier)
 
@@ -3952,10 +4670,11 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
         aria-disabled={unavailable ? true : undefined}
       >
         {cover ? (
-          <CompactCoverImg
-            src={assetUrl(isReferencedRecord(record) ? referencedLocalPath(record, cover) : cover.path)}
-            storedWidth={cover.width}
-            storedHeight={cover.height}
+          <LocalCoverImg
+            record={record}
+            cover={cover}
+            path={isReferencedRecord(record) ? referencedLocalPath(record, cover) : cover.path}
+            unavailable={unavailable}
             onNaturalSize={(width, height) => recordDims(cover.id, width, height)}
           />
         ) : null}
@@ -4500,24 +5219,156 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
                           Sends each local gallery's title and photograph count — never the photographs — so
                           your other devices can list this Mac's folders.
                         </p>
-                        <ActionRow
-                          label="Hidden galleries"
-                          value={hiddenPasswordSet ? 'Password protected' : 'Open to anyone'}
-                          control={(
-                            <Button
-                              variant="quiet"
-                              onClick={() => {
-                                setPasswordPrompt(hiddenPasswordSet ? 'disable' : 'set')
-                                setPasswordDraft(''); setPasswordDraft2(''); setPasswordNote(null)
-                              }}
-                            >
-                              {hiddenPasswordSet ? 'Remove password' : 'Set a password'}
-                            </Button>
-                          )}
-                        />
+                        <div ref={offlineRowFocusRef} tabIndex={-1} class="offline-settings-row-focus" role="group" aria-label="Offline viewing settings">
+                          <ActionRow
+                            label="Offline viewing"
+                            value={offlineMaterial
+                              ? offlineSnapshotInconsistent ? 'Needs repair'
+                                : offlineMaterial.state === 'revoked' ? 'Turned off' : 'Set up'
+                              : offlineInspection?.kind === 'unenrolled' ? 'Not set up'
+                              : offlineInspection?.kind === 'unavailable' ? 'Unavailable'
+                              : offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered ? 'Setup incomplete'
+                              : offlineInspection ? 'Needs repair' : 'Checking…'}
+                            control={offlineInspection?.kind === 'unenrolled' ||
+                                     (offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered) ? (
+                              <Button
+                                variant="quiet"
+                                onClick={() => void openOfflineEnrollment()}
+                              >
+                                Set up
+                              </Button>
+                            ) : offlineMaterial?.state === 'active' ? (
+                              offlineSnapshotInconsistent ? (
+                                <>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => setOfflineSecurityOpen(true)}
+                                  >
+                                    Rebuild offline Library…
+                                  </Button>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => setOfflineDisableOpen(true)}
+                                  >
+                                    Turn off…
+                                  </Button>
+                                </>
+                              ) : (
+                                <>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => void openOfflineEnrollment('refresh')}
+                                  >
+                                    Update offline Library
+                                  </Button>
+                                  <Button
+                                    variant="quiet"
+                                    disabled={offlineActionBusy}
+                                    onClick={() => setOfflineDisableOpen(true)}
+                                  >
+                                    Turn off…
+                                  </Button>
+                                </>
+                              )
+                            ) : offlineMaterial?.state === 'revoked' ? (
+                              offlineSnapshotInconsistent ? (
+                                <Button
+                                  variant="quiet"
+                                  disabled={offlineActionBusy}
+                                  onClick={() => setOfflineSecurityOpen(true)}
+                                >
+                                  Rebuild offline Library…
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="quiet"
+                                  disabled={offlineActionBusy}
+                                  onClick={() => void reactivateOfflineViewing()}
+                                >
+                                  {offlineActionBusy ? 'Turning on…' : 'Turn on'}
+                                </Button>
+                              )
+                            ) : undefined}
+                          />
+                          {/* Password change needs the pinned snapshot because it
+                              reseals the existing rows. When that file is inconsistent
+                              the offline row's reset-and-rebuild action is the only
+                              honest password-management route. */}
+                          {offlineMaterial && !offlineSnapshotInconsistent ? (
+                            <ActionRow
+                              label="Library password"
+                              control={(
+                                <Button
+                                  variant="quiet"
+                                  onClick={() => setOfflineSecurityOpen(true)}
+                                >
+                                  Change…
+                                </Button>
+                              )}
+                            />
+                          ) : null}
+                          {hasMacosShell() && migrationRemaining !== null && (migrationRemaining > 0 || migrationBusy) ? (
+                            <>
+                              <ActionRow
+                                label="Older saved copies"
+                                value={migrationBusy
+                                  ? migrationRemaining === null ? 'Migrating…'
+                                    : migrationRemaining === 1 ? 'Migrating — one copy left'
+                                    : `Migrating — ${migrationRemaining} copies left`
+                                  : migrationRemaining === 1 ? 'One needs migration' : `${migrationRemaining} need migration`}
+                                control={migrationBusy ? (
+                                  <Button variant="quiet" onClick={() => { migrationStopRef.current = true }}>
+                                    Stop
+                                  </Button>
+                                ) : (
+                                  <Button variant="quiet" onClick={runKeychainMigration}>
+                                    Migrate…
+                                  </Button>
+                                )}
+                              />
+                              <p class="m-note m-panel-note">
+                                Copies saved by an older manorama live in a part of the keychain this Mac asks
+                                permission for. Migrating moves them next to the others — macOS may ask once
+                                for each copy, and you can stop between copies and continue here later.
+                              </p>
+                            </>
+                          ) : null}
+                          <p class="m-note m-panel-note">
+                            {offlineMaterial && offlineSnapshotInconsistent
+                              ? `manorama cannot open the offline gallery list on this device. It may be missing or changed. Your online Library is unaffected. Rebuilding uses a new Library password and the galleries your account currently holds; Vault photographs and Hidden protection stay in place.${offlineMaterial.state === 'revoked' ? ' Rebuilding does not turn offline viewing on; choose Turn on afterwards.' : ''}`
+                              : offlineMaterial?.state === 'active'
+                              ? `Saved galleries stay read-only offline. ${Date.now() / 1000 >= offlineMaterial.exp
+                                ? `Offline viewing ended on ${offlineEndDate(offlineMaterial.exp)} — sign in again to renew it.`
+                                : `Offline viewing ends on ${offlineEndDate(offlineMaterial.exp)}.`}`
+                              : offlineMaterial?.state === 'revoked'
+                                ? 'Offline viewing is turned off on this device. Saved photographs stay in the Vault, and hidden galleries stay protected.'
+                                : offlineInspection?.kind === 'unenrolled'
+                                  ? 'Saved galleries can open without a network connection after setup. Offline access lasts 30 days from the last successful online check on this device, and verifying online again renews it.'
+                                  : offlineInspection?.kind === 'repair' && offlineInspection.enrollmentOffered
+                                    ? 'An earlier setup did not finish before it could protect anything — nothing is enrolled yet. Setting up again starts clean.'
+                                    : 'Offline viewing stays locked while secure storage needs attention.'}
+                          </p>
+                          {offlineMaterial?.state === 'active' && !offlineSnapshotInconsistent && offlineUpdateNotice &&
+                           (offlineUpdateNotice.pendingKeeps > 0 || offlineUpdateNotice.activeBlocks > 0 || offlineUpdateNotice.updateNeeded) ? (
+                            <p class="m-note m-panel-note" role="status">
+                              {typeof offlineUpdateNotice.rowCount === 'number'
+                                ? `${offlineUpdateNotice.rowCount === 1 ? 'One gallery is' : `${offlineUpdateNotice.rowCount} galleries are`} in your last update. `
+                                : ''}
+                              {offlineUpdateNotice.pendingKeeps > 0 ? `${offlineUpdateNotice.pendingKeeps === 1 ? 'One saved copy is' : `${offlineUpdateNotice.pendingKeeps} saved copies are`} ready to add to the offline Library. ` : ''}
+                              {offlineUpdateNotice.activeBlocks > 0
+                                ? offlineUpdateNotice.denyAll
+                                  ? 'Every offline gallery is protected after changes and unavailable until the next update. '
+                                  : `${offlineUpdateNotice.activeBlocks === 1 ? 'One gallery is' : `${offlineUpdateNotice.activeBlocks} galleries are`} protected after a change and unavailable offline until the next update. `
+                                : ''}
+                              {offlineUpdateNotice.updateNeeded ? 'This offline Library needs an update before sync changes can be checked fully.' : ''}
+                            </p>
+                          ) : null}
+                        </div>
                         <p class="m-note m-panel-note">
-                          Any gallery's ··· menu can hide it out of the Library. The password gates
-                          opening that section — a screen-privacy barrier, not encryption.
+                          Any gallery's ··· menu can hide it out of the Library. Hidden galleries gather in a collapsed section at its foot — the collapse is the screen privacy, and the Library's single user is never asked for a second proof.
                         </p>
                       </>
                     ) : null}
@@ -4714,45 +5565,53 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           )}
         </Sheet>
       ) : null}
-      {passwordPrompt ? (
+      {offlineEnrollmentOpen && session ? (
+        <OfflineEnrollmentSheet
+          apiBase={base}
+          session={session}
+          deviceKind={deviceKind}
+          authorized={() => sessionRef.current?.token === session.token}
+          onClose={() => setOfflineEnrollmentOpen(false)}
+          onEnrolled={completeOfflineEnrollment}
+          mode={offlineEnrollmentMode}
+          expectedSlot={offlineMaterial?.slot}
+          migrationPending={hasMacosShell() ? migrationRemaining : null}
+        />
+      ) : null}
+      {offlineSecurityOpen && session && offlineMaterial ? (
+        <OfflineLibrarySecurity
+          apiBase={base}
+          session={session}
+          expectedAccount={offlineMaterial.account}
+          expectedSlot={offlineMaterial.slot}
+          initialMode={offlineSnapshotInconsistent ? 'reset' : 'change'}
+          resetContext={offlineSnapshotInconsistent ? 'snapshot-repair' : 'forgotten'}
+          grantState={offlineMaterial.state}
+          authorized={() => sessionRef.current?.token === session.token}
+          onClose={() => setOfflineSecurityOpen(false)}
+          onChanged={completeOfflineSecurityChange}
+        />
+      ) : null}
+      {offlineDisableOpen ? (
         <Sheet
           open
-          onClose={() => { setPasswordPrompt(null); setPasswordDraft(''); setPasswordDraft2(''); setPasswordNote(null) }}
-          title={passwordPrompt === 'set' ? 'Protect hidden galleries' : passwordPrompt === 'disable' ? 'Remove password' : 'Hidden galleries'}
+          onClose={() => { if (!offlineActionBusy) setOfflineDisableOpen(false) }}
+          title="Turn off offline viewing?"
         >
-          <div class="lib-menu">
-            <p>
-              {passwordPrompt === 'set'
-                ? 'Choose a password. Opening the Hidden galleries section will ask for it.'
-                : passwordPrompt === 'disable'
-                  ? 'Enter the current password to remove protection.'
-                  : 'Enter the hidden-galleries password to open this section.'}
+          <div class="offline-enrollment-form">
+            <p class="m-note">
+              Offline viewing ends on this device. Saved photographs stay in the Vault,
+              and hidden galleries stay protected by the Library password. You can turn
+              it back on here while signed in.
             </p>
-            <input
-              type="password"
-              class="lib-menu-input"
-              value={passwordDraft}
-              placeholder={passwordPrompt === 'set' ? 'New password' : 'Password'}
-              aria-label={passwordPrompt === 'set' ? 'New password' : 'Password'}
-              onInput={(event: Event) => setPasswordDraft((event.target as HTMLInputElement).value)}
-              onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && passwordPrompt !== 'set') void submitPasswordPrompt() }}
-            />
-            {passwordPrompt === 'set' ? (
-              <input
-                type="password"
-                class="lib-menu-input"
-                value={passwordDraft2}
-                placeholder="Repeat password"
-                aria-label="Repeat password"
-                onInput={(event: Event) => setPasswordDraft2((event.target as HTMLInputElement).value)}
-                onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter') void submitPasswordPrompt() }}
-              />
-            ) : null}
-            {passwordNote ? <p class="m-note" role="alert">{passwordNote}</p> : null}
-            <button type="button" onClick={() => void submitPasswordPrompt()}>
-              {passwordPrompt === 'set' ? 'Set password' : passwordPrompt === 'disable' ? 'Remove password' : 'Open'}
-            </button>
-            <button type="button" onClick={() => { setPasswordPrompt(null); setPasswordDraft(''); setPasswordDraft2(''); setPasswordNote(null) }}>Cancel</button>
+            <div class="offline-enrollment-actions">
+              <Button variant="primary" disabled={offlineActionBusy} onClick={() => void turnOffOfflineViewing()}>
+                {offlineActionBusy ? 'Turning off…' : 'Turn off'}
+              </Button>
+              <Button variant="secondary" disabled={offlineActionBusy} onClick={() => setOfflineDisableOpen(false)}>
+                Cancel
+              </Button>
+            </div>
           </div>
         </Sheet>
       ) : null}
@@ -4807,6 +5666,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
               onCaptionSaved={(next) => setAccountGalleries((previous) => previous?.map((item) => item.slug === galSettingsGallery.slug ? { ...item, caption: next } : item) ?? previous)}
               apiBase={base}
               authToken={session?.token}
+              beforeGalleryMutation={() => protectGalleryMutation(galSettingsGallery.id)}
               keyStore={desktopKeyStore()}
               onRenamed={() => { setGalSettingsSlug(null); if (session) void refreshAccountGalleries(session.token) }}
               onRemoved={() => {
@@ -4872,9 +5732,16 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
           the rail stays clean of transient text. */}
       {notice || accountNote || slugNote ? (
         <div class="desktop-toast-stack">
-          {notice ? <div class="admin-toast" role="status" aria-live="polite">{notice}</div> : null}
-          {accountNote ? <div class="admin-toast" role="status">{accountNote}</div> : null}
-          {slugNote ? <div class="admin-toast" role="status">{slugNote}</div> : null}
+          {notice ? (
+            <div class="admin-toast">
+              {notice}
+              {offlineUpdateOffer !== null && offlineUpdateOffer === notice && offlineMaterial?.state === 'active' ? (
+                <button type="button" class="desktop-toast-action" onClick={() => void openOfflineEnrollment('refresh')}>Update offline Library now</button>
+              ) : null}
+            </div>
+          ) : null}
+          {accountNote ? <div class="admin-toast">{accountNote}</div> : null}
+          {slugNote ? <div class="admin-toast">{slugNote}</div> : null}
         </div>
       ) : null}
       {cardDrag ? (

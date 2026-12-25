@@ -19,6 +19,7 @@ export type HiddenPassword = { salt: string; hash: string }
 
 export type LibraryPrefs = {
   version: number
+  lockRequired?: boolean
   hidden?: string[]
   hiddenPassword?: HiddenPassword | null
   /** The app-update version this device last dismissed — the banner
@@ -52,17 +53,30 @@ export const parseLibraryPrefs = (text: string | null | undefined): LibraryPrefs
   }
 }
 
-export const serializeLibraryPrefs = (prefs: LibraryPrefs): string =>
-  JSON.stringify(
-    {
-      version: LIBRARY_PREFS_VERSION,
-      hidden: [...(prefs.hidden ?? [])],
-      ...(prefs.hiddenPassword ? { hiddenPassword: prefs.hiddenPassword } : {}),
-      ...(prefs.dismissedUpdateVersion ? { dismissedUpdateVersion: prefs.dismissedUpdateVersion } : {}),
-    },
-    null,
-    2,
-  )
+// The lenient display parser above is not an access-control decision.
+// Only an explicit native absence can initialise a new preferences file.
+export const requireLibraryPrefs = (text: string | null): LibraryPrefs => {
+  if (text === null) return { version: 1, hidden: [] }
+  const raw = JSON.parse(text) as LibraryPrefs
+  if (!raw || ![1, 2].includes(raw.version) ||
+      (raw.version === 1 && 'lockRequired' in raw) ||
+      (raw.version === 2 && (typeof raw.lockRequired !== 'boolean' || 'hiddenPassword' in raw)) ||
+      (raw.hidden !== undefined && (!Array.isArray(raw.hidden) ||
+        !raw.hidden.every(key => typeof key === 'string' && /^(account|device|local):[^\s]+$/.test(key))))) {
+    throw new Error('Library preferences need repair')
+  }
+  const legacy = raw.hiddenPassword
+  if (legacy != null && (!isHex(legacy.salt) || !isHex(legacy.hash) || legacy.hash.length !== 64)) {
+    throw new Error('Library password needs repair')
+  }
+  return raw
+}
+
+export const serializeLibraryPrefs = (prefs: LibraryPrefs): string => {
+  const text = JSON.stringify({ ...prefs, hidden: [...(prefs.hidden ?? [])] }, null, 2)
+  requireLibraryPrefs(text)
+  return text
+}
 
 const toHex = (bytes: ArrayBuffer): string =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -72,7 +86,5 @@ export const hashPassword = async (password: string, saltHex: string): Promise<s
   return toHex(await crypto.subtle.digest('SHA-256', data))
 }
 
-export const newPasswordSalt = (): string => toHex(crypto.getRandomValues(new Uint8Array(16)).buffer)
-
 export const verifyPassword = async (password: string, stored: HiddenPassword): Promise<boolean> =>
-  (await hashPassword(password, stored.salt)) === stored.hash
+  password.length > 0 && (await hashPassword(password, stored.salt)) === stored.hash

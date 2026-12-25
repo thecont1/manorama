@@ -1,4 +1,14 @@
 mod event_clustering;
+// The macOS app uses Swift. Only the Windows and Linux shells own a keyring.
+#[cfg(any(target_os = "linux", windows))]
+mod library_commands;
+#[cfg(any(target_os = "linux", windows))]
+mod library_probe;
+#[cfg(any(target_os = "linux", windows))]
+mod library_record;
+#[cfg(any(target_os = "linux", windows))]
+mod library_transition;
+mod local_gallery_probe;
 mod private_store;
 
 use std::io::{Read, Seek, Write};
@@ -53,6 +63,24 @@ async fn pick_gallery_root(app: AppHandle) -> Result<Option<String>, String> {
     allow_root(&app, &dir)?;
     private_store::record_roots(&inner.paths, std::slice::from_ref(&dir))?;
     Ok(Some(dir.to_string_lossy().to_string()))
+}
+
+struct LibraryOnline(AtomicBool);
+
+#[tauri::command]
+fn library_online(app: AppHandle, online: bool) -> Result<(), String> {
+    let flag = app.state::<LibraryOnline>();
+    flag.0.store(false, Ordering::Release);
+    if !online {
+        let pending = app.state::<PendingDrops>();
+        let mut drops = pending.0.lock().map_err(|e| e.to_string())?;
+        drops.0 += 1;
+        drops.1.clear();
+    }
+    app.state::<event_clustering::EventState>()
+        .set_online(online, app.clone())?;
+    flag.0.store(online, Ordering::Release);
+    Ok(())
 }
 
 /// Re-grants every picker-approved root — runtime scopes reset each launch,
@@ -114,6 +142,9 @@ fn classify_drag_paths(paths: &[PathBuf]) -> (usize, usize) {
 /// own — the page listens only to these, and `allow_root` below covers the
 /// fs scope the built-in handler does not.
 fn handle_folder_drag(app: &AppHandle, event: &tauri::DragDropEvent) {
+    if !app.state::<LibraryOnline>().0.load(Ordering::Acquire) {
+        return;
+    }
     match event {
         tauri::DragDropEvent::Enter { paths, .. } => {
             let (folders, files) = classify_drag_paths(paths);
@@ -305,6 +336,34 @@ async fn read_file_range(
     .map_err(|e| e.to_string())?
 }
 
+/// Metadata-only proof for one picker-approved local gallery root. The
+/// renderer's path is only a lookup key against picker provenance; the probe
+/// itself returns device/inode strings and never reads or serves media bytes.
+#[tauri::command]
+async fn probe_local_gallery_root(
+    app: AppHandle,
+    path: String,
+    item_ids: Vec<String>,
+) -> Result<local_gallery_probe::ProbeReply, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&path);
+        let approved = private_store::saved_gallery_roots(&app)
+            .iter()
+            .any(|root| same_path(Path::new(root), &target));
+        if !approved {
+            return Err("local gallery probe path is outside the granted roots".to_string());
+        }
+        {
+            let events = app.state::<event_clustering::EventState>();
+            let inner = events.0.lock().map_err(|e| e.to_string())?;
+            inner.guard_gallery_roots(std::slice::from_ref(&target))?;
+        }
+        local_gallery_probe::probe_path(&target, &item_ids)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// One in-flight loopback listener for Google's installed-app OAuth. Google
 /// forbids custom-scheme redirects for desktop clients; the documented path
 /// is an ephemeral http://127.0.0.1:<port> receiver, which a plain
@@ -389,6 +448,7 @@ const VAULT_DIR_NAME: &str = "manorama-vault-v1";
 /// Without them the ciphertext is dead bytes — that, not file permissions,
 /// is what keeps the vault readable only through this app. Entries are
 /// addressed by the vault's own names, so only vault keys are ever touched.
+#[cfg(any(target_os = "linux", windows))]
 const VAULT_KEYCHAIN_SERVICE: &str = "in.thecontrarian.manorama.vault";
 
 /// The vault's root under the app's own local-data directory — every vault
@@ -591,9 +651,13 @@ async fn vault_log(app: AppHandle, line: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Build a Keychain entry handle for a vault key name — creation is cheap
-/// and does not touch the keychain until an operation runs on it.
+/// Reject a missing or locked Secret Service before invoking keyring.
+#[cfg(any(target_os = "linux", windows))]
 fn vault_key_entry(name: &str) -> Result<keyring::Entry, String> {
+    if name.starts_with("manorama.library-lock.v1") {
+        return Err("Reserved credential".into());
+    }
+    library_probe::backend_ready()?;
     keyring::Entry::new(VAULT_KEYCHAIN_SERVICE, name).map_err(|e| e.to_string())
 }
 
@@ -602,26 +666,36 @@ fn vault_key_entry(name: &str) -> Result<keyring::Entry, String> {
 /// catalogue reset or reinstall stops orphaning the device's own synced
 /// rows as un-openable mirrors. It is not a serial, MAC address or
 /// hardware UUID: the privacy rule `device_label` documents stays true.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn device_id() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let entry = vault_key_entry("device-id")?;
         match entry.get_password() {
             Ok(existing) if !existing.is_empty() => Ok(existing),
-            _ => {
+            Ok(_) => Err("Invalid device identity".into()),
+            Err(keyring::Error::NoEntry) => {
                 let minted = uuid::Uuid::new_v4().to_string();
                 entry.set_password(&minted).map_err(|e| e.to_string())?;
                 Ok(minted)
             }
+            Err(e) => Err(e.to_string()),
         }
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[tauri::command]
+async fn vault_key_get_strict(name: String) -> Result<Option<String>, String> {
+    vault_key_get(name).await
+}
+
 /// Fetch one gallery key. Absent and "could not read" are deliberately
 /// different answers: the vault treats absent as a clean miss but a storage
 /// error must surface, never read back as a deleted key.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn vault_key_get(name: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || match vault_key_entry(&name)?.get_password() {
@@ -635,6 +709,7 @@ async fn vault_key_get(name: String) -> Result<Option<String>, String> {
 
 /// Store one gallery key — the only write the Keychain ever sees from this
 /// app, under the vault's own service.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn vault_key_set(name: String, value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -648,6 +723,7 @@ async fn vault_key_set(name: String, value: String) -> Result<(), String> {
 
 /// A key that survives removal must fail loudly — a verified purge depends on
 /// knowing the ciphertext really is unreachable. "Already absent" passes.
+#[cfg(any(target_os = "linux", windows))]
 #[tauri::command]
 async fn vault_key_remove(name: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -804,6 +880,7 @@ pub fn run() {
         )
         .manage(LoopbackState(Mutex::new(None)))
         .manage(PendingDrops(Mutex::new((0, Vec::new()))))
+        .manage(LibraryOnline(AtomicBool::new(false)))
         .register_asynchronous_uri_scheme_protocol(
             event_clustering::EVENT_SCHEME,
             event_clustering::serve_event_asset,
@@ -811,12 +888,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             device_label,
             device_kind,
+            #[cfg(any(target_os = "linux", windows))]
             device_id,
             pick_gallery_root,
             register_saved_gallery_roots,
+            library_online,
             commit_dropped_roots,
             discard_dropped_roots,
             read_file_range,
+            probe_local_gallery_root,
             oauth_loopback_begin,
             oauth_loopback_cancel,
             oauth_loopback_finish,
@@ -835,8 +915,41 @@ pub fn run() {
             vault_move,
             vault_remove,
             vault_list,
+            #[cfg(any(target_os = "linux", windows))]
             vault_key_get,
+            #[cfg(any(target_os = "linux", windows))]
+            vault_key_get_strict,
+            #[cfg(any(target_os = "linux", windows))]
+            library_probe::vault_key_selftest,
+            #[cfg(any(target_os = "linux", windows))]
+            library_probe::library_lock_inventory,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_material,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_enroll,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_attempt,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_block,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_verify_password,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_rebind,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_reactivate,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_rotate_password,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_reset_password,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_refresh,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_revoke,
+            #[cfg(any(target_os = "linux", windows))]
+            library_commands::library_lock_recover,
+            #[cfg(any(target_os = "linux", windows))]
             vault_key_set,
+            #[cfg(any(target_os = "linux", windows))]
             vault_key_remove,
             vault_log,
         ])
@@ -846,13 +959,9 @@ pub fn run() {
                 std::env::args_os().skip(1),
             )
             .map_err(std::io::Error::other)?;
-            let events =
-                event_clustering::EventState::load(paths.clone()).map_err(std::io::Error::other)?;
+            let events = event_clustering::EventState::locked(paths.clone());
             app.manage(paths);
             app.manage(events);
-            app.state::<event_clustering::EventState>()
-                .restore_watcher(app.handle().clone())
-                .map_err(std::io::Error::other)?;
             // A cold start via the custom scheme delivers the launch URLs
             // here instead of through on_open_url — forward them so the
             // front end sees one delivery path either way.

@@ -105,6 +105,10 @@ type Props = {
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
   onChromeFocus?: (control: ViewerChromeControl) => void
+  /** Host-owned actions admitted into the horizontal top chrome. They are
+   *  temporary viewer chrome too — hidden, inert and timer-controlled with
+   *  the bar rather than permanent overlays on the photograph. */
+  chromeTopAccessory?: Child
   /** An inert, self-running showcase uses the real stage without owning the
    *  host page's history, storage, keyboard, or global pointer listeners. */
   embedded?: boolean
@@ -181,6 +185,8 @@ type Props = {
   onGalleryRenamed?: (slug: string) => void
   onGalleryRefreshed?: () => void
   onGalleryRemoved?: () => void
+  /** Host protection required before owner cloud mutations. */
+  beforeGalleryMutation?: () => Promise<void>
   foldLayout?: FoldLayout | null
   /** Homepage-only system-bar presentation; native geometry stays authoritative. */
   demoVerticalBarEdge?: FoldVerticalBarEdge
@@ -197,6 +203,10 @@ type Props = {
    *  a still when its Info sheet opens. The web app never passes this —
    *  manifest `exif` alone drives its rows. */
   readMetadata?: (image: GalleryImage) => Promise<ExifData | undefined>
+  /** Hosts with a strict offline write allowlist can keep display choices
+   *  for the session without persisting them. The web/default behavior is
+   *  unchanged: layout, canvas and picker size are remembered locally. */
+  persistPreferences?: boolean
 }
 
 /** The standalone C2PA viewer is a sibling homebrand: `I` deep-links the
@@ -331,7 +341,7 @@ const writeViewPrefs = (slug: string, patch: Partial<ViewPrefs>) => {
  *  preserve their aspect ratio, fit height-first in strip mode, width-first in
  *  vertical mode (portraits contain both axes instead, so they cannot run
  *  past the fold), and within both axes in single mode without upscaling. */
-export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, readMetadata }: Props) {
+export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, plate = null, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
   const [settings, setSettings] = useState<GallerySettings>(initialSettings)
   const viewPrefs = useMemo(() => (embedded || typeof localStorage === 'undefined' ? {} : readViewPrefs(slug)), [slug, embedded])
   const [mode, setMode] = useState<Mode>(viewPrefs.mode ?? initialSettings.defaultMode)
@@ -382,7 +392,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   // The photograph size is shared by both modes — it lives here so the
   // mode switch keeps the cell height and both sliders drive the same var.
   const [pickerItemH, setPickerItemHState] = useState(loadPickerItemH)
-  const setPickerItemH = (height: number) => { savePickerItemH(height); setPickerItemHState(height) }
+  const setPickerItemH = (height: number) => {
+    if (persistPreferences) savePickerItemH(height)
+    setPickerItemHState(height)
+  }
+  const persistViewPrefs = (patch: Partial<ViewPrefs>) => {
+    if (persistPreferences) writeViewPrefs(slug, patch)
+  }
   const editLoadingRef = useRef(false)
   // A Reorder tap that lands while the summary fetch is still in flight —
   // the mode flips the moment the items arrive, no second tap.
@@ -1169,10 +1185,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   }, [slug, initialSettings, viewPrefs, embedded])
 
   useEffect(() => {
-    if (embedded || galleryDefaultModeRef.current === mode) return
+    if (embedded || !persistPreferences || galleryDefaultModeRef.current === mode) return
     galleryDefaultModeRef.current = null
     writeViewPrefs(slug, { mode })
-  }, [slug, mode, embedded])
+  }, [slug, mode, embedded, persistPreferences])
 
   useEffect(() => {
     if (embedded) return
@@ -1331,6 +1347,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     onRenamed: onGalleryRenamed,
     onRefreshed: onGalleryRefreshed,
     onRemoved: onGalleryRemoved,
+    beforeGalleryMutation,
     onReorder: openPickerEdit,
     currentPhotoId: () => images[indexRef.current]?.id ?? '',
     onTitleSaved: (title: string) => setTitleOverride(title),
@@ -4047,6 +4064,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           settingsRef={(el) => { displayButtonRef.current = el }}
           positionRef={(el) => { positionPillRef.current = el }}
           verticalBarEdge={verticalBarEdge}
+          topAccessory={chromeTopAccessory}
           topStyle={demoFoldTopStyle}
           bottomStyle={demoFoldBottomStyle}
           verticalStyle={verticalChromeStyle}
@@ -4101,6 +4119,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                   onEditSaved?.(photoId)
                 } : undefined}
                 onSaveOrder={editStore?.save}
+                beforeGalleryMutation={editStore ? undefined : beforeGalleryMutation}
               />
             ) : (
             <>
@@ -4195,7 +4214,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             /* The sheet only ever offers the two surviving pairings; the
                transient SSR/embedded 'none' reads as the default there. */
             background={background === 'none' ? DEFAULT_BACKGROUND : background}
-            onBackground={(next) => { setBackground(next); writeViewPrefs(slug, { background: next }) }}
+            onBackground={(next) => { setBackground(next); persistViewPrefs({ background: next }) }}
             arrowsOn={arrowsOn}
             onArrows={(on) => { if (effectiveMode === 'vertical') setShowArrowsVertical(on); else setShowArrows(on) }}
             fullscreenAvailable={fullscreenAvailable}

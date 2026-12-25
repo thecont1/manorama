@@ -2459,6 +2459,16 @@ body:has(.viewer-stage.has-arrow-bar) .m-chrome--bottom { bottom: calc(env(safe-
   font-size: 16px;
 }
 .m-input--textarea { min-height: 112px; resize: vertical; }
+/* Masked entry is the one place the glyphs are the whole message: WebKit's
+   password bullet scales with the font, and at body size it reads as a
+   pinprick. Enlarge the bullets and space them out; the extra leading comes
+   out of the padding so the box keeps its measure. */
+.m-input[type="password"] {
+  font-size: 24px;
+  letter-spacing: 3px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
 .m-input:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 1px; }
 .m-note { margin: 0; color: var(--m-meta); font-size: 13px; line-height: 1.5; }
 .m-error { margin: 0; color: var(--m-negative); font-size: 13px; line-height: 1.5; }

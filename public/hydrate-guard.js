@@ -1,8 +1,9 @@
 /* Every island's listeners exist only after hydration, so a click landing in
  * the gap between first paint and hydration used to die silently — the same
  * stuck-state class of bug curtain-boot.js covers for the gallery veil. honox
- * marks each island `data-hono-live` the moment its render finishes and fires
- * `hono:island-live`; until then this buffers events aimed inside that island.
+ * marks each island `data-hono-live` after hydration's passive effects have
+ * run and fires `hono:island-live`; until then this buffers events aimed
+ * inside that island.
  * Because hydration replaces the SSR nodes, the buffer records a child-index
  * path from the island root rather than the element itself, then re-resolves
  * and re-dispatches each event once its island is live.
@@ -135,6 +136,15 @@
       when: Date.now(),
     })
     if (pending.length > 32) pending.shift()
+    // The island's listeners bind at render() but data-hono-live waits one
+    // frame — inside that frame this capture listener still sees a cold
+    // island while the real handler is already live. Without suppression
+    // the intent fires once now and once again at replay. Everything the
+    // buffer accepts is natively dead (anchors, form controls and native-
+    // effect pointer/wheel input are excluded above), so swallowing the
+    // original delivery loses nothing: the replay becomes the single one.
+    event.preventDefault()
+    event.stopImmediatePropagation()
   }
   var types = ['click', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel']
   for (var t = 0; t < types.length; t++) {

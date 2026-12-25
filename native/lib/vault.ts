@@ -28,6 +28,7 @@ export interface VaultStorageProvider {
   list?(root: string): Promise<VaultFileStat[]>
 }
 export interface VaultKeyProvider {
+  getStrict?(key: string): Promise<string | null>
   get(key: string): Promise<string | null>
   set(key: string, value: string): Promise<void>
   /** Throws when the key survives the removal. "Already missing" is success. */
@@ -186,10 +187,29 @@ const fileExists = async (path: string): Promise<boolean> => {
   try { await Filesystem.stat({ path, directory: VAULT_DIRECTORY }); return true } catch { return false }
 }
 
+/** Capacitor reports a genuinely absent file with OS-PLUG-FILE-0008 on the
+ *  native platforms; its web fallback throws the older exact message. Every
+ *  other read failure is vault damage or IO uncertainty and must propagate:
+ *  `null` is the empty-index signal, never a generic error shape. */
+const capacitorFileAbsent = (error: unknown): boolean => {
+  const code = (error as { code?: unknown })?.code
+  return code === 'OS-PLUG-FILE-0008' || (code == null && describeError(error).trim() === 'File does not exist.')
+}
+
+type CapacitorFileReader = Pick<typeof Filesystem, 'readFile'>
+
+const capacitorVaultRead = async (filesystem: CapacitorFileReader, path: string): Promise<Uint8Array | null> => {
+  try {
+    const result = await filesystem.readFile({ path, directory: VAULT_DIRECTORY })
+    return typeof result.data === 'string' ? fromBase64(result.data) : new Uint8Array(await result.data.arrayBuffer())
+  } catch (error) {
+    if (capacitorFileAbsent(error)) return null
+    throw error
+  }
+}
+
 const nativeStorage: VaultStorageProvider = {
-  async read(path) {
-    try { const result = await Filesystem.readFile({ path, directory: VAULT_DIRECTORY }); return typeof result.data === 'string' ? fromBase64(result.data) : new Uint8Array(await result.data.arrayBuffer()) } catch { return null }
-  },
+  read: (path) => capacitorVaultRead(Filesystem, path),
   async write(path, bytes) { await Filesystem.writeFile({ path, data: toBase64(bytes), directory: VAULT_DIRECTORY, recursive: true }) },
   async move(from, to) { await Filesystem.rename({ from, to, directory: VAULT_DIRECTORY }) },
   async remove(path) {
@@ -321,10 +341,12 @@ export class EncryptedVault {
     if (!this.storage.list) return undefined
     return this.storage.list(VAULT_ROOT)
   }
-  private async loadKey(galleryId: string, create: boolean): Promise<{ key: Uint8Array; created: boolean } | null> {
-    const name = galleryKey(galleryId); const value = await this.keys.get(name)
+  private async loadKey(galleryId: string, create: boolean, readOnly = false): Promise<{ key: Uint8Array; created: boolean } | null> {
+    const name = galleryKey(galleryId)
+    const value = readOnly && this.keys.getStrict ? await this.keys.getStrict(name) : await this.keys.get(name)
     if (value) {
       try { const key = fromBase64(value); if (key.length === KEY_BYTES) return { key, created: false } } catch { /* Corrupt key is discarded. */ }
+      if (readOnly) return null
       await this.keys.remove(name)
     }
     if (!create) return null
@@ -420,13 +442,14 @@ export class EncryptedVault {
    * `touch: false` keeps settings/catalog display from rewriting the index or
    * moving an entry up the LRU order.
    */
-  async read(galleryId: string, entryId: string, options: { touch?: boolean } = {}): Promise<Uint8Array | undefined> {
-    const touch = options.touch ?? true
+  async read(galleryId: string, entryId: string, options: { touch?: boolean; readOnly?: boolean } = {}): Promise<Uint8Array | undefined> {
+    const touch = !options.readOnly && (options.touch ?? true)
     return this.serial(async () => {
       const index = await this.loadIndex(); const entry = index.entries[entryKey(galleryId, entryId)]
-      if (!entry) { this.diagnose?.('read.miss.no-index-entry', `${galleryId}/${entryId}`); return undefined }
-      const record = await this.storage.read(entry.path); const key = await this.loadKey(galleryId, false)
+      if (!entry) { if (!options.readOnly) this.diagnose?.('read.miss.no-index-entry', `${galleryId}/${entryId}`); return undefined }
+      const record = await this.storage.read(entry.path); const key = await this.loadKey(galleryId, false, options.readOnly)
       if (!record || !key) {
+        if (options.readOnly) return undefined
         this.diagnose?.('read.miss', `${galleryId}/${entryId} record=${record ? 'ok' : 'absent'} key=${key ? 'ok' : 'absent'} path=${entry.path}`)
         await this.removeEntry(index, entry); await this.saveIndex(index); return undefined
       }
@@ -434,6 +457,7 @@ export class EncryptedVault {
       try {
         plaintext = await unpack(record, key.key, galleryId, entryId, this.crypto)
       } catch {
+        if (options.readOnly) return undefined
         this.diagnose?.('read.miss.decrypt', `${galleryId}/${entryId} recordBytes=${record.length}`); await this.removeEntry(index, entry); await this.saveIndex(index); return undefined
       }
       if (touch) { entry.lastAccess = this.now(); await this.saveIndex(index) }
@@ -482,14 +506,23 @@ export class EncryptedVault {
    *  and reports the entryIds that are not present — absent from the index,
    *  or gone from storage when a listing can say so. One file walk answers
    *  every stat, so an unchanged fill never pays a decrypt per entry. */
-  async touch(galleryId: string, entryIds: string[]): Promise<string[]> {
+  async touch(galleryId: string, entryIds: string[], options: { readOnly?: boolean } = {}): Promise<string[]> {
     return this.serial(async () => {
       const index = await this.loadIndex()
       let onDisk: Set<string> | null = null
+      // In read-only mode there is no index-only fallback that could heal a
+      // wrong answer: reporting every entry as missing off a transient
+      // listing failure converts it into durable blocks downstream, so the
+      // failure itself is the honest result. A storage that cannot enumerate
+      // at all is the same unavailability, not a mass absence.
+      if (options.readOnly && !this.storage.list) throw new VaultUsageUnavailableError()
       try {
         const files = await this.listFilesIfAvailable()
         if (files) onDisk = new Set(files.map((file) => file.path))
-      } catch { onDisk = null }
+      } catch (error) {
+        if (options.readOnly) throw error
+        onDisk = null
+      }
       const missing: string[] = []
       const present: Entry[] = []
       for (const entryId of entryIds) {
@@ -497,7 +530,7 @@ export class EncryptedVault {
         if (!entry || (onDisk && !onDisk.has(entry.path))) { missing.push(entryId); continue }
         present.push(entry)
       }
-      if (missing.length === 0) {
+      if (!options.readOnly && missing.length === 0) {
         const now = this.now()
         for (const entry of present) entry.lastAccess = now
         await this.saveIndex(index)
@@ -661,5 +694,5 @@ const indexedPathsOf = (index: Index): string[] => Object.values(index.entries).
 
 export const createProductionVault = (options: Omit<VaultOptions, 'storage' | 'keys' | 'crypto'> = {}): EncryptedVault => new EncryptedVault(options)
 export const productionVault = createProductionVault()
-export const __private__ = { pack, unpack, entryPath, galleryKey, encodeId, decodeId, HEADER_BYTES, NONCE_BYTES, TAG_BYTES }
+export const __private__ = { pack, unpack, entryPath, galleryKey, encodeId, decodeId, capacitorVaultRead, HEADER_BYTES, NONCE_BYTES, TAG_BYTES }
 export type { Entry, Index }

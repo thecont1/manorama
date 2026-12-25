@@ -87,6 +87,18 @@ The desktop app (macOS and Windows) is a local-first viewer for folders and memo
 
 The Mac build is a sandboxed native app: folders are reached through a security-scoped grant that only the folder picker can create, and gallery keys live in the system Keychain — a shared access group on profiled builds, the login keychain on direct builds — rather than in browser storage.
 
+### Desktop Library protection
+
+The desktop bundle checks native protection state before mounting anything else. An enrolled Mac opens at the Library password gate — cold boot, no network, no identity it has not verified — and the password opens exactly the photographs saved on this device, read-only. Offline access lasts **30 days from the last successful online check** on the device, independent of the seven-day online sign-in token: when that token expires naturally the app routes to sign-in locally rather than sending the dead bearer, and the offline grant is never revoked for it. Explicit sign-out, a server's actual rejection, account deletion and a verified account switch still revoke. Settings can update the offline Library online at any time; the update asks only the current Library password and ends in a persistent summary of what is saved, what needs updating and what could not be verified.
+
+The encrypted offline gallery list is authenticated against the native record. If that list is missing or no longer matches the record, manorama does not mistake the state for a replaced online Library or ask for a password that cannot succeed: the online Library stays usable, offline update/turn-on/password-change paths stay closed, and Settings offers **Rebuild offline Library…** through the same provider-proven reset ceremony as a forgotten password. Rebuilding never silently reactivates a revoked grant; turning offline viewing back on remains a separate explicit action.
+
+Offline password enrollment is admitted only on the macOS Keychain backend; Windows and Linux remain unqualified. The password and snapshot primitives do not change Vault media keys or existing photographs, and they are not a replacement for disk encryption. A disconnected client cannot learn about new revocations. A coordinated restore of all protected state and the clock cannot be detected reliably without independent time. See the desktop gate in [VERIFICATION.md](VERIFICATION.md) for the evidence state.
+
+### macOS keychain migration
+
+Keys written by pre-access-group builds live in the login keychain under ACLs bound to the old binary's signature — reading them is what made macOS ask for permission at unexpected moments. Profiled builds no longer prompt implicitly: an explicit, one-copy-at-a-time migration in Settings copies each older key into the shared access group, insert-only, verified by read-back, never removing the original. macOS may ask permission once per older copy — that prompt is the owner's consent moment — and the run can be stopped between copies and resumed later. Until an older copy is migrated, reads that would have prompted instead refuse with the direction to migrate.
+
 ## Plans
 
 Free accounts can have **9 galleries**, and **Visionary** accounts **99**, shared across Cloud and Local. Each local device mirror counts once; hidden galleries count too. Galleries never expire. Pins are display views, not extra galleries.

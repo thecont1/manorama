@@ -40,6 +40,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit
       - run: bun run build:native --configLoader runner

@@ -79,6 +79,10 @@ const button = (label: string | RegExp) => [...root.querySelectorAll<HTMLButtonE
 const escape = () => dom.document.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 
 beforeEach(() => {
+  // Bun shares the stack across files, but each fixture owns a new document.
+  // Drain earlier fixtures before installing ours; still assert our own cleanup.
+  releaseAllOverlays()
+  frames = []
   previous = Object.fromEntries(['window', 'document', 'MutationObserver', 'IntersectionObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'fetch'].map((key) => [key, globals[key]]))
   dom = new Window({ url: 'http://localhost/', width: 375, height: 812 })
   globals.window = dom; globals.document = dom.document
@@ -92,11 +96,14 @@ beforeEach(() => {
   dom.document.body.append(root as unknown as Parameters<typeof dom.document.body.append>[0])
 })
 afterEach(async () => {
-  render(null, root)
-  await settle()
-  expect(overlayDepth()).toBe(0)
-  releaseAllOverlays()
-  for (const [key, value] of Object.entries(previous)) globals[key] = value
+  try {
+    render(null, root)
+    await settle()
+    expect(overlayDepth()).toBe(0)
+  } finally {
+    releaseAllOverlays()
+    for (const [key, value] of Object.entries(previous)) globals[key] = value
+  }
 })
 
 const mountMode = async (deps: ReturnType<typeof fake>, _onClose = () => {}, onOpenSettings = () => {}) => {

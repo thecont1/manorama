@@ -92,7 +92,66 @@ const makeVault = (maxBytes = 256 * 1024 * 1024) => {
   return { vault, storage, keys }
 }
 
+describe('Capacitor vault read adapter', () => {
+  const reader = (readFile: () => Promise<never>) => ({ readFile }) as never
+
+  test('native and web absence answers are null', async () => {
+    const nativeAbsent = Object.assign(new Error("'readFile' failed because file does not exist."), { code: 'OS-PLUG-FILE-0008' })
+    await expect(__private__.capacitorVaultRead(reader(async () => { throw nativeAbsent }), 'missing.bin')).resolves.toBeNull()
+    await expect(__private__.capacitorVaultRead(reader(async () => { throw Error('File does not exist.') }), 'missing.bin')).resolves.toBeNull()
+  })
+
+  test('a genuine read failure propagates instead of reading as absence', async () => {
+    const failure = Object.assign(new Error('permission denied'), { code: 'OS-PLUG-FILE-0013' })
+    await expect(__private__.capacitorVaultRead(reader(async () => { throw failure }), 'damaged.bin')).rejects.toBe(failure)
+  })
+})
+
 describe('EncryptedVault', () => {
+  test('read-only never repairs corrupt records, invalid keys or absent files', async () => {
+    const { vault, storage, keys } = makeVault()
+    await vault.write('g', 'i', bytes('fixture'))
+    const path = [...storage.files.keys()].find(k => k !== VAULT_INDEX_PATH)!
+    const index = storage.files.get(VAULT_INDEX_PATH)
+    const keyName = [...keys.values.keys()][0]!
+    const options = { readOnly: true }
+    storage.files.get(path)![0] ^= 1
+    expect(await vault.read('g', 'i', options)).toBeUndefined()
+    expect(storage.files.has(path)).toBe(true)
+    keys.values.set(keyName, 'bad')
+    expect(await vault.read('g', 'i', options)).toBeUndefined()
+    expect(keys.values.get(keyName)).toBe('bad')
+    storage.files.delete(path)
+    expect(await vault.touch('g', ['i'], options)).toEqual(['i'])
+    expect(await vault.read('g', 'i', options)).toBeUndefined()
+    expect(storage.files.get(VAULT_INDEX_PATH)).toBe(index)
+  })
+  test('a read-only touch propagates a listing failure instead of reporting everything missing', async () => {
+    const { vault, storage } = makeVault()
+    await vault.write('g', 'i', bytes('fixture'))
+    storage.listAvailable = false
+    await expect(vault.touch('g', ['i'], { readOnly: true })).rejects.toThrow('Enumeration unavailable')
+    // The writable fallback is untouched: a listing failure falls back to
+    // index membership exactly as before.
+    await expect(vault.touch('g', ['i'])).resolves.toEqual([])
+  })
+
+  test('a read-only touch on storage without enumeration is usage-unavailable, not mass-missing', async () => {
+    const { vault, storage, keys } = makeVault()
+    await vault.write('g', 'i', bytes('fixture'))
+    // A provider without the `list` capability at all, over the same bytes.
+    const noList: VaultStorageProvider = {
+      read: (path) => storage.read(path),
+      write: (path, data) => storage.write(path, data),
+      remove: (path) => storage.remove(path),
+      move: (from, to) => storage.move(from, to),
+    }
+    const readOnlyVault = new EncryptedVault({ storage: noList, keys, crypto: deterministicCrypto })
+    await expect(readOnlyVault.touch('g', ['i'], { readOnly: true })).rejects.toMatchObject({ name: 'VaultUsageUnavailableError' })
+    // Non-read-only keeps the index-only fallback.
+    await expect(readOnlyVault.touch('g', ['i'])).resolves.toEqual([])
+  })
+
   test('round-trips encrypted gallery entries without storing plaintext', async () => {
     const { vault, storage, keys } = makeVault()
     await vault.write('gallery-a', 'frame-1', bytes('private photograph'))

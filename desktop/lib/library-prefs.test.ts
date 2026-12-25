@@ -1,15 +1,20 @@
+import { requireLibraryPrefs } from './library-prefs'
 import { describe, expect, test } from 'bun:test'
 import {
   hashPassword,
-  newPasswordSalt,
   parseLibraryPrefs,
   serializeLibraryPrefs,
   verifyPassword,
 } from './library-prefs'
 
 describe('library-prefs', () => {
+  test('v2 round-trips unknown fields and empty passwords never verify', async () => {
+    const v2 = { version: 2, lockRequired: true, extension: { a: [1, 2] } }
+    expect(requireLibraryPrefs(serializeLibraryPrefs(v2))).toMatchObject(v2)
+    expect(await verifyPassword('', { salt: 'ab', hash: await hashPassword('', 'ab') })).toBe(false)
+  })
   test('round-trips hidden keys and the password gate', async () => {
-    const salt = newPasswordSalt()
+    const salt = '0123456789abcdef0123456789abcdef'
     const prefs = {
       version: 1,
       hidden: ['account:wedding', 'local:abc-123', 'device:dev-1'],

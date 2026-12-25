@@ -9,6 +9,8 @@ import {
   __private__,
   offlineGalleryId,
   offlineManifestMatches,
+  offlineSourceAssociation,
+  offlineSourceDigest,
   offlineSourceFor,
   openGalleryNetworkFirst,
   type OfflineCacheItemReady,
@@ -121,6 +123,26 @@ const gallery: NativeGalleryResponse = {
   },
 }
 
+// Ownership association arrives through the verified selection, exactly as
+// desktop callers pass it — the fetched manifest itself carries neither a
+// stable id nor a sourceUrl for ordinary providers, which is precisely why
+// the association lives in encrypted metadata instead.
+const association = { id: 'gallery-stable', sourceUrl: 'https://source.test/album' }
+const ownedSelection = { ...selection, galleryId: association.id, sourceUrl: association.sourceUrl }
+
+const vaultState = (storage: MemoryStorage, keys: MemoryKeys) => ({
+  files: [...storage.files.entries()].map(([path, bytes]) => [path, [...bytes]]),
+  keys: [...keys.values.entries()],
+})
+const denyVaultMutations = (storage: MemoryStorage, keys: MemoryKeys): void => {
+  const fail = async (): Promise<void> => { throw Error('unexpected Vault mutation') }
+  storage.write = fail
+  storage.remove = fail
+  storage.move = fail
+  keys.set = fail
+  keys.remove = fail
+}
+
 const makeHarness = (
   responses = new Map<string, { bytes: Uint8Array; type: string }>([
     ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
@@ -162,6 +184,303 @@ const storageContains = (storage: MemoryStorage, needle: Uint8Array): boolean =>
   })
 
 describe('EncryptedOfflineGalleryStore', () => {
+  test('a cached manifest carrying a hidden image never opens read-only', async () => {
+    // The scoped lease is the visible presentation by definition — a
+    // committed copy whose manifest conceals anything has nothing to lease.
+    const hidden: GalleryImage = {
+      ...manifest.images[0] as GalleryImage,
+      hidden: true,
+    }
+    const concealed: NativeGalleryResponse = {
+      manifest: { ...manifest, images: [hidden, ...manifest.images.slice(1)] },
+      settings: gallery.settings,
+    }
+    const { store } = makeHarness()
+    await store.cache(selection, concealed)
+    expect(await store.open(selection, { readOnly: true })).toBeUndefined()
+  })
+
+  test('a read-only video lease strips sources and captions outright', async () => {
+    const video: VideoItem = {
+      type: 'video',
+      id: 'video-one',
+      filename: 'video.mp4',
+      src: 'https://provider.test/video.mp4',
+      mimeType: 'video/mp4',
+      width: 1920,
+      height: 1080,
+      poster: { src: 'https://provider.test/poster.jpg', width: 640, height: 360 },
+      alt: 'A video',
+      c2pa: false,
+      placeholder: 'data:image/svg+xml,video',
+      variants: [{ width: 640, src: 'https://provider.test/poster.jpg', format: 'jpeg' }],
+      sources: [{ src: 'https://provider.test/video.webm', mimeType: 'video/webm' }],
+      captions: [{ src: 'https://provider.test/captions.vtt', label: 'English', srclang: 'en' }],
+    }
+    const mixed: NativeGalleryResponse = {
+      manifest: { ...manifest, images: [...manifest.images, video] },
+      settings: defaultGallerySettings({ ...manifest, images: [...manifest.images, video] }),
+    }
+    const { store } = makeHarness(new Map([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+      ['https://provider.test/poster.jpg', { bytes: new TextEncoder().encode('poster'), type: 'image/jpeg' }],
+      ['https://provider.test/video.mp4', { bytes: new TextEncoder().encode('mp4'), type: 'video/mp4' }],
+    ]))
+    await store.cache(selection, mixed)
+    const opened = await store.open(selection, { readOnly: true })
+    const videoOut = opened?.manifest.images[2]
+    expect(videoOut && isVideoItem(videoOut)).toBe(true)
+    if (videoOut && isVideoItem(videoOut)) {
+      // Alternate renditions and caption tracks are remote references the
+      // scoped lease cannot honour — they are absent, never dangling.
+      expect(videoOut.sources).toBeUndefined()
+      expect(videoOut.captions).toBeUndefined()
+    }
+    opened?.dispose()
+  })
+
+  test('read-only metadata, presence, lazy bytes and thumbnails never write or fetch', async () => {
+    const { store, storage, keys, requested, vault } = makeHarness()
+    await store.cache(selection, gallery)
+    const id = await offlineGalleryId(selection)
+    const frame = thumbnailEntryId('stable-one')
+    const options = { readOnly: true }
+    requested.length = 0
+    const urls = stubObjectUrls()
+    const fail = async (): Promise<never> => { throw Error('unexpected write') }
+    const remove = vault.remove.bind(vault)
+    await remove(id, thumbnailEntryId('stable-two'))
+    const before = storage.files.get(VAULT_INDEX_PATH)
+    expect(await store.open(selection, options)).toBeUndefined()
+    expect(storage.files.get(VAULT_INDEX_PATH)).toBe(before)
+    await vault.write(id, thumbnailEntryId('stable-two'), firstBytes)
+    storage.write = storage.remove = storage.move = keys.set = keys.remove = fail
+    try {
+      const opened = await store.open(selection, options)
+      const item = opened!.manifest.images[0] as GalleryImage
+      await opened!.encryptedResolver!.acquire(item.media!, false)
+      expect(await store.readThumbnail(id, frame, options)).toEqual(firstBytes)
+      opened!.dispose()
+      expect(urls.revoked).toHaveLength(1)
+      expect(requested).toEqual([])
+    } finally { restoreObjectUrls() }
+  })
+  test('strict copy refuses slug-only history and strips external placeholders', async () => {
+    const { store } = makeHarness()
+    await store.cache(selection, gallery)
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: '0'.repeat(64) })).toBeUndefined()
+    const opened = await store.open(selection, { readOnly: true })
+    expect(opened?.manifest.images[0].placeholder).toMatch(/^data:image\/gif;/)
+    expect(opened?.committedManifest).toBe(opened?.manifest)
+    expect(opened?.manifest.sourceUrl).toBeUndefined()
+    opened?.dispose()
+  })
+
+  test('offlineSourceDigest pins association plus manifest, never manifest-carried fields', async () => {
+    // No id, no sourceUrl — the shape the public manifest endpoint actually
+    // returns for an ordinary provider gallery.
+    const vector: GalleryManifest = {
+      slug: 'trip',
+      title: 'Trip',
+      caption: '',
+      date: '2026-01-02',
+      images: [{
+        id: 'image-one',
+        filename: 'one.jpg',
+        src: 'https://media.test/one.jpg',
+        width: 2,
+        height: 1,
+        alt: 'One',
+        c2pa: false,
+        placeholder: 'data:image/gif;base64,x',
+      }],
+    }
+    const vectorAssociation = { id: 'gallery-id', sourceUrl: 'https://source.test/album' }
+    const expected = '9e3ba24313a38e1063ff186285c4035c7dc5d01675804f5065661a0f2beea782'
+    expect(await offlineSourceDigest(vector, vectorAssociation)).toBe(expected)
+    expect(await offlineSourceDigest(vector, vectorAssociation)).toBe(expected)
+    expect(await offlineSourceDigest(vector, undefined)).toBeUndefined()
+    expect(await offlineSourceDigest(vector, { id: '', sourceUrl: 'x' })).toBeUndefined()
+    expect(await offlineSourceDigest(vector, { id: ' ', sourceUrl: 'x' })).toBeUndefined()
+    expect(await offlineSourceDigest(vector, { id: 'gallery-id', sourceUrl: '' })).toBeUndefined()
+    // The regression guard: a manifest carrying legacy id/sourceUrl fields
+    // still yields nothing without an explicit association — those fields
+    // are display data, never an ownership fallback.
+    const claiming = { ...vector, id: 'gallery-id', sourceUrl: 'https://source.test/album' }
+    expect(await offlineSourceDigest(claiming, undefined)).toBeUndefined()
+  })
+
+  test('offlineSourceAssociation canonicalizes encrypted urls keylessly and trims ordinary ones', async () => {
+    expect(offlineSourceAssociation('gallery-stable', 'https://source.test/album'))
+      .toEqual({ id: 'gallery-stable', sourceUrl: 'https://source.test/album' })
+    expect(offlineSourceAssociation('gallery-stable', '  https://source.test/album  '))
+      .toEqual({ id: 'gallery-stable', sourceUrl: 'https://source.test/album' })
+    // The keyed fragment is the gallery key — only the keyless identity is
+    // fit for metadata, and canonicalization is idempotent for the keyless
+    // form the server stores.
+    expect(offlineSourceAssociation('enc-gallery', 'https://mega.nz/folder/AbCdEfGh#the-secret-key'))
+      .toEqual({ id: 'enc-gallery', sourceUrl: 'https://mega.nz/folder/AbCdEfGh' })
+    expect(offlineSourceAssociation('enc-gallery', 'https://mega.nz/folder/AbCdEfGh'))
+      .toEqual({ id: 'enc-gallery', sourceUrl: 'https://mega.nz/folder/AbCdEfGh' })
+    expect(offlineSourceAssociation('enc-gallery', 'https://drive.proton.me/urls/tokenXYZ#password'))
+      .toEqual({ id: 'enc-gallery', sourceUrl: 'https://drive.proton.me/urls/tokenXYZ' })
+    expect(offlineSourceAssociation(undefined, 'https://source.test/album')).toBeUndefined()
+    expect(offlineSourceAssociation('gallery-stable', undefined)).toBeUndefined()
+    expect(offlineSourceAssociation('', 'https://source.test/album')).toBeUndefined()
+    expect(offlineSourceAssociation('gallery-stable', '  ')).toBeUndefined()
+  })
+
+  test('a cache commit carries the selection-derived association though the manifest has neither field', async () => {
+    const { store } = makeHarness()
+    await store.cache(ownedSelection, gallery)
+    const inspected = await store.inspectCopy(selection)
+    expect(inspected.status).toBe('complete')
+    if (inspected.status !== 'complete') throw Error('unreachable')
+    expect(inspected.manifest.id).toBeUndefined()
+    expect(inspected.manifest.sourceUrl).toBeUndefined()
+    expect(inspected.association).toEqual(association)
+    expect(inspected.sourceDigest).toBe(await offlineSourceDigest(inspected.manifest, association))
+    // The digest an ordinary provider gallery could never produce before:
+    // a digest-pinned read-only open now succeeds.
+    const opened = await store.open(selection, { readOnly: true, expectedSourceDigest: inspected.sourceDigest })
+    expect(opened).toBeDefined()
+    // Server manifests omit the immutable id, but a scoped offline lease
+    // must still identify the authenticated association it was pinned to.
+    expect(opened?.manifest.id).toBe(association.id)
+    opened?.dispose()
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: '0'.repeat(64) })).toBeUndefined()
+  })
+
+  test('an encrypted keyed source persists only its keyless identity in metadata', async () => {
+    const keyed = { ...selection, galleryId: 'enc-gallery', sourceUrl: 'https://mega.nz/folder/AbCdEfGh#the-secret-key' }
+    const { store } = makeHarness()
+    await store.cache(keyed, gallery)
+    const inspected = await store.inspectCopy(selection)
+    expect(inspected.status).toBe('complete')
+    if (inspected.status !== 'complete') throw Error('unreachable')
+    expect(inspected.association).toEqual({ id: 'enc-gallery', sourceUrl: 'https://mega.nz/folder/AbCdEfGh' })
+    expect(JSON.stringify(inspected.association)).not.toContain('the-secret-key')
+  })
+
+  test('a copy without a metadata association fails digest-pinned opening even when the manifest claims fields', async () => {
+    // The legacy-fallback trap: the committed manifest itself carries
+    // id/sourceUrl, but the bare selection committed no association — so
+    // no digest exists and every pinned open fails closed.
+    const claiming: GalleryManifest = { ...manifest, id: association.id, sourceUrl: association.sourceUrl }
+    const { store } = makeHarness()
+    await store.cache(selection, { ...gallery, manifest: claiming })
+    const wouldBe = await offlineSourceDigest(claiming, association)
+    expect(wouldBe).toBeDefined()
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: wouldBe })).toBeUndefined()
+    const inspected = await store.inspectCopy(selection)
+    expect(inspected.status).toBe('complete')
+    if (inspected.status !== 'complete') throw Error('unreachable')
+    expect(inspected.manifest.id).toBe(association.id)
+    expect(inspected.association).toBeUndefined()
+    expect(inspected.sourceDigest).toBeUndefined()
+  })
+
+  test('an unchanged re-cache writes the association into the refreshed commit record', async () => {
+    const { store } = makeHarness()
+    await store.cache(selection, gallery)
+    const before = await store.inspectCopy(selection)
+    expect(before.status).toBe('complete')
+    if (before.status !== 'complete') throw Error('unreachable')
+    expect(before.association).toBeUndefined()
+    // Same bytes, same manifest — the unchanged path writes no media, only
+    // the refreshed commit record, which now carries the association.
+    await store.cache(ownedSelection, gallery)
+    const after = await store.inspectCopy(selection)
+    expect(after.status).toBe('complete')
+    if (after.status !== 'complete') throw Error('unreachable')
+    expect(after.association).toEqual(association)
+    expect(after.sourceDigest).toBe(await offlineSourceDigest(after.manifest, association))
+  })
+
+  test('a malformed association in metadata is corrupt, never silently ignored', async () => {
+    const galleryId = await offlineGalleryId(selection)
+    const record = (over: Record<string, unknown>) => JSON.stringify({
+      version: 1,
+      owner: selection.owner,
+      slug: selection.slug,
+      manifest,
+      settings: gallery.settings,
+      images: manifest.images.map((item) => ({ id: item.id, entryId: thumbnailEntryId(item.id), mimeType: 'image/jpeg' })),
+      ...over,
+    })
+    for (const associationValue of [
+      { id: '', sourceUrl: 'https://source.test/album' },
+      { id: 'gallery-stable' },
+      { id: 'gallery-stable', sourceUrl: 'https://source.test/album', extra: true },
+      'https://source.test/album',
+      { id: 'gallery-stable', sourceUrl: '  ' },
+    ]) {
+      const { store, storage, keys, vault } = makeHarness()
+      await vault.write(galleryId, __private__.METADATA_ENTRY_ID, new TextEncoder().encode(record({ association: associationValue })))
+      const before = vaultState(storage, keys)
+      denyVaultMutations(storage, keys)
+      expect(await store.inspectCopy(selection)).toEqual({ status: 'corrupt' })
+      expect(vaultState(storage, keys)).toEqual(before)
+    }
+    // Control: the same record with a well-formed association reads clean.
+    const control = makeHarness()
+    await control.vault.write(galleryId, __private__.METADATA_ENTRY_ID, new TextEncoder().encode(record({ association })))
+    const inspected = await control.store.inspectCopy(selection)
+    expect(inspected.status).toBe('incomplete') // media entries were never written — metadata itself is valid
+  })
+
+  test('inspectCopy describes complete custody, including hidden items, without writes or fetches', async () => {
+    const hiddenManifest: GalleryManifest = {
+      ...manifest,
+      images: [{ ...manifest.images[0]!, hidden: true }, manifest.images[1]!],
+    }
+    const { store, storage, keys, requested } = makeHarness()
+    await store.cache(ownedSelection, { ...gallery, manifest: hiddenManifest })
+    const galleryId = await offlineGalleryId(selection)
+    const before = vaultState(storage, keys)
+    denyVaultMutations(storage, keys)
+    requested.length = 0
+
+    const inspected = await store.inspectCopy(selection)
+
+    expect(inspected.status).toBe('complete')
+    if (inspected.status !== 'complete') throw Error('unreachable')
+    expect(inspected.owner).toBe(selection.owner)
+    expect(inspected.slug).toBe(selection.slug)
+    expect(inspected.galleryId).toBe(galleryId)
+    expect(inspected.manifest).toEqual(hiddenManifest)
+    expect(inspected.settings).toEqual(gallery.settings)
+    expect(inspected.manifest.images[0]!.hidden).toBe(true)
+    expect(inspected.association).toEqual(association)
+    expect(inspected.sourceDigest).toBe(await offlineSourceDigest(inspected.manifest, association))
+    expect(requested).toEqual([])
+    expect(vaultState(storage, keys)).toEqual(before)
+  })
+
+  test('inspectCopy reports missing, incomplete and corrupt copies without repairing them', async () => {
+    const missing = makeHarness()
+    expect(await missing.store.inspectCopy(selection)).toEqual({ status: 'missing' })
+
+    const incomplete = makeHarness()
+    await incomplete.store.cache(ownedSelection, gallery)
+    const galleryId = await offlineGalleryId(selection)
+    await incomplete.vault.remove(galleryId, thumbnailEntryId('stable-two'))
+    const incompleteBefore = vaultState(incomplete.storage, incomplete.keys)
+    denyVaultMutations(incomplete.storage, incomplete.keys)
+    incomplete.requested.length = 0
+    expect(await incomplete.store.inspectCopy(selection)).toEqual({ status: 'incomplete' })
+    expect(incomplete.requested).toEqual([])
+    expect(vaultState(incomplete.storage, incomplete.keys)).toEqual(incompleteBefore)
+
+    const corrupt = makeHarness()
+    await corrupt.vault.write(galleryId, __private__.METADATA_ENTRY_ID, new TextEncoder().encode('{bad json'))
+    const corruptBefore = vaultState(corrupt.storage, corrupt.keys)
+    denyVaultMutations(corrupt.storage, corrupt.keys)
+    expect(await corrupt.store.inspectCopy(selection)).toEqual({ status: 'corrupt' })
+    expect(vaultState(corrupt.storage, corrupt.keys)).toEqual(corruptBefore)
+  })
+
   test('round-trips metadata and settings only through encrypted vault entries', async () => {
     const { store } = makeHarness()
     await store.cache(selection, gallery)
@@ -583,6 +902,165 @@ describe('EncryptedOfflineGalleryStore', () => {
     opened?.dispose()
   })
 
+  test('a refresh failing after replacing an entry never lets the old pin serve the new bytes', async () => {
+    const replacedBytes = new TextEncoder().encode('provider bytes one REPLACED')
+    const responses = new Map<string, { bytes: Uint8Array; type: string }>([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+    ])
+    const { store } = makeHarness(responses)
+    await store.cache(ownedSelection, gallery)
+    const committed = await store.inspectCopy(selection)
+    if (committed.status !== 'complete') throw Error('unreachable')
+    const pinnedDigest = committed.sourceDigest!
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeDefined()
+
+    // Both photographs are re-uploaded under the same image ids: the fill
+    // replaces the first entry's bytes, then the second fetch fails.
+    const drifted: NativeGalleryResponse = {
+      manifest: {
+        ...gallery.manifest,
+        images: gallery.manifest.images.map((item, index) => ({
+          ...item,
+          src: index === 0 ? 'https://provider.test/reuploaded-one.jpg' : 'https://provider.test/reuploaded-two.png',
+        })),
+      },
+      settings: gallery.settings,
+    }
+    responses.set('https://provider.test/reuploaded-one.jpg', { bytes: replacedBytes, type: 'image/jpeg' })
+    await expect(store.cache(ownedSelection, drifted)).rejects.toThrow('Offline image request failed')
+
+    // The rollback restored the pinned metadata, but the entry it replaced
+    // is stripped rather than left serving bytes the attestation never
+    // covered: the copy is honestly incomplete — the pinned open refuses,
+    // and custody inspection says exactly that.
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+    expect(await store.inspectCopy(selection)).toMatchObject({ status: 'incomplete' })
+    const id = await offlineGalleryId(ownedSelection)
+    expect((await store.readThumbnail(id, thumbnailEntryId('stable-one'), { readOnly: true }))).toBeUndefined()
+    // The unreplaced frame survives the rollback — a refresh reuses it and
+    // re-downloads only what was stripped.
+    expect((await store.readThumbnail(id, thumbnailEntryId('stable-two'), { readOnly: true }))).toEqual(secondBytes)
+
+    // A second failed refresh over the already-rolled-back copy reproduces
+    // the same honest incompleteness — the pin still refuses, and nothing
+    // of either attempt leaks into the committed state.
+    await expect(store.cache(ownedSelection, drifted)).rejects.toThrow('Offline image request failed')
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+
+    // Recovery: the next successful refresh commits the new bytes wholesale
+    // under a new pin — nothing of the mixed state survives into it.
+    responses.set('https://provider.test/reuploaded-two.png', { bytes: new TextEncoder().encode('provider bytes two REPLACED'), type: 'image/png' })
+    expect(await store.cache(ownedSelection, drifted)).toEqual({ status: 'complete', images: 2 })
+    const recommitted = await store.inspectCopy(selection)
+    if (recommitted.status !== 'complete') throw Error('unreachable')
+    expect(recommitted.sourceDigest).not.toBe(pinnedDigest)
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+    const opened = await store.open(selection, { readOnly: true, expectedSourceDigest: recommitted.sourceDigest! })
+    expect(opened).toBeDefined()
+    opened?.dispose()
+  })
+
+  test('a genuine rollback removal failure leaves the old commit unrestored', async () => {
+    const responses = new Map<string, { bytes: Uint8Array; type: string }>([
+      ['https://provider.test/original-one.jpg', { bytes: firstBytes, type: 'image/jpeg' }],
+      ['https://provider.test/original-two.png', { bytes: secondBytes, type: 'image/png' }],
+    ])
+    let failRollbackRemoval = false
+    const originalGet = responses.get.bind(responses)
+    responses.get = ((key: string) => {
+      if (key === 'https://provider.test/reuploaded-two.png') failRollbackRemoval = true
+      return originalGet(key)
+    }) as typeof responses.get
+    const { store, storage } = makeHarness(responses)
+    await store.cache(ownedSelection, gallery)
+    const committed = await store.inspectCopy(selection)
+    if (committed.status !== 'complete') throw Error('unreachable')
+    const pinnedDigest = committed.sourceDigest!
+    const originalRemove = storage.remove.bind(storage)
+    storage.remove = async (path: string) => {
+      if (failRollbackRemoval && path !== VAULT_INDEX_PATH && !path.endsWith('.tmp')) throw Error('removal refused')
+      return originalRemove(path)
+    }
+
+    const drifted: NativeGalleryResponse = {
+      manifest: {
+        ...gallery.manifest,
+        images: gallery.manifest.images.map((item, index) => ({
+          ...item,
+          src: index === 0 ? 'https://provider.test/reuploaded-one.jpg' : 'https://provider.test/reuploaded-two.png',
+        })),
+      },
+      settings: gallery.settings,
+    }
+    responses.set('https://provider.test/reuploaded-one.jpg', { bytes: new TextEncoder().encode('provider bytes one REPLACED'), type: 'image/jpeg' })
+    await expect(store.cache(ownedSelection, drifted)).rejects.toThrow('Offline image request failed')
+
+    // The original fill error is still the caller's failure, but the old
+    // commit must not be published again: its replacement entry could not be
+    // verifiably removed, so there is no honest metadata state to restore.
+    expect(failRollbackRemoval).toBe(true)
+    expect(await store.inspectCopy(selection)).toMatchObject({ status: 'missing' })
+    expect(await store.open(selection, { readOnly: true, expectedSourceDigest: pinnedDigest })).toBeUndefined()
+  })
+
+  test('same-gallery fills are serialized before rollback or byte writes can interleave', async () => {
+    const { vault } = makeHarness()
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const events: string[] = []
+    const store = new EncryptedOfflineGalleryStore({
+      vault,
+      fetchImage: async (url) => {
+        events.push(url)
+        if (url.endsWith('/a-one.jpg')) await firstGate
+        const type = url.endsWith('.png') ? 'image/png' : 'image/jpeg'
+        return new Response(new TextEncoder().encode(`bytes for ${url}`), { headers: { 'content-type': type } })
+      },
+    })
+    await store.cache(ownedSelection, gallery)
+    events.length = 0
+
+    const drifted = (prefix: string): NativeGalleryResponse => ({
+      manifest: {
+        ...gallery.manifest,
+        images: gallery.manifest.images.map((item, index) => ({
+          ...item,
+          src: `https://provider.test/${prefix}-${index === 0 ? 'one.jpg' : 'two.png'}`,
+        })),
+      },
+      settings: gallery.settings,
+    })
+    const pump = async (rounds = 8) => {
+      for (let round = 0; round < rounds; round++) await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    const first = store.cache(ownedSelection, drifted('a'))
+    for (let round = 0; round < 20 && !events.includes('https://provider.test/a-one.jpg'); round++) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    expect(events).toEqual(['https://provider.test/a-one.jpg'])
+
+    // The second caller has started, but its fill must not even reach the
+    // id-resolution/invalidation phase while the first fill is parked in
+    // its first download. Before serialization this gap let the older
+    // rollback believe it still owned the gallery.
+    const second = store.cache(ownedSelection, drifted('b'))
+    await pump()
+    expect(events).toEqual(['https://provider.test/a-one.jpg'])
+
+    releaseFirst()
+    expect(await first).toEqual({ status: 'complete', images: 2 })
+    expect(await second).toEqual({ status: 'complete', images: 2 })
+    expect(events).toEqual([
+      'https://provider.test/a-one.jpg',
+      'https://provider.test/a-two.png',
+      'https://provider.test/b-one.jpg',
+      'https://provider.test/b-two.png',
+    ])
+    expect(await store.inspectCopy(selection)).toMatchObject({ status: 'complete' })
+  })
+
   test('a legacy encrypted manifest never starts a fill and never orphans a stored copy', async () => {
     const { store, requested } = makeHarness()
     await store.cache(selection, gallery)
@@ -928,11 +1406,25 @@ describe('EncryptedOfflineGalleryStore catalog and purge', () => {
     const galleryId = await offlineGalleryId(selection)
 
     const fill = gated.cache(selection, gallery)
+    // Queued behind the first fill before the purge: its epoch was captured
+    // at call time, so the purge that lands while it waits is fatal to it
+    // the moment its transaction opens.
+    const queued = gated.cache(selection, gallery)
+    // Observe both before the purge: either fill may reject inside the
+    // trigger itself, and a handler attached only afterwards is too late in
+    // bun's test runtime.
+    const fillOutcome = fill.then(() => null, (error: unknown) => error)
+    const queuedOutcome = queued.then(() => null, (error: unknown) => error)
     await Promise.resolve()
     await gated.purgeGallery(galleryId)
     releaseFetch()
 
-    await expect(fill).rejects.toThrow('cleared while this write was in flight')
+    const fillError = await fillOutcome
+    const queuedError = await queuedOutcome
+    expect(fillError).toBeInstanceOf(Error)
+    expect(queuedError).toBeInstanceOf(Error)
+    expect((fillError as Error).message).toContain('cleared while this write was in flight')
+    expect((queuedError as Error).message).toContain('cleared while this write was in flight')
     expect(await vault.listGalleryIds()).toEqual([])
     expect(await gated.inspect(selection)).toEqual({ status: 'missing', images: 0 })
   })
@@ -1271,6 +1763,53 @@ describe('vault gallery covers', () => {
     } finally {
       unsubscribe()
     }
+  })
+
+  test('an identity reverted after an intervening change rewrites the entry (alpha → omega → alpha)', async () => {
+    // The session attempt memory must not strand the revert: alpha writes,
+    // omega overwrites, and alpha's return — already attempted once this
+    // session — still lands, because what the entry holds is omega.
+    const { store } = makeHarness()
+    const galleryId = await offlineGalleryId(selection)
+    const alpha = new Uint8Array([1, 1, 1])
+    const omega = new Uint8Array([9, 9, 9])
+    const write = (bytes: Uint8Array, identity: string) => store.ensureCoverBytes({
+      galleryId,
+      entryId: 'cover:sequence',
+      mimeType: 'image/jpeg',
+      identity,
+      load: async () => bytes.slice(),
+    })
+    await write(alpha, 'item:alpha.jpg')
+    await write(omega, 'item:omega.jpg')
+    await write(alpha, 'item:alpha.jpg')
+    const stored = await store.readThumbnail(galleryId, 'cover:sequence')
+    expect(stored).toEqual(alpha)
+    stored?.fill(0)
+  })
+
+  test('a detail payload reverting 24 → 25 → 24 rewrites the entry', async () => {
+    // The card-detail sequence the attempt-key fix exists for: counts move
+    // forward and back, and the entry must end at the reverted payload —
+    // not the intervening one the session memory once wrote.
+    const { store } = makeHarness()
+    const galleryId = await offlineGalleryId(selection)
+    const payload = (stills: number) => new TextEncoder().encode(JSON.stringify({
+      coverItemId: null, device: null, hidden: 0, source: 'Dropbox', stills, videos: 0,
+    }))
+    const write = (stills: number) => store.ensureCoverBytes({
+      galleryId,
+      entryId: 'detail:card',
+      mimeType: 'application/json',
+      identity: JSON.stringify({ stills }),
+      load: async () => payload(stills).slice(),
+    })
+    await write(24)
+    await write(25)
+    await write(24)
+    const stored = await store.readThumbnail(galleryId, 'detail:card')
+    expect(stored).toEqual(payload(24))
+    stored?.fill(0)
   })
 
   test('a cover vaulted from resolved bytes answers the next session without a fetch', async () => {

@@ -336,6 +336,38 @@ carry RevenueCat and AdMob public app IDs only.
 **Comments** explain why a non-obvious decision was made. The existing codebase does this
 well — match its voice: plain, specific, no cheerleading.
 
+**hono/jsx/dom, measured.** Three renderer behaviours have bitten in production-shape
+code; all three are non-obvious enough to lose a day to.
+
+1. **Never hoist JSX to a module-level constant.** `buildNode` mutates vnode props in
+   place — svg children get re-wrapped in a namespace-provider layer on every render of
+   the *same object*, so shared static JSX corrupts progressively until recursion in
+   `invokeTag` blows the stack. Create vnodes fresh in the component body or a
+   `() => (` factory. (Regression: the PasswordInput eye glyphs, which froze every
+   sheet that mounted them.)
+2. **`updateSync` swallows render errors whole** (`catch { return }`). When a re-render
+   throws, the DOM silently keeps the first render — event listeners included — so
+   controlled forms submit their *initial* state. If a submit ever reads stale values,
+   suspect a swallowed render error before suspecting the listener mechanism; listeners
+   do rebind correctly on healthy re-renders.
+3. **`useEffect` callbacks are deferred to `requestAnimationFrame`.** In the macOS
+   shell, rAF does not fire while the window is occluded, the screen is locked or the
+   display is asleep — so no effects run at all and the app freezes at first render
+   until visibility returns. Boot-time work therefore cannot start in those states;
+   launches while the machine is locked self-heal on wake, but evidence lanes must
+   keep the display awake.
+
+**The JS–Swift bridge, measured.** Every value crossing `window.webkit.messageHandlers`
+into `NativeBridge` arrives as an ObjC-bridged `NSNumber`/`NSString`, never a native
+Swift `Int`/`Bool` — and Swift's `value is Bool` on an `NSNumber` is *value-based*:
+any number exactly 0 or 1 casts as a boolean. Validation written as
+`!(x is Bool) ? x as? Int : nil` therefore rejects legitimate `1` and `0` — this made
+`library_lock_enroll` fail for every real user (`kdf.version: 1`) while the boundary
+tests, which feed native Swift ints, stayed green. Discriminate by type tag instead
+(`CFGetTypeID(x) == CFBooleanGetTypeID()`), as `FolderDumpScanner` already does, and
+write boundary tests that bridge values through `NSNumber` so they reproduce what
+WebKit actually delivers.
+
 **Destructive actions.** Never run a remote D1 migration, a `wrangler deploy`, a force-push,
 or a branch deletion. Prepare it and hand it over.
 

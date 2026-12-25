@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright'
 import { expect, test as base, type BrowserType, type Locator, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { blockProductionApi, bridgePayload, catalogue, GALLERY_ID, installBridge, PIXEL } from './desktop-admin-fixture'
@@ -141,6 +142,16 @@ for (const engine of ['chromium', 'webkit'] as const) {
           await page.screenshot({ path: testInfo.outputPath(`settings-${theme}-${width}.png`) })
         }
       }
+      // Offline enrollment is still release-gated, but its unavailable state
+      // is a real modal and must be axe-clean before users ever reach it.
+      await pane.getByRole('button', { name: 'Set up', exact: true }).click()
+      const enrollment = page.getByRole('dialog', { name: 'Set up offline viewing', exact: true })
+      await expect(enrollment).toBeVisible()
+      await expect(enrollment).toContainText('Offline viewing is not available on this device')
+      expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath('offline-enrollment-unavailable.png'), animations: 'disabled' })
+      await enrollment.locator('.offline-enrollment-actions').getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(enrollment).toBeHidden()
       await pane.getByRole('button', { name: 'Back to the library' }).click()
       await expect(pane).toBeHidden()
       expect(errors).toEqual([])
@@ -216,7 +227,7 @@ for (const engine of ['chromium', 'webkit'] as const) {
         pending = null
         await expect(menu.getByRole('button', { name: 'Refresh gallery', exact: true })).toBeEnabled()
         await page.keyboard.press('Escape')
-        await expect(page.getByRole('status').filter({ hasText: fail ? 'The source could not be reached' : '“Cloud Album” refreshed' })).toBeVisible()
+        await expect(page.locator('.desktop-toast-stack .admin-toast').filter({ hasText: fail ? 'The source could not be reached' : '“Cloud Album” refreshed' })).toBeVisible()
       }
       expect(requests).toEqual(['POST', 'POST'])
     })
@@ -239,7 +250,7 @@ for (const engine of ['chromium', 'webkit'] as const) {
       menu = page.getByRole('dialog', { name: 'Locked Album', exact: true })
       await expect(menu.getByRole('button', { name: 'Copy link', exact: true })).toBeDisabled()
       await menu.getByRole('button', { name: 'Refresh gallery', exact: true }).click()
-      await expect(page.getByRole('status').filter({ hasText: 'This device does not hold the key. Open the full gallery link before refreshing.' })).toBeVisible()
+      await expect(page.locator('.desktop-toast-stack .admin-toast').filter({ hasText: 'This device does not hold the key. Open the full gallery link before refreshing.' })).toBeVisible()
       expect(refreshes).toEqual([])
     })
 
@@ -300,7 +311,7 @@ for (const engine of ['chromium', 'webkit'] as const) {
       })
       await trigger.click()
       await menu.getByRole('button', { name: 'Refresh gallery', exact: true }).click()
-      await expect(page.getByRole('status').filter({ hasText: 'The source is unavailable — reconnect it, then rescan.' })).toBeVisible()
+      await expect(page.locator('.desktop-toast-stack .admin-toast').filter({ hasText: 'The source is unavailable — reconnect it, then rescan.' })).toBeVisible()
       await trigger.click()
       await expect(menu.getByRole('button', { name: 'Reorder photos', exact: true })).toBeDisabled()
       await expect(menu.getByRole('button', { name: 'Publish this gallery', exact: true })).toBeDisabled()
@@ -311,7 +322,7 @@ for (const engine of ['chromium', 'webkit'] as const) {
         bridge.invoke = async (cmd, args) => cmd === 'plugin:fs|exists' ? true : original(cmd, args)
       })
       await menu.getByRole('button', { name: 'Refresh gallery', exact: true }).click()
-      await expect(page.getByRole('status').filter({ hasText: 'That source has no photos Manorama can display' })).toBeVisible()
+      await expect(page.locator('.desktop-toast-stack .admin-toast').filter({ hasText: 'That source has no photos Manorama can display' })).toBeVisible()
       await trigger.click()
       await expect(menu.getByRole('button', { name: 'Reorder photos', exact: true })).toBeEnabled()
     })
@@ -415,6 +426,11 @@ for (const engine of ['chromium', 'webkit'] as const) {
       await curtain.click()
       await expect(curtain).toBeHidden()
       await expect(page.locator('[data-chrome-bottom]')).toBeAttached()
+      // The macOS shell marks the document at document-start; its top chrome
+      // uses the shared hidden-titlebar inset rather than the Tauri overlay
+      // titlebar geometry. The 40px computed top is the 8px chrome margin
+      // after the shell's 32px traffic-light strip.
+      await expect.poll(() => page.locator('[data-chrome-top]').evaluate((element) => getComputedStyle(element).top)).toBe('40px')
       await page.evaluate(() => window.__manoramaChrome!.focusStage())
       await page.keyboard.press('Tab')
       const focusedControl = () => page.evaluate(() => {
@@ -447,6 +463,7 @@ for (const engine of ['chromium', 'webkit'] as const) {
 
       await page.evaluate(() => window.__manoramaChrome!.activate('position'))
       await expect(page.locator('.viewer-filmstrip')).toBeVisible()
+      await expect.poll(() => page.locator('.viewer-filmstrip').evaluate((element) => element.contains(document.activeElement))).toBe(true)
       await page.keyboard.press('End')
       await page.keyboard.press('Enter')
       await expect(page.locator('.viewer-filmstrip')).toBeHidden()

@@ -276,6 +276,18 @@ fn invalid_catalogue_fails_closed() {
     }
 }
 #[test]
+fn locked_launch_does_not_repair_the_index_or_restore_the_watcher() {
+    let fixture = Fixture::new();
+    let path = fixture.paths.config.join(INDEX_FILE);
+    private_store::write_0600(&path, b"truncated").unwrap();
+    let locked = EventState::locked(fixture.paths.clone());
+    let inner = locked.0.lock().unwrap();
+    assert!(inner.source.is_none() && inner.watcher.is_none() && inner.index.is_none());
+    assert!(inner.device_id.is_empty());
+    assert_eq!(fs::read(path).unwrap(), b"truncated");
+}
+
+#[test]
 fn unprovenanced_native_declaration_never_restores() {
     let fixture = Fixture::new();
     let state = fixture.picked();

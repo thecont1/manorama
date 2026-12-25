@@ -46,6 +46,22 @@ body.manorama-desktop {
   background: var(--gallery-canvas);
 }
 
+.library-storage-error {
+  max-width: 32rem;
+  margin: 20svh auto 0;
+  color: rgb(var(--ink));
+}
+.library-storage-error h1 { font-size: 1.5rem; }
+.library-storage-error button {
+  margin-top: 1rem;
+  padding: .75rem 1rem;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: .5rem;
+}
+.library-storage-error button:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+
 /* Opening surface: same floating mark, quiet copy and icon triangle as iOS. */
 .desktop-welcome {
   display: grid;
@@ -161,6 +177,14 @@ body.manorama-desktop {
 .desktop-signin-button svg { width: 20px; height: 20px; flex: none; }
 .desktop-signin-button:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; }
 .desktop-welcome .landing-note { color: rgba(var(--ink), .7); }
+.desktop-verify-actions {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.desktop-verify-actions .desktop-verify-retry { margin-top: 0; }
 .desktop-verify-retry {
   margin-top: 14px;
   padding: 9px 16px;
@@ -202,6 +226,24 @@ body.manorama-desktop {
 /* Inside the stack the pill holds its own place — .admin-toast's fixed
    centering and slide-up would double-apply otherwise. */
 .desktop-toast-stack .admin-toast { position: static; transform: none; animation: none; }
+/* The update action inside a Keep toast is a real button, not toast text:
+   nothing in the toast chain may swallow its clicks, and it must read as
+   the one tappable thing inside an otherwise passive status pill. */
+.desktop-toast-action {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+  display: block;
+  margin: 6px auto 0;
+  padding: 4px 12px;
+  border: 1px solid rgba(var(--ink), .32);
+  border-radius: var(--m-pill);
+  background: transparent;
+  color: rgba(var(--ink), .88);
+  font: inherit;
+  cursor: pointer;
+}
+.desktop-toast-action:hover, .desktop-toast-action:focus-visible { border-color: rgba(var(--ink), .72); color: rgb(var(--ink)); }
 .desktop-device-line {
   margin: 14px 0 0;
   /* .72, not .6: the pane's ground is light in light mode and .6 lands at
@@ -285,6 +327,7 @@ body.manorama-desktop .stage-arrows .stage-nav-arrow--next { grid-column: 2; gri
    `html.light` (set by the account pane's theme action) flips `--ink` for
    the whole stylesheet. Any surface this shell paints with its own dark
    ground has to follow, or light ink lands on a dark box. */
+html.light { background: #e9e5dc; }
 html.light body.manorama-desktop { background: #e9e5dc; }
 html.light body.manorama-desktop .desktop-welcome,
 html.light body.manorama-desktop .desktop-shell { background: #e9e5dc; color: rgb(var(--ink)); }
@@ -374,17 +417,12 @@ html.light body.manorama-desktop .desktop-share { background: rgba(0, 0, 0, .04)
    theme — the catalogue's top-bar mark is covered by the shared sheet's
    `.admin-page` rule. */
 html.light .desktop-welcome .landing-brand-mark { filter: brightness(0); }
-/* Keep the Library pill clear of the traffic-light buttons. */
-body.manorama-desktop .m-chrome--top {
+/* Keep the Library pill clear of the traffic-light buttons in the Tauri
+   shell's overlay titlebar. The SwiftUI shell stamps data-macos-shell and
+   uses the shared --shell-top-inset geometry instead. */
+:root:not([data-macos-shell]) body.manorama-desktop .m-chrome--top {
   top: calc(var(--desktop-safe-top, 28px) + 8px);
   padding-left: calc(var(--desktop-safe-top, 28px) + 80px);
-}
-/* The SwiftUI shell keeps the traffic lights in a real toolbar above the
-   webview — the overlay-titlebar inset above is Tauri geometry. Here the
-   pill rides the curtain's letter column like the web does. */
-html.macos-shell body.manorama-desktop .m-chrome--top {
-  top: 8px;
-  padding-left: calc(28px + var(--m-logo-w, 140px) * .092);
 }
 /* Keep the copyright notice visible below the sponsored slot. The media
    cap stays at the shared min(60vh,560px) — a tighter cap letterboxed the
@@ -1017,3 +1055,346 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
      every cell of the matrix. */
   .event-cell-actions { display: none; }
 }
+
+/* Offline Library startup gate. The surface is deliberately plain: this is
+   a lock, not a welcome or a sales page. Type and spacing carry it. */
+.library-lock-shell {
+  display: grid;
+  align-content: center;
+  align-content: safe center;
+  height: calc(100svh - var(--desktop-safe-top));
+  min-height: 0;
+  margin-top: var(--desktop-safe-top);
+  padding-top: clamp(28px, 5vw, 64px);
+  overflow-y: auto;
+}
+.library-lock-panel {
+  width: min(100%, 34rem);
+  margin-inline: auto;
+  color: var(--m-ink);
+}
+.library-lock-kicker {
+  margin: 0 0 10px;
+  color: var(--m-meta);
+  font-family: 'DM Mono', ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.library-lock-panel h1:focus { outline: none; }
+.library-lock-panel h1 {
+  margin: 0;
+  font-family: var(--m-font);
+  font-size: clamp(28px, 4vw, 40px);
+  font-weight: 700;
+  letter-spacing: -.025em;
+  line-height: 1.08;
+}
+.library-lock-panel > p,
+.library-lock-form > p {
+  max-width: 31rem;
+  margin: 16px 0 0;
+  color: var(--m-secondary);
+  font-size: 16px;
+  line-height: 1.5;
+}
+.library-lock-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 28px;
+}
+.library-lock-form label {
+  color: var(--m-ink);
+  font-size: 15px;
+  font-weight: 650;
+}
+.library-lock-form input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 16px;
+  border: 1px solid var(--m-meta);
+  border-radius: var(--m-radius-card);
+  background: var(--m-raised);
+  color: var(--m-ink);
+  font: inherit;
+}
+.library-lock-form input:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 2px;
+}
+.library-lock-form input:disabled { opacity: .55; }
+.library-lock-error {
+  margin: 0;
+  color: var(--m-negative);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.library-lock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.library-lock-actions .m-btn { min-height: 48px; }
+.library-lock-actions .m-btn--secondary { border: 1px solid var(--m-meta); }
+
+.offline-library-shell {
+  min-height: 100svh;
+}
+/* The body opts out of the viewer's global overflow:hidden for exactly as
+   long as the library surface is mounted — the same escape the online
+   catalogue gets through body:has(.admin-page). When a gallery opens the
+   shell unmounts rather than stacking beneath the viewer, so the viewer's
+   own scroll lock never has to win a specificity tie. */
+body:has(.offline-library-shell) { overflow: auto; overflow-x: clip; }
+.offline-library-header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: clamp(28px, 6vh, 56px);
+}
+.offline-library-header h1 {
+  margin: 0;
+  font-family: var(--m-font);
+  font-size: clamp(30px, 4vw, 44px);
+  letter-spacing: -.025em;
+  line-height: 1.05;
+}
+.offline-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  justify-content: end;
+}
+.offline-status {
+  color: var(--m-meta);
+  font-family: 'DM Mono', ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.offline-library-grid { margin-top: 8px; }
+/* The whole card is the one control — open is the only verb a read-only
+   surface has, so the cover and its title share a single tab stop. */
+.offline-library-card {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: rgb(var(--ink));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.offline-library-card:disabled { cursor: default; opacity: .58; }
+.offline-library-card:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 3px;
+}
+.offline-library-card-cover { width: 100%; }
+/* The honest unpainted tile: present in the grid's rhythm while a probe
+   is in flight, and permanently when no cover was ever vaulted — never a
+   hole, never a broken image, never a kept original decoded for a list. */
+.offline-cover-empty {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 10px;
+  background: rgba(var(--ink), .07);
+}
+.offline-library-card-body { display: block; padding: 8px 2px 0; }
+.offline-library-card-title {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 560;
+  font-size: 15px;
+}
+/* The detail line is the online card's .lib-card-sub verbatim — a span
+ *  here because the whole card is one button — so it needs the block
+ *  the paragraph got for free. */
+.offline-library-card-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.offline-library-card-status {
+  display: block;
+  margin-top: 2px;
+  color: var(--m-meta);
+  font-family: 'DM Mono', ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.offline-hidden-section { margin-top: 26px; }
+.offline-hidden-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: rgb(var(--ink));
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.offline-hidden-toggle:focus-visible { outline: 2px solid rgba(var(--ink), .85); outline-offset: 3px; border-radius: 4px; }
+.offline-hidden-chevron {
+  display: inline-block;
+  transition: transform .16s ease;
+  color: rgba(var(--ink), .55);
+}
+.offline-hidden-chevron--open { transform: rotate(90deg); }
+.offline-hidden-count { color: rgba(var(--ink), .55); }
+.offline-hidden-form { display: flex; flex-direction: column; gap: 12px; }
+.offline-hidden-note { color: var(--m-negative); margin: 0; font-size: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .offline-hidden-chevron { transition: none; }
+}
+.offline-library-error {
+  max-width: 44rem;
+  margin: -12px 0 18px;
+  color: var(--m-negative);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+@media (max-width: 560px) {
+  .offline-library-header { align-items: stretch; flex-direction: column; }
+  .offline-library-actions { justify-content: start; }
+}
+
+.offline-settings-row-focus:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+.m-input[aria-invalid="true"] {
+  border-color: var(--m-negative);
+}
+.offline-enrollment-error:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.offline-enrollment-status:empty {
+  min-height: 0;
+}
+.offline-enrollment-form {
+  display: grid;
+  gap: 16px;
+}
+.offline-enrollment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+.offline-enrollment-confirmations {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 12px;
+}
+.offline-enrollment-confirmations legend {
+  padding: 0;
+  color: var(--m-ink);
+  font-size: 16px;
+  font-weight: 650;
+}
+.offline-enrollment-choice-list {
+  display: grid;
+  gap: 8px;
+}
+.offline-enrollment-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 11px 12px;
+  border: 1px solid var(--m-rule);
+  border-radius: var(--m-radius-card);
+  background: var(--m-raised);
+  cursor: pointer;
+}
+.offline-enrollment-choice input {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--m-data);
+  cursor: pointer;
+}
+.offline-enrollment-choice input:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 3px;
+}
+.offline-enrollment-choice input:disabled {
+  cursor: default;
+  opacity: .55;
+}
+.offline-enrollment-choice-text {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.offline-enrollment-choice-title {
+  color: var(--m-ink);
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.offline-enrollment-choice-meta,
+.offline-enrollment-choice-reason {
+  color: var(--m-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.offline-enrollment-choice-reason {
+  color: var(--m-meta);
+}
+
+/* The password pair: the two fields of an enrollment or rotation sit
+   side-by-side so the repeat reads as a mirror of the first, collapsing to
+   one column when the sheet runs out of room. */
+.offline-password-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+/* A field carrying its own visibility toggle: the eye rides inside the
+   input's trailing edge, muted until hovered, and the input's padding makes
+   room so masked glyphs never pass beneath it. */
+.m-passwordwrap {
+  position: relative;
+}
+.m-input--eyefield {
+  padding-right: 44px;
+}
+.m-password-eye {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--m-meta);
+  cursor: pointer;
+  padding: 0;
+}
+.m-password-eye:hover { color: var(--m-ink); }
+.m-password-eye:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 1px; color: var(--m-ink); }
+.m-password-eye[aria-pressed="true"] { color: var(--m-ink); }
+.m-password-eye:disabled { opacity: 0.4; cursor: default; }

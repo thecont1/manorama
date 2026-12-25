@@ -51,6 +51,82 @@ final class BoundaryTests {
             }
         }
 
+        if CommandLine.arguments.contains("--offline-policy-probe") {
+            // This is a separate process launched with --config, --offline
+            // and --forward-auth. The production predicate must fire before
+            // the auth exception: even the exact exchange path that isolation
+            // would otherwise forward is failed locally as offline.
+            check("offline policy requires both isolated config and offline flags",
+                  LocalSchemeHandler.offlineSimulationEnabled(arguments: ["--config", "/tmp/scratch", "--offline"]) &&
+                  !LocalSchemeHandler.offlineSimulationEnabled(arguments: ["--offline"]) &&
+                  !LocalSchemeHandler.offlineSimulationEnabled(arguments: ["--config", "/tmp/scratch"]))
+            check("offline probe launch enables the isolated simulation",
+                  LocalSchemeHandler.offlineSimulationEnabled(arguments: CommandLine.arguments))
+            LocalSchemeHandler.resetOfflineSimulatedAttempts()
+            let handler = LocalSchemeHandler(bundleRoot: URL(fileURLWithPath: NSTemporaryDirectory()))
+            let webView = WKWebView()
+            func drive(_ request: URLRequest) -> RecordingSchemeTask {
+                let task = RecordingSchemeTask(request: request)
+                handler.webView(webView, start: task)
+                let deadline = Date().addingTimeInterval(3)
+                while !task.answered, Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                }
+                return task
+            }
+            var auth = URLRequest(url: URL(string: "manorama://localhost/api/auth/desktop/exchange")!)
+            auth.httpMethod = "POST"
+            let authTask = drive(auth)
+            check("offline simulation fails even the forward-auth exchange before its exception",
+                  authTask.failed && !authTask.finished && !authTask.receivedResponse,
+                  authTask.answerSummary)
+            check("offline failure is not-connected-to-internet",
+                  (authTask.failure as? URLError)?.code == .notConnectedToInternet,
+                  String(describing: authTask.failure))
+
+            let readTask = drive(URLRequest(url: URL(string: "manorama://localhost/api/galleries")!))
+            check("offline simulation fails reads through the same local policy",
+                  readTask.failed && (readTask.failure as? URLError)?.code == .notConnectedToInternet,
+                  readTask.answerSummary)
+            check("offline attempts are counted without recording paths",
+                  LocalSchemeHandler.offlineSimulatedAttemptCount() == 2,
+                  "count=\(LocalSchemeHandler.offlineSimulatedAttemptCount())")
+
+            let stopped = RecordingSchemeTask(request: URLRequest(url: URL(string: "manorama://localhost/api/galleries")!))
+            handler.webView(webView, start: stopped)
+            handler.webView(webView, stop: stopped)
+            let quietDeadline = Date().addingTimeInterval(0.3)
+            while Date() < quietDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            check("offline-stopped task is cleaned up without an answer",
+                  !stopped.answered && LocalSchemeHandler.offlineSimulatedAttemptCount() == 3,
+                  "\(stopped.answerSummary) count=\(LocalSchemeHandler.offlineSimulatedAttemptCount())")
+            print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
+            exit(failures == 0 ? 0 : 1)
+        }
+
+        check("ordinary launch keeps offline simulation disabled",
+              !LocalSchemeHandler.offlineSimulationEnabled(arguments: CommandLine.arguments) &&
+              LocalSchemeHandler.offlineSimulatedAttemptCount() == 0,
+              "count=\(LocalSchemeHandler.offlineSimulatedAttemptCount())")
+
+        let vector = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("src-tauri/tests/library-record-v1.json")
+        let raw = Data(((try? String(contentsOf: vector, encoding: .utf8)) ?? "").trimmingCharacters(in: .newlines).utf8)
+        let slot = "account-f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d-b83aaf759425afb12eda5f243eaefb05bf3b78d524f29595d72cf8a7c7215859"
+        let testKey = Data(repeating: 7, count: 32)
+        check("Library canonical record agrees with Rust", NativeBridge.LibraryRecord.valid(raw, key: testKey, device: "device", slot: slot))
+        check("Library rejects a different device", !NativeBridge.LibraryRecord.valid(raw, key: testKey, device: "other", slot: slot))
+        check("Library refuses noncanonical data", !NativeBridge.LibraryRecord.valid(raw + Data([32]), key: testKey, device: "device", slot: slot))
+
+        // The transition core shares the Rust suite's vectors, parity
+        // constants and fault-injection store — in-memory only, never a
+        // credential store.
+        LibraryLockTestSuite.run(raw: raw, slot: slot, key: testKey, check: check)
+        VaultMigrationTestSuite.run(check: check)
+
         // A fixture folder with real images.
         let fixture = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("manorama-boundary-\(UUID().uuidString)")
@@ -73,6 +149,19 @@ final class BoundaryTests {
             if FileManager.default.fileExists(atPath: target.path) { made += 1 }
         }
         check("fixture has real images", made >= 1, "made=\(made)")
+
+        do {
+            let missing = try NativeBridge.readVaultFileData(at: fixture.appendingPathComponent("missing-vault-record.bin"))
+            check("vault read maps absence to nil", missing == nil)
+        } catch {
+            check("vault read maps absence to nil", false, error.localizedDescription)
+        }
+        do {
+            _ = try NativeBridge.readVaultFileData(at: fixture)
+            check("vault read propagates a non-absence failure", false, "directory read unexpectedly succeeded")
+        } catch {
+            check("vault read propagates a non-absence failure", true)
+        }
 
         // --- 1. Bookmark round-trip -------------------------------------
         let bookmark: Data
@@ -891,6 +980,20 @@ final class BoundaryTests {
                 let reply = page.replies[id]
                 return reply?["ok"] as? Bool == false ? (reply?["error"] as? String) : nil
             }
+            // invokeError cannot prove success: its nil means the write
+            // stored OR the reply never arrived. Success evidence is a
+            // present reply whose ok is exactly true — nothing less.
+            @MainActor func invokeOk(_ cmd: String, _ args: [String: Any] = [:]) -> Bool {
+                commandID += 1
+                let id = commandID
+                bridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while page.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return page.replies[id]?["ok"] as? Bool == true
+            }
+            _ = invoke("library_online", ["online": true])
             _ = invoke("plugin:event|listen", ["event": NativeBridge.rawDumpChangedEvent, "handler": 7])
             let pick = invoke("pick_raw_dump_root") as? [String: Any]
             check("the seeded seam answers the dump picker without a panel",
@@ -917,6 +1020,190 @@ final class BoundaryTests {
                   recordedRoots.contains {
                       $0 == dumpRoot.path || $0 == dumpRoot.standardizedFileURL.path
                   }, "roots=\(recordedRoots)")
+            // The camera-roll dump is provenance for event scanning, not
+            // ownership evidence for a curated folder. Even though it is
+            // durable and live, the collision guard must keep it out of
+            // the local-gallery proof lane.
+            check("local ownership probe refuses the camera-roll dump",
+                  invokeError("probe_local_gallery_root", [
+                      "path": dumpRoot.path,
+                      "itemIds": [],
+                  ]) != nil)
+
+            // The ownership probe is metadata-only evidence for offline
+            // enrollment. It must answer the committed order exactly, and
+            // every ambiguity — an ungranted path, a duplicate, a nested
+            // name, a missing member or a symlink — must fail closed. The
+            // positive fixture is a separate curated root: using the raw
+            // dump here would test the collision guard, not the proof.
+            let probeRoot = dumpConfig.appendingPathComponent("ownership-probe", isDirectory: true)
+            let probeConfig = dumpConfig.appendingPathComponent("ownership-probe-config", isDirectory: true)
+            try? FileManager.default.createDirectory(
+                at: probeRoot.appendingPathComponent("nested", isDirectory: true),
+                withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: probeConfig, withIntermediateDirectories: true)
+            try? Data([0x01]).write(to: probeRoot.appendingPathComponent("probe-zeta.jpg"))
+            try? Data([0x02]).write(to: probeRoot.appendingPathComponent("probe-alpha.png"))
+            // The filename-validation probes below must fail on the name
+            // alone — both files exist, so a missing member can never be
+            // what the probe refuses.
+            try? Data([0x03]).write(to: probeRoot.appendingPathComponent("nested/probe-zeta.jpg"))
+            try? "notes".write(to: probeRoot.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+            try? FileManager.default.createSymbolicLink(
+                at: probeRoot.appendingPathComponent("probe-link.jpg"),
+                withDestinationURL: probeRoot.appendingPathComponent("probe-zeta.jpg"))
+            let probeRootLink = probeConfig.appendingPathComponent("probe-root-link")
+            try? FileManager.default.createSymbolicLink(at: probeRootLink, withDestinationURL: probeRoot)
+            let probeStore = FolderStore(
+                fileURL: probeConfig.appendingPathComponent("folders.json"),
+                configDir: probeConfig)
+            let probeGrants = GrantedRoots()
+            let probeBridge = NativeBridge(
+                folderStore: probeStore,
+                grantedRoots: probeGrants,
+                configDir: probeConfig,
+                seededFolder: probeRoot.path)
+            let probePage = RecordingBridgeWebView()
+            probeBridge.webView = probePage
+            var probeCommandID = 0
+            @MainActor func invokeProbe(_ cmd: String, _ args: [String: Any] = [:]) -> Any? {
+                probeCommandID += 1
+                let id = probeCommandID
+                probeBridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while probePage.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return probePage.replies[id]?["value"]
+            }
+            @MainActor func invokeProbeError(_ cmd: String, _ args: [String: Any] = [:]) -> String? {
+                probeCommandID += 1
+                let id = probeCommandID
+                probeBridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while probePage.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                let reply = probePage.replies[id]
+                return reply?["ok"] as? Bool == false ? (reply?["error"] as? String) : nil
+            }
+            let probe = invokeProbe("probe_local_gallery_root", [
+                "path": probeRoot.path,
+                "itemIds": ["probe-zeta.jpg", "probe-alpha.png"],
+            ]) as? [String: Any]
+            let probeItems = probe?["items"] as? [[String: Any]]
+            check("local ownership probe answers committed scan order",
+                  probeItems?.compactMap { $0["id"] as? String } == ["probe-zeta.jpg", "probe-alpha.png"],
+                  "reply=\(String(describing: probe))")
+            check("local ownership probe has exactly root and items",
+                  probe?.count == 2 && probe?["root"] != nil && probe?["items"] != nil)
+            let probeReplyRoot = probe?["root"] as? [String: Any]
+            let digitString: (Any?) -> Bool = { value in
+                guard let text = value as? String, !text.isEmpty else { return false }
+                return text.allSatisfy { $0 >= "0" && $0 <= "9" }
+            }
+            check("local ownership probe returns decimal filesystem identity",
+                  digitString(probeReplyRoot?["device"]) && digitString(probeReplyRoot?["inode"])
+                      && probeItems?.count == 2
+                      && probeItems?.allSatisfy({ digitString($0["device"]) && digitString($0["inode"]) }) == true,
+                  "reply=\(String(describing: probe))")
+            var expectedRoot = stat()
+            var expectedItem = stat()
+            lstat(probeRoot.path, &expectedRoot)
+            lstat(probeRoot.appendingPathComponent("probe-zeta.jpg").path, &expectedItem)
+            let statDevice: (stat) -> String = { String(UInt64(bitPattern: Int64($0.st_dev))) }
+            let statInode: (stat) -> String = { String($0.st_ino) }
+            let firstProbeItem = probeItems?.first
+            check("local ownership probe identity matches lstat exactly",
+                  probeReplyRoot?["device"] as? String == statDevice(expectedRoot)
+                      && probeReplyRoot?["inode"] as? String == statInode(expectedRoot)
+                      && firstProbeItem?["device"] as? String == statDevice(expectedItem)
+                      && firstProbeItem?["inode"] as? String == statInode(expectedItem),
+                  "reply=\(String(describing: probe))")
+            check("local ownership probe items carry no path, bytes or bookmark",
+                  probeItems?.allSatisfy { Set($0.keys) == Set(["id", "device", "inode"]) } == true)
+            check("local ownership probe refuses an ungranted exact path",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": traversalRoot.path,
+                      "itemIds": [],
+                  ])?.contains("outside the granted roots") == true)
+            check("local ownership probe refuses a descendant lookup",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.appendingPathComponent("nested").path,
+                      "itemIds": [],
+                  ])?.contains("outside the granted roots") == true)
+            check("local ownership probe refuses duplicate committed items",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["probe-zeta.jpg", "probe-zeta.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a nested item name",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["nested/probe-zeta.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a non-scanned extension",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["notes.txt"],
+                  ]) != nil)
+            check("local ownership probe refuses a missing member",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["missing.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a symlinked member",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRoot.path,
+                      "itemIds": ["probe-link.jpg"],
+                  ]) != nil)
+            check("local ownership probe refuses a symlinked root",
+                  invokeProbeError("probe_local_gallery_root", [
+                      "path": probeRootLink.path,
+                      "itemIds": ["probe-zeta.jpg"],
+                  ]) != nil)
+            // JavaScript numbers cross the bridge as NSNumber, where Swift's
+            // `is Bool` cast is value-based — exactly 0 and 1 cast as
+            // booleans. Enrollment's kdf version is always 1, so a
+            // Bool-discriminated integer check refused every real enrollment
+            // before it could start; this is the regression pin. The
+            // window is deliberately long past so validation fails before
+            // any credential-store write — parsing is the only thing proven.
+            let proofB64 = Data(repeating: 2, count: 32).base64EncodedString()
+            let proofSalt = Data(repeating: 1, count: 16).base64EncodedString()
+            func enrollmentProofDict(_ version: Any) -> [String: Any] {
+                [
+                    "account": "account-1",
+                    "origin": "https://manorama.xyz",
+                    "fingerprint": proofB64,
+                    "iat": NSNumber(value: 1),
+                    "exp": NSNumber(value: 2),
+                    "kdf": [
+                        "alg": "PBKDF2",
+                        "hash": "SHA-256",
+                        "normalization": "NFKC",
+                        "iterations": NSNumber(value: 600000),
+                        "dkLen": NSNumber(value: 32),
+                        "salt": proofSalt,
+                        "version": version,
+                    ],
+                    "verifier": proofB64,
+                    "digest": proofB64,
+                ]
+            }
+            let integerVersionError = invokeError("library_lock_enroll", ["proof": enrollmentProofDict(NSNumber(value: 1))])
+            check("bridged integers zero and one parse as integers",
+                  integerVersionError != nil && integerVersionError?.contains("must be an integer") == false,
+                  "error=\(String(describing: integerVersionError))")
+            // Not merely "some other error": the fixture's iat/exp pair is
+            // long expired, so a correctly parsed integer version reaches
+            // exactly the session-window validation failure downstream.
+            check("the integer input reaches the expired-window validation failure",
+                  integerVersionError?.contains("library-lock-invalid") == true,
+                  "error=\(String(describing: integerVersionError))")
+            check("a bridged boolean is still refused as an integer",
+                  invokeError("library_lock_enroll", ["proof": enrollmentProofDict(NSNumber(value: true))])?
+                      .contains("must be an integer") == true)
             let status = invoke("get_raw_dump_status") as? [String: Any]
             check("status reports the dump configured and reachable",
                   status?["configured"] as? Bool == true && status?["isAvailable"] as? Bool == true,
@@ -1019,6 +1306,21 @@ final class BoundaryTests {
             check("a scan with no dump configured is an error, not an empty timeline",
                   refused?.contains("no raw dump folder is configured") == true,
                   "error=\(String(describing: refused))")
+            check("offline snapshot file rejects plaintext",
+                  invokeError("write_private_file", ["name": "offline-library.json", "contents": "{\"title\":\"synthetic\"}"]) != nil)
+            let gateV1 = "{\"version\":1,\"nonce\":\"AAAAAAAAAAAAAAAA\",\"ciphertext\":\"AQEBAQEBAQEBAQEBAQEBAQ==\"}"
+            let gateEmbeddedV1 = gateV1.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let gateEntry = "{\"idHash\":\"" + String(repeating: "0", count: 32) + "\",\"proofHash\":\"" + String(repeating: "a", count: 64) + "\"}"
+            let gateV3 = "{\"version\":3,\"index\":[\(gateEntry)],\"envelope\":\"\(gateEmbeddedV1)\"}"
+            let gateEmbeddedV3 = gateV3.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let gateV2 = "{\"version\":2,\"current\":\"\(gateEmbeddedV3)\",\"previous\":\"\(gateEmbeddedV1)\"}"
+            check("write_private_file stores a canonical v3 wrapper",
+                  invokeOk("write_private_file", ["name": "offline-library.json", "contents": gateV3]))
+            check("write_private_file stores a canonical v2 container",
+                  invokeOk("write_private_file", ["name": "offline-library.json", "contents": gateV2]))
+            check("write_private_file refuses a corrupt wrapper",
+                  invokeError("write_private_file", ["name": "offline-library.json", "contents": gateV3.replacingOccurrences(of: String(repeating: "a", count: 64), with: String(repeating: "a", count: 63))]) != nil)
+            _ = invoke("delete_private_file", ["name": "offline-library.json"])
             check("events-index.json is not a private file the page may read",
                   invokeError("read_private_file", ["name": "events-index.json"]) != nil)
             let realIndexNow = FileManager.default.fileExists(atPath: realIndex.path)
@@ -1042,6 +1344,48 @@ final class BoundaryTests {
             }
             _ = invoke("delete_private_file", ["name": "catalogue.json"])
         }
+
+        // --- Offline snapshot write-gate shapes --------------------------
+        // The writer emits three canonical shapes; the gate must accept
+        // exactly those and byte-match everything else away.
+        let v1Fixture = "{\"version\":1,\"nonce\":\"AAAAAAAAAAAAAAAA\",\"ciphertext\":\"AQEBAQEBAQEBAQEBAQEBAQ==\"}"
+        let entryZero = "{\"idHash\":\"" + String(repeating: "0", count: 32) + "\",\"proofHash\":\"" + String(repeating: "a", count: 64) + "\"}"
+        let entryOne = "{\"idHash\":\"" + String(repeating: "1", count: 32) + "\",\"proofHash\":\"" + String(repeating: "b", count: 64) + "\"}"
+        let embeddedV1 = v1Fixture.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let v3Fixture = "{\"version\":3,\"rowCount\":4,\"index\":[\(entryZero),\(entryOne)],\"envelope\":\"\(embeddedV1)\"}"
+        let v3NoCount = "{\"version\":3,\"index\":[\(entryZero)],\"envelope\":\"\(embeddedV1)\"}"
+        let embeddedV3 = v3Fixture.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let v2Fixture = "{\"version\":2,\"current\":\"\(embeddedV3)\",\"previous\":\"\(embeddedV1)\"}"
+        check("write gate accepts a canonical v3 wrapper", OfflineSnapshotValidator.valid(v3Fixture),
+              "")
+        check("write gate accepts a countless canonical v3 wrapper", OfflineSnapshotValidator.valid(v3NoCount),
+              "")
+        check("write gate accepts a canonical v2 transition container", OfflineSnapshotValidator.valid(v2Fixture),
+              "")
+        check("write gate still accepts a raw canonical v1 envelope", OfflineSnapshotValidator.valid(v1Fixture),
+              "")
+        check("write gate refuses a reordered v3 entry",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(
+                  of: entryZero,
+                  with: "{\"proofHash\":\"" + String(repeating: "a", count: 64) + "\",\"idHash\":\"" + String(repeating: "0", count: 32) + "\"}")), "")
+        check("write gate refuses an extra wrapper key",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(
+                  of: "{\"version\":3,", with: "{\"version\":3,\"extra\":0,")), "")
+        check("write gate refuses a rowCount short of the index",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(of: "\"rowCount\":4", with: "\"rowCount\":1")), "")
+        let unsorted = v3Fixture.replacingOccurrences(of: String(repeating: "0", count: 32), with: String(repeating: "2", count: 32))
+        check("write gate refuses an unsorted index", !OfflineSnapshotValidator.valid(unsorted), "")
+        let duplicate = v3Fixture.replacingOccurrences(of: String(repeating: "1", count: 32), with: String(repeating: "0", count: 32))
+        check("write gate refuses a duplicate index", !OfflineSnapshotValidator.valid(duplicate), "")
+        let nestedV2 = "{\"version\":2,\"current\":\"" + v2Fixture.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\",\"previous\":\"\(embeddedV1)\"}"
+        check("write gate refuses a nested v2 container", !OfflineSnapshotValidator.valid(nestedV2), "")
+        let identical = "{\"version\":2,\"current\":\"\(embeddedV1)\",\"previous\":\"\(embeddedV1)\"}"
+        check("write gate refuses identical v2 payloads", !OfflineSnapshotValidator.valid(identical), "")
+        let reorderedV2 = "{\"current\":\"\(embeddedV3)\",\"version\":2,\"previous\":\"\(embeddedV1)\"}"
+        check("write gate refuses noncanonical v2 key order", !OfflineSnapshotValidator.valid(reorderedV2), "")
+        check("write gate refuses whitespace in a wrapper",
+              !OfflineSnapshotValidator.valid(v3Fixture.replacingOccurrences(of: "{\"version\":3,", with: "{ \"version\":3,")), "")
+        check("write gate refuses garbage", !OfflineSnapshotValidator.valid("plaintext"), "")
 
         try? FileManager.default.removeItem(at: dumpRoot)
         try? FileManager.default.removeItem(at: dumpConfig)
@@ -1439,6 +1783,7 @@ final class RecordingSchemeTask: NSObject, WKURLSchemeTask {
     private(set) var receivedData = 0
     private(set) var finished = false
     private(set) var failed = false
+    private(set) var failure: Error?
 
     init(request: URLRequest) {
         self.request = request
@@ -1452,5 +1797,5 @@ final class RecordingSchemeTask: NSObject, WKURLSchemeTask {
     func didReceive(_ response: URLResponse) { receivedResponse = true }
     func didReceive(_ data: Data) { receivedData += data.count }
     func didFinish() { finished = true }
-    func didFailWithError(_ error: Error) { failed = true }
+    func didFailWithError(_ error: Error) { failed = true; failure = error }
 }

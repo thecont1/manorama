@@ -54,7 +54,7 @@ let actions: { current: PickerEditActions | null }
 let exited: number
 let dones: number
 
-const mounted = (over: { items?: PickerEditItem[]; selIndex?: number; doneHref?: string; onSaveOrder?: (order: string[], hidden: string[]) => Promise<void> } = {}) => {
+const mounted = (over: { items?: PickerEditItem[]; selIndex?: number; doneHref?: string; beforeGalleryMutation?: () => Promise<void>; onSaveOrder?: (order: string[], hidden: string[]) => Promise<void> } = {}) => {
   actions = { current: null }
   exited = 0
   dones = 0
@@ -76,6 +76,7 @@ const mounted = (over: { items?: PickerEditItem[]; selIndex?: number; doneHref?:
         onExit={() => { exited += 1 }}
         onDone={() => { dones += 1 }}
         doneHref={over.doneHref}
+        beforeGalleryMutation={over.beforeGalleryMutation}
         onSaveOrder={over.onSaveOrder}
       />,
       container as unknown as HTMLElement,
@@ -196,6 +197,57 @@ describe('the picker Edit mode', () => {
     expect(patch.url).toBe('/api/galleries/mixed')
     expect(JSON.parse(String(patch.init?.body))).toEqual({ order: ['ref-a', 'ref-b', 'ref-c', 'ref-d'], hidden: ['ref-b', 'ref-a'] })
     expect(replaced).toEqual(['/thecontrarian/mixed'])
+  })
+
+  test('a host gallery-mutation guard commits before the picker save PATCH', async () => {
+    calls = []
+    const events: string[] = []
+    const previousFetch = globals.fetch as typeof fetch
+    globals.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'PATCH') events.push('network')
+      return previousFetch(url, init)
+    }) as typeof fetch
+    try {
+      const root = mounted({ beforeGalleryMutation: async () => { events.push('protect') } })
+      flushSync(() => cells(root)[0].querySelector('.viewer-edit-mark')!.dispatchEvent(new dom.window.Event('click', { bubbles: true }) as unknown as Event))
+      flushSync(() => saveButton(root).click())
+      await settle()
+      expect(events).toEqual(['protect', 'network'])
+      expect(calls.find((call) => call.init?.method === 'PATCH')).toBeTruthy()
+    } finally {
+      globals.fetch = previousFetch
+    }
+  })
+
+  test('no PATCH fires while the mutation guard is pending; resolving it fires exactly one', async () => {
+    calls = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const root = mounted({ beforeGalleryMutation: () => gate })
+    flushSync(() => cells(root)[0].querySelector('.viewer-edit-mark')!.dispatchEvent(new dom.window.Event('click', { bubbles: true }) as unknown as Event))
+    flushSync(() => saveButton(root).click())
+    // The guard is still pending — the PATCH must not have started, however
+    // many microtasks the save's await chain has burned through.
+    await settle()
+    await settle()
+    expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(0)
+    release()
+    await settle()
+    await settle()
+    expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(1)
+  })
+
+  test('a rejected mutation guard blocks the PATCH and leaves a retryable error', async () => {
+    calls = []
+    const root = mounted({ beforeGalleryMutation: async () => { throw new Error('Library locked') } })
+    flushSync(() => cells(root)[0].querySelector('.viewer-edit-mark')!.dispatchEvent(new dom.window.Event('click', { bubbles: true }) as unknown as Event))
+    flushSync(() => saveButton(root).click())
+    await settle()
+    await settle()
+    expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(0)
+    expect(root.querySelector('.viewer-edit-alert')?.textContent).toContain('Library locked')
+    // The draft survives and the save is retryable — Saving… must not stick.
+    expect(saveButton(root).disabled).toBe(false)
   })
 
   test('a save that keeps the on-stage photo visible returns to it with ?photo=', async () => {

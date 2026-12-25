@@ -18,7 +18,12 @@
 // no such user and refuses the admin tests loudly.
 
 import { test as base, expect } from "@playwright/test";
-import { showChrome } from "./playwright-helpers";
+import {
+  liftCurtain,
+  readCurtainDissolveObservation,
+  showChrome,
+  watchCurtainDissolve,
+} from "./playwright-helpers";
 import type { APIRequestContext, PlaywrightWorkerArgs } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { readFileSync } from "node:fs";
@@ -300,12 +305,15 @@ test("curtain dissolves in place — nothing moves — before it hides", async (
   // so run it with motion on.
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
-  const curtain = page.locator("[data-curtain]");
+  const curtain = await watchCurtainDissolve(page);
   await curtain.click();
-  await expect(curtain).toHaveClass(/fading/);
-  // The veil fades where it stands — no lift, no translate, ever.
-  await expect(curtain).toHaveCSS("transform", "none");
   await expect(curtain).toBeHidden();
+  const observation = await readCurtainDissolveObservation(page);
+  // The veil fades where it stands — no lift, no translate, ever. The
+  // in-page probe owns these transient beats; polling them from Node races
+  // the fade when the parallel suite starves the test process.
+  expect(observation?.sawFading).toBe(true);
+  expect(observation?.transformWhileFading).toBe("none");
 });
 
 test("curtain words fade first while the frost keeps dissolving", async ({
@@ -314,7 +322,7 @@ test("curtain words fade first while the frost keeps dissolving", async ({
   // The 0.35s/1.1s split is asserted — motion required (see above).
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
-  const curtain = page.locator("[data-curtain]");
+  const curtain = await watchCurtainDissolve(page);
   // The island owns the word fade; a pre-hydration click is answered by
   // curtain-boot, which never fades the copy (see liftCurtain).
   await expect(curtain).toBeVisible();
@@ -322,12 +330,15 @@ test("curtain words fade first while the frost keeps dissolving", async ({
     page.locator('[component-name="/app/islands/Viewer.tsx"]'),
   ).toHaveAttribute("data-hono-live", "");
   await curtain.click();
+  await expect(curtain).toBeHidden();
+  const observation = await readCurtainDissolveObservation(page);
   // Words take 0.35s; the veil takes 1.1s — once the copy is gone the
   // frost must still be mid-flight, then the whole curtain hides.
-  await expect(curtain.locator(".curtain-content")).toHaveCSS("opacity", "0");
-  await expect(curtain).toHaveClass(/fading/);
-  await expect(curtain).not.toHaveAttribute("hidden");
-  await expect(curtain).toBeHidden();
+  expect(observation?.sawFading).toBe(true);
+  expect(observation?.entryWhileFading).toBe(true);
+  expect(observation?.wordClear?.whileFading).toBe(true);
+  expect(observation?.wordClear?.beforeHidden).toBe(true);
+  expect(observation?.wordClear?.curtainOpacity).toBeGreaterThan(0);
 });
 
 test("curtain accepts an upward swipe before it dissolves", async ({
@@ -336,13 +347,14 @@ test("curtain accepts an upward swipe before it dissolves", async ({
   // Fading class asserted — motion required.
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
-  const curtain = page.locator("[data-curtain]");
+  const curtain = await watchCurtainDissolve(page);
   await page.mouse.move(300, 520);
   await page.mouse.down();
   await page.mouse.move(300, 360, { steps: 4 });
   await page.mouse.up();
-  await expect(curtain).toHaveClass(/fading/);
   await expect(curtain).toBeHidden();
+  const observation = await readCurtainDissolveObservation(page);
+  expect(observation?.sawFading).toBe(true);
 });
 
 for (const vp of viewports) {
@@ -674,8 +686,7 @@ for (const vp of viewports) {
         waitUntil: "domcontentloaded",
       });
       await expect(page).toHaveURL(GALLERY);
-      await page.locator("[data-curtain]").click();
-      await expect(page.locator("[data-curtain]")).toBeHidden();
+      await liftCurtain(page);
       await advanceToNextImage(page);
       await expect(page).toHaveURL(GALLERY);
       const docked = await page
@@ -688,8 +699,7 @@ for (const vp of viewports) {
       await page.keyboard.press("Escape");
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(page).toHaveURL(GALLERY);
-      await page.locator("[data-curtain]").click();
-      await expect(page.locator("[data-curtain]")).toBeHidden();
+      await liftCurtain(page);
       await openInfoDialog(page);
       await expect(
         page.getByRole("dialog", { name: `Photograph 1 of ${await imageCount(page)}` }),
@@ -827,7 +837,7 @@ for (const vp of viewports) {
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await page.goto(GALLERY, { waitUntil: "domcontentloaded" });
       const client = await page.context().newCDPSession(page);
-      const curtain = page.locator("[data-curtain]");
+      const curtain = await watchCurtainDissolve(page);
       await expect(curtain).toBeVisible();
       // The island must own the gesture. A pre-hydration swipe is answered by
       // curtain-boot, and an island hydrating mid-dissolve hides the veil
@@ -848,8 +858,9 @@ for (const vp of viewports) {
         type: "touchEnd",
         touchPoints: [],
       });
-      await expect(curtain).toHaveClass(/fading/);
       await expect(curtain).toBeHidden();
+      const observation = await readCurtainDissolveObservation(page);
+      expect(observation?.sawFading).toBe(true);
     });
 
     test("drag pans the canvas one-to-one and glides briefly without snapping", async ({
@@ -2453,6 +2464,8 @@ test.describe("display and info sheets", () => {
       .click();
     const field = dialog.locator(".m-owner-edit input");
     await expect(field).toBeVisible();
+    await expect(field).toBeFocused();
+    await expect(field).not.toHaveValue("");
     await field.fill("Gallery ta");
     await page.keyboard.press("g");
     await expect(page.locator(".viewer-filmstrip")).toHaveCount(0);
@@ -2812,7 +2825,12 @@ test("owner admin lists galleries without a selector and remains noindex", async
   // the heading's — the "m" sits over the "L" of Library.
   const brandMark = page.locator(".admin-brand-mark");
   await expect(brandMark).toHaveAttribute("src", "/manorama-merged-logo.png");
-  const brandBox = (await brandMark.boundingBox())!;
+  const brandGeometry = () => brandMark.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { x: box.x, width: box.width, height: box.height };
+  });
+  await expect.poll(async () => (await brandGeometry()).width).toBeGreaterThanOrEqual(180);
+  const brandBox = await brandGeometry();
   const headingBox = (await page
     .locator("h1.admin-galleries-heading")
     .boundingBox())!;
@@ -2939,7 +2957,9 @@ test("admin gallery strip pans with wheel and touch-style pointer input", async 
   page,
 }) => {
   await page.goto(`${BASE}/${OWNER}`, { waitUntil: "domcontentloaded" });
+  await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20000 });
   const frame = page.locator(".admin-gallery-strip-frame").first();
+  await expect(frame).toBeVisible();
   await frame.locator(".admin-gallery-strip-item").evaluateAll((elements) =>
     elements.slice(0, 4).forEach((element) => {
       (element as HTMLElement).style.width = "500px";
@@ -3111,6 +3131,7 @@ test.describe("admin responsive layout", () => {
   }) => {
     await page.goto(`${BASE}/${OWNER}`, { waitUntil: "domcontentloaded" });
     await expect(page.locator("h1.admin-galleries-heading")).toBeVisible();
+    await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 20000 });
     const geometry = await page.evaluate(() => ({
       scrollable: document.documentElement.scrollHeight > window.innerHeight,
       overflowX: document.documentElement.scrollWidth - window.innerWidth,
@@ -3120,14 +3141,12 @@ test.describe("admin responsive layout", () => {
     await expect(page.getByRole("combobox")).toHaveCount(0);
     await expect(page.locator(".admin-section-index")).toHaveCount(0);
     await expect(page.locator(".lib-card").first()).toBeVisible();
-    const stripFrameBox = (await page
-      .locator(".admin-gallery-strip-frame")
-      .first()
-      .boundingBox())!;
-    const stripItemBox = (await page
-      .locator(".admin-gallery-strip-item")
-      .first()
-      .boundingBox())!;
+    const stripFrame = page.locator(".admin-gallery-strip-frame").first();
+    const stripItem = page.locator(".admin-gallery-strip-item").first();
+    await expect(stripFrame).toBeVisible();
+    await expect(stripItem).toBeVisible();
+    const stripFrameBox = (await stripFrame.boundingBox())!;
+    const stripItemBox = (await stripItem.boundingBox())!;
     expect(
       Math.abs(stripFrameBox.height - stripItemBox.height),
     ).toBeLessThanOrEqual(3);

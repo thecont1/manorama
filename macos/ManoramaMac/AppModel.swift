@@ -128,7 +128,8 @@ final class AppModel {
         bridge.onRootsChanged = { [weak self] in
             Task { @MainActor in self?.refreshGrantedRoots() }
         }
-        refreshGrantedRoots()
+        // The verified Library calls register_saved_gallery_roots. Do not
+        // resolve folders or backfill bookmarks on the locked surface.
 
         // A photograph that could not be served is an error the user must
         // see. The page only knows it got a 404 and retries; the shell is
@@ -231,6 +232,12 @@ final class AppModel {
     /// backfills bookmarks for any reachable picker-approved roots in
     /// `roots.json` (such as folders picked in the Tauri build).
     func refreshGrantedRoots() {
+        // This refresh is deferred through a Task, so one queued before a
+        // library_online(false) can execute after the offline transition
+        // already cleared the grants and stopped the raw-dump watcher —
+        // handing the access straight back. The state that matters is the
+        // Library's when the refresh runs, not when it was scheduled.
+        guard bridge.libraryOnline else { return }
         for root in bridge.savedGalleryRoots() {
             if folderStore.grantIfKnown(root) == nil {
                 var isDir: ObjCBool = false
@@ -297,9 +304,9 @@ final class AppModel {
 
     /// Configure the host window's canvas. Unlike Tauri's `tauri.conf.json`
     /// (which overlaid a hidden titlebar via `.fullSizeContentView`), the
-    /// unified toolbar keeps the traffic lights in real chrome above the
-    /// webview — the page's top-left corner belongs to the page, which the
-    /// `macos-shell` marker class lets the CSS know.
+    /// hiddenTitleBar scene style extends the webview beneath the traffic
+    /// lights — the page uses the shared `data-macos-shell` inset to keep
+    /// its temporary chrome below them.
     ///
     /// The guard is per window, not per app lifetime: closing the Library
     /// and reopening it can hand the scene a different NSWindow, and that
