@@ -1051,7 +1051,11 @@ describe('desktop catalogue workbench', () => {
       // The preview is painted from the provider once, vaulted under a
       // `cover:` entry, and the cell re-acquires the same bytes locally —
       // the img settles on the vault object URL, not the remote one.
-      expect(card.querySelector('img')?.getAttribute('src')).toMatch(/^blob:/)
+      const localCover = await waitFor(() => {
+        const src = accountSection.querySelector('.lib-compact-card img')?.getAttribute('src')
+        return src?.startsWith('blob:') ? src : undefined
+      })
+      expect(localCover).toMatch(/^blob:/)
       const coverEntries = [...vaultFiles.keys()].filter((path) => vaultFilePathIdentity(path).entryId === 'cover:a')
       expect(coverEntries.length).toBe(1)
       // Common actions live directly in the card menu; source and removal
