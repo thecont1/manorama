@@ -3,6 +3,7 @@ import { Window } from 'happy-dom'
 import { flushSync } from 'hono/jsx/dom'
 import { useState } from 'hono/jsx'
 import { unmountTracker } from '../../test/unmount'
+import { releaseAllOverlays } from '../lib/overlay-stack'
 import Viewer from './Viewer'
 import { GalleryCurtain } from '../components/GalleryShell'
 import { defaultGallerySettings } from '../lib/gallery-settings'
@@ -92,6 +93,7 @@ const mounts = unmountTracker()
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose()
   mounts.unmountAll()
+  releaseAllOverlays()
   dom.document.body.innerHTML = ''
   dom.document.body.classList.remove('gallery-entered')
   dom.localStorage.clear()
@@ -188,6 +190,7 @@ describe('native book-pose eligibility', () => {
     return {
       root: root as unknown as HTMLElement,
       pair: () => root.querySelector('[data-pair]')?.getAttribute('data-pair'),
+      commit: (layout: FoldLayout) => flushSync(() => change({ layout })),
       update: async (patch: Partial<typeof props>) => { flushSync(() => change(patch)); await settle() },
     }
   }
@@ -257,8 +260,19 @@ describe('native book-pose eligibility', () => {
     await view.update({ layout: invalid })
     await view.update({ layout: book })
     expect(view.pair()).toBeUndefined()
-    await view.update({ layout: single })
-    await view.update({ layout: book })
+    // A verified exit and re-entry can both commit before rAF. Do not let
+    // the passive-effect wrapper drop the intermediate exit.
+    const raf = globals.requestAnimationFrame
+    const pending: FrameRequestCallback[] = []
+    globals.requestAnimationFrame = (fn: FrameRequestCallback) => pending.push(fn)
+    try {
+      view.commit(single)
+      view.commit(book)
+    } finally {
+      globals.requestAnimationFrame = raf
+      for (const run of pending) run(0)
+    }
+    await settle()
     expect(view.pair()).toBe('c')
     expect(dom.localStorage.getItem('manorama:view:book')).toBe('{"mode":"strip"}')
   })

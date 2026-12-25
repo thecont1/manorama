@@ -359,8 +359,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const bookEnabled = bookChoice?.key === bookIdentity
     ? bookChoice.enabled : storedBookChoice ?? initialSettings.autoSpreadInBookPose === true
   const [manualPose, setManualPose] = useState<string | null>(null)
-  useEffect(() => {
-    // A dropped or malformed geometry sample is not a new book transition.
+  useLayoutEffect(() => {
+    // Commit the exit before the next pose can supersede a queued rAF.
+    // A dropped or malformed sample alone is not a new book transition.
     if (foldLayout?.bookPose === false || manualPose !== bookIdentity) setManualPose(null)
   }, [bookIdentity, foldLayout?.bookPose, manualPose])
   const viewPrefs = useMemo(() => (embedded || typeof localStorage === 'undefined' ? {} : readViewPrefs(slug)), [slug, embedded])
