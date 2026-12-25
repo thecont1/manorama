@@ -67,7 +67,7 @@ export function LocalCoverImg({
           path,
           assetUrl: assetUrl(path),
           readBytes: readFileBytes,
-        })
+        }).catch(() => {})
       }
       setProbed(true)
     })()

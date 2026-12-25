@@ -104,6 +104,11 @@ import { configureEncryptedDisplayKeyStore } from '../../app/lib/encrypted-displ
 import { desktopKeyStore } from '../lib/key-store'
 import { desktopOfflineStore, desktopVaultPersistence, openDesktopEncryptedSession, createDesktopVaultSettings } from '../lib/offline-gallery'
 import { desktopVault } from '../lib/vault'
+import { libraryScope } from '../../native/lib/vault'
+import { localCoverGalleryId, vaultLocalCover } from '../lib/local-covers'
+import { readLibraryRecord } from '../../native/lib/library-record'
+import { reconcileLibrary } from '../../native/lib/library-acquisition'
+import { gridPreviewSrcFor } from '../../native/lib/library-media'
 import { runVaultKeyMigration, vaultMigrationStatus } from '../lib/keychain-migration'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../../native/lib/encrypted-gallery'
 import { openGalleryNetworkFirst, offlineGalleryId, OfflineGalleryUnavailableError, type OfflineGallerySummary, type OfflineGridGallery } from '../../native/lib/offline-gallery'
@@ -1211,6 +1216,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // A cover miss is a one-time fetch: the vault keeps it so every later
   // Library render resolves locally instead of paying the network again.
   const libraryLoader = useMemo(() => new LibraryMediaLoader({
+    readLibrary: (id, identity) => readLibraryRecord(desktopVault, id, identity),
     read: (galleryId, entryId) => desktopOfflineStore.readThumbnail(galleryId, entryId),
     objectUrls: {
       create: (bytes, mimeType) => URL.createObjectURL(new Blob([bytes.slice().buffer], { type: mimeType })),
@@ -1244,6 +1250,29 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     })().catch(() => {})
     return () => { active = false }
   }, [session, ownerSlug, accountGalleries])
+
+  useEffect(() => {
+    if (!session || !accountGalleries?.length || viewerState || accountViewer || eventViewerOpen) return
+    const task = reconcileLibrary(desktopVault, libraryLoader, accountGalleries, galleryIds, {
+      metered: () => Boolean((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData),
+    })
+    return () => task.cancel()
+  }, [session, accountGalleries, galleryIds, galleryHashes, viewerState, accountViewer, eventViewerOpen, libraryLoader])
+  useEffect(() => {
+    if (!catalogue || viewerState || accountViewer || eventViewerOpen) return
+    let active = true
+    void (async () => {
+      for (const record of catalogue.galleries) {
+        if (!active) return
+        const item = coverItemFor(record)
+        if (!item || availability[record.id] === 'unavailable') continue
+        const path = isReferencedRecord(record) ? referencedLocalPath(record, item) : item.path
+        await vaultLocalCover({ store: desktopOfflineStore, recordId: record.id, item,
+          path, assetUrl: assetUrl(path), readBytes: readFileBytes }).catch(() => {})
+      }
+    })().catch(() => {})
+    return () => { active = false }
+  }, [catalogue, availability, viewerState, accountViewer, eventViewerOpen])
 
   // Every card the online Library paints also warms the offline grid's
   // detail line — the count and provenance the snapshot deliberately does
@@ -3197,6 +3226,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     catalogueRef.current = next
     setCatalogue(next)
     if (viewerState?.galleryId === record.id) setViewerState(null)
+    await desktopVault.clearGallery(libraryScope(localCoverGalleryId(record.id))).catch(() => {})
     // The catalogue entry goes; nothing on disk is touched, ever.
 
     // The acknowledgement is what returns to the Library.
@@ -4174,6 +4204,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         if (summary) void openAccountGallery(summary, 0, false, accountViewer.manifest.images[accountViewer.index]?.id)
       },
       onGalleryRemoved: () => {
+        if (summary && galleryIds[summary.slug]) void desktopVault.clearGallery(libraryScope(galleryIds[summary.slug])).catch(() => {})
         if (summary?.id) void desktopKeyStore().remove(summary.id).catch(() => {})
         disposeOpenLease()
         setAccountViewer(null)
@@ -4768,9 +4799,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     const cover = gallery.images.find((image) => !image.hidden)
     return <li key={`account-${gallery.slug}`} class="lib-compact-card" data-gallery-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
       <a class="lib-compact-cover" href={galleryUrl} onClick={openCard} draggable={false} aria-label={`${title} cover`}>
-        {cover ? <AccountCellImg loader={libraryLoader} vaultGalleryId={galleryIds[gallery.slug]} image={cover} remote={carriesEncryptedRefs(cover) ? '' : previewSrcFor(cover)} render={(vaulted, isVaulted) => {
+        {cover ? <AccountCellImg compact loader={libraryLoader} vaultGalleryId={galleryIds[gallery.slug]} image={cover} remote={carriesEncryptedRefs(cover) ? '' : gridPreviewSrcFor(cover)} render={(vaulted, isVaulted) => {
           const useVault = isVaulted && RENDERABLE_VAULT_NAME.test(cover.filename ?? '')
-          return <CompactCoverImg src={useVault ? vaulted! : (cover.src || previewSrcFor(cover))} preview={useVault ? vaulted : previewSrcFor(cover)} media={useVault ? undefined : cover.media} previewMedia={useVault ? undefined : cover.variants?.[0]?.media} galleryId={gallery.id} filename={cover.filename} storedWidth={cover.width} storedHeight={cover.height} onError={stripImgRetry} onResolvedUrl={(url, isPreview) => {
+          return <CompactCoverImg src={useVault ? vaulted! : (cover.src || gridPreviewSrcFor(cover))} preview={useVault ? vaulted : gridPreviewSrcFor(cover)} media={useVault ? undefined : cover.media} previewMedia={useVault ? undefined : cover.variants?.[0]?.media} galleryId={gallery.id} filename={cover.filename} storedWidth={cover.width} storedHeight={cover.height} onError={stripImgRetry} onResolvedUrl={(url, isPreview) => {
             const vaultGalleryId = galleryIds[gallery.slug]
             if (isPreview && vaultGalleryId) vaultCoverFromResolved(vaultGalleryId, cover, url)
           }} />
@@ -5676,6 +5707,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 // The D1 row is gone; this device's custody copy of the key
                 // goes with it — same cleanup the retired card-menu Remove ran.
                 if (galSettingsGallery.id) void desktopKeyStore().remove(galSettingsGallery.id).catch(() => {})
+                if (galleryIds[galSettingsGallery.slug]) void desktopVault.clearGallery(libraryScope(galleryIds[galSettingsGallery.slug])).catch(() => {})
                 if (session) void refreshAccountGalleries(session.token)
                 setNotice('Gallery removed')
               }}
