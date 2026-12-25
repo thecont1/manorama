@@ -23,8 +23,6 @@ for (const shell of ['web', 'native', 'desktop'] as const) {
              chrome, not a floating surface — 9832b25d took it out of the backing list. -->
         <button class="lib-hidden-toggle">Hidden galleries</button>
         <button class="native-global-close" data-backing>Close</button>
-        <aside class="account-ad" data-backing>Advertisement</aside>
-        <aside class="native-account-ad" data-account-ad data-backing>Native advertisement</aside>
         <div class="admin-gallery-strip-frame" data-backing><span>Gallery strip</span></div>
         <div class="lib-rail" data-backing>Native gallery strip</div>
         <article class="lib-card" data-backing>Gallery</article>

@@ -64,7 +64,8 @@ describe('approved app canvas', () => {
     expect(css).toContain('rgba(22, 22, 22, var(--app-surface-alpha))')
     expect(css).toContain('rgba(233, 229, 220, var(--app-surface-alpha))')
     const backing = css.slice(css.indexOf('  .text-button,'), css.indexOf('/* Honor the shell'))
-    for (const surface of ['.admin-button:not(.admin-button--solid)', '.m-btn--quiet', '.account-ad', '[data-account-ad]', '.admin-gallery-strip-frame', '.lib-rail', '.lib-card-menu']) {
+    expect(backing).not.toContain('account-ad')
+    for (const surface of ['.admin-button:not(.admin-button--solid)', '.m-btn--quiet', '.admin-gallery-strip-frame', '.lib-rail', '.lib-card-menu']) {
       expect(backing).toContain(surface)
     }
     expect(backing).toContain('background-color: var(--app-translucent-surface)')

@@ -82,8 +82,6 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
   .ops-action,
   :is(.native-settings, .web-settings) .m-settings-address input,
   :is(.viewer-picker-header, .viewer-picker-top) button,
-  .account-ad,
-  [data-account-ad],
   .admin-gallery-strip-frame,
   .lib-rail,
   .lib-card,
@@ -108,7 +106,7 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
 
 /* The rail is a column of small type — version, tier line, device legend,
    copyright — so beside the shared fill it wears the same corner the
-   cards and sponsored slot do. */
+   cards do. */
 html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop)) .admin-rail {
   border-radius: var(--m-radius-card, 14px);
 }
