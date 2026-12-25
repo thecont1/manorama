@@ -6,7 +6,7 @@ import type { VaultLoadPolicy } from './vault-settings'
 import { coverSourceEntryId, thumbnailEntryId, videoEntryId } from './thumbs'
 import { localComputeEntryId } from './local-compute'
 import type { EncryptedVault, VaultEpoch } from './vault'
-import { productionVault, VaultEntryTooLargeError, VaultStaleWriteError } from './vault'
+import { isLibraryScope, productionVault, VaultEntryTooLargeError, VaultStaleWriteError } from './vault'
 import { EncryptedMediaResolver, type EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError, persistEncryptedSourceForSelection } from './encrypted-gallery'
 import { nativeGalleryKeyStore } from './gallery-key-store'
@@ -1122,6 +1122,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
   async listGalleries(): Promise<OfflineGallerySummary[]> {
     const summaries: OfflineGallerySummary[] = []
     for (const galleryId of await this.vault.listGalleryIds()) {
+      if (isLibraryScope(galleryId)) continue
       const metadata = await this.readMetadataById(galleryId)
       if (metadata.status !== 'ready') {
         // A scope of covers is a cache, not a damaged gallery — skip it
@@ -1167,6 +1168,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
   async listGridGalleries(): Promise<OfflineGridGallery[]> {
     const grids: OfflineGridGallery[] = []
     for (const galleryId of await this.vault.listGalleryIds()) {
+      if (isLibraryScope(galleryId)) continue
       const grid = await this.gridGallery(galleryId)
       if (grid) grids.push(grid)
     }

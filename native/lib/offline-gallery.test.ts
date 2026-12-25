@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { readLibraryRecord, writeLibraryRecord } from './library-record'
 import type { GalleryImage, GalleryManifest, VideoItem } from '../../app/lib/imagesource'
 import { isVideoItem } from '../../app/lib/imagesource'
 import { defaultGallerySettings } from '../../app/lib/gallery-settings'
@@ -1883,6 +1884,30 @@ describe('vault gallery covers', () => {
     const again = await thirdStore.readThumbnail(galleryId, 'cover:stable-one')
     expect(again).toEqual(secondBytes)
     again?.fill(0)
+  })
+})
+
+describe('protected Library records', () => {
+  test('separate keys, atomic stamps, cap independence and verified erasure', async () => {
+    const { store, vault, storage } = makeHarness(undefined, 100)
+    await vault.write('a', 'thumb:1', firstBytes)
+    await writeLibraryRecord(vault, 'a', 'version one', secondBytes, vault.epoch())
+    expect(storageContains(storage, secondBytes)).toBe(false)
+    expect(await vault.read('a', 'thumb:1')).toEqual(firstBytes)
+    expect(await readLibraryRecord(vault, 'a', 'version two')).toBeUndefined()
+    const stale = vault.epoch()
+    await store.purgeGallery('a')
+    await expect(writeLibraryRecord(vault, 'a', 'version two', firstBytes, stale)).rejects.toThrow()
+    expect(await store.listGalleries()).toEqual([])
+    vault.setCap(1)
+    await vault.evictToCap()
+    expect(await readLibraryRecord(vault, 'a', 'version one')).toEqual(secondBytes)
+    await writeLibraryRecord(vault, 'a', 'version two', firstBytes, vault.epoch())
+    expect(await readLibraryRecord(vault, 'a', 'version one')).toBeUndefined()
+    expect(await readLibraryRecord(vault, 'a', 'version two')).toEqual(firstBytes)
+    expect((await vault.usage()).indexedBytes).toBe(0)
+    await store.purgeAll()
+    expect(await readLibraryRecord(vault, 'a', 'version two')).toBeUndefined()
   })
 })
 
