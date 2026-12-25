@@ -226,20 +226,29 @@ describe('Camera Roll Library mode', () => {
     expect(deps.requests).toHaveLength(0)
   })
 
-  test('a failed first status read can be retried in Camera Roll without picking again', async () => {
+  for (const failure of ['initial', 'after scan']) test(`retry after ${failure} status failure retains photo change notifications`, async () => {
     let reads = 0
     const deps = fake({ getRawDumpStatus: async () => {
-      if (++reads === 2) throw new Error('temporary read failure')
+      reads++
+      if (failure === 'initial' && reads === 1) throw new Error('temporary read failure')
+      if (failure === 'after scan' && reads === 2) return null
       return { configured: true, authorization: 'authorized', label: 'Camera Roll', isAvailable: true,
         lastIndexedAt: null, eventCount: 2, selectedPhotoCount: 1203, downloadCloudOnOpen: false }
     } })
     await mountMode(deps)
     await until(() => !!button('Try again'))
-    expect(deps.scans).toBe(0)
+    const initialScans = failure === 'initial' ? 0 : 1
+    expect(deps.scans).toBe(initialScans)
+    expect(root.querySelector('.event-card')).toBeNull()
+    const listener = deps.listeners.get('eventLibraryChanged')
+    expect(listener).toBeDefined()
     button('Try again').click()
     await until(() => root.querySelectorAll('.event-card').length === 2)
     expect(deps.picks).toBe(0)
-    expect(deps.scans).toBe(1)
+    expect(deps.scans).toBe(initialScans + 1)
+    expect(deps.listeners.get('eventLibraryChanged')).toBe(listener)
+    listener!({})
+    await until(() => deps.scans === initialScans + 2)
     expect(root.querySelector('[role="alert"]')).toBeNull()
   })
 
