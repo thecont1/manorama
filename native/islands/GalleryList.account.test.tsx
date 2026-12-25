@@ -412,6 +412,9 @@ describe('account slot layout contract', () => {
     expect(html.indexOf('Continue with Apple')).toBeLessThan(html.indexOf('Continue with Dropbox'))
     expect(html.indexOf('native-welcome')).toBeLessThan(slotAt)
     expect(html.indexOf('native-welcome-provider')).toBeGreaterThan(slotAt)
+    expect(container.querySelector('.native-welcome h1')?.textContent).toBe('Your photographic life. One beautiful Library.')
+    expect([...container.querySelectorAll('.native-welcome h1 em')].map(el => el.textContent)).toEqual(['photographic', 'Library'])
+    expect(container.querySelector('.native-welcome-logo img')?.getAttribute('src')).toBe('/manorama-merged-logo.png')
     // The opening screen is the sign-in door alone — the manual form and the
     // gallery shortcuts wait behind sign-in.
     expect(container.querySelector('form')).toBeNull()

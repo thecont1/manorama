@@ -21,10 +21,10 @@ export default function Welcome({ signedIn, onSignIn, authError, pendingQuickAdd
     <main class="m-owner native-welcome" aria-live="polite">
       <div class="native-welcome-focal">
         <span class="native-welcome-logo">
-          <img src="/manorama-merged-logo.png" width="140" height="47" alt="manorama" />
+          <img src="/manorama-merged-logo.png" width="760" height="258" alt="manorama" />
         </span>
-        <h1>Your shared folders, shown properly</h1>
-        <p>Paste a Dropbox, Google Drive, iCloud or MEGA link. manorama turns it into a quiet, full-screen gallery at your own address.</p>
+        <h1><span>Your <em>photographic</em> life.</span> <span>One beautiful <em>Library</em>.</span></h1>
+        <p class="landing-brand-intro">Bring your photographs together in one Library. Add a shared link from Dropbox, Google Drive, iCloud or MEGA to create a full-screen gallery you can keep or share.</p>
       </div>
       {accountAdAside}
       {signedIn === false && onSignIn ? <div class="native-welcome-providers">
