@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 5 December 2026
+Last updated: 25 December 2026
 
 Manorama is a place to share and look at photographs. This policy covers manorama.xyz, the Manorama mobile app, and the Manorama desktop app for macOS, Windows, and Linux. Start with the part that sounds like you; if you both view and publish galleries, both parts apply.
 
@@ -44,7 +44,7 @@ The desktop app keeps its catalogue — the local folders and cards you have ope
 
 ## Ads and purchases
 
-Today the website and apps show only Manorama’s labeled house placements. On the website, signed-in paying viewers see only house placements. We plan non-personalized third-party website ads in gallery strips for visitors without a sign-in and signed-in Free viewers; these ads are not enabled yet. A paid viewer must sign in on the web for us to recognize their plan; while signed out, they appear anonymous. We will identify the website ad provider and explain its data use, consent choices, and browser storage before enabling it. In the mobile app, Google AdMob ads for Free users are also planned but not enabled. Even non-personalized ad providers may receive technical request data such as IP address and device details. We do not plan to request Apple’s advertising identifier.
+Manorama does not sell advertising or use your photographs for ad targeting. The website shows no ads in your Library or galleries. Older app versions may still show Manorama’s own promotional cards, including when offline. You do not need a paid plan to remove ads.
 
 RevenueCat and your app store process purchases and restores on mobile; Stripe processes them on the web. They may process purchase, device, and account-linked information under their own policies. Manorama receives active-plan status and purchase-event references to set your plan — never your payment-card details. A purchase made in the app and one made on the web update the same account plan.
 

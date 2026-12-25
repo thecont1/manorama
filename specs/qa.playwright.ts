@@ -3170,7 +3170,7 @@ test.describe("privacy policy page", () => {
     await expect(
       page.getByRole("heading", { level: 1, name: /privacy policy/i }),
     ).toBeVisible();
-    await expect(page.getByText(/last updated: 5 december 2026/i)).toBeVisible();
+    await expect(page.getByText(/last updated: 25 december 2026/i)).toBeVisible();
     await expect(
       page.locator(".policy-personas > section.policy-card"),
     ).toHaveCount(3);
@@ -3193,8 +3193,9 @@ test.describe("privacy policy page", () => {
     const doc = page.locator(".policy-document");
     await expect(doc).toContainText(/encrypted, app-private storage on your device/i);
     await expect(doc).toContainText(/secure device storage/i);
-    await expect(doc).toContainText(/house placements/i);
-    await expect(doc).toContainText(/non-personalized third-party website ads/i);
+    await expect(doc).toContainText(/the website shows no ads/i);
+    await expect(doc).toContainText(/older app versions/i);
+    await expect(doc).not.toContainText(/non-personalized third-party website ads/i);
     await expect(doc).toContainText(/revenuecat/i);
   });
 

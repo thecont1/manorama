@@ -25,6 +25,10 @@ test('light mode: owner screens and the dark gallery stay readable', async ({ br
       return login.status()
     }, { timeout: 35_000, intervals: [1000, 2000] }).toBe(302)
     const page = await context.newPage()
+    const advertising: string[] = []
+    page.on('request', request => {
+      if (/^\/(api\/)?ads\//.test(new URL(request.url()).pathname)) advertising.push(request.url())
+    })
     await page.goto(`${base}/thecontrarian`, { waitUntil: 'domcontentloaded' })
     await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 15_000 })
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
@@ -62,24 +66,22 @@ test('light mode: owner screens and the dark gallery stay readable', async ({ br
     await page.waitForSelector('.viewer-stage.bg-dark', { timeout: 15_000 })
     await page.evaluate(() => document.documentElement.classList.add('light'))
 
-    // "The End." and the house plate keep light ink on the dark canvas.
-    for (const sel of ['[data-endcard]', '[data-ad-frame]']) {
-      const color = await page.locator(sel).evaluate(e => getComputedStyle(e).color)
+    // The end card keeps light ink on a dark canvas, with no ad frames.
+    const endCardInk = async () => {
+      await expect(page.locator('[data-ad-frame], .account-ad')).toHaveCount(0)
+      expect(advertising).toEqual([])
+      const color = await page.locator('[data-endcard]').evaluate(e => getComputedStyle(e).color)
       const channels = color.match(/[\d.]+/g)!.map(Number)
-      expect(channels[0] + channels[1] + channels[2], `${sel} color ${color}`).toBeGreaterThan(600)
+      return channels[0] + channels[1] + channels[2]
     }
+    expect(await endCardInk()).toBeGreaterThan(600)
 
     // The Light canvas is its own display choice (manorama:view:<slug>) — the
     // card surfaces ride it, so their copy must flip to dark ink.
     await page.evaluate(() => { localStorage.setItem('manorama:view:mixed-album', JSON.stringify({ background: 'light' })) })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.viewer-stage.bg-light', { timeout: 15_000 })
-    for (const sel of ['[data-endcard]', '[data-ad-frame]']) {
-      const el = page.locator(sel)
-      const color = await el.evaluate(e => getComputedStyle(e).color)
-      const channels = color.match(/[\d.]+/g)!.map(Number)
-      expect(channels[0] + channels[1] + channels[2], `${sel} color ${color}`).toBeLessThan(120)
-    }
+    expect(await endCardInk()).toBeLessThan(120)
     await page.evaluate(() => { localStorage.removeItem('manorama:view:mixed-album') })
 
     // Chrome auto-hides after 3s; tap the stage until the pill appears.

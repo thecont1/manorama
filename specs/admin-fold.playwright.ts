@@ -37,10 +37,11 @@ for (const mode of ['web', 'native'] as const) {
       expect(await main.getAttribute('data-library-divided')).not.toBeNull()
     }
     // The Library's own panels must not straddle the hinge.
-    const sponsored = page.locator(mode === 'web' ? '.account-ad' : '.native-account-ad')
-    await expect(sponsored).toBeVisible()
-    const sponsoredBox = (await sponsored.boundingBox())!
-    expect(sponsoredBox!.x + sponsoredBox!.width <= 520 || sponsoredBox!.x >= 580).toBe(true)
+    if (mode === 'web') await expect(page.locator('.account-ad')).toHaveCount(0)
+    const panel = page.locator(mode === 'web' ? '.admin-rail' : '.native-account-ad')
+    await expect(panel).toBeVisible()
+    const box = (await panel.boundingBox())!
+    expect(box.x + box.width <= 520 || box.x >= 580).toBe(true)
     if (mode === 'native') {
       const publishDivision = async (active: boolean) => {
         await page.evaluate((nextActive) => {

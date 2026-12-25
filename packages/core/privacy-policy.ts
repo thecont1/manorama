@@ -46,7 +46,7 @@ const link = (label: string, href: string): PrivacyInline => ({ kind: 'link', la
 
 export const PRIVACY_POLICY: PrivacyDocument = {
   title: 'Privacy Policy',
-  updated: '5 December 2026',
+  updated: '25 December 2026',
   lede:
     'Manorama is a place to share and look at photographs. This policy covers manorama.xyz, the Manorama mobile app, and the Manorama desktop app for macOS, Windows, and Linux. Start with the part that sounds like you; if you both view and publish galleries, both parts apply.',
   sections: [
@@ -194,7 +194,7 @@ export const PRIVACY_POLICY: PrivacyDocument = {
         {
           parts: [
             t(
-              'Today the website and apps show only Manorama’s labeled house placements. On the website, signed-in paying viewers see only house placements. We plan non-personalized third-party website ads in gallery strips for visitors without a sign-in and signed-in Free viewers; these ads are not enabled yet. A paid viewer must sign in on the web for us to recognize their plan; while signed out, they appear anonymous. We will identify the website ad provider and explain its data use, consent choices, and browser storage before enabling it. In the mobile app, Google AdMob ads for Free users are also planned but not enabled. Even non-personalized ad providers may receive technical request data such as IP address and device details. We do not plan to request Apple’s advertising identifier.',
+              'Manorama does not sell advertising or use your photographs for ad targeting. The website shows no ads in your Library or galleries. Older app versions may still show Manorama’s own promotional cards, including when offline. You do not need a paid plan to remove ads.',
             ),
           ],
         },

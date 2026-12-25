@@ -111,7 +111,8 @@ describe('PrivacyPolicy renders the shared model verbatim', () => {
 
   test('keeps the effective date and the on-your-device anchor id from the model', () => {
     const html = String(PrivacyPolicy({}))
-    expect(html).toContain('Last updated: 5 December 2026')
+    expect(html).toContain('Last updated: 25 December 2026')
+    expect(html).toContain('The website shows no ads')
     expect(html).toContain('id="on-your-device"')
     expect(html).toContain('id="policy-just-looking"')
   })

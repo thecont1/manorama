@@ -17,7 +17,6 @@ import { configuredMasterAccountId, grantMasterAccount, isMasterAccountId, revok
 import { ogCardResponse, ogItemKey } from './lib/og-card'
 import { randomGalleryName } from './lib/gallery-name'
 import { defaultGallerySettings } from './lib/gallery-settings'
-import { adSuppressionFor, clearAdSuppression, listAdSuppressions, setAdSuppression, type AdSuppressionKind } from './lib/ads-visibility'
 import { createDeviceGalleryApi } from './device-gallery-api'
 import { createDeviceApi } from './device-api'
 import { getGalleryKey, getOwnerVault, putGalleryKey, putOwnerVault } from './lib/key-vault-repository'
@@ -423,42 +422,11 @@ export const createManoramaApi = () => {
     }
     return c.json({ manifest, settings: defaultGallerySettings(gallery) })
   })
-  // Public: the native shell asks before composing plates. Geo-IP comes from
-  // Cloudflare's request metadata — the viewer's region is answered, never
-  // persisted (invariant 1 covers bytes; the same spirit covers this).
-  api.get('/api/ads/visibility', async (c) => {
-    const region = ((c.req.raw as { cf?: { country?: string } }).cf?.country ?? '').toUpperCase()
-    const day = new Date().toISOString().slice(0, 10)
-    // A missing ad_suppressions table (migration not yet run) means the same
-    // thing as an empty one: nothing is suppressed.
-    const suppressedBy = await adSuppressionFor(day, region, dbEnv(c)).catch(() => null)
-    return c.json({ show: suppressedBy === null, day, region, suppressedBy })
-  })
-  // Ad suppression is site-wide state. A normal gallery owner must not be
-  // able to change it for every viewer; only the configured master account
-  // can read or write this switch.
-  api.use('/api/ads/suppressions', requireMasterSession())
-  api.use('/api/ads/suppressions/*', requireMasterSession())
-  api.get('/api/ads/suppressions', async (c) => {
-    return c.json({ suppressions: await listAdSuppressions(dbEnv(c)).catch(() => []) })
-  })
-  api.put('/api/ads/suppressions', async (c) => {
-    const body = await c.req.json<{ kind?: string; value?: string; suppressed?: boolean }>()
-      .catch((): { kind?: string; value?: string; suppressed?: boolean } => ({}))
-    const kind = body.kind === 'region' ? 'region' : body.kind === 'day' ? 'day' : null
-    const value = (body.value ?? '').trim()
-    if (!kind) return c.json({ error: 'A suppression needs kind (day|region)' }, 400)
-    if (kind === 'day' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      return c.json({ error: 'Day suppressions take a YYYY-MM-DD value' }, 400)
-    }
-    if (kind === 'region' && !/^[A-Z]{2}$/.test(value.toUpperCase())) {
-      return c.json({ error: 'Region suppressions take an ISO-3166 alpha-2 code' }, 400)
-    }
-    const normalized = kind === 'region' ? value.toUpperCase() : value
-    if (body.suppressed === false) await clearAdSuppression(kind, normalized, dbEnv(c))
-    else await setAdSuppression(kind, normalized, dbEnv(c))
-    return c.json({ ok: true })
-  })
+  // Installed clients interpret missing responses as permission to show
+  // house ads. Keep the explicit negative answer independent of D1 and geo.
+  api.get('/api/ads/visibility', (c) => c.json({ show: false }))
+  // Older operator screens only expose controls after a successful GET.
+  api.all('/api/ads/suppressions', (c) => c.json({ error: 'Advertising retired' }, 410))
   // Private operations console API. It returns account metadata and counts,
   // never image bytes, source URLs, or provider subjects.
   api.use('/api/admin/*', privateNoStore, requireMasterSession())
@@ -469,7 +437,6 @@ export const createManoramaApi = () => {
       const bootstrapAccountId = await configuredMasterAccountId(dbEnv(c))
       return c.json({
         users: await listUsersForAdmin(dbEnv(c), { country, bootstrapAccountId: bootstrapAccountId ?? undefined }),
-        suppressions: await listAdSuppressions(dbEnv(c)),
       })
     } catch {
       return c.json({ error: 'The operations overview is temporarily unavailable' }, 503)

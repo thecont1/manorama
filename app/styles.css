@@ -1952,9 +1952,7 @@ html:has(.ops-page) { overflow-x: hidden; }
    is what -28px was spending and occasionally clipping). */
 .admin-brand-mark { display: block; width: min(306px, calc(100% + 28px)); height: auto; margin-left: -16px; }
 .admin-version { position: absolute; left: 3px; top: calc(71% + 3px); margin: 0; font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; line-height: 1; color: rgba(var(--ink), .38); }
-/* The copyright is the rail's last line — it sits directly under the
-   sponsored slot, and when the day switch has suppressed the slot it
-   keeps the bottom anchor itself. */
+/* The copyright is the last line of the Library rail. */
 .admin-copyright { margin: 14px 0 0; font-size: 12px; color: rgba(var(--ink), .42); line-height: 1.5; }
 .admin-copyright a { color: inherit; }
 .admin-library-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
@@ -3378,14 +3376,10 @@ html.light {
 /* Controls */
 .ops-controls-bar { margin-bottom: 0; }
 .ops-controls-body { margin-top: 16px; }
-.ops-controls-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
-@media (max-width: 960px) { .ops-controls-grid { grid-template-columns: 1fr; } }
+.ops-controls-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
 .ops-control-block { min-width: 0; }
-.ops-suppression-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
-.ops-suppression-row input { padding: 7px 10px; border: 1px solid rgba(var(--ink), .2); border-radius: 5px; background: rgba(var(--ink), .04); color: rgb(var(--ink)); font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; width: 150px; }
-.ops-suppression-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.ops-chip-x { border: 0; background: none; color: rgba(var(--ink), .45); cursor: pointer; font-size: 12px; padding: 0 2px; }
-.ops-chip-x:hover { color: rgb(var(--ink)); }
+.ops-grant-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.ops-grant-row input { padding: 7px 10px; border: 1px solid rgba(var(--ink), .2); border-radius: 5px; background: rgba(var(--ink), .04); color: rgb(var(--ink)); font-family: 'DM Mono', ui-monospace, monospace; font-size: 11px; width: 150px; }
 .ops-master-list { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; }
 .ops-master-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(var(--ink), .08); }
 
