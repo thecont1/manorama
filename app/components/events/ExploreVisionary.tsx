@@ -56,7 +56,7 @@ export function ExploreVisionary({ onClose, start, onStarted, children }: {
       if (deadline === 'empty') setNote('No photographs to group. Your month hasn’t started.')
       else if (deadline) onStarted(deadline)
     } catch {
-      if (active.current) setNote('Could not confirm your month. Check folder access and your connection, then try again.')
+      if (active.current) setNote('Could not confirm your month. Check access to your photographs and your connection, then try again.')
     } finally {
       pending.current = false
       if (active.current) setBusy(false)
@@ -86,7 +86,7 @@ export function ExploreVisionary({ onClose, start, onStarted, children }: {
         {preview ? 'Back to events' : 'Preview sample gallery (' + selected.length + ')'}
       </Button>
       {start ? <>
-        <p>Choose a folder to try your own photographs. Your free month starts when Camera Roll finds its first event. No automatic subscription. Galleries you make stay yours.</p>
+        <p>Your free month starts when Camera Roll finds its first event in your photographs. No automatic subscription. Galleries you make stay yours.</p>
         <Button variant="primary" disabled={busy} onClick={() => void begin()}>{busy ? 'Looking for events…' : 'Try my photographs for one month'}</Button>
       </> : <p>The sample is always available. Exploring it never starts a trial.</p>}
       {note ? <p role="status">{note}</p> : null}

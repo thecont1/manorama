@@ -480,6 +480,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [sourceCaption, setSourceCaption] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [cameraRollOpen, setCameraRollOpen] = useState(false)
+  const [cameraRollReady, setCameraRollReady] = useState(false)
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
   const cameraRollActions = useRef<{ rescan(): Promise<void>; chooseFolder(): Promise<void> } | null>(null)
   const [rescanBusy, setRescanBusy] = useState(false)
@@ -3049,10 +3050,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           <SettingsIcon />
         </button>
         {cameraRollOpen ? <>
-        {/* The Camera Roll's row: the folder the mode reads, then a fresh
-            scan on demand — new photographs land in the folder faster than
-            the change listener is asked to care about. */}
-        <button
+        {/* iOS has one Photos library, not a replaceable source folder. */}
+        {Capacitor.getPlatform() !== 'ios' ? <button
           type="button"
           class="m-btn m-btn--quiet m-iconbtn"
           aria-label="Change the Camera Roll folder"
@@ -3065,13 +3064,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           }}
         >
           <FolderIcon />
-        </button>
-        <button type="button" class="m-btn m-btn--primary" disabled={rescanBusy}
+        </button> : null}
+        {cameraRollReady ? <button type="button" class="m-btn m-btn--primary" disabled={rescanBusy}
           onClick={() => {
             if (!cameraRollActions.current || rescanBusy) return
             setRescanBusy(true)
             void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
-          }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
+          }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button> : null}
         </> : <>
         {/* Quiet view: sinks every word on the Library to a whisper so only
             the photographs remain. The topbar carries it and stays legible —
@@ -3160,7 +3159,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         </div>
       </aside>
       <section ref={trackLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>
-        {cameraRollOpen && cameraRollAllowed && nav.screen.kind === 'library' ? <CameraRoll actionsRef={cameraRollActions} onOpenSettings={() => dispatchNav({ type: 'open-settings' })} onCreateGallery={createEventGallery} /> : <>
+        {cameraRollOpen && cameraRollAllowed && nav.screen.kind === 'library' ? <CameraRoll actionsRef={cameraRollActions} onReadyChange={setCameraRollReady} onCreateGallery={createEventGallery} /> : <>
         {pendingUpdate ? (
           <div class="app-update-banner" role="status">
             <span class="app-update-text">manorama <strong>v{pendingUpdate.version}</strong> is available.</span>
