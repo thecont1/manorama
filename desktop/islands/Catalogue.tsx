@@ -4381,42 +4381,33 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 <img src="/manorama-merged-logo.png" alt="manorama" class="landing-brand-mark" />
               </span>
             </header>
-            {/* The door-style welcome is macOS-shell presentation: the
-                marker is stamped by the SwiftUI shell's user script, so
-                Windows/Linux Tauri builds keep the icon chooser and copy. */}
+            <h1><span class="desktop-welcome-h1-line">Your <em>photographic</em> life.</span> <span class="desktop-welcome-h1-line">One beautiful <em>Library</em>.</span></h1>
+            {/* SwiftUI uses labelled buttons; Tauri keeps the icon chooser. */}
             {hasMacosShell() ? (
-              <>
-                <h1><span class="desktop-welcome-h1-line">Your <em>photographic</em> life.</span> <span class="desktop-welcome-h1-line">One beautiful <em>Library</em>.</span></h1>
-                <p class="landing-brand-intro">Pick a folder on this Mac. Or paste a Dropbox, Google Drive, iCloud or MEGA public shared folder. manorama turns it into a full-screen gallery that you can add to your Library and even share with others.</p>
-                <div class="desktop-signin">
+              <div class="desktop-signin">
+                {[...SIGN_IN_PROVIDERS]
+                  .sort((a, b) => (a.id === 'apple' ? -1 : b.id === 'apple' ? 1 : 0))
+                  .map(({ id, label, Glyph }) => (
+                    <button type="button" class={`desktop-signin-button desktop-signin-button--${id}`} key={id} onClick={() => signIn(id)}>
+                      <Glyph />
+                      <span>Continue with {label}</span>
+                    </button>
+                  ))}
+              </div>
+            ) : (
+              <div class="desktop-signin">
+                <span class="desktop-signin-lead">Continue with</span>
+                <div class="desktop-signin-icons">
                   {[...SIGN_IN_PROVIDERS]
                     .sort((a, b) => (a.id === 'apple' ? -1 : b.id === 'apple' ? 1 : 0))
                     .map(({ id, label, Glyph }) => (
-                      <button type="button" class={`desktop-signin-button desktop-signin-button--${id}`} key={id} onClick={() => signIn(id)}>
+                      <button type="button" class="desktop-signin-icon" key={id} aria-label={`Continue with ${label}`} onClick={() => signIn(id)}>
                         <Glyph />
-                        <span>Continue with {label}</span>
+                        <span class="desktop-signin-label">{label}</span>
                       </button>
                     ))}
                 </div>
-              </>
-            ) : (
-              <>
-                <h1>Your shared folders, shown properly</h1>
-                <p class="landing-brand-intro">Pick a folder on this Mac, or paste a shared Dropbox, Google Drive, iCloud or MEGA album link. manorama turns it into a quiet, full-screen gallery at your own address.</p>
-                <div class="desktop-signin">
-                  <span class="desktop-signin-lead">Continue with</span>
-                  <div class="desktop-signin-icons">
-                    {[...SIGN_IN_PROVIDERS]
-                      .sort((a, b) => (a.id === 'apple' ? -1 : b.id === 'apple' ? 1 : 0))
-                      .map(({ id, label, Glyph }) => (
-                        <button type="button" class="desktop-signin-icon" key={id} aria-label={`Continue with ${label}`} onClick={() => signIn(id)}>
-                          <Glyph />
-                          <span class="desktop-signin-label">{label}</span>
-                        </button>
-                      ))}
-                  </div>
-                </div>
-              </>
+              </div>
             )}
             {authError ? <p class="landing-note" role="alert">{authError}</p> : null}
             {unverifiedSession ? (

@@ -13,7 +13,7 @@ type Props = {
   onAuthor: () => void
 }
 
-/** The native door: one sentence, one truthful explanation, and full-width
+/** The native door: the wordmark, Library headline and full-width
  *  provider actions — Apple first on iOS, Google first on Android, where an
  *  Apple button leading the list reads as someone else's app. */
 export default function Welcome({ signedIn, onSignIn, authError, pendingQuickAdd, accountAdAside, onPrivacy, onAuthor }: Props) {
@@ -24,7 +24,6 @@ export default function Welcome({ signedIn, onSignIn, authError, pendingQuickAdd
           <img src="/manorama-merged-logo.png" width="760" height="258" alt="manorama" />
         </span>
         <h1><span>Your <em>photographic</em> life.</span> <span>One beautiful <em>Library</em>.</span></h1>
-        <p class="landing-brand-intro">Bring your photographs together in one Library. Add a shared link from Dropbox, Google Drive, iCloud or MEGA to create a full-screen gallery you can keep or share.</p>
       </div>
       {accountAdAside}
       {signedIn === false && onSignIn ? <div class="native-welcome-providers">

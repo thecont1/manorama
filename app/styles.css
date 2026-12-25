@@ -893,19 +893,6 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
   height: auto;
 }
 .landing-brand .brand-mark-wrap { margin-bottom: clamp(32px, 5vw, 56px); }
-.landing-brand-intro {
-  margin: 10px 0 0;
-  font-family: 'Playfair', 'Bricolage Grotesque', 'Manrope', ui-serif, Georgia, serif;
-  font-size: 16px;
-  line-height: 1.5;
-  font-weight: 300;
-  font-style: normal;
-  font-optical-sizing: auto;
-  font-variation-settings: "wdth" 85, "wght" 300;
-  letter-spacing: -.02em;
-  text-transform: none;
-}
-.landing-brand-intro em { font-style: italic; }
 @media (max-width: 520px) {
   .landing-page { padding: 24px; }
   .landing-brand-mark { width: 300px; }

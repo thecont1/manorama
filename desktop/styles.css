@@ -94,12 +94,6 @@ body.manorama-desktop {
   letter-spacing: -.01em;
   color: var(--m-data);
 }
-.desktop-welcome .landing-brand-intro {
-  max-width: 38rem;
-  margin: 18px auto 0;
-  font-size: clamp(15px, 1.35vw, 20px);
-  line-height: 1.45;
-}
 /* Two chooser presentations share the .desktop-signin container: the icon
    row for every shell, and under the SwiftUI shell's data-macos-shell
    marker the door-style labelled buttons the native welcome opens with.

@@ -2395,6 +2395,13 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
+  test('Tauri keeps its icon chooser directly after the Library headline', async () => {
+    const container = await mount(false)
+    const heading = container.querySelector('.desktop-welcome h1')
+    expect(heading?.textContent).toBe('Your photographic life. One beautiful Library.')
+    expect(heading?.nextElementSibling?.querySelectorAll('.desktop-signin-icon')).toHaveLength(3)
+  })
+
   test('signed out, the desktop shows the welcome chooser', async () => {
     document.documentElement.dataset.macosShell = '1'
     try {
@@ -2402,6 +2409,8 @@ describe('desktop catalogue workbench', () => {
       expect(container.querySelector('.admin-page')).toBeNull()
       const welcome = container.querySelector('.landing-page.desktop-welcome')!
       expect(welcome.querySelector('.desktop-welcome-header img')).not.toBeNull()
+      expect(welcome.querySelector('h1')?.textContent).toBe('Your photographic life. One beautiful Library.')
+      expect(welcome.querySelector('h1 + .desktop-signin')).not.toBeNull()
       const chooser = [...welcome.querySelectorAll<HTMLButtonElement>('.desktop-signin-button')]
       expect(chooser.map((button) => button.textContent?.trim())).toEqual([
         'Continue with Apple',

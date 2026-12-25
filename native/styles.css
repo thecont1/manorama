@@ -1289,7 +1289,6 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 .native-welcome-focal h1 { margin: 0; font: 700 clamp(22px, 7.4vw, 46px)/1.12 var(--m-font); letter-spacing: -.03em; }
 .native-welcome-focal h1 span { display: block; }
 .native-welcome-focal h1 em { font-style: italic; font-weight: 560; letter-spacing: -.01em; color: var(--m-data); }
-.native-welcome-focal p { margin: 0; font-size: clamp(16px, 2vw, 20px); line-height: 1.45; text-wrap: pretty; }
 .native-welcome-providers { width: min(100%, 420px); display: grid; gap: 12px; }
 .native-welcome-provider {
   min-height: 52px;

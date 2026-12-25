@@ -413,6 +413,7 @@ describe('account slot layout contract', () => {
     expect(html.indexOf('native-welcome')).toBeLessThan(slotAt)
     expect(html.indexOf('native-welcome-provider')).toBeGreaterThan(slotAt)
     expect(container.querySelector('.native-welcome h1')?.textContent).toBe('Your photographic life. One beautiful Library.')
+    expect(container.querySelector('.native-welcome-focal p')).toBeNull()
     expect([...container.querySelectorAll('.native-welcome h1 em')].map(el => el.textContent)).toEqual(['photographic', 'Library'])
     expect(container.querySelector('.native-welcome-logo img')?.getAttribute('src')).toBe('/manorama-merged-logo.png')
     // The opening screen is the sign-in door alone — the manual form and the
