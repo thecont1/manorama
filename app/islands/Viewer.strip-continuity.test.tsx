@@ -1,27 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { createElement, Fragment, useState } from 'hono/jsx'
+import { createElement, useState } from 'hono/jsx'
 import { flushSync } from 'hono/jsx/dom'
 import { unmountTracker } from '../../test/unmount'
 import Viewer from './Viewer'
 import { defaultGallerySettings } from '../lib/gallery-settings'
-import { HOUSE_AD_FRAME, plateMediaPositionsFor } from '../../packages/core/adframe'
 import type { GalleryImage, GalleryMediaItem, VideoItem } from '../../packages/core/imagesource'
-
-/**
- * Plate PLACEMENT can change under a live strip without any count
- * changing: the UTC day seed rolls over at midnight, or same-length
- * image resolution re-derives the photo indexes (a video taking a slot).
- * The composed plate then sits elsewhere, shifting every later frame —
- * cached bounds and the current scroll offset describe the OLD layout.
- * The placement-change layout effect must dirty the bounds and re-dock
- * the anchored photograph, mirroring the plate-resolve re-dock.
- *
- * happy-dom has no layout, so geometry is stamped by hand with LIVE
- * getters over the current plate position: flipping the stamped layout
- * before the state update means the effect reads the NEW offsets, the
- * same values a browser would measure after reflow.
- */
 
 const globals = globalThis as Record<string, unknown>
 let dom: Window
@@ -32,7 +16,6 @@ const STAGE_WIDTH = 390
 const STAGE_HEIGHT = 664
 const FRAME_WIDTH = 600
 const MARGIN = 10
-const PLATE_WIDTH = 300
 const END_CAP_WIDTH = 300
 const COUNT = 5
 
@@ -86,37 +69,11 @@ const video = (id: string): VideoItem => ({
 })
 
 const fivePhotos: GalleryMediaItem[] = Array.from({ length: COUNT }, (_, i) => photo(`p${i}`))
-// Same length, one photograph fewer: the video takes the last slot, so
-// the policy runs over 4 photographs and the plate lands at photo
-// position 2 (the only slot in [2, 2]) regardless of seed.
 const fourPhotosOneVideo: GalleryMediaItem[] = [...fivePhotos.slice(0, 4).map((item) => ({ ...item })), video('v4')]
 
-// Pick a slug whose TODAY seed puts the 5-photograph plate at position
-// 3 (after the anchor at 2), so the move to position 2 crosses the
-// anchor and its offset genuinely changes by one plate width. The
-// search is deterministic and unbounded (numbered candidates), so it
-// always finds a slug satisfying the premise for today's UTC day —
-// no silent fallback to a slug that would fail the premise checks.
-const dayKey = new Date().toISOString().slice(0, 10)
-const SLUG = ((): string => {
-  for (let i = 0; ; i += 1) {
-    const candidate = `plate-redock-${i}`
-    if (plateMediaPositionsFor([0, 1, 2, 3, 4], `${candidate}:${dayKey}`)[0] === 3) return candidate
-  }
-})()
-const FIRST_PLATE_POS = 3
-const SECOND_PLATE_POS = 2
-
-// The stamped layout the live getters read. Flipped BEFORE the images
-// state update so layout effects measuring during that commit already
-// see the new geometry — exactly what post-reflow reads would return.
-let stampedPlatePos = FIRST_PLATE_POS
+const SLUG = 'strip-continuity'
 const frameWidth = FRAME_WIDTH - MARGIN * 3
-const offsetAt = (index: number) => {
-  let left = index * frameWidth
-  if (index >= stampedPlatePos) left += PLATE_WIDTH
-  return left
-}
+const offsetAt = (index: number) => index * frameWidth
 
 const stampGeometry = (root: Queryable) => {
   const stage = root.querySelector('[data-stage]')
@@ -125,14 +82,11 @@ const stampGeometry = (root: Queryable) => {
   Object.defineProperty(stage, 'clientHeight', { configurable: true, get: () => STAGE_HEIGHT })
   const track = root.querySelector('[data-track]')
   const cap = root.querySelector('[data-endcard]')
-  const plateEl = root.querySelector('[data-ad-frame]')
-  expect(plateEl).not.toBeNull()
-  Object.defineProperty(plateEl, 'offsetLeft', { configurable: true, get: () => offsetAt(stampedPlatePos) - PLATE_WIDTH })
-  Object.defineProperty(plateEl, 'offsetWidth', { configurable: true, get: () => PLATE_WIDTH })
+  expect(root.querySelector('[data-ad-frame], [data-ad-position]')).toBeNull()
   const frames = Array.from(root.querySelectorAll('.viewer-frame[data-index]')) as unknown as StubEl[]
   expect(frames.length).toBe(COUNT)
   if (cap) {
-    Object.defineProperty(cap, 'offsetLeft', { configurable: true, get: () => COUNT * frameWidth + PLATE_WIDTH + END_CAP_WIDTH / 2 })
+    Object.defineProperty(cap, 'offsetLeft', { configurable: true, get: () => COUNT * frameWidth + END_CAP_WIDTH / 2 })
     Object.defineProperty(cap, 'offsetWidth', { configurable: true, get: () => END_CAP_WIDTH })
   }
   for (const frame of frames) {
@@ -144,7 +98,7 @@ const stampGeometry = (root: Queryable) => {
   }
   Object.defineProperty(track, 'scrollWidth', {
     configurable: true,
-    get: () => COUNT * frameWidth + PLATE_WIDTH + (cap ? END_CAP_WIDTH : 0),
+    get: () => COUNT * frameWidth + (cap ? END_CAP_WIDTH : 0),
   })
 }
 
@@ -193,14 +147,8 @@ afterAll(() => {
   globals.localStorage = prev.ls
 })
 
-describe('the plate-placement re-dock', () => {
-  test('a placement move re-docks the anchored photograph under the new layout', async () => {
-    stampedPlatePos = FIRST_PLATE_POS
-    // Sanity on the premise: today’s seed really puts the plate at 3,
-    // and the 4-photograph strip puts it at 2.
-    expect(plateMediaPositionsFor([0, 1, 2, 3, 4], `${SLUG}:${dayKey}`)).toEqual([FIRST_PLATE_POS])
-    expect(plateMediaPositionsFor([0, 1, 2, 3], `${SLUG}:${dayKey}`)).toEqual([SECOND_PLATE_POS])
-
+describe('uninterrupted strip navigation', () => {
+  test('replacing the last photograph with a video preserves the current photograph and its offset', async () => {
     const root = dom.document.createElement('div')
     dom.document.body.appendChild(root)
     const q = root as unknown as Queryable
@@ -211,10 +159,9 @@ describe('the plate-placement re-dock', () => {
       setImages = setImgs
       return createElement(Viewer, {
         slug: SLUG,
-        galleryTitle: 'Plate redock',
+        galleryTitle: 'Strip continuity',
         images: imgs,
-        plate: HOUSE_AD_FRAME,
-        settings: defaultGallerySettings({ slug: SLUG, title: 'Plate redock', caption: '', date: '', images: fivePhotos }),
+        settings: defaultGallerySettings({ slug: SLUG, title: 'Strip continuity', caption: '', date: '', images: fivePhotos }),
       })
     }
     mounts.mount(createElement(Harness, null), root as unknown as HTMLElement)
@@ -249,16 +196,11 @@ describe('the plate-placement re-dock', () => {
     }
     expect(currentIndex()).toBe(2)
 
-    // Anchored on photograph 2 (index) under the first layout: the
-    // plate at position 3 does not shift it — 2 * 570.
-    const anchoredBefore = offsetAt(2)
-
-    // Same-length swap: a video takes the last slot. Flip the stamped
-    // layout first (post-reflow truth), then update state — the
-    // placement-change effect must re-dock photograph 2 at its NEW
-    // offset (now behind the plate): 2 * 570 + 300. Without the
-    // re-dock the strip would sit a plate-width short.
-    stampedPlatePos = SECOND_PLATE_POS
+    const anchoredBefore = transformX(q)
+    const ids = () => Array.from(q.querySelectorAll('[data-track] [data-index]'),
+      node => (node as HTMLElement).dataset.imageId)
+    expect(ids()).toEqual(fivePhotos.map(item => item.id))
+    // A change after the current frame must not change its position.
     flushSync(() => setImages(fourPhotosOneVideo))
     await settle()
     for (let i = 0; i < 10; i += 1) tick()
@@ -267,7 +209,9 @@ describe('the plate-placement re-dock', () => {
     const current = q.querySelector('.viewer-frame[aria-current="true"]') as unknown as StubEl | null
     expect(current).not.toBeNull()
     expect(Number(current!.dataset.index) - 1).toBe(2)
-    expect(Math.abs(transformX(q)! - -offsetAt(2))).toBeLessThan(0.001)
-    expect(offsetAt(2)).toBe(anchoredBefore + PLATE_WIDTH)
+    expect(transformX(q)).toBe(anchoredBefore)
+    expect(ids()).toEqual(fourPhotosOneVideo.map(item => item.id))
+    expect(q.querySelector('[data-ad-frame], [data-ad-position]')).toBeNull()
+    expect(q.querySelectorAll('[data-endcard]')).toHaveLength(1)
   })
 })

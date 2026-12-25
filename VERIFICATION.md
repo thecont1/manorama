@@ -106,10 +106,12 @@ result:
   `manorama.xyz` carries `Origin: https://localhost`. The Worker allowlists
   it (PR #119); a production API call that fails CORS on Android but works
   on iOS means the Worker in production predates that deploy.
-- **`com.google.android.gms.ads.APPLICATION_ID` must resolve at launch.** It
-  is a manifest placeholder wired to `ADMOB_ANDROID_APP_ID` with Google's
-  public test ID as the default; an empty value crashes the Mobile Ads SDK
-  before first paint. PR #120.
+- **No advertising configuration is required.** The mobile SDK was removed
+  in PR #335. Check the packaged app for the absence of advertising SDK
+  startup and house creatives. Verify that the Library and Viewer make no
+  ad requests, including after reconnect, and that strip navigation reaches
+  the last media item and end card in source order. Older clients still
+  need the server's suppression response.
 
 System Back from the landing screen exits the app (`canGoBack: false` →
 `App.exitApp`); that is correct behaviour, not a hang.

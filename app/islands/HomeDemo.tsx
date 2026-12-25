@@ -339,7 +339,6 @@ export default function HomeDemo({ samplePath }: { samplePath?: string | null })
                   galleryTitle={GALLERY_TITLE}
                   images={images}
                   settings={settings}
-                  plate={null}
                   encryptedResolver={null}
                   initialEdit={false}
                   allowFullscreen={false}
