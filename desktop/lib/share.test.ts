@@ -180,6 +180,27 @@ describe('shareLocalGallery', () => {
     return { provider, calls }
   }
 
+  for (const accepted of [true, false]) test(`existing Camera Roll gallery registers before upload (accepted: ${accepted})`, async () => {
+    const local = record({ creationSource: 'camera-roll' })
+    const steps: string[] = []
+    const { provider } = providerWith(async () => {
+      steps.push('upload')
+      return { shareUrl: 'https://www.dropbox.com/sh/abc/Trip' }
+    })
+    const { fetcher } = captureFetch((url, init) => {
+      if (url.endsWith('/api/device-galleries')) return Response.json({ galleries: [] })
+      if (url.endsWith('/api/galleries')) return Response.json({ gallery: { slug: 'trip' } })
+      const input = JSON.parse(String(init?.body))
+      steps.push(input.publicGallerySlug ? 'link' : 'register')
+      if (input.creationSource || !accepted) return new Response(null, { status: 403 })
+      return Response.json({ gallery: { id: local.id, readOnly: false } })
+    })
+    const result = await shareLocalGallery({ provider, apiBase: 'https://manorama.xyz', token: 't', record: local,
+      catalogue: catalogue([local]), readFile: async () => new Uint8Array([1]), confirm: async () => true, fetcher })
+    expect(result.status).toBe(accepted ? 'published' : 'failed')
+    expect(steps).toEqual(accepted ? ['register', 'upload', 'link'] : ['register'])
+  })
+
   test('a newly read-only mirror blocks publishing before upload despite a stale local flag', async () => {
     const { provider, calls: uploads } = providerWith(async () => ({ shareUrl: 'https://x' }))
     let peeks = 0

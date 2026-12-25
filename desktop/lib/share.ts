@@ -212,6 +212,18 @@ export const shareLocalGallery = async (deps: ShareDeps): Promise<ShareOutcome> 
     const mirrors = await fetchDeviceGalleries(deps.apiBase, deps.token, deps.fetcher ?? fetch)
     const mirror = mirrors.find((gallery) => gallery.id === latest.id)
     if ((mirror?.readOnly ?? latest.readOnly) === true) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    if (!mirror && latest.creationSource === 'camera-roll') {
+      // Resolve a missing mirror before touching the provider. Registration
+      // uses the same ordinary metadata projection as background sync.
+      const response = await (deps.fetcher ?? fetch)(`${normalizeApiBase(deps.apiBase)}/api/device-galleries/${latest.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${deps.token}` },
+        body: JSON.stringify(deviceGalleryInput(latest, deps.catalogue)),
+      })
+      const body = response.ok ? await response.json() as { gallery?: { id?: string; readOnly?: boolean } } : null
+      if (body?.gallery?.id !== latest.id) throw new Error('The gallery could not be synced before sharing.')
+      if (body.gallery.readOnly) throw new Error(GALLERY_READ_ONLY_MESSAGE)
+    }
     const album = { name: sanitizeUploadName(deps.record.title), id: deps.record.id, files: uploadFilesFor(deps.record) }
     const existingShareUrl = await deps.provider.existingShareUrl?.(album)
     let shareUrl: string

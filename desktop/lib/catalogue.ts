@@ -196,6 +196,16 @@ export const parseLocalCatalogue = (value: unknown): LocalCatalogue | null => {
   if (!Array.isArray(body.galleries)) return null
   const galleries = body.galleries.map(parseRecord)
   if (galleries.some((gallery) => gallery === null)) return null
+  // The old quota policy could lock a gallery indefinitely on an offline
+  // device. Migrate only pre-cutover observations, never a fresh server lock.
+  if (body.mirrorPolicyVersion === undefined) {
+    for (const gallery of galleries) {
+      if (!gallery) continue
+      delete gallery.readOnly
+      delete gallery.readOnlyObservedAt
+      delete gallery.readOnlyObservedGeneration
+    }
+  }
   return {
     version: LOCAL_CATALOGUE_VERSION,
     deviceId: body.deviceId,
@@ -221,7 +231,7 @@ export const coverItemFor = (record: LocalGalleryRecord): LocalGalleryItem | und
   visibleItemsFor(record)[0]
 
 export const serializeLocalCatalogue = (catalogue: LocalCatalogue): string =>
-  JSON.stringify({ ...catalogue, syncGeneration: catalogue.syncGeneration ?? 0 })
+  JSON.stringify({ ...catalogue, mirrorPolicyVersion: 2, syncGeneration: catalogue.syncGeneration ?? 0 })
 
 export const deserializeLocalCatalogue = (contents: string | null | undefined): LocalCatalogue | null => {
   if (!contents) return null
@@ -282,7 +292,8 @@ export const deviceGalleryInput = (
   // The hidden flag rides the sync — a hidden local disappears from every
   // device that lists this mirror, same contract as a cloud gallery.
   hidden: Boolean(record.hiddenAt),
-  ...(record.creationSource ? { creationSource: record.creationSource } : {}),
+  // Creation access is checked before extraction or linking. A persisted
+  // gallery's first sync is ordinary mirroring, even after trial expiry.
 })
 
 /** The request descriptor for one record — kept pure so tests can assert
