@@ -46,17 +46,23 @@ is their own collection, not a promise of future advertising.
 | Decision | Consequence |
 | --- | --- |
 | Keep mobile masonry for density. | Keep the multi-column wall, not a rail per home gallery. Use all available safe width. |
-| Every tile is the same size, including title. | Equal outer widths and heights at a given pane width and text scale. No shorter tiles for small images, taller tiles for titles or full-row panoramas. |
-| Fit every photograph inside its frame. | Show the whole image, centred, at its original proportions. Space around it is intentional. Never crop, stretch, upscale, round, re-encode or recompress it. |
+| Cloud covers hang as a wall of photographs (owner direction, 26 December 2026). | Justified rows: every cover keeps its own proportions, every complete row runs the full pane, 2 CSS px seams. No square slots, no title band, no space around a cover that has the pixels. Supersedes the equal-tile decision of 25 December for Cloud sections on phone-width panes. Wider panes keep their cards. |
+| The title is written on the cover. | White ink with a soft halo, bottom edge, two lines at most, whatever the theme. Dark ink on a drawn cover. Geometry never depends on the title or the text scale. |
+| Never crop, stretch, upscale, round, re-encode or recompress. | The tile takes the photograph's shape, not the reverse. A cover the Vault holds too few pixels for floats centred at its honest size on the tile's dark mount. |
 | No advertising anywhere. | Remove placements, requests and insertion logic. Never replace them with a house promotion, subscription pitch or blank space. |
 | Keep account status where it is. | Retain the existing position, information and actions. Reduce visual weight, not access. |
 | Full pass. | Address layout, interaction, states, language, accessibility and verification together. Not a mandate to add unrelated management features. |
 
 **Geometry resolves the apparent contradiction.** Traditional masonry varies
-tile heights. With equal tiles the mobile wall reads in aligned rows. Retain
-the density and photographic variety, not the shortest-column algorithm.
-Edge-to-edge describes the wall, not a requirement to fill every frame with
-pixels. A portrait and a panorama occupy identical slots, not identical ink.
+tile heights within a row and breaks reading order. Justified rows do
+neither: a row shares one height, solved from the proportions of the covers
+in it, and rows read left to right, newest first. Row breaks are chosen for
+the whole section at once, so one awkward cover never strands a sliver or
+stretches a neighbour. Rows are planned within the pixels of the protected
+cover rendition (a 1024 × 768 box); on a 3× phone that caps a row near
+256 CSS px and a tile near 341. A short final row keeps the wall's scale
+and stops where it ends. The equal-slot grid survives only as the fallback
+before a pane can be measured, and in Local galleries (see below).
 
 ### Boundaries and prior decisions
 
@@ -125,7 +131,7 @@ same section heading does not guarantee the same tile implementation.
 | Cloud, unlocked Hidden, Saved on this device | `NativeLibraryGrid` with account or cached rows | Equal slots, shared title and actions; keep saved-only access during account failure. |
 | Local on this phone | `deviceTileCard` in `lib-device-grid` | Same geometry; open the device copy, not a network substitute. |
 | Other-device records | `DeviceGalleriesGrid` | Same geometry; identify the device and offer only valid actions, including a linked published gallery when available. |
-| Pinned | Separate strip list | Retain strips and home tiles. Do not apply square wall slots to the strips. |
+| Pinned | Separate strip list | Retain strips and home tiles. Do not hang the strips as wall tiles. |
 
 - [ ] Confirm these paths on the baseline build, including which surfaces
   remain reachable when disconnected, signed out or locked. Record the
@@ -155,7 +161,7 @@ scripts/test-playwright.sh --fixture-only --workers=1 \
 
 The old tests positively assert sponsorship and variable masonry. Replace
 ad assertions across platforms with absence checks and phone masonry
-assertions with equal-slot checks. Retain hinge, draft, honest-pixel, strip and navigation
+assertions with justified-row checks. Retain hinge, draft, honest-pixel, strip and navigation
 assertions. The homepage band is not a native wall fixture. These browser
 captures do not establish physical-device timings, missing-media recovery,
 VoiceOver or TalkBack behaviour. The device comparisons above remain open.
@@ -203,50 +209,51 @@ Visionary and visitor paths online, offline where supported, and on reconnect.
 or unexplained gap in empty, short, long, collapsed or rotated phone layouts.
 Account status and its actions remain available. Non-ad viewer behaviour is unchanged.
 
-### 2. P1 /arrange and /adapt - build the uniform wall
+### 2. P1 /arrange and /adapt - hang the wall
 
-- [ ] In `native/islands/LibraryGrid.tsx`, `native/lib/library-masonry.ts`
-  and `native/styles.css`, separate slot geometry from media measurement.
-  Prefer ordinary row-major CSS grid in the phone path. Retire explicit row
-  spans, panorama breaks and shortest-column packing there. Share the slot
-  rules with both Local paths rather than just changing the Cloud grid.
-  Keep newest-first
-  data order, DOM order, visual order and focus order aligned within sections.
-- [ ] Use two equal columns on phones (owner decision), 2 CSS px internal gaps and zero outer
-  gallery gutters. Keep headings and touch controls inside safe insets.
-  Measure the usable pane, not `100vw`. Check the existing 560px boundary,
-  compact folded landscape exception and divided layouts separately.
-  At 760 CSS px of usable pane width and above, fit as many columns as
-  240px tiles with 16px gaps allow. Never count the hinge or an adjacent pane.
-- [ ] A pin adds a photostrip above the grid when online, or offline only
+- [x] `native/lib/library-wall.ts` solves justified rows from aspect ratios,
+  pane width and pixel ratio alone; `native/islands/LibraryGrid.tsx` measures
+  the pane and hands each tile its box. No row spans, panorama breaks or
+  shortest-column packing. Keep newest-first data order, DOM order, visual
+  order and focus order aligned within sections.
+- [x] 2 CSS px seams in the ground colour and zero outer gutters on phones.
+  Keep headings and touch controls inside safe insets. Measure the usable
+  pane, not `100vw`: the row height aims for 46% of the pane, never under
+  132 CSS px. The wall hangs in panes up to 560 CSS px and in the compact
+  folded landscape exception. Wider panes keep their cards and metadata:
+  two columns from 380 CSS px, then as many as 240px tiles with 16px gaps
+  allow from 760. Never count the hinge or an adjacent pane.
+- [x] A pin adds a photostrip above the wall when online, or offline only
   for a complete matching Vault copy. A cover alone never creates a strip.
-  Keep the grid square, pin order and tapped frame position in either case.
-- [ ] Start with a square cover viewport plus a shared two-line title band
-  at least 44 CSS px high. For usable width `W`, gap `g` and column count `n`,
-  `side = (W - (n - 1) * g) / n`; tile height is `side + band`. At 390px
-  with no side insets this gives 194px per side.
-  Short titles reserve the same band. A partial last row never stretches.
-- [ ] Reserve the frame before decoding. For actual decoded pixel dimensions
-  `w,h`, effective pixel ratio `d` and available frame `Wf,Hf`, fit using
-  `scale = min(Wf/w, Hf/h, 1/d)`. Centre `w*scale` by `h*scale` in CSS pixels.
-  Reuse existing image-staging semantics; verify the actual rendition, not
-  just manifest dimensions. Never calculate from zero or unknown dimensions.
-  `object-fit: contain` alone does not prevent upscaling.
-- [ ] At large text or narrow widths, grow the common band and reduce the
-  column count for the whole wall before clipping controls or shrinking type.
-  Test with similar names, unbroken strings and translated text. Do not
-  reflow individual cells on decode, retry, pinning or title changes.
+  Keep the wall tile, pin order and tapped frame position in either case.
+- [x] Take geometry from the manifest dimensions each card carries, so the
+  wall is hung before any cover decodes. A gallery with no media, and a
+  cover of unknown shape, takes a square. Proportions beyond 1:2 or 4:1
+  keep a usable tile and float inside it. A partial last row never stretches.
+- [x] The decoded rendition still sets the pixel ceiling. For decoded
+  dimensions `w,h` and pixel ratio `d` the cover draws no larger than
+  `w/d` by `h/d`, centred. `object-fit: contain` alone does not prevent
+  upscaling. Plan rows inside the protected rendition so this is rare.
+- [x] Titles and the actions target live inside the tile, so text scale,
+  long names, decode, retry and pinning never move a tile. Narrow tiles
+  set the title one step smaller rather than clipping it early.
+- [ ] Local galleries keep equal slots and a title band for now. Records
+  from another device carry no cover, so a wall of them would be a wall of
+  blanks. Decide their form separately (owner decision pending).
 
-**Exit:** all complete slots align to within one CSS pixel of rounding.
+**Exit:** every complete row spans the pane to within one device pixel.
 Portrait, landscape, square, panoramic and tiny covers show every edge.
 No tile moves as covers arrive. No horizontal scroll or hinge obstruction.
 
 ### 3. P1 /normalize - make opening and managing distinct
 
 - [ ] Refactor the compact cover button in `LibraryRail.tsx` so cover and
-  title form one open action where available. Leave strip cells alone. Place
-  a separate, visually quiet 44 x 44 minimum actions button in the title band,
-  never over media. Use sibling controls, not nested buttons. Label actions
+  title form one open action where available. Leave strip cells alone. Keep
+  a separate, visually quiet 44 x 44 minimum actions button. On the Cloud
+  wall it sits in the tile's top corner, drawn as three dots in the title's
+  ink (owner direction, 26 December 2026: the title band is gone); elsewhere
+  it stays in the title band, never over media. Use sibling controls, not
+  nested buttons. Label actions
   with the full gallery name. Keep the full name available in the menu or
   details even when the two-line preview truncates.
 - [ ] Apply the same title, action and availability conventions to native Local
@@ -328,7 +335,7 @@ can tell which galleries are accessible here without opening each one.
 
 | Layer | Required evidence |
 | --- | --- |
-| Unit/component | Extend grid, rail, media, metrics and warmup tests. Assert equal slots, DPR limits, order, state transitions, pin duplication rules and account presence. Replace positive ad expectations with explicit regressions, not skips. |
+| Unit/component | Extend grid, rail, media, metrics and warmup tests. Assert justified rows, DPR limits, order, state transitions, pin duplication rules and account presence. Replace positive ad expectations with explicit regressions, not skips. |
 | Ad-free playback | Exercise 1, 3, 4, 20, 21, 25 and 100 items across web, desktop, iOS and Android. Compare every viewer position with the source sequence, including mixed media. Check keyboard, swipe, strip, spread, picker, end and rewind. Assert no ad nodes, clicks, requests or tracking. |
 | Browser | Review `specs/home-library.playwright.ts`, `library-lean`, `library-quiet`, `library-hidden` and `add-to-library`. Assert measured rectangles before/after decode, separate hit targets, full accessible names, menu dismissal and scroll restoration. Exercise slot boundaries at 5/6/7 galleries and repeated-break lengths. |
 | Scale | Empty, one, incomplete row, 30, 100 and 500 galleries on both plans. Include mixed Cloud/Local, pinned, hidden, legacy read-only and saved copies. Compare first visible covers, request count, scroll stability and return position to phase 0. |

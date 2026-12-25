@@ -49,6 +49,15 @@ of the prototype, not a second set of requirements.
   less visual prominence than photographs. Counts are informational, never
   allowances. Access to existing galleries survives a change of plan.
 
+**Amended 26 December 2026 (owner direction).** In Cloud sections on phone
+panes the home entry is no longer an equal-size tile. Covers hang as a wall of
+photographs: justified rows in which every cover keeps its own proportions
+and every complete row runs the full pane, with 2 CSS px seams. The title
+is written on the cover and the title band is removed; the actions button
+keeps its 44 px target in the tile's top corner. Nothing is cropped,
+stretched or upscaled to make a row fit. Local galleries keep item 2 as
+written until their form is decided.
+
 See the [mobile Library execution plan](native-mobile-library-megaplan.md).
 These are design decisions, not a claim that the UI has shipped.
 
