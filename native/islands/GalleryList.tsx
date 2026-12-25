@@ -68,7 +68,6 @@ import { libraryLayout } from '../../packages/core/library-layout'
 import { canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { productionVault } from '../lib/vault'
 import { adFrameFor, fetchAdVisibility, HOUSE_AD_FRAME, type AdPolicyInput, type AdVisibility } from '../lib/ads'
-import { createAccountAdAdapter } from '../lib/admob-account-adapter'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
 import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
 import { checkAppUpdate, dismissAppUpdate, dismissedUpdateVersion, type AppUpdate } from '../lib/app-update'
@@ -332,14 +331,6 @@ const libraryFocusSelector = (el: HTMLElement): string | null => {
 
 const PRIVACY_URL = 'https://manorama.xyz/privacy'
 const AUTHOR_URL = 'https://thecontrarian.in'
-
-/** A legacy native rectangle may still be mounted when an older viewer or
- *  account surface transitions into the redesigned Library. The Library never
- *  hands this adapter to its policy; the transition only retires old work. */
-const accountAdAdapter = createAccountAdAdapter({
-  isNative: Capacitor.isNativePlatform(),
-  unitId: import.meta.env.VITE_ADMOB_ACCOUNT_UNIT,
-})
 
 /** Print stays a desktop utility: `window.print` exists in a phone webview
  *  but produces nothing useful, so the control only appears where a real
@@ -1295,9 +1286,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     })
     return () => {
       active = false
-      // Leaving the account screen takes the rented rectangle down with it;
-      // an overlay outliving its slot would cover a gallery.
-      void accountAdAdapter.retire()
     }
   }, [galleryOpen, tierKnown, isPro, platesVisible])
 
@@ -2832,7 +2820,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
 
   const renderAccountAdAside = (repeat = false) => tierKnown && visibility?.show !== false ? (
     <aside
-      class={`native-account-ad${accountAdFrame?.provider === 'admob-banner' ? ' native-account-ad--live' : ''}`}
+      class="native-account-ad"
       data-account-ad={repeat ? undefined : ''}
       data-account-ad-repeat={repeat ? '' : undefined}
       aria-label={`${accountAdCreative.badge}: ${accountAdCreative.advertiser}`}

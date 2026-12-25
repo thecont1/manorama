@@ -140,8 +140,7 @@
 		vault's Library-directory contents; @capacitor/preferences stores
 		vault/display settings in NSUserDefaults. Both plugins compile into the
 		app binary via CapApp-SPM and ship no manifest of their own, so the
-		declarations belong here. Framework SDKs (Capacitor, GoogleMobileAds,
-		UMP, RevenueCat bundles) carry their own manifests.
+		declarations belong here. Capacitor and RevenueCat bundles carry their own manifests.
 	-->
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
