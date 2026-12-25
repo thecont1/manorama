@@ -18,6 +18,30 @@ manorama turns a folder you already share into a quiet, full-screen gallery at y
 
 ## Answers to the brief's questions
 
+### 0.8.0 phone Library exception (25 December 2026)
+
+For the iPhone and Android phone Library, the following decisions supersede
+items 2, 8 and 11 through 11c below. The original brief remains a record
+of the prototype, not a second set of requirements.
+
+- **2.** The home entry is an equal-size tile, newest first within its
+  section. Read across rows. Centre the whole cover at its true proportions
+  without upscaling. Reserve the same title band for every tile. Pinned
+  strips remain additional views, never replacements for home entries.
+- **8.** Retain the 0.7.0 account status, position and actions. Give them
+  less visual prominence than photographs. Counts are informational, never
+  allowances. Access to existing galleries survives a change of plan.
+- **11–11c.** Retire the phone Library placement until a separate sponsorship
+  decision. No first slot, repeated breaks, column-foot fallback, reserved
+  space, house creative or placement-only requests, including after rotation
+  or folding. Do not change viewer plates, shared visibility controls or
+  tablet, desktop and web layouts.
+
+See the [mobile Library execution plan](native-mobile-library-megaplan.md).
+These are design decisions, not a claim that the UI has shipped.
+
+### Original brief
+
 1. **Viewer, manager or publisher?** A viewer with publishing attached. Every other screen exists to get someone to the viewer, or to keep a gallery ready for it.
 2. **Default screen after sign-in:** the Library. Galleries newest first, each one shown as a strip of its first photographs at their true proportions.
 3. **Before any galleries exist:** the Library keeps its title and its Add button, and an empty panel with one sentence and the same Add action. No illustration, no feature tour.

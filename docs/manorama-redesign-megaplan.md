@@ -5,6 +5,11 @@ created: 2026-10-28T00:05:27Z
 ---
 # Manorama redesign megaplan
 
+For the 0.8.0 phone Library, follow the [mobile wall plan](native-mobile-library-megaplan.md)
+and [phone exception](manorama-redesign-decisions.md#080-phone-library-exception-25-december-2026).
+They supersede the historical Library strip and sponsorship directions on
+phones only. The viewer, including its plate rules, is unchanged.
+
 Implement the approved photography-first design across native, desktop, and web through phased PRs, preserving media integrity and existing platform capabilities, then prepare one coordinated release.
 
 ## 1. Status, authority, and objective

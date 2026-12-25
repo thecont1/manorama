@@ -1,8 +1,8 @@
 # Native mobile Library megaplan: a wall of photographs
 
-**0.7.0 follow-up · baseline: [PR #323](https://github.com/thecont1/manorama/pull/323).**
-The product decisions below are settled. The wall, its decision record and
-device sign-off are still outstanding. Scope: the photographer's Library on
+**Target: 0.8.0 · baseline: 0.7.0 ([PR #323](https://github.com/thecont1/manorama/pull/323)).**
+The product decisions below are settled. Wall implementation and device
+sign-off are still outstanding. Scope: the photographer's Library on
 iPhone and Android, including authorised local work when the account service
 is unavailable. This is not a second redesign of the opening screen.
 
@@ -60,11 +60,10 @@ pixels. A portrait and a panorama occupy identical slots, not identical ink.
   baseline, not a backlog. Keep D1's density and D4's warm-cover intent.
   Replace D5's variable heights and D2/D3's phone ad placement. The old
   first-fold ad timing question is closed: remove the slot, do not retune it.
-- Before dependent code, record the phone exception and placeholder retirement
-  in [redesign decisions](manorama-redesign-decisions.md), especially items
-  2, 8 and 11-11c, as a standalone documentation change. Cross-reference the
-  [broader plan](manorama-redesign-megaplan.md); preserve historical outcomes.
-  This plan does not amend an AGENTS invariant.
+- The [phone exception](manorama-redesign-decisions.md#080-phone-library-exception-25-december-2026)
+  supersedes items 2, 8 and 11-11c for phones. Land it before dependent
+  code. The [broader plan](manorama-redesign-megaplan.md) preserves the
+  historical outcomes. This plan does not amend an AGENTS invariant.
 - Remove placeholders from the native mobile Library, including alternate
   placements reachable by rotation or folding. Inventory shared consumers
   before removing any adapter or style. Do not redesign tablet, desktop or
