@@ -1,8 +1,31 @@
 # Native mobile Library megaplan: a wall of photographs
 
-**Status: proposed execution plan.** The owner decisions below are settled.
-No implementation, amendment commit, new usability results or device sign-off
-is implied. Scope: the signed-in photographer's Library on iPhone and Android.
+**0.7.0 follow-up · baseline: [PR #323](https://github.com/thecont1/manorama/pull/323).**
+The product decisions below are settled. The wall, its decision record and
+device sign-off are still outstanding. Scope: the photographer's Library on
+iPhone and Android, including authorised local work when the account service
+is unavailable. This is not a second redesign of the opening screen.
+
+### What the wall inherits
+
+- **One Library.** Follow the unified desktop model, not separate Online and
+  Offline screens. Show accessible work immediately. Request a connection,
+  sign-in or unlock only when the selected action needs it. Preserve the
+  existing authentication boundary: a cached preview is not permission to
+  open a gallery. Do not introduce a new mobile sign-out or unlock flow.
+- **Unlimited galleries.** Free and Visionary owners can create Cloud and
+  Local galleries without a count check. Changing plans never deletes,
+  hides, locks or unpublishes existing work. A pin adds a strip, not a
+  second gallery. See [gallery lifecycle](manorama-operations.md#gallery-lifecycle).
+- **Device storage, not a plan allowance.** Both plans have the same Vault
+  choices, including unlimited. Keep device preferences and saved copies
+  through a plan change. Distinguish a full device or a user-selected
+  storage limit from a subscription restriction.
+- **Camera Roll is a capability, not a gallery type.** Preserve the existing
+  opt-in trial starting at the first usable personal index. Browsing the
+  Library must not start it. After access ends, galleries already created
+  remain editable and publishable. Defer Camera Roll redesign, folder
+  selection and indexing changes to their own project.
 
 ## 1. What success looks like
 
@@ -48,12 +71,12 @@ pixels. A portrait and a panorama occupy identical slots, not identical ink.
   web, change visitor UI, or touch **viewer** house plates, cadence, visibility
   and click safety. Picker and Global View have their own matrix contracts.
 - Preserve pinned strips **and** home entries, hidden-gallery protection,
-  offline access, read-only states, tier enforcement, provider data and vault
+  offline access, genuine legacy restrictions, provider data and Vault
   boundaries. Never obtain missing covers by storing image bytes server-side.
 
 ## 2. Findings to carry forward
 
-Baseline: two supplied captures and source review. **18/40** on Nielsen's
+Historical critique, before #323: two supplied captures and source review. **18/40** on Nielsen's
 heuristics; **5/8** cognitive-load failures (focus, chunking, hierarchy,
 choice load, progressive disclosure). These are design judgments, not task
 timings. No device, assistive-technology or network diagnosis was made.
@@ -66,10 +89,10 @@ timings. No device, assistive-technology or network diagnosis was made.
 | Consistency | 2 | Do Cloud and Local share recognisable actions? |
 | Error prevention | 2 | Can someone open actions without opening the gallery? |
 | Recognition | 2 | Can similar titles be distinguished without recall? |
-| Efficiency | 1 | Can a returning owner locate older work among 99 entries? |
+| Efficiency | 1 | Can a returning owner locate older work among hundreds of entries? |
 | Minimalism | 2 | Do photographs win over chrome and account information? |
 | Recovery | 1 | Is there an appropriate next step for a failed cover? |
-| Help | 1 | Can a new owner understand device availability and modes? |
+| Help | 1 | Can an owner tell what opens here and what needs another device or a connection? |
 
 Keep the visible Add Gallery action, honest image proportions and collapsible
 Cloud/Local groups. The generic feed impression came from the combination of
@@ -77,8 +100,9 @@ wallpaper, floating buttons, panel borders, uneven captions and unfinished
 advertising. Removing the wall itself would solve the wrong problem.
 
 Do not turn observations into diagnoses. Verify the apparent logo clipping
-against real safe areas. Reconcile the displayed 14 Cloud + 15 Local versus
-30 account galleries from the underlying membership before changing counts.
+against real safe areas. The old 14 Cloud + 15 Local versus 30 account
+example is not a quota bug. Trace membership in a fresh fixture before
+changing counts. Never reveal protected titles to explain a total.
 A dark photograph is not evidence of a failed request. Historical device
 results in the executed plan are useful comparisons, not proof for this pass.
 
@@ -90,9 +114,19 @@ first. The dimensions below are **prototype defaults**, not owner mandates.
 
 ### 0. Freeze the comparison
 
-- [ ] Trace `native/islands/GalleryList.tsx` from account loading through
-  Pinned, Cloud, device records, mirrors, Hidden and saved/offline states.
-  Record which routes use `NativeLibraryGrid` and which bypass it.
+Start from the rendering paths in `native/islands/GalleryList.tsx`. The
+same section heading does not guarantee the same tile implementation.
+
+| Surface | Current path | Required outcome |
+| --- | --- | --- |
+| Cloud, unlocked Hidden, Saved on this device | `NativeLibraryGrid` with account or cached rows | Equal slots, shared title and actions; keep saved-only access during account failure. |
+| Local on this phone | `deviceTileCard` in `lib-device-grid` | Same geometry; open the device copy, not a network substitute. |
+| Other-device records | `DeviceGalleriesGrid` | Same geometry; identify the device and offer only valid actions, including a linked published gallery when available. |
+| Pinned | Separate strip list | Retain strips and home tiles. Do not apply square wall slots to the strips. |
+
+- [ ] Confirm these paths on the baseline build, including which surfaces
+  remain reachable when disconnected, signed out or locked. Record the
+  differences before changing presentation.
 - [ ] Capture comparable before/after views with the same permitted images,
   ordering, theme, text size and scroll position: first fold, mid-list,
   Cloud/Local boundary, final row, missing media and an open actions menu.
@@ -111,7 +145,8 @@ first. The dimensions below are **prototype defaults**, not owner mandates.
   short-list tail, repeated breaks and column foot, not just the first slot.
 - [ ] Keep account status in its current location before and after loading.
   Use secondary text and a quiet action rather than a competing raised panel.
-  Retain actionable limit, billing and read-only warnings.
+  Preserve Settings, Explore Visionary, save progress and actionable
+  storage, billing or genuine legacy warnings. Never show quota pressure.
 - [ ] Isolate Library styles from viewer wallpaper. Use the flat owner ground
   (`#0a0a0a` dark, `#f3f0e8` light), square photographs and restrained rules.
   No decorative texture, repeated card shadows, faux glass or entrance motion.
@@ -126,7 +161,9 @@ Account status and its actions remain available. Viewer tests remain intact.
 - [ ] In `native/islands/LibraryGrid.tsx`, `native/lib/library-masonry.ts`
   and `native/styles.css`, separate slot geometry from media measurement.
   Prefer ordinary row-major CSS grid in the phone path. Retire explicit row
-  spans, panorama breaks and shortest-column packing there. Keep newest-first
+  spans, panorama breaks and shortest-column packing there. Share the slot
+  rules with both Local paths rather than just changing the Cloud grid.
+  Keep newest-first
   data order, DOM order, visual order and focus order aligned within sections.
 - [ ] Start with three equal columns, 2 CSS px internal gaps and zero outer
   gallery gutters. Keep headings and touch controls inside safe insets.
@@ -154,7 +191,8 @@ No tile moves as covers arrive. No horizontal scroll or hinge obstruction.
 
 ### 3. P1 /normalize - make opening and managing distinct
 
-- [ ] Make cover and title one open action where opening is available. Place
+- [ ] Refactor the compact cover button in `LibraryRail.tsx` so cover and
+  title form one open action where available. Leave strip cells alone. Place
   a separate, visually quiet 44 x 44 minimum actions button in the title band,
   never over media. Use sibling controls, not nested buttons. Label actions
   with the full gallery name. Keep the full name available in the menu or
@@ -187,7 +225,10 @@ or elapsed time. Examples below are draft copy, subject to the label guide.
 | Retryable failure | "Cover unavailable" | Offer Retry outside the image; retry only this cover |
 | Unknown cause | Neutral unavailable message | Never claim deletion, corruption or encryption without evidence |
 
-- [ ] Keep preview failure separate from gallery-open capability. Distinguish
+- [ ] Determine preview state and open capability independently. A missing
+  preview must not block an accessible local gallery; a cached cover must
+  not promise that the originals are available. A connection prompt belongs
+  to the requested action, never to Library entry. Distinguish
   an empty account (one sentence and Add) from account-load failure (recovery
   plus permitted saved copies). Preserve successful add/open feedback.
 - [ ] Check `native/lib/library-media.ts`, cover warmup and vault identity.
@@ -207,11 +248,12 @@ wall, leaks protected metadata or discards a working local copy.
 - [ ] Keep Add Gallery easy to find. Give Quiet view and the Galleries /
   Camera Roll switch unambiguous names and states. Use directional chevrons
   and accurate expanded semantics, not checkmark-like badges.
-- [ ] Explain Local availability once where needed. Account usage comes from
-  the authoritative account total (Free 9, Visionary 99); each device mirror
-  counts once per device, pins add nothing. Section counts describe section
-  membership, not a new quota calculation. Check hidden and read-only records
-  without exposing protected information. Do not infer totals from visible DOM.
+- [ ] Explain Local availability once where needed. Keep the existing
+  informational account total, section membership counts and complete
+  saved-copy count distinct. Do not add them together, infer totals from
+  visible tiles or expose hidden names. Keep actual Vault bytes separate
+  from gallery counts. No plan denominator, remaining slots or upgrade
+  prompt tied to the size of the collection.
 - [ ] Test whether owners can find older work and reach Add from deep in the
   list. If scanning still fails, document a separate proposal for name search
   or a return shortcut. Sort, filters, batch tools and a persistent toolbar
@@ -228,7 +270,9 @@ can tell which galleries are accessible here without opening each one.
 | --- | --- |
 | Unit/component | Extend `LibraryGrid.test.tsx`, `library-masonry.test.ts`, `LibraryRail.test.ts`, media, metrics, warmup and ad-break coverage. Test equal slots, DPR limits, order, state transitions, pin duplication rules, account presence and absence of retired slots. Explain any superseded expectations; never skip tests to obtain green. |
 | Browser | Review `specs/home-library.playwright.ts`, `library-lean`, `library-quiet`, `library-hidden` and `add-to-library`. Assert measured rectangles before/after decode, separate hit targets, full accessible names, menu dismissal and scroll restoration. Exercise slot boundaries at 5/6/7 galleries and repeated-break lengths. |
-| Scale | Empty, one, incomplete row, 9, 30 and 99; mixed Cloud/Local, pinned, locked, read-only and saved copies. Compare cold/warm metrics to phase 0. Investigate regressions rather than inventing performance numbers. |
+| Scale | Empty, one, incomplete row, 30, 100 and 500 galleries on both plans. Include mixed Cloud/Local, pinned, hidden, legacy read-only and saved copies. Compare first visible covers, request count, scroll stability and return position to phase 0. |
+| Availability | Cold and warm starts, no network, failed account request, reconnect, locked copy, missing preview and other-device record. Assert no mode switch, no duplicate rows on reconnect and no disclosure while locked. |
+| Plan change | With more than 99 galleries, transition from Visionary to Free. Verify Add still works, pins and URLs survive, saved copies and Vault settings stay intact, and an existing Camera Roll gallery remains editable and publishable. Verify Library entry does not activate a trial. |
 | Responsive | 320, 375, 390, 430 and 559/560/561 CSS px; portrait, landscape, compact fold and divided pane. Check light/dark, increased type, 200% text, reduced motion, safe areas and real Android/iPhone touch. |
 | Accessibility | WCAG AA: normal text 4.5:1, large text and meaningful UI boundaries 3:1, visible focus, 44px targets, non-colour cues, no focus traps. Test VoiceOver, TalkBack and hardware keyboard. Announce user-triggered outcomes without a chorus of cover updates. |
 
@@ -257,8 +301,9 @@ the six-state set alone does not prove scrolling or recovery.
 
 1. **Casey, one-handed:** open a gallery, return, open its menu, dismiss it
    and collapse a section. Record mis-taps, lost position or unclear state.
-2. **Alex, 99 galleries:** locate an older, similarly named gallery, pin it
+2. **Alex, 500 galleries:** locate an older, similarly named gallery, pin it
    and find it in both places. Record wrong opens, search time and count changes.
+   Confirm that returning from the viewer restores the same row.
 3. **Asha, photographer:** distinguish a black image from a locked, offline
    or failed cover. Recover a retryable preview and open a saved gallery
    offline. Check that the first and last screenfuls feel like her work.
