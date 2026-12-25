@@ -3,7 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { Window } from 'happy-dom'
 import { flushSync, render } from 'hono/jsx/dom'
 import { useState } from 'hono/jsx'
-import { coverDrawing, LibraryCover, LibraryRail } from './LibraryRail'
+import { coverDrawing, coverPaper, LibraryCover, LibraryRail } from './LibraryRail'
 import { LibraryDeviceStatus } from './GalleryList'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import type { LibraryMediaCell, LibraryMediaLease } from '../lib/library-media'
@@ -106,6 +106,16 @@ const recordedLoader = (): RecordedLoader => {
   }
   return recorded
 }
+
+test('paper and motif are stable independent draws', () => {
+  const a = 'offline-gallery:v1:0000000100000007'
+  const b = 'offline-gallery:v1:0000000200000007'
+  const c = 'offline-gallery:v1:0000000100000008'
+  expect(coverPaper(a)).not.toBe(coverPaper(b))
+  expect(coverPaper(a)).toBe(coverPaper(c))
+  expect(coverDrawing(a)).toBe(coverDrawing(b))
+  expect(coverDrawing(a)).not.toBe(coverDrawing(c))
+})
 
 test('unavailable encrypted covers draw a stable borderless motif without a visible error label', async () => {
   const host = dom.document.createElement('div') as unknown as HTMLElement

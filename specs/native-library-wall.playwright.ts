@@ -44,7 +44,7 @@ test.describe('phone Library wall', () => {
   test.skip(!origin, 'Requires the native fixture')
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })
 
-  test('locked galleries use the artwork edge to edge without a broken image or label', async ({ page }) => {
+  test('locked galleries centre smaller drawings on coloured squares without a broken image or label', async ({ page }) => {
     const tiles = await openWall(page, 3, 'free', true)
     await expect(page.locator('.native-library-layout')).toHaveCSS('background-image', /app-canvas-/)
     await expect(tiles.locator('.native-cover-doodle')).toHaveCount(3)
@@ -55,11 +55,21 @@ test.describe('phone Library wall', () => {
       const scale = svg.getScreenCTM()!.a
       const stroke = parseFloat(getComputedStyle(svg).strokeWidth)
       const slot = svg.closest('.native-library-cover-slot')!.getBoundingClientRect()
+      const paper = svg.parentElement!.getBoundingClientRect()
+      const art = svg.getBoundingClientRect()
       return { drawn: (Math.max(box.width, box.height) + stroke) * scale, edge: slot.width,
+        colour: getComputedStyle(svg.parentElement!).backgroundColor,
+        paper: [paper.width, paper.height],
+        dx: art.x + art.width / 2 - slot.x - slot.width / 2,
+        dy: art.y + art.height / 2 - slot.y - slot.height / 2,
         border: getComputedStyle(svg.parentElement!).borderWidth }
     }))
-    for (const { drawn, edge, border } of sizes) {
-      expect(Math.abs(drawn - edge)).toBeLessThan(1)
+    for (const { drawn, edge, border, colour, paper, dx, dy } of sizes) {
+      expect(Math.abs(drawn - edge * .6)).toBeLessThan(1)
+      expect(colour).toMatch(/^rgb\(/)
+      expect(paper).toEqual([edge, edge])
+      expect(Math.abs(dx)).toBeLessThan(1)
+      expect(Math.abs(dy)).toBeLessThan(1)
       expect(border).toBe('0px')
     }
   })

@@ -21,6 +21,16 @@ import { motifs } from '../../scripts/doodle-lab/motifs'
 // The Vault id already ends in a uniformly distributed digest. Using it
 // as the draw keeps a gallery recognisable across remounts and restarts.
 const drawings = motifs.filter(motif => motif.family !== 'marks')
+// Draw the paper colour from a different part of the digest so a motif
+// can appear on several colours without changing on scroll or relaunch.
+const papers = [
+  '#e99b80', '#a4c4e5', '#dbafce', '#9dcbb4', '#e6bf72', '#bcafe2',
+  '#e995a6', '#87c7cd', '#c2cd85', '#ebae79', '#a6b5d6', '#d7c3a2',
+]
+export function coverPaper(id: string) {
+  const seed = Number.parseInt(id.slice(-16, -8), 16)
+  return papers[(Number.isFinite(seed) ? seed : 0) % papers.length]
+}
 export function coverDrawing(id: string) {
   const seed = Number.parseInt(id.slice(-8), 16)
   return drawings[(Number.isFinite(seed) ? seed : 0) % drawings.length]
@@ -296,7 +306,7 @@ const RailCell = ({
   const doodle = (encryptedCell || image.encryptedCover) && failed
   if (compact) return (
     <span class={doodle ? 'lib-th native-library-cover native-doodle-cover' : 'lib-th native-library-cover'}
-      style={doodle ? undefined : cellStyle} data-rail-cell data-at={index}>
+      style={doodle ? { '--cover-paper': coverPaper(galleryId) } : cellStyle} data-rail-cell data-at={index}>
       {media}
       {doodle ? <DoodleCover id={galleryId} /> : failed ? <span class="native-cover-note">{navigator.onLine === false ? 'Cover offline' : 'Preview unavailable'}</span> : null}
     </span>

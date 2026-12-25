@@ -1134,7 +1134,7 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 }
 .native-cover-note { font-size: .75rem; font-weight: 400; color: var(--m-secondary); text-align: center; }
 .native-library-layout .native-gallery-list .lib-card .native-library-cover.native-doodle-cover {
-  background: transparent;
+  background: var(--cover-paper);
   border: 0;
   box-shadow: none;
   aspect-ratio: 1;
@@ -1144,9 +1144,9 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 .native-doodle-cover img { position: absolute; visibility: hidden; }
 .native-cover-doodle {
   display: block;
-  width: 100%;
-  height: 100%;
-  color: var(--m-secondary);
+  width: 60%;
+  height: 60%;
+  color: #252323;
   pointer-events: none;
 }
 .native-library-layout .native-library-compact-card .lib-card-title-text {
