@@ -138,24 +138,15 @@ describe('NativeLibraryGrid', () => {
     expect(list.querySelector<HTMLElement>('[data-tile="after"]')?.style.gridRow).not.toBe('')
   })
 
-  test('a feed break spans the grid without becoming a numbered gallery tile', async () => {
-    const adBreak = (
-      <li class="native-library-ad-break" data-library-ad-break="1" role="presentation">
-        <aside class="native-account-ad"><span>Advertisement</span></aside>
-      </li>
-    )
+  test('every gallery has a consecutive accessible position', async () => {
     const { list } = await mountGrid([
       card('one', 1200, 800),
       card('two', 800, 1200),
-      adBreak as ReturnType<typeof card>,
       card('three', 1200, 1200),
     ])
     await measureAtWidth(list, 371)
 
-    const item = list.querySelector<HTMLElement>('.native-library-ad-break')!
-    expect(item.style.gridColumn).toBe('1 / -1')
-    expect(item.dataset.posinset).toBeUndefined()
-    expect(item.getAttribute('aria-posinset')).toBeNull()
+    expect(list.children).toHaveLength(3)
     const tiles = [...list.querySelectorAll<HTMLElement>('[data-tile]')]
     expect(tiles.map((tile) => tile.dataset.posinset)).toEqual(['1', '2', '3'])
     expect(tiles.map((tile) => tile.getAttribute('aria-setsize'))).toEqual(['3', '3', '3'])

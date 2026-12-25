@@ -1,4 +1,3 @@
-import type { Child } from 'hono/jsx'
 import type { FoldSegment } from '../../packages/core/fold'
 import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import type { AuthProvider } from '../lib/session'
@@ -10,7 +9,6 @@ type Props = {
   onSignIn?: (provider: AuthProvider) => void
   authError?: string | null
   pendingQuickAdd: boolean
-  accountAdAside?: Child
   onPrivacy: () => void
   onAuthor: () => void
 }
@@ -18,7 +16,7 @@ type Props = {
 /** The native door: the wordmark, Library headline and full-width
  *  provider actions — Apple first on iOS, Google first on Android, where an
  *  Apple button leading the list reads as someone else's app. */
-export default function Welcome({ regions, signedIn, onSignIn, authError, pendingQuickAdd, accountAdAside, onPrivacy, onAuthor }: Props) {
+export default function Welcome({ regions, signedIn, onSignIn, authError, pendingQuickAdd, onPrivacy, onAuthor }: Props) {
   const [first, second] = regions ?? []
   const divided = first && second && (second.x > first.x + first.width || second.y > first.y + first.height)
   const regionStyle = ({ x, y, width, height }: FoldSegment) => ({
@@ -33,7 +31,6 @@ export default function Welcome({ regions, signedIn, onSignIn, authError, pendin
       </div>
   )
   const actions = <>
-      {accountAdAside}
       {signedIn === false && onSignIn ? <div class="native-welcome-providers">
         {[...SIGN_IN_PROVIDERS]
           .sort((a, b) => {

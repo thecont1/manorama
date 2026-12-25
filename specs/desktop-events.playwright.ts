@@ -218,6 +218,10 @@ const waitForReadyCovers = async (page: Page) => {
 }
 
 test('Library and Settings only probe, declare and clear; activation alone scans', async ({ page }) => {
+  const adRequests: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.includes('/ads/')) adRequests.push(request.url())
+  })
   const { network, errors } = await openFixture(page, {
     clusters: EVENTS,
     status: { ...RAW_DUMP_NOT_CONFIGURED },
@@ -226,6 +230,8 @@ test('Library and Settings only probe, declare and clear; activation alone scans
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible()
   await expect(page.locator('.gallery-list').getByText('Bangkok Rain', { exact: true }).first()).toBeVisible()
   await expect(page.locator('[data-camera-roll-mode]')).toHaveCount(0)
+  await expect(page.locator('.account-ad, [data-account-ad], [data-ad-frame]')).toHaveCount(0)
+  expect(adRequests).toEqual([])
   await expect(page.locator('[data-event-card]')).toHaveCount(0)
   const libraryCommands = await eventCommands(page)
   expect(libraryCommands.length).toBeGreaterThan(0)

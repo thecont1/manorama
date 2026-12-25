@@ -796,10 +796,6 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .lib-menu button:disabled { color: rgba(var(--ink), .35); cursor: default; }
 .lib-menu .lib-menu-danger:not(:disabled) { color: rgb(214, 88, 88); }
 
-/* Sponsored placement cadence: 24px under the Library status block,
-   40px before the first card. */
-.native-list-card > .native-account-ad { margin: 24px 0 40px; }
-
 .native-library-heading,
 .native-settings-heading {
   display: flex;
@@ -819,9 +815,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-library-heading h1,
 .native-settings-heading h1 { margin: 0; font-size: var(--m-fs-title); line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variation-settings: "opsz" 36; }
 
-/* One status line under the title: vault activity first, then the kept
-   count. It keeps its line even when empty so the sponsored slot does not
-   jump. */
+/* Reserve a stable status line for vault activity and the kept count. */
 .native-library-finding {
   min-height: 1.6em;
   margin: 0;
@@ -925,7 +919,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   position: fixed;
   inset: 0;
   display: grid;
-  grid-template-areas: 'tools' 'galleries' 'sponsor';
+  grid-template-areas: 'tools' 'galleries' 'legal';
   grid-template-columns: minmax(0, 1fr);
   place-items: stretch;
   align-content: start;
@@ -952,8 +946,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 .native-library-tools .native-lib-foot { margin: 12px 0 0; }
 .native-lib-foot-line { margin: 0; line-height: 1.25; }
 .native-lib-foot-line + .native-lib-foot-line { margin-top: 2px; }
-.native-library-layout .native-library-sponsor { grid-area: sponsor; padding: 0 20px 20px; }
-.native-library-layout .native-account-ad { margin: 20px 0 0; }
+.native-library-layout .native-library-legal { grid-area: legal; padding: 0 20px 20px; }
 .native-library-footer { flex-direction: column; align-items: flex-start; gap: 0; margin-top: 24px; padding: 0; }
 .native-library-footer button { min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 /* A 44px touch box inside a sentence inflates its line box — that was the
@@ -1319,18 +1312,17 @@ body.manorama-native:has(.native-welcome) { padding: 0; overflow-y: auto; }
 .native-welcome-provider svg { width: 20px; height: 20px; flex: none; }
 .native-welcome-provider:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 3px; }
 .native-welcome-note { margin: 0; color: var(--m-secondary); line-height: 1.5; }
-.native-welcome > .native-account-ad { width: min(100%, 480px); }
 .native-welcome .site-footer { margin-top: auto; width: 100%; }
 /* Place the middle sign-in button at 75% of the mobile viewport. Keep
    everything in flow so large text, notes and the footer can scroll. */
 @media (orientation: portrait) {
-  .native-welcome:not([data-welcome-divided]):has(.native-welcome-providers):not(:has(.native-account-ad)) {
+  .native-welcome:not([data-welcome-divided]):has(.native-welcome-providers) {
     --welcome-top: calc(20px + var(--native-safe-top));
     --welcome-gap: 16px;
     padding-block: var(--welcome-top) var(--native-safe-bottom);
     gap: var(--welcome-gap);
   }
-  .native-welcome:not([data-welcome-divided]):has(.native-welcome-providers):not(:has(.native-account-ad)) .native-welcome-focal {
+  .native-welcome:not([data-welcome-divided]):has(.native-welcome-providers) .native-welcome-focal {
     margin-top: 0;
     align-content: center;
     min-height: calc(75dvh - var(--welcome-top) - var(--welcome-gap) - 1.5 * var(--provider-height) - var(--provider-gap));
@@ -1346,7 +1338,7 @@ body.manorama-native:has(.native-welcome) { padding: 0; overflow-y: auto; }
   .native-welcome { padding-inline: max(48px, calc((100vw - 800px) / 2)); }
 }
 @media (min-width: 600px) and (orientation: landscape) {
-  body:not([data-native-fold-divided]) .native-welcome:has(.native-welcome-providers):not(:has(.native-account-ad)) {
+  body:not([data-native-fold-divided]) .native-welcome:has(.native-welcome-providers) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: 1fr auto auto 1fr;

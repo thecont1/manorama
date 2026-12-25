@@ -14,7 +14,7 @@ const photo = (index: number): GalleryImage => ({
   c2pa: false,
   placeholder: svg(`ph ${index + 1}`),
 })
-// ~30 stills — enough frames for a house plate to exist — plus one real
+// A long strip of stills plus one real
 // video at index 3 (ffmpeg-generated H.264, served by the fixture server).
 const videoItem = {
   ...photo(3),
@@ -169,7 +169,7 @@ test('active video pauses while suspended and resumes on unsuspend', async ({ pa
   await page.emulateMedia({ reducedMotion: 'no-preference' })
 })
 
-test('ad plate CTA is not actionable while suspended', async ({ page }) => {
+test('Details never exposes an advertising action', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   const openedUrls: string[] = []
   await page.route('**://ads.*', (route) => {
@@ -178,12 +178,10 @@ test('ad plate CTA is not actionable while suspended', async ({ page }) => {
   })
   await openFixture(page)
   await dismissCurtain(page)
-  // Walk the strip to the plate; CTA present proves the plate rendered.
-  const cta = page.locator('[data-ad-frame] a, [data-ad-frame] button').first()
-  if ((await cta.count()) === 0) test.skip(true, 'no house plate in fixture')
-  await cta.scrollIntoViewIfNeeded()
+  const placements = page.locator('[data-ad-frame], .ad-plate-cta')
+  await expect(placements).toHaveCount(0)
   await page.locator('#toggle-details').click()
-  await cta.click({ force: true }).catch(() => {})
+  await expect(placements).toHaveCount(0)
   expect(openedUrls).toEqual([])
   await page.locator('#toggle-details').click()
 })

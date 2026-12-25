@@ -450,40 +450,8 @@ describeNative('Duo responsive Spread', () => {
       await expect(compactGrid).toHaveCount(1)
       const gridWidth = await compactGrid.evaluate((node) => node.getBoundingClientRect().width)
       const phoneGrid = gridWidth > 0 && gridWidth <= 560
-      // Closed poses are one scrolling feed even at 678px wide; book,
-      // laptop and flat are the spread shells and keep the column-foot slot.
-      const inFeedAd = state === 'closed'
-      const ad = library.locator('[data-account-ad]')
-      const artwork = ad.locator('img')
-      await expect.poll(() => artwork.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
-      const adBox = (await ad.boundingBox())!
-      const frame = ad.locator('.native-account-ad-frame')
-      await expect(frame).toBeVisible()
-      const frameBox = (await frame.boundingBox())!
-      const imageBox = (await artwork.boundingBox())!
-      const badgeBox = (await ad.locator('.native-account-ad-badge').boundingBox())!
-      const copyBox = (await ad.locator('.native-account-ad-copy').boundingBox())!
-      const pixels = await artwork.evaluate((node) => ({ width: (node as HTMLImageElement).naturalWidth, height: (node as HTMLImageElement).naturalHeight }))
-      expect(frameBox.width).toBeGreaterThan(0)
-      expect(frameBox.width).toBeLessThanOrEqual(adBox.width)
-      expect(imageBox.width).toBeCloseTo(frameBox.width, 0)
-      expect(imageBox.height).toBeCloseTo(frameBox.height, 0)
-      if (inFeedAd) {
-        expect(await ad.evaluate((node) => node.closest('.native-library-ad-break')?.parentElement?.id)).toBe('native-cloud-list')
-        expect(await ad.evaluate((node) => {
-          const item = node.closest('.native-library-ad-break')
-          return item?.parentElement ? Array.from(item.parentElement.children).indexOf(item) : -1
-        })).toBe(6)
-        expect(frameBox.height).toBeLessThanOrEqual(Math.min(300, height * .33) + .5)
-        expect(await artwork.evaluate((node) => getComputedStyle(node).objectFit)).toBe('contain')
-      } else {
-        expect(await ad.evaluate((node) => Boolean(node.closest('#native-cloud-list')))).toBe(false)
-        expect(await ad.evaluate((node) => Boolean(node.closest('.native-library-sponsor')))).toBe(true)
-        expect(imageBox.width / imageBox.height).toBeCloseTo(pixels.width / pixels.height, 2)
-      }
-      expect(badgeBox.y + badgeBox.height).toBeLessThanOrEqual(frameBox.y)
-      expect(copyBox.y).toBeGreaterThanOrEqual(frameBox.y + frameBox.height)
-      await expect(ad.locator('.native-account-ad-sub')).toBeVisible()
+      await expect(library.locator('[data-account-ad], [data-account-ad-repeat], [data-library-ad-break], .native-library-sponsor')).toHaveCount(0)
+      expect(await compactGrid.evaluate(node => [...node.children].every(tile => tile.querySelector('[data-lib-card]')))).toBe(true)
       await expect(library.locator('.native-library-footer')).toContainText('© 2026 Mahesh Shantaram')
       const actionBoxes = await library.locator('.native-library-actions button').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))
       expect(Math.max(...actionBoxes.map((box) => box.y)) - Math.min(...actionBoxes.map((box) => box.y))).toBeLessThan(1)

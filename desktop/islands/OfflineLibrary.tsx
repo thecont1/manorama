@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'hono/jsx'
 import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
-import { houseAdFrameFor } from '../../app/lib/adframe'
 import { OfflineUnlockError, type OfflineUnlockResult } from '../lib/offline-access'
 import type { OfflineCardDetail } from '../lib/offline-card-details'
 import { cardCountSource, formatMediaCount } from '../../packages/core/imagesource'
@@ -277,7 +276,6 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
             galleryTitle={lease.manifest.title}
             images={lease.manifest.images}
             settings={lease.settings}
-            plate={houseAdFrameFor(viewer.rowId)}
             encryptedResolver={lease.encryptedResolver ?? null}
             galleryId={viewer.rowId}
             allowFullscreen={false}

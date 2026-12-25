@@ -8,8 +8,6 @@ import { Window } from 'happy-dom'
 import { flushSync, render } from 'hono/jsx/dom'
 import { useState } from 'hono/jsx'
 import GalleryList from './GalleryList'
-import type { AdFrame } from '../../packages/core/adframe'
-import type { AdPolicyInput } from '../lib/ads'
 import type { BillingState, RevenueCatBilling } from '../lib/billing'
 import * as encryptedClientModule from '../../app/lib/encrypted-client'
 import { configureEncryptedDisplayKeyStore, releaseEncryptedGallery } from '../../app/lib/encrypted-display'
@@ -18,9 +16,8 @@ import { GALLERY_STREAM_ONLY_KEY, galleryPolicyKey } from '../lib/vault-settings
 import { newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
 
 /**
- * The account slot is a lifecycle feature — entitlement flips and slow
- * resolutions happen between renders — so it is exercised through a mounted
- * island, not a stringified function. `requestAnimationFrame` is queued by
+ * Exercise entitlement changes and reconnects through a mounted account
+ * surface. `requestAnimationFrame` is queued by
  * hand (hono flushes effects inside it), which makes every async boundary in
  * these tests a deliberate step instead of a sleep.
  */
@@ -38,7 +35,7 @@ const runFrames = () => {
   frames = []
   for (const frame of queued) frame.callback(0)
 }
-/** Drain effects, microtask state flushes and any creative they resolve. */
+/** Drain effects and microtask state flushes. */
 const settle = async () => {
   for (let round = 0; round < 6; round += 1) {
     runFrames()
@@ -102,17 +99,6 @@ afterAll(() => {
   // restored-to-undefined rAF turns those stray renders into TypeErrors.
 })
 
-type Loader = (input: AdPolicyInput) => Promise<AdFrame | null>
-
-const houseFrame = (overrides: Partial<AdFrame> = {}): AdFrame => ({
-  id: 'manorama-house-plate',
-  advertiser: 'manorama',
-  headline: 'More photographs, quietly shared.',
-  badge: 'Advertisement',
-  provider: 'manorama-house',
-  ...overrides,
-})
-
 const entitlement = (tier: 'free' | 'pro'): BillingState => ({
   tier,
   isPro: tier === 'pro',
@@ -127,7 +113,7 @@ type Controls = {
 /** Mounts the real island under a harness the test can flip: tier changes and
  *  an unmount are driven from outside, exactly as RevenueCat and navigation
  *  would drive them in the app. */
-const mount = (options: { billing?: BillingState; loader?: Loader } = {}) => {
+const mount = (options: { billing?: BillingState } = {}) => {
   const controls: Controls = { setBilling: () => {}, setSurface: () => {} }
   const Harness = () => {
     const [billingState, setBillingState] = useState<BillingState | undefined>(options.billing)
@@ -138,7 +124,6 @@ const mount = (options: { billing?: BillingState; loader?: Loader } = {}) => {
       <GalleryList
         apiBase="https://manorama.xyz"
         billingState={billingState}
-        accountAdLoader={options.loader}
         onSignIn={() => {}}
         billing={{} as RevenueCatBilling}
       />
@@ -152,215 +137,30 @@ const mount = (options: { billing?: BillingState; loader?: Loader } = {}) => {
   return { container, controls }
 }
 
-const slots = (container: HTMLElement) => container.querySelectorAll('[data-account-ad]')
-
-describe('account slot entitlement', () => {
-  test('free renders exactly one labelled house slot from the default policy', async () => {
-    const { container } = mount({ billing: entitlement('free') })
-    await settle()
-
-    const found = slots(container)
-    expect(found).toHaveLength(1)
-    const slot = found[0]
-    expect(slot.getAttribute('aria-label')).toBe('Advertisement: manorama')
-    expect(slot.getAttribute('class')).toContain('native-account-ad')
-    expect(slot.textContent).toContain('More photographs, quietly shared.')
-    // The label is visible, not only announced.
-    expect(slot.textContent).toContain('Advertisement')
-    // The house creative's CTA renders like the viewer's plate does: an
-    // external, rel-guarded link, never an in-webview navigation.
-    const cta = slot.querySelector('a.native-account-ad-cta')
-    expect(cta).not.toBeNull()
-    expect(cta?.getAttribute('href')).toBe('https://manorama.xyz')
-    expect(cta?.getAttribute('target')).toBe('_blank')
-    expect(cta?.getAttribute('rel')).toContain('noopener')
-    expect(cta?.textContent).toContain('Explore manorama')
-  })
-
-  test('ad artwork keeps its own ratio at the shared slot size', async () => {
-    // House creative is chrome, not a photograph — no pixel-honesty clamp;
-    // the slot takes the shared treatment: the frame carries the decoded
-    // ratio and the image fills it whole.
-    const { container, controls } = mount({ billing: entitlement('free'), loader: async () => houseFrame({ image: { src: '/ads/house-1.jpg', width: 900, height: 1200 } }) })
-    await settle()
-    const image = container.querySelector('.native-account-ad-frame img') as HTMLImageElement
-    Object.defineProperties(image, { naturalWidth: { value: 180 }, naturalHeight: { value: 240 } })
-    image.dispatchEvent(new dom.Event('load') as unknown as Event)
-    await settle()
-    const frame = container.querySelector('.native-account-ad-frame') as HTMLElement
-    expect(image.style.height).toBe('')
-    expect(frame.style.aspectRatio).toBe('180 / 240')
-    controls.setSurface(false)
-    await settle()
-  })
-
-  test('pro renders the slot under its own tier — the loader sees pro', async () => {
-    const inputs: AdPolicyInput[] = []
-    const loader: Loader = async (input) => {
-      inputs.push(input)
-      return houseFrame()
-    }
-    const { container } = mount({ billing: entitlement('pro'), loader })
-    await settle()
-
-    // House plates are for every tier; Pro's promise is only that no
-    // third-party network is ever consulted, which lives in the policy.
-    expect(slots(container)).toHaveLength(1)
-    expect(inputs).toHaveLength(1)
-    expect(inputs[0].tier).toBe('pro')
-  })
-
-  test('the master switch hides the slot for a resolved free tier', async () => {
-    const inputs: AdPolicyInput[] = []
-    const loader: Loader = async (input) => {
-      inputs.push(input)
-      return houseFrame()
-    }
-    const originalFetch = globalThis.fetch
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
-      if (url.includes('/api/ads/visibility')) {
-        return new Response(JSON.stringify({ show: false, day: '2026-10-01' }), {
-          status: 200, headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      return originalFetch(input, init)
+describe('ad-free account surfaces', () => {
+  test('Welcome stays ad-free through entitlement changes and reconnect', async () => {
+    const requests: string[] = []
+    const previous = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests.push(input instanceof Request ? input.url : String(input))
+      return new Response('{}', { status: 404 })
     }) as typeof fetch
     try {
-      const { container } = mount({ billing: entitlement('free'), loader })
+      const { container, controls } = mount()
       await settle()
-
-      // The loader is asked with the suppression in effect and resolves to
-      // nothing; the render gate independently refuses a stale slot.
-      expect(inputs.at(-1)?.visible).toBe(false)
-      expect(slots(container)).toHaveLength(0)
+      for (const tier of ['free', 'pro', 'free'] as const) {
+        controls.setBilling(entitlement(tier))
+        dom.dispatchEvent(new dom.Event('online'))
+        await settle()
+        expect(container.querySelector('.native-welcome')).not.toBeNull()
+        expect(container.querySelector('[data-account-ad], .native-account-ad, [data-library-ad-break]')).toBeNull()
+      }
+      controls.setSurface(false)
+      await settle()
+      expect(requests.filter(url => url.includes('/ads/'))).toEqual([])
     } finally {
-      globalThis.fetch = originalFetch
+      globalThis.fetch = previous
     }
-  })
-
-  test('unresolved entitlement renders no slot and never asks for a creative', async () => {
-    let requests = 0
-    const loader: Loader = async () => {
-      requests += 1
-      return houseFrame()
-    }
-    const { container } = mount({ loader })
-    await settle()
-
-    expect(slots(container)).toHaveLength(0)
-    expect(requests).toBe(0)
-  })
-
-  test('free to pro keeps the slot while re-resolving under the new tier', async () => {
-    const inputs: AdPolicyInput[] = []
-    const loader: Loader = async (input) => {
-      inputs.push(input)
-      return houseFrame()
-    }
-    const { container, controls } = mount({ billing: entitlement('free'), loader })
-    await settle()
-    expect(slots(container)).toHaveLength(1)
-
-    flushSync(() => controls.setBilling(entitlement('pro')))
-
-    // House plates span tiers: the paint that learns Pro keeps the slot —
-    // no gap opens in the header where it used to be.
-    expect(slots(container)).toHaveLength(1)
-
-    await settle()
-    expect(slots(container)).toHaveLength(1)
-    expect(inputs.at(-1)?.tier).toBe('pro')
-  })
-})
-
-describe('account slot resolution lifecycle', () => {
-  test('a creative resolved after the tier changed cannot overwrite the new one', async () => {
-    const pending: { resolve?: (frame: AdFrame | null) => void }[] = []
-    const loader: Loader = () =>
-      new Promise((resolve) => {
-        pending.push({ resolve })
-      })
-    const { container, controls } = mount({ billing: entitlement('free'), loader })
-    await settle()
-    // The request went out while free and is still in flight.
-    expect(pending).toHaveLength(1)
-    // The plate is reserved from the moment the tier is known, because the
-    // live rectangle is positioned from this element's own rect; it carries
-    // the house creative until a fill arrives.
-    expect(slots(container)).toHaveLength(1)
-    expect(container.innerHTML).toContain('More photographs')
-
-    flushSync(() => controls.setBilling(entitlement('pro')))
-    await settle()
-    // The tier change issues a fresh request under the new tier.
-    expect(pending).toHaveLength(2)
-    pending[1].resolve?.(houseFrame({ id: 'pro-creative', headline: 'Pro creative' }))
-    await settle()
-
-    // The stale free-tier resolution lands after and must not overwrite it.
-    pending[0].resolve?.(houseFrame({ id: 'late-creative', headline: 'Late creative' }))
-    await settle()
-    expect(slots(container)).toHaveLength(1)
-    expect(container.innerHTML).toContain('Pro creative')
-    expect(container.innerHTML).not.toContain('Late creative')
-  })
-
-  test('a creative resolved after unmount cannot resurrect the slot', async () => {
-    const pending: { resolve?: (frame: AdFrame | null) => void } = {}
-    const loader: Loader = () =>
-      new Promise((resolve) => {
-        pending.resolve = resolve
-      })
-    const { container, controls } = mount({ billing: entitlement('free'), loader })
-    await settle()
-    expect(pending.resolve).toBeDefined()
-
-    flushSync(() => controls.setSurface(false))
-    expect(container.innerHTML).toBe('')
-
-    pending.resolve?.(houseFrame({ id: 'post-unmount', headline: 'Post unmount' }))
-    await settle()
-    expect(container.innerHTML).toBe('')
-  })
-
-  test('re-renders do not rotate the creative', async () => {
-    let requests = 0
-    const loader: Loader = async () => {
-      requests += 1
-      return houseFrame({ id: `creative-${requests}`, headline: `Creative ${requests}` })
-    }
-    const { container, controls } = mount({ billing: entitlement('free'), loader })
-    await settle()
-    expect(slots(container)).toHaveLength(1)
-    expect(container.innerHTML).toContain('Creative 1')
-    expect(requests).toBe(1)
-
-    // A same-tier billing refresh re-renders the island without changing
-    // entitlement...
-    flushSync(() => controls.setBilling(entitlement('free')))
-    await settle()
-    // ...and so does another same-tier billing refresh, the ordinary
-    // re-render this page sees while RevenueCat warms up.
-    flushSync(() => controls.setBilling(entitlement('free')))
-    await settle()
-
-    expect(requests).toBe(1)
-    expect(slots(container)).toHaveLength(1)
-    expect(container.innerHTML).toContain('Creative 1')
-    expect(container.innerHTML).not.toContain('Creative 2')
-  })
-})
-
-describe('account slot layout contract', () => {
-  const accountCss = readFileSync(new URL('../styles/account-ad.css', import.meta.url), 'utf8')
-
-  test('the redesigned Library never hands a live ad adapter to its policy', () => {
-    const source = readFileSync(new URL('./GalleryList.tsx', import.meta.url), 'utf8')
-    const start = source.indexOf('void accountAdLoader({')
-    const end = source.indexOf('}).then', start)
-    expect(start).toBeGreaterThan(-1)
-    expect(source.slice(start, end)).not.toContain('adapter:')
   })
 
   test('the card title and menu keep finger-sized targets', () => {
@@ -373,45 +173,16 @@ describe('account slot layout contract', () => {
     expect(menuRule).toContain('height: 44px')
   })
 
-  test('narrow headers wrap instead of covering the controls', () => {
-    // The header wraps when the card is narrow and the slot itself stays in
-    // normal flow (no fixed positioning that could sit over sign-in,
-    // subscription or open-gallery controls). Absolute filling is confined to
-    // the creative inside its own clipped frame.
-    expect(accountCss).toContain('flex-wrap: wrap')
-    expect(accountCss).not.toContain('position: fixed')
-    const start = accountCss.indexOf('.native-account-ad {')
-    expect(start).toBeGreaterThan(-1)
-    const end = accountCss.indexOf('}', start)
-    const slotRule = accountCss.slice(start, end)
-    expect(slotRule).toContain('max-width')
-    expect(slotRule).not.toContain('position')
-  })
-
-  test('the in-feed slot reserves separation and caps the creative without cropping it', () => {
-    const start = accountCss.indexOf('.native-library-ad-break {')
-    expect(start).toBeGreaterThan(-1)
-    const rule = accountCss.slice(start, accountCss.indexOf('}', start))
-    expect(rule).toContain('grid-column: 1 / -1')
-    expect(rule).toContain('padding-block: 24px')
-    expect(accountCss).toContain('max-height: min(300px, 33vh)')
-    expect(accountCss).toContain('object-fit: contain')
-  })
-
-  test('the slot sits in the header, before the provider row it must not cover', async () => {
+  test('the opening screen offers sign-in without a placement', async () => {
     const { container } = mount({ billing: entitlement('free') })
     await settle()
-    expect(slots(container)).toHaveLength(1)
+    expect(container.querySelector('[data-account-ad]')).toBeNull()
 
     const html = container.innerHTML
-    const slotAt = html.indexOf('data-account-ad')
-    expect(slotAt).toBeGreaterThanOrEqual(0)
     expect(html).toContain('Continue with Apple')
     expect(html).toContain('Continue with Google')
     expect(html).toContain('Continue with Dropbox')
     expect(html.indexOf('Continue with Apple')).toBeLessThan(html.indexOf('Continue with Dropbox'))
-    expect(html.indexOf('native-welcome')).toBeLessThan(slotAt)
-    expect(html.indexOf('native-welcome-provider')).toBeGreaterThan(slotAt)
     expect(container.querySelector('.native-welcome h1')?.textContent).toBe('Your photographic life. One beautiful Library.')
     expect(container.querySelector('.native-welcome-focal p')).toBeNull()
     expect([...container.querySelectorAll('.native-welcome h1 em')].map(el => el.textContent)).toEqual(['photographic', 'Library'])
@@ -469,8 +240,6 @@ describe('signed-in account area', () => {
     scan?: Response | (() => Response)
     import?: () => Response
     mutation?: (url: string, init?: RequestInit) => Response | undefined
-    visibility?: Response
-    suppressions?: Response
     fallback?: (url: string, init?: RequestInit) => Response
   }
   const stubFetch = (stubs: ApiStubs = {}) => {
@@ -505,10 +274,6 @@ describe('signed-in account area', () => {
       if (init?.method === 'DELETE' && url.includes('/api/devices/')) return json({ ok: true })
       if (url.includes('/api/devices')) return typeof stubs.devices === 'function' ? stubs.devices() : stubs.devices ?? json({ devices: [] })
       if (url.includes('/api/galleries')) return (typeof stubs.galleries === 'function' ? stubs.galleries() : (await stubs.galleries)?.clone()) ?? json({ galleries: [] })
-      if (url.includes('/api/ads/visibility')) return stubs.visibility ?? json({ show: true, day: '2026-10-01' })
-      // The suppression list is session-gated: an unanswered list leaves the
-      // switch unrendered, which is the state every other test runs in.
-      if (url.includes('/api/ads/suppressions')) return stubs.suppressions ?? new Response('{}', { status: 404 })
       if (stubs.fallback) return stubs.fallback(url, init)
       return new Response('{}', { status: 404 })
     }) as typeof fetch
@@ -1673,9 +1438,6 @@ describe('signed-in account area', () => {
     signInStorage()
     stubFetch({
       galleries: json({ galleries: [accountSummary()] }),
-      // The visibility answer carries the ISO country code the Worker reads.
-      visibility: json({ show: true, day: '2026-10-01', region: 'IN' }),
-      suppressions: json({ suppressions: [{ kind: 'day', value: '2026-10-01' }] }),
     })
     const { container } = mountAccount()
     await settle()
@@ -1686,7 +1448,7 @@ describe('signed-in account area', () => {
     // Each preference is its own headed question rather than one undifferentiated
     // list running from the device down to the load policy.
     const headings = [...container.querySelectorAll('.m-actiongroup-label')].map((heading) => heading.textContent)
-    expect(headings).toContain('House cards')
+    expect(headings).not.toContain('House cards')
     expect(headings).toContain('This iPhone')
 
     // There is no account-wide load policy — each gallery's Details owns
@@ -1701,12 +1463,7 @@ describe('signed-in account area', () => {
     expect(picker).not.toBeNull()
     expect(picker.textContent).toContain('Let galleries show photographs already saved on this iPhone')
 
-    // The house-card status and the buttons say what they hide.
-    const houseCards = [...container.querySelectorAll('.m-actiongroup-label')]
-      .find((heading) => heading.textContent === 'House cards')?.closest('section') as HTMLElement
-    expect(houseCards.querySelector('.m-note')?.textContent).toBe('House cards shown · 2026-10-01 · India')
-    expect([...houseCards.querySelectorAll('.m-actionrow')].map((row) => row.textContent))
-      .toEqual(['Show again today', 'Hide in India'])
+    expect(calls.filter(({ url }) => url.includes('/ads/'))).toEqual([])
 
     // The internal vocabulary the owner flagged never reaches the screen.
     const html = container.innerHTML
@@ -2095,103 +1852,7 @@ describe('signed-in account area', () => {
     expect(container.querySelector('[aria-labelledby="native-hidden-title"]')?.textContent).toContain('Secret')
   })
 
-  test('E4 wide: the account slot sits at the foot of the Library column, not the top', async () => {
-    installLocalStorage()
-    signInStorage()
-    stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'kashmir', title: 'Kashmir' })] }) })
-    const { container } = mountAccount({ billing: entitlement('free') })
-    await settle()
-    const pane = container.querySelector('.native-list-card') as HTMLElement
-    Object.defineProperties(pane, {
-      getBoundingClientRect: { configurable: true, value: () => ({ width: 700, height: 800, x: 0, y: 0, top: 0, left: 0, right: 700, bottom: 800, toJSON: () => ({}) }) },
-      scrollHeight: { configurable: true, value: 1600 },
-    })
-    dom.dispatchEvent(new dom.Event('resize'))
-    await settle()
-    const slot = container.querySelector('[data-account-ad]')
-    expect(slot).not.toBeNull()
-    expect(container.querySelector('#native-cloud-list [data-account-ad]')).toBeNull()
-    const html = container.innerHTML
-    expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-library-footer'))
-    expect(html.indexOf('data-account-ad')).toBeGreaterThan(html.indexOf('native-lib-foot-open'))
-  })
-
-  test('E4 phone: the account slot breaks the first home grid after two rows', async () => {
-    installLocalStorage()
-    signInStorage()
-    stubFetch({
-      galleries: json({
-        galleries: Array.from({ length: 7 }, (_, index) => accountSummary({
-          slug: `gallery-${index}`,
-          title: `Gallery ${index + 1}`,
-        })),
-      }),
-    })
-    const { container } = mountAccount({ billing: entitlement('free') })
-    await settle()
-    const pane = container.querySelector('.native-list-card') as HTMLElement
-    const rect = {
-      x: 0, y: 0, width: 375, height: 812,
-      top: 0, left: 0, right: 375, bottom: 812,
-      toJSON: () => ({}),
-    } as DOMRect
-    Object.defineProperties(pane, {
-      getBoundingClientRect: { configurable: true, value: () => rect },
-      scrollHeight: { configurable: true, value: 2400 },
-    })
-    dom.dispatchEvent(new dom.Event('resize'))
-    await settle()
-
-    const grid = container.querySelector('#native-cloud-list') as HTMLElement
-    const slot = grid.querySelector('[data-account-ad]')
-    expect(slot).not.toBeNull()
-    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
-    const breakItem = slot?.closest('.native-library-ad-break') as HTMLElement | null
-    expect(breakItem).not.toBeNull()
-    expect(Array.from(grid.children).indexOf(breakItem!)).toBe(6)
-    expect(breakItem?.previousElementSibling?.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')).toBe('gallery-5')
-    expect(breakItem?.nextElementSibling?.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')).toBe('gallery-6')
-  })
-
-  test('E4 phone: a compact closed fold stays in-feed even when its pane is wider than the masonry measure', async () => {
-    installLocalStorage()
-    signInStorage()
-    ;(dom as unknown as Record<string, unknown>).__MANORAMA_IOS_LAYOUT__ = {
-      viewport: { width: 678, height: 466 },
-      horizontalSizeClass: 'compact',
-      verticalSizeClass: 'regular',
-      verticalBarEdge: 'trailing',
-      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-      regions: [],
-    }
-    stubFetch({
-      galleries: json({
-        galleries: Array.from({ length: 7 }, (_, index) => accountSummary({
-          slug: `gallery-${index}`,
-          title: `Gallery ${index + 1}`,
-        })),
-      }),
-    })
-    const { container } = mountAccount({ billing: entitlement('free') })
-    await settle()
-    const pane = container.querySelector('.native-list-card') as HTMLElement
-    const layout = container.querySelector('.native-library-layout') as HTMLElement
-    Object.defineProperties(pane, {
-      getBoundingClientRect: { configurable: true, value: () => ({ width: 626, height: 400, x: 0, y: 0, top: 0, left: 0, right: 626, bottom: 400, toJSON: () => ({}) }) },
-      scrollHeight: { configurable: true, value: 2400 },
-    })
-    Object.defineProperty(layout, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => ({ width: 678, height: 466, x: 0, y: 0, top: 0, left: 0, right: 678, bottom: 466, toJSON: () => ({}) }),
-    })
-    dom.dispatchEvent(new dom.Event('resize'))
-    await settle()
-
-    expect(container.querySelector('#native-cloud-list [data-account-ad]')).not.toBeNull()
-    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
-  })
-
-  test('E4 phone: long libraries cap repeats at two more full-width breaks', async () => {
+  for (const tier of ['free', 'pro'] as const) test(tier + ': long libraries contain only gallery tiles and never request ads', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -2202,7 +1863,7 @@ describe('signed-in account area', () => {
         })),
       }),
     })
-    const { container } = mountAccount({ billing: entitlement('free') })
+    const { container } = mountAccount({ billing: entitlement(tier) })
     await settle()
     const pane = container.querySelector('.native-list-card') as HTMLElement
     const rect = {
@@ -2218,15 +1879,11 @@ describe('signed-in account area', () => {
     await settle()
 
     const grid = container.querySelector('#native-cloud-list') as HTMLElement
-    const breaks = Array.from(grid.querySelectorAll('.native-library-ad-break')) as HTMLElement[]
-    const tilesBefore = (item: HTMLElement) => {
-      const children = Array.from(grid.children)
-      return children.slice(0, children.indexOf(item)).filter((child) => child.querySelector('[data-lib-card]')).length
-    }
-    expect(breaks.map(tilesBefore)).toEqual([6, 36, 66])
-    expect(grid.querySelectorAll('[data-account-ad]')).toHaveLength(1)
-    expect(grid.querySelectorAll('[data-account-ad-repeat]')).toHaveLength(2)
-    expect(container.querySelector('.native-library-sponsor [data-account-ad]')).toBeNull()
+    expect(grid.children).toHaveLength(67)
+    expect(grid.querySelectorAll('[data-lib-card]')).toHaveLength(67)
+    expect(container.querySelector('[data-account-ad], [data-account-ad-repeat], .native-library-sponsor, [data-library-ad-break]')).toBeNull()
+    expect(container.querySelector('.native-library-footer')?.textContent).toContain('Privacy Policy')
+    expect(calls.filter(({ url }) => url.includes('/ads/'))).toEqual([])
   })
 
   test('an untitled gallery shows its humanised slug, never the raw slug (Lane E3)', async () => {
@@ -3120,11 +2777,16 @@ describe('signed-in account area', () => {
 
 })
 
-describe('native-only placement', () => {
-  /* The web dashboard carries the same house-creative slot as the native
-     account surface, but rented frames stay native-only — no AdMob markup
-     or native ad classes may appear in the web bundle. */
-  test('the web dashboard carries only the house creative', () => {
+describe('advertising boundaries', () => {
+  test('native and desktop shells never supply placements or query ad policy, including offline', () => {
+    for (const path of ['./GalleryList.tsx', './Welcome.tsx', './Settings.tsx',
+      '../../desktop/islands/Catalogue.tsx', '../../desktop/islands/OfflineLibrary.tsx']) {
+      const code = readFileSync(new URL(path, import.meta.url), 'utf8')
+      expect(code).not.toMatch(/accountAd|houseAdFrameFor|adFrameFor|fetchAdVisibility|\/api\/ads\/|\bplate\s*[=,:]|data-library-ad-break/)
+    }
+  })
+
+  test('the web bundle contains no native advertising integration', () => {
     const appDir = fileURLToPath(new URL('../../app', import.meta.url))
     const sources = (readdirSync(appDir, { recursive: true }) as string[]).filter((file) =>
       /\.(ts|tsx|css)$/.test(file) && !file.includes('app-ads.txt'),

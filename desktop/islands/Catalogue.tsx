@@ -4,7 +4,6 @@ import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
 import EncryptedGallery from '../../app/islands/EncryptedGallery'
 import { defaultGallerySettings, type GallerySettings } from '../../app/lib/gallery-settings'
-import { houseAdFrameFor, type AdFrame } from '../../app/lib/adframe'
 import { announce } from '../../app/lib/announce'
 import type { GalleryManifest } from '../../app/lib/imagesource'
 import { cardCountSource, formatMediaCount, summaryMediaCount } from '../../app/lib/imagesource'
@@ -918,9 +917,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     sectionKeys: (section: LibraryCardDrag['section'], list: HTMLUListElement) => string[]
     applyOrder: (section: LibraryCardDrag['section'], keys: string[]) => void
   } | null>(null)
-  const [plate, setPlate] = useState<AdFrame | null>(null)
-  const [accountAd, setAccountAd] = useState<AdFrame | null>(null)
-  const [adsShow, setAdsShow] = useState(true)
   const [session, setSession] = useState<DesktopSession | null>(null)
   const [sessionVerification, setSessionVerification] = useState<'checking' | 'signed-out' | 'verified' | 'rejected' | 'unreachable'>('checking')
   const [unverifiedSession, setUnverifiedSession] = useState<DesktopSession | null>(null)
@@ -1152,41 +1148,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setCatalogue(next)
     return true
   }
-  // The interim house plate rides every open gallery, seeded by its id. The
-  // master's day/region switch still suppresses it — the same fail-open
-  // courtesy as the native viewer: unanswered means show, never a gate.
-  useEffect(() => {
-    const galleryId = viewerState?.galleryId
-    if (!galleryId) {
-      setPlate(null)
-      return
-    }
-    let active = true
-    const apply = (show: boolean) => { if (active) setPlate(show ? houseAdFrameFor(galleryId) : null) }
-    void fetch(`${base}/api/ads/visibility`)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((body) => apply((body as { show?: boolean } | null)?.show !== false))
-      .catch(() => apply(true))
-    return () => { active = false }
-  }, [base, viewerState?.galleryId])
-  // The rail carries the same sponsored slot the web Library does. Seeded
-  // client-side so a midnight straddle cannot hydrate the wrong frame; a
-  // failed fetch still means show (suppression is a courtesy, not a gate).
-  useEffect(() => {
-    if (!session) return
-    let live = true
-    setAccountAd(houseAdFrameFor('library'))
-    void fetch(`${base}/api/ads/visibility`)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload: unknown) => {
-        if (live) setAdsShow(payload !== null ? (payload as { show?: boolean }).show !== false : true)
-      })
-      .catch(() => { if (live) setAdsShow(true) })
-    return () => { live = false }
-  }, [base, session?.token])
-  // Opening a gallery seeds its own creative up front — otherwise the
-  // freshly mounted Viewer keeps wearing the previous gallery's plate for
-  // the round-trip until the visibility fetch above answers.
   // Account state gates Camera Roll, not Local viewing. Sync carries the
   // reversible read-only flag onto each local catalogue record.
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
@@ -1401,7 +1362,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   }, [settingsOpen, session?.token, !!catalogue])
   const openViewer = (galleryId: string, index: number, edit = false) => {
     if (edit && localReadOnly(galleryId)) { setNotice(GALLERY_READ_ONLY_MESSAGE); return }
-    setPlate(houseAdFrameFor(galleryId))
     setViewerState({ galleryId, index, edit })
   }
   // The share sheet's live state, mirrored in refs so the window-level history
@@ -4168,7 +4128,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       galleryTitle: accountViewer.manifest.title,
       images: accountViewer.manifest.images,
       settings: accountViewer.settings,
-      plate,
       initialIndex: accountViewer.index,
       navigationRef,
       ...chromeProps,
@@ -4301,7 +4260,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             galleryTitle={record.title}
             images={manifest.images}
             settings={settings}
-            plate={plate}
             initialIndex={viewerState?.index ?? 0}
             initialEdit={!record.readOnly && (viewerState?.edit ?? false)}
             editStore={record.readOnly ? undefined : localEditStore ?? undefined}
@@ -4926,32 +4884,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             <div class="library-device-actions">
               <button type="button" class="admin-button" disabled={busy || offlineActionBusy} onClick={lockLibrary}>Lock Library</button>
             </div> : null}
-          {/* The rail's one photograph gets the visual beat right after
-              the account line — vault and devices trail it so the ad
-              never drops below the fold on a short window. */}
-          {adsShow && accountAd ? (
-            <aside class="account-ad" aria-label={`${accountAd.badge}: ${accountAd.advertiser}`}>
-              <span class="account-ad-badge">{accountAd.badge}</span>
-              <div class="account-ad-media">
-                {accountAd.image ? (
-                  accountAd.cta ? (
-                    <a class="account-ad-media-link" href={accountAd.cta.url} target="_blank" rel="noopener" aria-label={accountAd.cta.label}>
-                      <img src={accountAd.image.src} width={accountAd.image.width} height={accountAd.image.height} alt="" />
-                    </a>
-                  ) : (
-                    <img src={accountAd.image.src} width={accountAd.image.width} height={accountAd.image.height} alt="" />
-                  )
-                ) : (
-                  <span class="account-ad-placeholder">Vertical photograph, fit to height</span>
-                )}
-              </div>
-              <div class="account-ad-copy">
-                <strong class="account-ad-headline">{accountAd.headline ?? accountAd.advertiser}</strong>
-                <span class="account-ad-sub">A placeholder until sponsored photographs arrive.</span>
-                {accountAd.cta ? <a class="account-ad-cta" href={accountAd.cta.url} target="_blank" rel="noopener">{accountAd.cta.label}</a> : null}
-              </div>
-            </aside>
-          ) : null}
           {vaultSpace ? (() => {
             const figures = vaultSpace.cap === null
               ? `${formatBytes(vaultSpace.measuredBytes)} of Unlimited`
