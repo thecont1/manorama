@@ -863,6 +863,53 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
+  test('a cancelled Pro vault poll cannot restore unlimited storage over a new Free Library', async () => {
+    const { desktopVault } = await import('../lib/vault')
+    const { desktopVaultPersistence } = await import('../lib/offline-gallery')
+    const { resolveVaultCap, saveVaultCapPreference, VAULT_CAP_PREFERENCE_KEY } = await import('../../native/lib/vault-settings')
+    const previousCap = desktopVault.cap
+    const start = dom.setInterval
+    const get = desktopVaultPersistence.get
+    const gate = deferred()
+    let poll: (() => void) | undefined
+    let held = false
+    dom.setInterval = (callback, delay, ...args) => {
+      if (delay === 2500) poll = () => callback(...args)
+      return start.call(dom, callback, delay, ...args)
+    }
+    try {
+      await saveVaultCapPreference(null, desktopVaultPersistence)
+      await mount(true, undefined, 'pro')
+      expect(desktopVault.cap).toBe(resolveVaultCap('pro', null))
+      // Only intercept the meter's next tick, not the separate tier effect.
+      desktopVaultPersistence.get = async (key) => {
+        const value = get(key)
+        if (key === VAULT_CAP_PREFERENCE_KEY) {
+          held = true
+          await gate.promise
+        }
+        return value
+      }
+      poll!()
+      desktopVaultPersistence.get = get
+      expect(held).toBe(true)
+      mounts.unmountAll()
+      await mount(true, undefined, 'free')
+      const freeCap = resolveVaultCap('free', null)
+      expect(desktopVault.cap).toBe(freeCap)
+      gate.resolve()
+      await settle()
+      expect(desktopVault.cap).toBe(freeCap)
+    } finally {
+      desktopVaultPersistence.get = get
+      dom.setInterval = start
+      mounts.unmountAll()
+      gate.resolve()
+      await settle()
+      desktopVault.setCap(previousCap)
+    }
+  })
+
   test('the rail carries a live vault tracker — figures and meter', async () => {
     const container = await mount(true)
 
