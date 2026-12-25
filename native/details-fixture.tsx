@@ -5,7 +5,6 @@ import { render, useState } from 'hono/jsx/dom'
 import GalleryShell from '../app/components/GalleryShell'
 import Viewer from '../app/islands/Viewer'
 import { BundledSource, mediaCountOf } from '../app/lib/imagesource'
-import { adFrameFor } from './lib/ads'
 import { fetchGallery } from './lib/api'
 import './styles.css'
 
@@ -14,7 +13,6 @@ if (!root) throw new Error('Fixture root is missing')
 
 const gallery = await fetchGallery(window.location.origin, 'fixture', 'ads-fixture')
 const manifest = gallery.manifest
-const plate = await adFrameFor({ tier: 'free' })
 const source = new BundledSource(manifest)
 
 const Fixture = () => {
@@ -31,7 +29,6 @@ const Fixture = () => {
           slug={manifest.slug}
           images={source.list()}
           settings={gallery.settings}
-          plate={plate}
           suspended={suspended}
           onPositionChange={(p) => setLast(`${p.imageId}@${p.index}`)}
         />

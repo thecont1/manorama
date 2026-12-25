@@ -24,7 +24,6 @@ import { CloseIcon, QuietIcon, SettingsIcon, RefreshIcon, FolderIcon } from '../
 import { Sheet } from '../../app/components/ui/Sheet'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import { BundledSource } from '../../app/lib/imagesource'
-import type { AdFrame } from '../../app/lib/adframe'
 import { adoptGallery, createGalleryFromQuickAdd, createGalleryFromSource, deleteAccount, fetchAccountGalleries, fetchAccountIdentities, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, fetchGallery, deleteDeviceGallery, forgetDevice, normalizeApiBase, probeAccountGallery, refreshGallery, refreshGalleryWithManifest, registerDevice, renameOwnerSlug, scanSourceUrl, setGalleryHidden, unlinkAccountIdentity, type AccountIdentity } from '../lib/api'
 import { nativeDeviceId, nativeDeviceKindFor } from '../lib/device-identity'
 import { hasIosGlass, installIosShellBridge, iosPost, publishIosChrome } from '../lib/ios-shell'
@@ -62,12 +61,9 @@ import type { PostToXPhoto } from '../lib/post-to-x'
 import type { PostPhotoBytes } from '../lib/post-export'
 import { LibraryCover, LibraryRail, type ResolvedEncryptedCover } from './LibraryRail'
 import { NativeLibraryGrid } from './LibraryGrid'
-import { libraryAdBreaksFor } from '../lib/library-ad-breaks'
-import { LIBRARY_MASONRY_COLUMNS, LIBRARY_PHONE_GRID_MAX_WIDTH } from '../lib/library-masonry'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
 import { productionVault } from '../lib/vault'
-import { adFrameFor, fetchAdVisibility, HOUSE_AD_FRAME, type AdPolicyInput, type AdVisibility } from '../lib/ads'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
 import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
 import { checkAppUpdate, dismissAppUpdate, dismissedUpdateVersion, type AppUpdate } from '../lib/app-update'
@@ -85,7 +81,6 @@ import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
 import { fetchRangeReader } from '../../app/lib/embedded-metadata-client'
 import type { LocalCatalogue, LocalGalleryRecord } from '../../desktop/lib/catalogue'
 import { galleryPolicyKey, loadGalleryStreamOnly, saveGalleryStreamOnly, DEFAULT_VAULT_LOAD_POLICY, createVaultSettingsController, type GalleryLoadOverride } from '../lib/vault-settings'
-import type { AdSuppression } from '../../app/lib/ads-visibility'
 import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../lib/fold'
 import { setAndroidImmersiveViewing } from '../lib/system-bars'
 import Paywall from './Paywall'
@@ -98,7 +93,6 @@ import GlobalView from './GlobalView'
 import { Browser } from '@capacitor/browser'
 import { App } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
-import '../styles/account-ad.css'
 
 type Props = {
   apiBase: string
@@ -114,9 +108,6 @@ type Props = {
   billingState?: BillingState
   ownerTheme?: Theme
   onOwnerThemeChange?: (theme: Theme) => void
-  /** House-policy loader for the account slot. Production never passes this;
-   *  tests inject it to stage a slow resolution against an entitlement change. */
-  accountAdLoader?: (input: AdPolicyInput) => Promise<AdFrame | null>
   /** Test/fixture seam for cached-first Library states. Production uses the
    *  encrypted device store; no web bundle receives an alternate store. */
   offlineStore?: OfflineGalleryStore
@@ -381,21 +372,9 @@ export const galleryStatusMessage = (status: GalleryStatus): string => {
   return 'Connect to manorama to view a public gallery.'
 }
 
-/** The visibility endpoint answers with an ISO-3166 alpha-2 code, and a button
- *  reading "Hide in IN" explains nothing. The platform's own region names turn
- *  it into a place; a runtime without them keeps the code rather than guessing. */
-export const regionName = (code: string | null | undefined): string => {
-  if (!code) return ''
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'region' }).of(code.toUpperCase()) ?? code
-  } catch {
-    return code
-  }
-}
-
 /** Opens native galleries from the network or local vault and presents eligible
  *  photo pairs in the fold layout when the device has two usable segments. */
-export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, onSignIn, authError, linkConflict, onClearLinkConflict, billing, billingState: liveBilling, ownerTheme = 'dark', onOwnerThemeChange = () => {}, accountAdLoader = adFrameFor, offlineStore = productionOfflineGalleryStore }: Props) {
+export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, onSignIn, authError, linkConflict, onClearLinkConflict, billing, billingState: liveBilling, ownerTheme = 'dark', onOwnerThemeChange = () => {}, offlineStore = productionOfflineGalleryStore }: Props) {
   // Browser previews have no RevenueCat to configure. The capture harness
   // can stand the account surface in a billing state through
   // window.__demoBilling so every tier-bearing element can be reviewed.
@@ -432,20 +411,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const manifest = loaded?.manifest ?? null
   const [referencedRecord, setReferencedRecord] = useState<LocalGalleryRecord | null>(null)
   const [settings, setSettings] = useState<GallerySettings | null>(null)
-  const [plate, setPlate] = useState<Awaited<ReturnType<typeof adFrameFor>>>(null)
-  const [accountAd, setAccountAd] = useState<AdFrame | null>(null)
-  const [accountAdDimensions, setAccountAdDimensions] = useState<{ src: string; width: number; height: number } | null>(null)
-  // The master's day/region kill switch — answered by the Worker, failed open.
-  const [visibility, setVisibility] = useState<AdVisibility | null>(null)
-  // Suppressions are readable only with a session: a signed-in operator gets
-  // the toggle; everyone else just gets the visibility answer applied.
-  const [suppressions, setSuppressions] = useState<AdSuppression[] | null>(null)
   const [foldLayout, setFoldLayout] = useState<FoldLayout | null>(null)
-  /** Measured Library geometry for the in-feed house slot. Pane width keeps
-   *  the ≤560px phone rule; layout width distinguishes a single-column closed
-   *  fold from the wide two-pane shell. Height is the adless main content
-   *  height used only to gate repeat slots. Zero means not measured. */
-  const [libraryPaneMetrics, setLibraryPaneMetrics] = useState({ width: 0, layoutWidth: 0, contentHeight: 0 })
   // The phone grid collapses in CSS, but narrowness no longer turns every
   // card into a filmstrip: strips remain the pin's display choice while
   // home cards keep their compact covers.
@@ -820,7 +786,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     const open = () => {
       setError(null)
       setStatus((previous) => previous === 'offline' ? previous : 'loading')
-      setPlate(null)
       return openGalleryNetworkFirst({
         selection,
         store: offlineStore,
@@ -914,34 +879,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       disposeLease()
     }
   }, [base, offlineStore, selection.owner, selection.slug, selection.galleryId, selection.sourceUrl, galleryPolicies === null, streamOnly])
-
-  // Visibility resolves once per base — it is a day/region answer, not a
-  // per-gallery one.
-  useEffect(() => {
-    let active = true
-    void fetchAdVisibility(base).then((answer) => {
-      if (active) setVisibility(answer)
-    })
-    return () => { active = false }
-  }, [base])
-
-  // The suppression list is session-gated: only a signed-in operator sees the
-  // toggle state. No session quietly means no switch.
-  useEffect(() => {
-    let active = true
-    void (async () => {
-      const token = await getSessionToken()
-      if (!token || !active) return
-      const response = await fetch(`${base}/api/ads/suppressions`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      if (response.ok && active) {
-        const body = (await response.json()) as { suppressions?: AdSuppression[] }
-        setSuppressions(body.suppressions ?? [])
-      }
-    })().catch(() => {})
-    return () => { active = false }
-  }, [base])
 
   /** Commits a tier answer for this session. An omitted or failed response
    *  keeps the last tier this token earned — an explicit Free answer is a
@@ -1161,39 +1098,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return () => { active = false }
   }, [ownerSlug, accountGalleries])
 
-  const toggleSuppression = async (kind: 'day' | 'region', value: string, suppressed: boolean) => {
-    const token = await getSessionToken()
-    if (!token) return
-    await fetch(`${base}/api/ads/suppressions`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ kind, value, suppressed }),
-    })
-    const [list, answer] = await Promise.all([
-      fetch(`${base}/api/ads/suppressions`, { headers: { Authorization: `Bearer ${token}` } })
-        .then(async (response) => response.ok ? ((await response.json()) as { suppressions?: AdSuppression[] }).suppressions ?? [] : [])
-        .catch(() => suppressions ?? []),
-      fetchAdVisibility(base),
-    ])
-    setSuppressions(list)
-    setVisibility(answer)
-  }
-
-  useEffect(() => {
-    if (!manifest) return
-    let active = true
-    void adFrameFor({ tier: isPro ? 'pro' : 'free', visible: visibility?.show, seedKey: selection.slug }).then((frame) => {
-      if (active) setPlate(frame)
-    })
-    return () => { active = false }
-  }, [manifest, isPro, visibility?.show])
-
-  // The account slot asks once per entitlement state, so ordinary re-renders
-  // can never rotate the creative while the page is open. Unresolved
-  // entitlement makes no request at all: defaulting unknown to Free would
-  // flash a returning subscriber an ad they paid to remove. The card's render
-  // gate drops the slot the instant Pro is known, and this cleanup marks any
-  // resolution still in flight stale — including after an unmount.
   const galleryOpen = Boolean(manifest && settings)
 
   // Immersive viewing on Android (A3): photographs fill the screen while a
@@ -1273,30 +1177,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     if (viewerOpen) warmup.pause()
     else warmup.resume()
   }, [viewerOpen])
-  // Fail-open *and stable*. `fetchAdVisibility` always answers, so an
-  // unresolved visibility is not a third state — treating it as `undefined`
-  // made the answer landing (undefined -> true) look like a change of
-  // entitlement state and asked the loader a second time, rotating the
-  // creative under a viewer who had not asked for anything. Only a real
-  // suppression moves this value.
-  const platesVisible = visibility?.show ?? true
-  useEffect(() => {
-    if (galleryOpen || !tierKnown) {
-      setAccountAd(null)
-      return
-    }
-    let active = true
-    void accountAdLoader({
-      tier: isPro ? 'pro' : 'free',
-      visible: platesVisible,
-      seedKey: 'library',
-    }).then((frame) => {
-      if (active) setAccountAd(frame)
-    })
-    return () => {
-      active = false
-    }
-  }, [galleryOpen, tierKnown, isPro, platesVisible])
 
   useEffect(() => {
     // Account controls use the same safe regions as the viewer; they need
@@ -1313,65 +1193,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const trackLibraryPane = (element: HTMLElement | null) => {
     libraryPaneElementRef.current = element
   }
-
-  // The in-feed account slot is a pane-width decision, not a viewport-media
-  // decision: a closed Duo pane can be narrow inside a wide window. Measure
-  // the pane itself and keep the adless content height alongside it so repeat
-  // slots can be dropped without a measure/insert feedback loop.
-  useLayoutEffect(() => {
-    const pane = libraryPaneElementRef.current
-    if (!pane || typeof window === 'undefined') return
-    let frame: number | null = null
-    const measure = () => {
-      frame = null
-      if (!pane.isConnected) return
-      const rect = pane.getBoundingClientRect()
-      const adBreakHeight = Array.from(pane.querySelectorAll<HTMLElement>('.native-library-ad-break'))
-        .reduce((total, item) => total + item.getBoundingClientRect().height, 0)
-      const layout = libraryLayoutElementRef.current
-      // Main content is the gallery pane alone. The controls rail, sponsor
-      // and footer belong to navigation/chrome, so including them would
-      // dilute the density ratio the repeat slots are meant to respect.
-      const measuredContentHeight = Math.max(0, pane.scrollHeight - adBreakHeight)
-      const measuredLayoutWidth = layout?.getBoundingClientRect().width ?? 0
-      setLibraryPaneMetrics((current) => {
-        const width = rect.width > 0 ? rect.width : current.width
-        const layoutWidth = measuredLayoutWidth > 0 ? measuredLayoutWidth : current.layoutWidth
-        const contentHeight = measuredContentHeight > 0 ? measuredContentHeight : current.contentHeight
-        if (
-          Math.abs(current.width - width) < 0.5 &&
-          Math.abs(current.layoutWidth - layoutWidth) < 0.5 &&
-          Math.abs(current.contentHeight - contentHeight) < 0.5
-        ) return current
-        return { width, layoutWidth, contentHeight }
-      })
-    }
-    const schedule = () => {
-      if (frame !== null) return
-      const run = () => {
-        frame = null
-        measure()
-      }
-      frame = typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame(run)
-        : window.setTimeout(run, 0)
-    }
-    measure()
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
-    resize?.observe(pane)
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(schedule)
-    mutations?.observe(pane, { childList: true, subtree: true })
-    window.addEventListener('resize', schedule)
-    return () => {
-      if (frame !== null) {
-        if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame)
-        else window.clearTimeout(frame)
-      }
-      resize?.disconnect()
-      mutations?.disconnect()
-      window.removeEventListener('resize', schedule)
-    }
-  }, [nav.screen.kind, cameraRollOpen, signedIn])
 
   // The Library remembers where it was: a live ref tracks the scrolling
   // regions and the last focused control while it is on screen, a saved
@@ -2239,7 +2060,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             images={source.list()}
             encryptedResolver={leaseRef.current?.encryptedResolver ?? null}
             settings={settings}
-            plate={plate}
             onReturnToGalleries={returnToGalleries}
             allowFullscreen={false}
             suspended={suspendedViewer}
@@ -2798,17 +2618,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       </article>
     )
   }
-  // Render gate: an unresolved entitlement drops the slot in the same paint
-  // that learns the tier, so no stale creative can outlive a change. The
-  // master switch suppresses it outright.
-  const accountAdFrame = tierKnown && visibility?.show !== false ? accountAd : null
-  // The plate is reserved whenever the placement is allowed, not only once a
-  // frame arrives: the live rectangle is positioned from this element's own
-  // rect, so it has to exist before the fill is asked for. Until a rented
-  // rectangle paints over it, the reserve carries the house creative.
-  const accountAdCreative = accountAdFrame ?? HOUSE_AD_FRAME
-  const accountAdImage = accountAdCreative.image
-  const accountAdSize = accountAdDimensions && accountAdDimensions.src === accountAdImage?.src ? accountAdDimensions : accountAdImage
   // The status line under the title reports vault activity first, then how
   // many galleries live on the device. Kept means what the cards mean: not
   // stream-only, with a committed vault copy holding every image.
@@ -2828,91 +2637,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       ? vaultSave.note ?? `${vaultSave.slug} is saving to ${nativeDeviceLabel()}…`
       : ''
 
-  const renderAccountAdAside = (repeat = false) => tierKnown && visibility?.show !== false ? (
-    <aside
-      class="native-account-ad"
-      data-account-ad={repeat ? undefined : ''}
-      data-account-ad-repeat={repeat ? '' : undefined}
-      aria-label={`${accountAdCreative.badge}: ${accountAdCreative.advertiser}`}
-    >
-      <span class="native-account-ad-badge">{accountAdCreative.badge}</span>
-      {/* House creative is chrome, not a photograph — the honest-pixel cap
-          does not apply; it takes the same media treatment the shared slot
-          gives it everywhere else (caps, never a crop). */}
-      <div class="native-account-ad-frame" style={accountAdSize ? { aspectRatio: `${accountAdSize.width} / ${accountAdSize.height}` } : undefined}>
-        {accountAdImage ? (
-          <img src={accountAdImage.src} width={accountAdImage.width} height={accountAdImage.height} alt=""
-            onLoad={(event: Event) => {
-            const image = event.currentTarget as HTMLImageElement
-            setAccountAdDimensions({ src: accountAdImage.src, width: image.naturalWidth, height: image.naturalHeight })
-          }} />
-        ) : (
-          <span class="native-account-ad-placeholder">Vertical photograph, fit to height</span>
-        )}
-      </div>
-      <div class="native-account-ad-copy">
-        <strong class="native-account-ad-headline">
-          {accountAdCreative.headline ?? accountAdCreative.advertiser}
-        </strong>
-        {accountAdCreative.provider === 'manorama-house' ? (
-          <span class="native-account-ad-sub">A placeholder until sponsored photographs arrive.</span>
-        ) : null}
-        {accountAdCreative.cta ? (
-          // The account page has no strip in motion, so the same CTA the
-          // viewer renders is always actionable here; _blank keeps the
-          // tap out of the app's own webview.
-          <a
-            class="native-account-ad-cta"
-            href={accountAdCreative.cta.url}
-            target="_blank"
-            rel="noopener"
-          >
-            {accountAdCreative.cta.label}
-          </a>
-        ) : null}
-      </div>
-    </aside>
-  ) : null
-  const accountAdAside = renderAccountAdAside(false)
-  // Book and laptop poses are narrow panes but still the divided wide shell;
-  // they keep the foot slot. A closed compact fold is one scrolling feed even
-  // when its landscape pane exceeds the masonry measure, so it stays in-feed.
-  const compactClosedPane = foldLayout?.mode === 'single' &&
-    foldLayout.horizontalSizeClass === 'compact' &&
-    libraryPaneMetrics.layoutWidth > 0 &&
-    libraryPaneMetrics.layoutWidth < 760
-  const phoneLibraryPane = !dividedLibrary && (
-    (libraryPaneMetrics.width > 0 && libraryPaneMetrics.width <= LIBRARY_PHONE_GRID_MAX_WIDTH) ||
-    compactClosedPane
-  )
-  const cloudTileCount = accountLayout.compact.length
-  const cloudRowsPlaced = Math.ceil(cloudTileCount / LIBRARY_MASONRY_COLUMNS)
-  // Zero layout height is a non-layout DOM or the first paint, not evidence
-  // that the density rule fails. The reserve is only a stand-in until the
-  // pane observer reports the real adless scroll height.
-  const cloudContentHeight = libraryPaneMetrics.contentHeight || (cloudTileCount * 180 + 480)
-  const cloudAdBreaks = accountAdAside && phoneLibraryPane && cloudOpen
-    ? libraryAdBreaksFor({
-        tileCount: cloudTileCount,
-        rowsPlaced: cloudRowsPlaced,
-        contentHeight: cloudContentHeight,
-      })
-    : []
-  const cloudGridItems: Child[] = []
-  accountLayout.compact.forEach((slug, index) => {
-    cloudGridItems.push(<li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>)
-    const adOrdinal = cloudAdBreaks.indexOf(index + 1)
-    if (adOrdinal >= 0) {
-      cloudGridItems.push(
-        <li
-          key={`native-library-ad-${adOrdinal + 1}`}
-          class="native-library-ad-break"
-          data-library-ad-break={String(adOrdinal + 1)}
-          role="presentation"
-        >{renderAccountAdAside(adOrdinal > 0)}</li>,
-      )
-    }
-  })
+  const cloudGridItems = accountLayout.compact.map((slug) => (
+    <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>
+  ))
 
   // Settings takes over the list column — the topbar stays mounted and the
   // gear becomes the way back.
@@ -2942,31 +2669,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       forgetDeviceBusy={forgetDeviceBusy}
       theme={ownerTheme}
       onTheme={onOwnerThemeChange}
-      houseCards={suppressions ? {
-        status: `${visibility?.show === false ? 'House cards hidden' : 'House cards shown'}${visibility?.day ? ` · ${visibility.day}` : ''}${visibility?.region ? ` · ${regionName(visibility.region)}` : ''}`,
-        actions: [
-          {
-            label: suppressions.some((item) => item.kind === 'day' && item.value === visibility?.day) ? 'Show again today' : 'Hide for the rest of today',
-            disabled: !visibility?.day,
-            onClick: () => {
-              const day = visibility?.day
-              if (!day) return
-              const off = suppressions.some((item) => item.kind === 'day' && item.value === day)
-              void toggleSuppression('day', day, !off)
-            },
-          },
-          {
-            label: suppressions.some((item) => item.kind === 'region' && item.value === visibility?.region) ? `Show in ${regionName(visibility?.region ?? '')}` : `Hide in ${visibility?.region ? regionName(visibility.region) : 'this region'}`,
-            disabled: !visibility?.region,
-            onClick: () => {
-              const region = visibility?.region
-              if (!region) return
-              const off = suppressions.some((item) => item.kind === 'region' && item.value === region)
-              void toggleSuppression('region', region, !off)
-            },
-          },
-        ],
-      } : undefined}
       onOpenVisionary={() => isPro ? dispatchNav({ type: 'open-visionary', from: 'settings' }) : setExploring(true)}
       onOpenPrivacy={() => dispatchNav({ type: 'open-privacy', from: 'settings' })}
       onOpenAuthor={() => openExternal(AUTHOR_URL)}
@@ -2991,7 +2693,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       onSignIn={onSignIn}
       authError={authError}
       pendingQuickAdd={Boolean(pendingQuickAdd)}
-      accountAdAside={accountAdAside}
       onPrivacy={() => dispatchNav({ type: 'open-privacy', from: 'welcome' })}
       onAuthor={() => openExternal(AUTHOR_URL)}
     />
@@ -3145,16 +2846,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           </footer>
         ) : null}
         </div>
-        <div class="native-library-sponsor">
+        <div class="native-library-legal">
         <footer class="site-footer native-library-footer">
           <button type="button" class="site-footer-link" onClick={() => dispatchNav({ type: 'open-privacy', from: 'library' })}>Privacy Policy</button>
           <p class="site-footer-copy">© 2026 Mahesh Shantaram / <button type="button" onClick={() => openExternal(AUTHOR_URL)}>thecontrarian.in</button><br />Photographs in galleries belong to their respective owners.</p>
         </footer>
-        {/* E4 (owner decisions 2026-12-10/11): the Library top stays quiet.
-            Wide panes keep the slot at this column's foot; phone-width panes
-            move it into the first home grid. The Welcome placement above the
-            provider row is unchanged. */}
-        {phoneLibraryPane ? null : accountAdAside}
         </div>
       </aside>
       <section ref={trackLibraryPane} tabIndex={-1} class={quietActive ? 'native-list-card lib-quiet' : 'native-list-card'} style={libraryRegionStyle(galleryRegion)} aria-label={cameraRollOpen ? 'Camera Roll events' : 'Galleries'} hidden={nav.screen.kind === 'settings' || undefined} data-library-mode={cameraRollOpen ? 'camera-roll' : 'galleries'}>

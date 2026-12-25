@@ -1959,10 +1959,8 @@ html:has(.ops-page) { overflow-x: hidden; }
 .admin-heading-actions { display: flex; align-items: center; gap: 10px; }
 .admin-library-sub { margin: 20px 0 28px; color: rgba(var(--ink), .55); font-size: 13px; }
 
-/* The Library's left rail — mark, heading, Add/Settings, tier line and
-   the sponsored slot — is one sticky column while the gallery cards
-   scroll beside it. Below the split width it stacks back into the page
-   flow as one column. */
+/* The Library rail stays visible beside scrolling galleries and stacks
+   above them below the split width. */
 @media (min-width: 860px) {
   .admin-page--selector .admin-content {
     display: grid;
@@ -2015,7 +2013,6 @@ html:has(.ops-page) { overflow-x: hidden; }
     grid-column: 2;
   }
   .admin-page--selector .admin-rail > * { flex-shrink: 0; }
-  .admin-page--selector .admin-rail .account-ad { margin-top: auto; }
   .admin-page--selector .admin-rail .admin-library-sub + .admin-copyright { margin-top: auto; }
   /* During the settings pane's exit the library returns beneath it: both
      surfaces share the galleries cell, the list already mounted under the
@@ -2035,8 +2032,6 @@ html:has(.ops-page) { overflow-x: hidden; }
 .admin-rail .admin-library-heading { flex-direction: column; align-items: stretch; gap: 14px; }
 .admin-rail .admin-heading-actions { justify-content: flex-start; }
 .admin-rail .admin-library-sub { margin-bottom: 24px; }
-.admin-rail .account-ad { width: 100%; margin: 0 0 32px; padding: 14px; gap: 12px; }
-.admin-rail .account-ad-media { width: 100%; }
 .admin-upgrade-link {
   position: relative;
   color: rgba(var(--ink), .84);
@@ -2122,9 +2117,8 @@ html.light .lib-quiet-toggle[aria-pressed="true"] { color: #e9e5dc; }
 }
 /* Chrome that is not text — icons, pills, badges, the update banner —
    sinks by opacity instead. Nothing that holds a photograph is touched.
-   The primary buttons and the native sponsored slot are the only bright
-   solids inside a quieted card, so they sink whole. */
-.lib-quiet :where(svg, .device-pill, .admin-strip-badge, .app-update-banner, .m-btn--primary, [data-account-ad]) { opacity: .05; }
+   Primary buttons sink whole. */
+.lib-quiet :where(svg, .device-pill, .admin-strip-badge, .app-update-banner, .m-btn--primary) { opacity: .05; }
 /* Quiet view sinks the rail with the list — photographs only. The way
    back is still there: the rail lifts back to its half-dim on hover or
    when keyboard focus lands inside it, so the toggle is findable without
@@ -2139,71 +2133,13 @@ html.light .lib-quiet-toggle[aria-pressed="true"] { color: #e9e5dc; }
 .lib-quiet :is(.lib-card, .lib-compact-card):is(:hover, :focus-within) :not(img) {
   -webkit-text-fill-color: currentColor !important;
 }
-.lib-quiet :is(.lib-card, .lib-compact-card):is(:hover, :focus-within) :where(svg, .device-pill, .admin-strip-badge, .app-update-banner, .m-btn--primary, [data-account-ad]) {
+.lib-quiet :is(.lib-card, .lib-compact-card):is(:hover, :focus-within) :where(svg, .device-pill, .admin-strip-badge, .app-update-banner, .m-btn--primary) {
   opacity: 1;
 }
 /* And the photographs step a touch forward while the words step back. */
 .lib-quiet img { filter: brightness(1.12); }
 
-/* Account surface sponsored slot: one labelled panel under the Library
-   heading, above every gallery — its own surface shaped for a vertical
-   photograph, never the first gallery, never inside a card. */
-.account-ad {
-  width: min(600px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  align-content: start;
-  margin: 0 0 40px;
-  padding: 18px;
-  border-radius: 14px;
-  background: rgba(var(--ink), .06);
-}
-.account-ad-badge {
-  color: rgba(var(--ink), .62);
-  font-family: 'DM Mono', ui-monospace, monospace;
-  font-size: 11px;
-  letter-spacing: .08em;
-  line-height: 1;
-  text-transform: uppercase;
-}
-/* The creative keeps its own ratio and the media box hugs it exactly —
-   a fixed-ratio frame would letterbox the photograph, and a percentage
-   height on the img resolves against nothing when the box height comes
-   from aspect-ratio, so the img used to overflow and clip at the
-   bottom. Caps, never a crop: a creative taller than the viewport
-   shrinks whole rather than slicing. */
-.account-ad-media {
-  flex: 0 0 auto;
-  width: min(450px, 100%);
-  margin-inline: auto;
-  overflow: hidden;
-  border-radius: 8px;
-  background: rgba(var(--ink), .12);
-}
-/* The empty state keeps the portrait silhouette the creative would have
-   occupied. */
-.account-ad-media:not(:has(img)) { aspect-ratio: 4 / 5; }
-.account-ad-media img { display: block; width: auto; max-width: 100%; height: auto; max-height: min(60vh, 560px); margin-inline: auto; }
-/* The creative is the link's whole target. */
-.account-ad-media-link { display: block; width: 100%; color: inherit; }
-.account-ad-media-link:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: -2px; border-radius: 8px; }
-.account-ad-placeholder {
-  padding: 10px;
-  color: rgba(var(--ink), .45);
-  font-size: 12px;
-  line-height: 1.5;
-  text-align: center;
-}
-.account-ad-copy { display: flex; min-width: 0; flex-direction: column; justify-content: center; }
-.account-ad-headline { color: rgb(var(--ink)); font-size: 15px; font-weight: 400; line-height: 1.35; }
-.account-ad-sub { margin-top: 4px; color: rgba(var(--ink), .55); font-size: 13px; line-height: 1.45; }
-.account-ad-cta { margin-top: 8px; color: rgb(var(--ink)); font-size: 14px; line-height: 1.2; text-underline-offset: 3px; }
-
-/* A surface panel never straddles the hinge — the rail column is capped
-   by --admin-pane-limit, which the fold script sets to the leading
-   segment's right edge, so the sponsored slot and the buttons stay
-   inside the first pane. */
+/* Keep the rail and its controls inside the leading pane. */
 .admin-page[data-admin-segmented] .admin-rail { position: static; }
 .admin-page[data-admin-segmented] .admin-content { column-gap: 32px; }
 

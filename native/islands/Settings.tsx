@@ -15,8 +15,6 @@ import type { VaultSettingsController } from '../lib/vault-settings'
 import VaultSettings from './VaultSettings'
 import { CameraRollFolderAction } from './CameraRoll'
 
-type HouseCardAction = { label: string; onClick: () => void; disabled?: boolean }
-
 type Props = {
   accountName: string
   ownerSlug: string
@@ -42,7 +40,6 @@ type Props = {
   forgetDeviceBusy: boolean
   theme: Theme
   onTheme: (theme: Theme) => void
-  houseCards?: { status: string; actions: HouseCardAction[] }
   onOpenVisionary: () => void
   onOpenPrivacy: () => void
   onOpenAuthor: () => void
@@ -72,7 +69,7 @@ const providerName = (provider: string) => ({ apple: 'Apple', google: 'Google', 
 export default function Settings(props: Props) {
   const {
     accountName, ownerSlugDraft, identities, identityNote, tier, galleryCount,
-    globalViewEnabled, devices, deviceId, theme, houseCards,
+    globalViewEnabled, devices, deviceId, theme,
     deleteConfirming, deleting, deleteError,
   } = props
   const linked = new Set((identities ?? []).map((identity) => identity.provider))
@@ -176,11 +173,6 @@ export default function Settings(props: Props) {
           </div>
         </ActionGroup>
       ) : null}
-
-      {houseCards ? <ActionGroup label="House cards">
-        <p class="m-note m-panel-note">{houseCards.status}</p>
-        {houseCards.actions.map((action) => <ActionRow label={action.label} onClick={action.onClick} disabled={action.disabled} />)}
-      </ActionGroup> : null}
 
       <ActionGroup label="About">
         {props.appUpdate ? <ActionRow label="App update" value={`v${props.appUpdate.version} available`} onClick={props.onOpenUpdate} /> : null}
