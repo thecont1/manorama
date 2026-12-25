@@ -198,11 +198,9 @@ describe('LibraryRail', () => {
       const cover = container.querySelector<HTMLElement>('.native-library-cover')!
       expect(cover.style.maxWidth).toBe(`${170 / 3}px`)
       expect(cover.style.maxHeight).toBe('40px')
-      // Decode sets the honest-pixel ceiling, never the tile's aspect: the
-      // masonry slot is reserved from manifest dimensions so bytes landing
-      // cannot move the cover grid underneath the reader.
+      // Decoding changes the pixel ceiling, not the reserved outer slot.
       expect(cover.style.aspectRatio).toBe('1200 / 800')
-      container.querySelector<HTMLButtonElement>('.native-library-cover')!.click()
+      container.querySelector<HTMLButtonElement>('[data-lib-cover]')!.click()
       await settle()
       expect(opened).toEqual([0])
       intersect(false)

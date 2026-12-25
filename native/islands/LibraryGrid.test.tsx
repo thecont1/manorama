@@ -107,7 +107,7 @@ const measureAtWidth = async (list: HTMLUListElement, width: number) => {
 }
 
 describe('NativeLibraryGrid', () => {
-  test('places the first row across three columns in a ≤560px pane without changing DOM order', async () => {
+  test('leaves placement to CSS and preserves feed order in a compact pane', async () => {
     const { list } = await mountGrid([
       card('one', 1200, 800),
       card('two', 800, 1200),
@@ -116,15 +116,15 @@ describe('NativeLibraryGrid', () => {
     ])
     await measureAtWidth(list, 371)
 
-    expect(list.dataset.masonry).toBe('on')
-    expect(list.style.getPropertyValue('--native-library-cols')).toBe('3')
+    expect(list.dataset.masonry).toBeUndefined()
+    expect(list.classList.contains('native-library-grid')).toBe(true)
     const tiles = [...list.querySelectorAll<HTMLElement>('[data-tile]')]
-    expect(tiles.slice(0, 3).map((tile) => tile.style.gridColumn)).toEqual(['1 / span 1', '2 / span 1', '3 / span 1'])
+    expect(tiles.every(tile => !tile.style.gridColumn)).toBe(true)
     expect(tiles.map((tile) => tile.dataset.tile)).toEqual(['one', 'two', 'three', 'four'])
-    expect(tiles.every((tile) => tile.style.gridRow.includes('span'))).toBe(true)
+    expect(tiles.every(tile => !tile.style.gridRow)).toBe(true)
   })
 
-  test('a panorama spans every column while later tiles remain in feed order', async () => {
+  test('a panorama occupies one slot just like portrait and square covers', async () => {
     const { list } = await mountGrid([
       card('portrait', 800, 1200),
       card('ordinary', 1200, 800),
@@ -134,8 +134,8 @@ describe('NativeLibraryGrid', () => {
     await measureAtWidth(list, 371)
 
     const pano = list.querySelector<HTMLElement>('[data-tile="pano"]')!
-    expect(pano.style.gridColumn).toBe('1 / -1')
-    expect(list.querySelector<HTMLElement>('[data-tile="after"]')?.style.gridRow).not.toBe('')
+    expect(pano.style.gridColumn).toBe('')
+    expect(list.querySelector<HTMLElement>('[data-tile="after"]')?.getAttribute('aria-posinset')).toBe('4')
   })
 
   test('every gallery has a consecutive accessible position', async () => {
@@ -150,13 +150,13 @@ describe('NativeLibraryGrid', () => {
     const tiles = [...list.querySelectorAll<HTMLElement>('[data-tile]')]
     expect(tiles.map((tile) => tile.dataset.posinset)).toEqual(['1', '2', '3'])
     expect(tiles.map((tile) => tile.getAttribute('aria-setsize'))).toEqual(['3', '3', '3'])
-    expect(tiles[2]?.style.gridRow).not.toBe('')
+    expect(tiles[2]?.getAttribute('aria-posinset')).toBe('3')
   })
 
-  test('above 560px the hook clears masonry placement and leaves the CSS breakpoints in charge', async () => {
+  test('resizing needs no placement observer or stale row spans', async () => {
     const { list } = await mountGrid([card('one', 1200, 800), card('two', 800, 1200)])
     await measureAtWidth(list, 371)
-    expect(list.dataset.masonry).toBe('on')
+    expect(observers.some(entry => entry.elements.includes(list))).toBe(false)
     await measureAtWidth(list, 700)
 
     expect(list.dataset.masonry).toBeUndefined()

@@ -488,71 +488,19 @@ describe('signed-in account area', () => {
       { id: 'second', ref: 'second', filename: 'second.jpg', src: 'https://cdn.example/second.jpg', width: 800, height: 1200 },
     ]
     stubFetch({ galleries: json({ galleries: ['kashmir', 'inlet', 'opal', 'coral'].map((slug) => accountSummary({ slug, title: slug, images: covers })) }) })
-    // A ResizeObserver the test can re-fire — the island reads the gallery
-    // pane's content width to decide cover vs rail.
-    const observed: { callback: ResizeObserverCallback; elements: Element[] }[] = []
-    const previousObserver = globals.ResizeObserver
-    globals.ResizeObserver = class {
-      callback: ResizeObserverCallback
-      elements: Element[] = []
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback
-        observed.push(this as unknown as { callback: ResizeObserverCallback; elements: Element[] })
-      }
-      observe(element: Element) {
-        this.elements.push(element)
-        this.callback([], this as unknown as ResizeObserver)
-      }
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver
-    try {
-      const { container } = mountAccount({ billing: entitlement('free') })
-      await settle()
-      // An unlaid-out pane reports no width and uses the same compact card
-      // it keeps at phone width — narrowness is a grid concern, not a reason
-      // to download a whole filmstrip for every gallery.
-      let card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
-      expect(card.className).toContain('native-library-compact-card')
-      expect(card.querySelector('.native-library-cover')).not.toBeNull()
-      expect(card.querySelector('.lib-rail')).toBeNull()
-
-      const pane = container.querySelector('.native-list-card') as HTMLElement
-      const watcher = observed.find((instance) => instance.elements.includes(pane))
-      Object.defineProperty(pane, 'clientWidth', { value: 400, configurable: true })
-      watcher?.callback([], watcher as unknown as ResizeObserver)
-      await settle()
-
-      // Phone width: the unpinned card remains one cover. A future narrow-
-      // width rail swap would fail here whether or not it reintroduces the
-      // pane ResizeObserver.
-      card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
-      expect(card.className).toContain('native-library-compact-card')
-      expect(card.querySelector('.native-library-cover')).not.toBeNull()
-      expect(card.querySelector('.lib-rail')).toBeNull()
-
-      // With the grid itself measured at the phone pane's 371px, the island
-      // adopts the three-column masonry in feed order — not a one-column
-      // cover list and not a CSS column reordering.
-      const list = container.querySelector('#native-cloud-list') as HTMLUListElement
-      Object.defineProperty(list, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({ width: 371, height: 0, x: 0, y: 0, top: 0, left: 0, right: 371, bottom: 0, toJSON: () => ({}) }),
-      })
-      const gridWatcher = observed.find((instance) => instance.elements.includes(list))
-      gridWatcher?.callback([], gridWatcher as unknown as ResizeObserver)
-      await settle()
-      expect(list.dataset.masonry).toBe('on')
-      expect(list.style.getPropertyValue('--native-library-cols')).toBe('3')
-      const tiles = [...list.querySelectorAll<HTMLElement>(':scope > li')]
-      expect(tiles.slice(0, 3).map((tile) => tile.style.gridColumn)).toEqual(['1 / span 1', '2 / span 1', '3 / span 1'])
-      expect(tiles.map((tile) => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card'))).toEqual(['kashmir', 'inlet', 'opal', 'coral'])
-    } finally {
-      globals.ResizeObserver = previousObserver
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const tiles = [...container.querySelectorAll('#native-cloud-list > li')]
+    expect(tiles.map(tile => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')))
+      .toEqual(['kashmir', 'inlet', 'opal', 'coral'])
+    for (const tile of tiles) {
+      expect(tile.querySelectorAll('.native-library-cover')).toHaveLength(1)
+      expect(tile.querySelector('.lib-rail')).toBeNull()
+      expect(tile.getAttribute('style')).toBeNull()
     }
   })
 
-  test('compact tiles expose cover, title and menu as sibling controls in feed order', async () => {
+  test('each compact tile has a single open control and a separate menu in feed order', async () => {
     installLocalStorage()
     signInStorage()
     const image = { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }
@@ -568,7 +516,10 @@ describe('signed-in account area', () => {
     const menu = card.querySelector('.lib-card-menu') as HTMLButtonElement
     const title = card.querySelector('.lib-card-title') as HTMLButtonElement
     expect(cover.getAttribute('aria-label')).toBe('Open Kashmir')
-    expect(cover.closest('.lib-card-head')).toBeNull()
+    expect(cover).toBe(title)
+    expect(cover.querySelector('.native-library-cover-slot')).not.toBeNull()
+    expect(card.querySelectorAll('button')).toHaveLength(2)
+    expect(card.querySelector('button button')).toBeNull()
     expect(menu.closest('.native-library-cover-slot')).toBeNull()
     expect(cover.contains(menu)).toBe(false)
     expect(menu.contains(cover)).toBe(false)
@@ -577,8 +528,7 @@ describe('signed-in account area', () => {
     expect(title.textContent).toBe('Kashmir')
     expect(card.dataset.coverWidth).toBe('1200')
     expect(card.dataset.coverHeight).toBe('800')
-    // Set adoption remains useful even before the phone-width hook activates:
-    // assistive technology can announce position without the visual columns.
+    // Assistive position follows source order, not cover geometry.
     const item = card.closest('li') as HTMLLIElement
     expect(item.dataset.posinset).toBe('1')
     expect(item.dataset.setsize).toBe('2')
@@ -1892,7 +1842,7 @@ describe('signed-in account area', () => {
     stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'inlet-opal-coral', title: '' })] }) })
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
-    expect(container.querySelector('.lib-card-title')?.textContent).toBe('Inlet Opal Coral')
+    expect(container.querySelector('.lib-card-title-text')?.textContent).toBe('Inlet Opal Coral')
     expect(container.querySelector('.lib-card-menu')?.getAttribute('aria-label')).toBe('Inlet Opal Coral actions')
     expect(container.querySelector('.native-gallery-list')?.textContent).not.toContain('inlet-opal-coral')
   })

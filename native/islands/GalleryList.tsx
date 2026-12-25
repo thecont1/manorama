@@ -31,7 +31,7 @@ import { isEncryptedSourceUrl, manifestIsEncryptedSource, galleryHashForSource }
 import type { GallerySummary } from '../../app/lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import { deviceShortName, findDevice, type Device } from '../../packages/core/devices'
-import { DeviceGalleriesGrid, deviceTileCard } from '../../app/components/library/DeviceGalleriesSection'
+import { deviceTileCard } from '../../app/components/library/DeviceGalleriesSection'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { syncQuietFade } from '../../app/components/library/quiet'
 import type { BillingState, RevenueCatBilling } from '../lib/billing'
@@ -2550,14 +2550,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           </CompactCoverLongPress>
         )}
         <div class="lib-card-head">
-          <button
+          {useRail ? <button
             type="button"
             class="lib-card-title"
             onClick={() => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, 0)}
             disabled={!ownerSlug}
           >
             <span class="lib-card-title-text">{title}</span>
-          </button>
+          </button> : null}
           <button
             type="button"
             class="lib-card-menu"
@@ -2611,7 +2611,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           />
         </CompactCoverLongPress>
         <div class="lib-card-head">
-          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}><span class="lib-card-title-text">{galleryName(gallery)}</span></button>
           <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}><span aria-hidden="true">···</span></button>
         </div>
         <p class="lib-card-sub">{formatMediaCount({ stills: gallery.frames.length - gallery.frames.filter((frame) => frame.video).length, videos: gallery.frames.filter((frame) => frame.video).length })} · Saved on this device{accountListFailed ? ' · account list unavailable' : accountGalleries ? ' · not in the online account list' : ' · account list pending'}</p>
@@ -2700,7 +2699,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
 
   return (
     <>
-    <main ref={libraryLayoutElementRef} class="m-owner native-list-shell native-account-shell native-library-layout" style={librarySafeStyle} data-library-divided={dividedLibrary || undefined} data-library-settings={nav.screen.kind === 'settings' || undefined}>
+    <main ref={libraryLayoutElementRef} class="m-owner native-list-shell native-account-shell native-library-layout" style={librarySafeStyle} data-compact-fold={foldLayout?.mode === 'single' && foldLayout.horizontalSizeClass === 'compact' || undefined} data-library-divided={dividedLibrary || undefined} data-library-settings={nav.screen.kind === 'settings' || undefined}>
       {exploring ? <ExploreVisionary key={ownerSlug ?? ''} onClose={() => setExploring(false)}
         start={accountProfile?.cameraRollTrialAvailable ? async current => {
           const token = answeredTierRef.current?.token
@@ -2928,10 +2927,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
               <SectionChevron open={localOpen} />
               Local galleries <span class="lib-hidden-count">({ownLocalGalleries.length + standaloneDeviceGalleries.length})</span>
             </button></h2>
-            {localOpen ? <div id="native-local-list">
-            {ownLocalGalleries.length > 0 && localCatalogue ? (
-              <ul class="lib-device-grid">
-                {ownLocalGalleries.map((record) => deviceTileCard(
+            {localOpen ? (
+              <ul id="native-local-list" class="lib-device-grid">
+                {localCatalogue ? ownLocalGalleries.map((record) => deviceTileCard(
                   {
                     id: record.id,
                     title: record.title,
@@ -2954,26 +2952,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                       ><span aria-hidden="true">···</span></button>
                     ),
                   },
-                ))}
+                )) : null}
+                {standaloneDeviceGalleries.map((gallery) => {
+                  const slug = gallery.publicGallerySlug
+                  return deviceTileCard(gallery, devices, {
+                    onOpen: slug && ownerSlug ? () => enterGallery({ owner: ownerSlug, slug }) : undefined,
+                    action: gallery.deviceId === localCatalogue?.deviceId ? null : (
+                      <button type="button" class="lib-card-menu" aria-label={`${gallery.title} actions`}
+                        aria-haspopup="dialog" onClick={() => setMirrorMenuGallery(gallery)}>
+                        <span aria-hidden="true">···</span>
+                      </button>
+                    ),
+                  })
+                })}
               </ul>
             ) : null}
-            <DeviceGalleriesGrid
-              galleries={standaloneDeviceGalleries}
-              devices={devices}
-              action={(gallery) => gallery.deviceId === localCatalogue?.deviceId ? null : (
-                <button
-                  type="button"
-                  class="lib-card-menu"
-                  aria-label={`${gallery.title} actions`}
-                  aria-haspopup="dialog"
-                  onClick={() => setMirrorMenuGallery(gallery)}
-                ><span aria-hidden="true">···</span></button>
-              )}
-              onOpen={(gallery) => {
-                if (gallery.publicGallerySlug && ownerSlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
-              }}
-            />
-            </div> : null}
           </section>
         ) : null}
         {cachedOnlyGalleries.length > 0 ? (

@@ -62,7 +62,7 @@ describe('native platform adaptations', () => {
     expect(rule).toContain('height: auto')
   })
 
-  test('the phone Library grid is three-column masonry while wider breakpoints stay in charge', () => {
+  test('the phone wall flows in equal rows while wider breakpoints stay in charge', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     const twoUp = css.indexOf('@container native-galleries (min-width: 380px)')
     const threeUp = css.indexOf('@container native-galleries (min-width: 760px)')
@@ -73,29 +73,27 @@ describe('native platform adaptations', () => {
     expect(phoneStart).toBeGreaterThan(threeUp)
     const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)
     const phone = css.slice(phoneStart, phoneEnd)
-    expect(phone).toContain('repeat(var(--native-library-cols, 3), minmax(0, 1fr))')
-    expect(phone).toContain('column-gap: 2px')
-    expect(phone).toContain("data-masonry='on'")
-    expect(phone).toContain('grid-auto-rows: 4px')
-    expect(phone).toContain('align-items: start')
-    expect(phone).toContain('max-height: none')
-    // CSS multi-column packing is forbidden: its column-first order is not
-    // feed order. The hook owns explicit grid-row/grid-column writes instead.
+    expect(phone).toContain('repeat(3, minmax(0, 1fr))')
+    expect(phone).toContain('gap: 2px')
+    expect(phone).toContain('grid-auto-flow: row')
+    expect(phone).toContain('aspect-ratio: 1')
+    expect(phone).toContain('.lib-device-grid')
+    expect(phone).not.toContain('grid-auto-rows: 4px')
+    expect(phone).not.toContain('data-masonry')
     expect(phone).not.toMatch(/[^-]columns\s*:/)
   })
 
-  test('the phone tile menu is plated, sibling chrome and pinned strips cap at three', () => {
+  test('phone actions share the label band and pinned strips cap at three', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     const phoneStart = css.indexOf('@container native-galleries (max-width: 560px)')
     const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)
     const phone = css.slice(phoneStart, phoneEnd)
-    expect(phone).toContain('bottom: calc(100% + 2px)')
-    expect(phone).toContain('background: rgba(10, 10, 10, .88)')
-    expect(phone).toContain('z-index: 2')
+    expect(phone).not.toContain('bottom: calc(100% + 2px)')
+    expect(phone).toContain('height: var(--wall-band)')
+    expect(phone).toContain('width: 44px')
     expect(phone).toContain(".native-pinned-list:not([data-show-all='true']) > li:nth-of-type(n+4)")
     expect(phone).toContain('min-height: 44px')
-    expect(phone).toContain('text-overflow: ellipsis')
-    expect(phone).toContain('white-space: nowrap')
+    expect(phone).toContain('grid-template-columns: repeat(2, minmax(0, 1fr))')
   })
 
   test('the native body ground behind welcome/library matches the splash ground', () => {

@@ -74,7 +74,6 @@ const RailCell = ({
   onOpen,
   compact = false,
   clipped = false,
-  activationLabel,
   encryptedGalleryId,
   onEncryptedCoverResolved,
 }: {
@@ -90,9 +89,6 @@ const RailCell = ({
   /** Preview cells mounted past the clip paint nothing — keep them out of
    *  the Tab order so keyboard traversal never lands on an invisible thumb. */
   clipped?: boolean
-  /** Compact covers open their gallery, not the photograph whose bytes they
-   *  paint — the rail label would otherwise announce "Photograph 1". */
-  activationLabel?: string
   loader: LibraryMediaLoader
   encryptedGalleryId?: string
   onEncryptedCoverResolved?: (cover: ResolvedEncryptedCover) => void
@@ -145,7 +141,7 @@ const RailCell = ({
       leaseRef.current?.release()
       leaseRef.current = lease ?? null
       setSrc(lease?.src)
-      setLeaseKind(lease?.kind)
+      setLeaseKind(lease?.kind ?? 'none')
       // No bytes anywhere and no encrypted session to paint through means no
       // <img> ever mounts — the paint cannot be waited on forever.
       if (!encryptedCell && (lease === undefined || lease.kind === 'none')) settlePaint('failed')
@@ -199,7 +195,8 @@ const RailCell = ({
     const img = event.currentTarget as HTMLImageElement
     if (img.naturalWidth && img.naturalHeight) {
       const painted = img.currentSrc || img.src
-      setNatural({ src: painted, width: img.naturalWidth, height: img.naturalHeight })
+      // currentSrc is absolute even if the rendition URL was relative.
+      setNatural({ src: paintedSrc ?? painted, width: img.naturalWidth, height: img.naturalHeight })
       // The vault-share measurement cares about where the painted bytes came
       // from, not how the cell was asking when it started: a blob the vault
       // minted is a device paint, everything else cost the network.
@@ -209,27 +206,14 @@ const RailCell = ({
   }
   const markError = () => {
     setSrc(undefined)
+    setLeaseKind('none')
     paintSettleRef.current?.('failed')
     // A failed thumb still resolves the cell at its manifest size —
     // the window calculation advances past it instead of pinning the
     // lookahead cluster on a zero-width gap.
     onLoaded?.(index, { width: Math.max(1, image.width), height: Math.max(1, image.height) })
   }
-  return (
-    <button
-      type="button"
-      class={compact ? 'lib-th native-library-cover' : 'lib-th'}
-      data-rail-cell
-      data-at={index}
-      tabIndex={clipped ? -1 : undefined}
-      inert={clipped || undefined}
-      style={cellStyle}
-      aria-label={activationLabel ?? (image.alt || `Photograph ${index + 1}`)}
-      data-lib-cover={compact ? 'true' : undefined}
-      aria-hidden={clipped || undefined}
-      onClick={() => onOpen(index)}
-    >
-      {encryptedMedia ? (
+  const media = encryptedMedia ? (
         <HeicImg
           src={vaultSrc ?? ''}
           preview={vaultSrc}
@@ -261,13 +245,24 @@ const RailCell = ({
       ) : src ? <img src={src} alt="" width={image.width} height={image.height} draggable={false} decoding="async" class="on"
         onLoad={markLoaded}
         onError={markError}
-      /> : null}
-    </button>
+      /> : null
+  if (compact) return (
+    <span class="lib-th native-library-cover" style={cellStyle} data-rail-cell data-at={index}>
+      {media}
+      {leaseKind === 'none' && !encryptedCell ? <span class="native-cover-note">Preview unavailable</span> : null}
+    </span>
+  )
+  return (
+    <button type="button" class="lib-th" data-rail-cell data-at={index}
+      tabIndex={clipped ? -1 : undefined} inert={clipped || undefined} style={cellStyle}
+      aria-label={image.alt || `Photograph ${index + 1}`} aria-hidden={clipped || undefined}
+      onClick={() => onOpen(index)}
+    >{media}</button>
   )
 }
 
 export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encryptedGalleryId, onEncryptedCoverResolved }: Props) => {
-  const host = useRef<HTMLDivElement>(null)
+  const host = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
   const image = images[0]
   useEffect(() => {
@@ -276,9 +271,17 @@ export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encrypt
     observer.observe(host.current)
     return () => observer.disconnect()
   }, [])
-  return <div ref={host} class="native-library-cover-slot">
-    {image ? <RailCell compact galleryId={galleryId} image={image} index={0} left={0} width={0} visible={visible} loader={loader} onOpen={onOpen} activationLabel={`Open ${title}`} encryptedGalleryId={encryptedGalleryId} onEncryptedCoverResolved={onEncryptedCoverResolved} /> : null}
-  </div>
+  return (
+    <button type="button" class="lib-card-title native-tile-open" data-lib-cover="true"
+      aria-label={`Open ${title}`} title={title} onClick={() => onOpen(0)}>
+      <span ref={host} class="native-library-cover-slot">
+        {image ? <RailCell compact galleryId={galleryId} image={image} index={0} left={0} width={0}
+          visible={visible} loader={loader} onOpen={onOpen} encryptedGalleryId={encryptedGalleryId}
+          onEncryptedCoverResolved={onEncryptedCoverResolved} /> : <span class="native-cover-note">No preview</span>}
+      </span>
+      <span class="native-tile-label"><span class="lib-card-title-text">{title}</span></span>
+    </button>
+  )
 }
 
 const firstOffsetAt = (offsets: readonly number[], target: number) => {
