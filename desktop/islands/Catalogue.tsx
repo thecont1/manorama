@@ -5696,10 +5696,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           galleries={accountGalleries ?? []}
           hints={{ vaultExists: keySyncSheet.vaultExists, synced: new Set() }}
           onClose={() => setKeySyncSheet(null)}
-          onUnlocked={(count) => {
+          onUnlocked={(count, kept) => {
             setKeySyncSheet(null)
-            setKeySyncEnrolled(true)
-            setNotice(count > 0
+            setKeySyncEnrolled(kept)
+            setNotice(!kept
+              ? 'This computer could not keep your sync passphrase. You will be asked for it again.'
+              : count > 0
               ? `Sync passphrase is on. ${count} ${count === 1 ? 'gallery' : 'galleries'} unlocked here.`
               : 'Sync passphrase is on.')
           }}

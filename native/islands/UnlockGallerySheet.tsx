@@ -32,7 +32,9 @@ type Props = {
   hints: UnlockHints
   onClose: () => void
   /** `count` galleries were unlocked here; the caller opens `gallery`. */
-  onUnlocked: (count: number) => void
+  /** `kept` is false when this device would not store the sync passphrase's
+   *  key: the galleries are unlocked, but sync is not on here. */
+  onUnlocked: (count: number, kept: boolean) => void
 }
 
 type Step = 'passphrase' | 'elsewhere' | 'link' | 'offer'
@@ -76,7 +78,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
       reading = true
       try {
         const pass = await syncGalleryKeysIfEnrolled(galleries)
-        if (live && pass && !(await lockedGalleryIds([watched])).size) { live = false; onUnlocked(Math.max(1, pass.unlocked)); return }
+        if (live && pass && !(await lockedGalleryIds([watched])).size) { live = false; onUnlocked(Math.max(1, pass.unlocked), true); return }
         const found = (await unlockHints([watched])).synced.has(id)
         if (live && found) setArrived(true)
       } catch { /* the next look may do better */ } finally { reading = false }
@@ -97,7 +99,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
         ? await turnOnKeySync(passphrase, galleries)
         : await unlockWithPassphrase(passphrase, galleries)
       // The offer follows a link unlock, so this gallery already counts.
-      if (step === 'offer' || !gallery) { onUnlocked(result.unlocked + already); return }
+      if (step === 'offer' || !gallery) { onUnlocked(result.unlocked + already, !result.notKept); return }
       if ((await lockedGalleryIds([gallery])).size) {
         // The passphrase was right, but the vault's record for this gallery
         // was not its key. The link is the way in; the rest are unlocked.
@@ -107,7 +109,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
         setProblem('Your passphrase is correct, but this gallery’s key is not in your account. Paste its full link.')
         return
       }
-      onUnlocked(result.unlocked)
+      onUnlocked(result.unlocked, !result.notKept)
     } catch (reason) {
       setProblem(message(reason, 'Your galleries could not be unlocked. Try again.'))
       setBusy(false)
@@ -123,13 +125,13 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
       if (await isKeySyncEnrolled()) {
         // Already syncing: the new key is shared quietly, nothing to ask.
         await syncGalleryKeysIfEnrolled(galleries).catch(() => null)
-        onUnlocked(1)
+        onUnlocked(1, true)
         return
       }
-      if (!offerSync || gallery.readOnly || keySyncOfferDismissed()) { onUnlocked(1); return }
+      if (!offerSync || gallery.readOnly || keySyncOfferDismissed()) { onUnlocked(1, true); return }
       const exists = await keyVaultExists()
       // Unreadable just now: open the gallery; the offer waits for next time.
-      if (exists === null) { onUnlocked(1); return }
+      if (exists === null) { onUnlocked(1, true); return }
       setVaultExists(exists)
       setLink('')
       setBusy(false)
@@ -150,7 +152,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
   return (
     <Sheet
       open
-      onClose={() => { if (busy) return; if (step === 'offer' && gallery) onUnlocked(1); else onClose() }}
+      onClose={() => { if (busy) return; if (step === 'offer' && gallery) onUnlocked(1, true); else onClose() }}
       title={title}
       dismissible={!busy}
       footer={step === 'elsewhere' ? undefined : (
@@ -229,7 +231,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
         ) : step === 'link' && synced ? (
           <button type="button" class="native-unlock-other" disabled={busy} onClick={() => go('passphrase')}>Use your sync passphrase instead</button>
         ) : step === 'offer' && gallery ? (
-          <button type="button" class="native-unlock-other" disabled={busy} onClick={() => { dismissKeySyncOffer(); onUnlocked(1) }}>Not now</button>
+          <button type="button" class="native-unlock-other" disabled={busy} onClick={() => { dismissKeySyncOffer(); onUnlocked(1, true) }}>Not now</button>
         ) : null}
       </form>
     </Sheet>

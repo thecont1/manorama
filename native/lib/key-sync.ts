@@ -88,6 +88,28 @@ export const galleryKeysChanged = (): void => {
   for (const listener of [...listeners]) listener()
 }
 
+// --- Sign-out: a sync started before it must not write after it. ---
+
+let generation = 0
+/** Call before the first erasure. Work already in flight may finish reading,
+ *  but it stores no key here and uploads none. */
+export const retireKeySync = (): void => { generation += 1 }
+class KeySyncRetiredError extends Error {
+  constructor() { super('You signed out before this finished.'); this.name = 'KeySyncRetiredError' }
+}
+/** Keep the vault key, unless the owner signed out while it was being opened
+ *  or written. Returns whether this device really holds it now. */
+const keepVaultKey = async (vaultKey: CryptoKey, started: number): Promise<boolean> => {
+  if (started !== generation) throw new KeySyncRetiredError()
+  await cacheVaultKey(vaultKey)
+  const kept = Boolean(await cachedVaultKey())
+  if (started !== generation) {
+    await clearCachedVaultKey()
+    throw new KeySyncRetiredError()
+  }
+  return kept
+}
+
 // --- Flags that are not key material: which ids this device already shared,
 // and whether the owner declined the sync offer. ---
 
@@ -126,16 +148,23 @@ export const lockedGalleryIds = async (galleries: readonly KeySyncGallery[], sto
   return locked
 }
 
-export type KeySyncResult = { unlocked: number; shared: number }
+export type KeySyncResult = {
+  unlocked: number
+  shared: number
+  /** Set when the galleries unlocked but the device would not keep the vault
+   *  key: later galleries will ask for the passphrase again. */
+  notKept?: true
+}
 
 /** Bring this device and the vault into agreement, both ways: a key the
  *  vault holds and this device lacks is unwrapped into the secure store; a
  *  key this device holds and the vault lacks is wrapped and shared. One
  *  gallery failing never stops the rest. */
-export const syncGalleryKeys = async (galleries: readonly KeySyncGallery[], vaultKey: CryptoKey, store: KeyCustody = custody()): Promise<KeySyncResult> => {
+export const syncGalleryKeys = async (galleries: readonly KeySyncGallery[], vaultKey: CryptoKey, store: KeyCustody = custody(), started = generation): Promise<KeySyncResult> => {
   const shared = readFlags()
   const result: KeySyncResult = { unlocked: 0, shared: 0 }
   for (const gallery of encryptedGalleries(galleries)) {
+    if (started !== generation) return result
     try {
       const held = await store.get(gallery.id)
       if (!held) {
@@ -146,13 +175,16 @@ export const syncGalleryKeys = async (galleries: readonly KeySyncGallery[], vaul
         // the album identity tells it from the real one. Custody follows
         // that check, never precedes it.
         if (!sameAlbum(source, gallery.sourceUrl)) continue
+        if (started !== generation) return result
         await store.put(gallery.id, source)
         shared.add(gallery.id)
         result.unlocked += 1
       } else if (!shared.has(gallery.id) && !gallery.readOnly) {
         const escrowed = await fetchGalleryKey(gallery.slug)
         if (!escrowed) {
-          const outcome = await putGalleryKey(gallery.slug, await wrapSourceForVault(vaultKey, held, gallery.id), null)
+          const wrapped = await wrapSourceForVault(vaultKey, held, gallery.id)
+          if (started !== generation) return result
+          const outcome = await putGalleryKey(gallery.slug, wrapped, null)
           if (outcome === 'stored') result.shared += 1
         }
         // Stored now, or a sibling device got there first: either way the
@@ -163,6 +195,7 @@ export const syncGalleryKeys = async (galleries: readonly KeySyncGallery[], vaul
       // Left for the next pass.
     }
   }
+  if (started !== generation) return result
   writeFlags(shared)
   if (result.unlocked) galleryKeysChanged()
   return result
@@ -171,8 +204,9 @@ export const syncGalleryKeys = async (galleries: readonly KeySyncGallery[], vaul
 /** The quiet pass: only a device that already holds the vault key syncs. */
 export const syncGalleryKeysIfEnrolled = async (galleries: readonly KeySyncGallery[], store: KeyCustody = custody()): Promise<KeySyncResult | null> => {
   if (!encryptedGalleries(galleries).length) return null
+  const started = generation
   const vaultKey = await cachedVaultKey()
-  return vaultKey ? syncGalleryKeys(galleries, vaultKey, store) : null
+  return vaultKey ? syncGalleryKeys(galleries, vaultKey, store, started) : null
 }
 
 export const isKeySyncEnrolled = async (): Promise<boolean> => Boolean(await cachedVaultKey())
@@ -206,6 +240,7 @@ export const keyVaultExists = async (): Promise<boolean | null> => {
 /** One passphrase entry: opens the account's vault, keeps its key on this
  *  device and unlocks every synced gallery at once. */
 export const unlockWithPassphrase = async (passphrase: string, galleries: readonly KeySyncGallery[], store: KeyCustody = custody()): Promise<KeySyncResult> => {
+  const started = generation
   const record = await fetchVaultRecord()
   if (!record) throw new NoKeyVaultError()
   let vaultKey: CryptoKey
@@ -214,25 +249,34 @@ export const unlockWithPassphrase = async (passphrase: string, galleries: readon
   } catch {
     throw new WrongPassphraseError()
   }
-  await cacheVaultKey(vaultKey)
-  return syncGalleryKeys(galleries, vaultKey, store)
+  const kept = await keepVaultKey(vaultKey, started)
+  const result = await syncGalleryKeys(galleries, vaultKey, store, started)
+  return kept ? result : { ...result, notKept: true }
 }
 
 /** Turn sync on from a device that holds keys: opens the vault, or creates
  *  it when the account has none, then shares what this device holds. */
 export const turnOnKeySync = async (passphrase: string, galleries: readonly KeySyncGallery[], store: KeyCustody = custody()): Promise<KeySyncResult> => {
+  const started = generation
   const existing = await fetchVaultRecord()
   if (!existing && passphrase.length < SYNC_PASSPHRASE_MIN_LENGTH) {
     throw new UnlockLinkError(`Use at least ${SYNC_PASSPHRASE_MIN_LENGTH} characters.`)
   }
   let vaultKey: CryptoKey
-  try {
+  if (existing) {
+    // Only the record's own refusal means a wrong passphrase; a second read
+    // could fail for the network's reasons and say the same thing.
+    try {
+      vaultKey = await openVault(passphrase, existing.record)
+    } catch {
+      throw new WrongPassphraseError()
+    }
+  } else {
     vaultKey = await ensureVaultKey(passphrase)
-  } catch (error) {
-    if (existing) throw new WrongPassphraseError()
-    throw error
   }
-  return syncGalleryKeys(galleries, vaultKey, store)
+  const kept = await keepVaultKey(vaultKey, started)
+  const result = await syncGalleryKeys(galleries, vaultKey, store, started)
+  return kept ? result : { ...result, notKept: true }
 }
 
 /** Unlock one gallery from its pasted link. The link must name this
@@ -243,6 +287,7 @@ export const unlockWithLink = async (
   store: KeyCustody = custody(),
   open?: EncryptedOpener,
 ): Promise<void> => {
+  const started = generation
   if (!gallery.id || !gallery.sourceUrl) throw new UnlockLinkError('This gallery cannot be unlocked on this device.')
   const source = encryptedSourceFromUnlockInput(input)
   if (!source) throw new UnlockLinkError('That is not the full link. It needs the key that follows the # mark.')
@@ -261,17 +306,23 @@ export const unlockWithLink = async (
   } finally {
     session.dispose()
   }
+  if (started !== generation) throw new KeySyncRetiredError()
   await store.put(gallery.id, source)
   galleryKeysChanged()
 }
 
 /** Sign-out and account deletion: the vault key and this device's sync
- *  notes go with the gallery keys. */
+ *  notes go with the gallery keys. A store that refuses to give up the vault
+ *  key still loses the rest, and the caller hears about it. */
 export const clearKeySync = async (): Promise<void> => {
-  await clearCachedVaultKey()
+  retireKeySync()
   try {
-    localStorage.removeItem(SHARED_FLAGS)
-    localStorage.removeItem(OFFER_DISMISSED)
-  } catch { /* storage unavailable */ }
-  galleryKeysChanged()
+    await clearCachedVaultKey()
+  } finally {
+    try {
+      localStorage.removeItem(SHARED_FLAGS)
+      localStorage.removeItem(OFFER_DISMISSED)
+    } catch { /* storage unavailable */ }
+    galleryKeysChanged()
+  }
 }

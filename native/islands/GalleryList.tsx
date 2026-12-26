@@ -72,7 +72,7 @@ import { libraryVisit } from '../lib/session'
 import { libraryCards, restoreCards, saveCards, savedStrips, type LibraryCards } from '../lib/library-index'
 import { readLibraryRecord } from '../lib/library-record'
 import { reconcileLibrary } from '../lib/library-acquisition'
-import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, keyVaultExists, lockedGalleryIds, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type UnlockHints } from '../lib/key-sync'
+import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, keyVaultExists, lockedGalleryIds, retireKeySync, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type UnlockHints } from '../lib/key-sync'
 import UnlockGallerySheet from './UnlockGallerySheet'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
 import { deviceListingOutcome, sourceCheckDue, sourceCheckDueOnRequest } from '../../app/lib/source-freshness'
@@ -2343,6 +2343,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     libraryLoader.release()
     cacheFillRegistry.reset()
     dispatchNav({ type: 'signed-out' })
+    // A key sync still running must not put back what the purge takes.
+    retireKeySync()
     try {
       await clearAllEncryptedSources()
     } catch {
@@ -2438,6 +2440,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         setAccountDeleted(true)
         deletedNow = true
       }
+      retireKeySync()
       try {
         await clearAllEncryptedSources()
       } catch {
@@ -3408,10 +3411,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         galleries={accountGalleries ?? []}
         hints={unlockHintsState}
         onClose={() => setUnlockSlug(null)}
-        onUnlocked={(count) => {
+        onUnlocked={(count, kept) => {
           const slug = unlockGallery.slug
           setUnlockSlug(null)
-          if (count > 1) setGalleryActionNote(`${count} galleries unlocked on ${nativeDeviceLabel()}`)
+          if (!kept) setGalleryActionNote(`Unlocked, but ${nativeDeviceLabel()} could not keep your sync passphrase. You will be asked for it again.`)
+          else if (count > 1) setGalleryActionNote(`${count} galleries unlocked on ${nativeDeviceLabel()}`)
           openSelectionAt(ownerSlug, slug, 0)
         }}
       />
@@ -3437,10 +3441,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         galleries={accountGalleries ?? []}
         hints={{ vaultExists: keySyncSheet.vaultExists, synced: new Set() }}
         onClose={() => setKeySyncSheet(null)}
-        onUnlocked={(count) => {
+        onUnlocked={(count, kept) => {
           setKeySyncSheet(null)
-          setKeySyncEnrolled(true)
-          setGalleryActionNote(count > 0
+          setKeySyncEnrolled(kept)
+          setGalleryActionNote(!kept
+            ? `${nativeDeviceLabel()} could not keep your sync passphrase. You will be asked for it again.`
+            : count > 0
             ? `${count} ${count === 1 ? 'gallery' : 'galleries'} unlocked on ${nativeDeviceLabel()}`
             : `Sync passphrase is on for ${nativeDeviceLabel()}`)
         }}

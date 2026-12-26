@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { configureKeyVault } from '../../app/lib/key-vault'
 import { NativeGalleryKeyStore, type NativeKeyStorage } from './gallery-key-store'
 import {
-  NoKeyVaultError, UnlockLinkError, WrongPassphraseError, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled,
+  NoKeyVaultError, UnlockLinkError, WrongPassphraseError, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, retireKeySync,
   lockedGalleryIds, resetGalleryKeySubscribers, syncGalleryKeysIfEnrolled, turnOnKeySync, unlockHints, unlockWithLink, unlockWithPassphrase,
   type KeySyncGallery,
 } from './key-sync'
@@ -23,7 +23,7 @@ const galleries: KeySyncGallery[] = [COAST, NIGHT, PLAIN]
 const PASSPHRASE = 'harbour lights'
 
 /** The server as the API sees it: ciphertext and KDF parameters only. */
-let server: { vault: Record<string, unknown> | null; keys: Map<string, Record<string, unknown>>; bodies: string[]; down: boolean }
+let server: { vault: Record<string, unknown> | null; keys: Map<string, Record<string, unknown>>; bodies: string[]; down: boolean; vaultReads?: number }
 const globals = globalThis as Record<string, unknown>
 const previousLocalStorage = globals.localStorage
 
@@ -49,6 +49,8 @@ const device = () => {
           server.vault = { ...record, updatedAt: stamp() }
           return new Response(JSON.stringify({ vault: server.vault }))
         }
+        // `vaultReads` is how many more reads answer before the line drops.
+        if (server.vaultReads !== undefined && server.vaultReads-- <= 0) return new Response('{}', { status: 503 })
         return new Response(JSON.stringify({ vault: server.vault }))
       }
       const slug = decodeURIComponent(path.split('/')[3]!)
@@ -249,5 +251,70 @@ describe('unlocking one gallery from its link', () => {
     await expect(unlockWithLink(COAST, COAST_KEY, phone.store, opener(new Error('decrypt failed')))).rejects.toThrow('did not open')
     await expect(unlockWithLink(COAST, COAST_KEY, phone.store, opener(NIGHT.sourceUrl))).rejects.toThrow('different album')
     expect(await phone.store.get(COAST.id)).toBeNull()
+  })
+})
+
+describe('sign-out while a sync is running', () => {
+  test('nothing is stored here and nothing is uploaded after it begins', async () => {
+    await seedFromMac()
+    const phone = device()
+    phone.use()
+    const puts: string[] = []
+    // The purge begins while the first gallery's key is being looked up.
+    const store = {
+      get: async (id: string) => { retireKeySync(); return phone.store.get(id) },
+      put: async (id: string) => { puts.push(id) },
+    }
+    await unlockWithPassphrase(PASSPHRASE, [], phone.store)
+    expect(await syncGalleryKeysIfEnrolled(galleries, store)).toEqual({ unlocked: 0, shared: 0 })
+    expect(puts).toEqual([])
+
+    server.keys.clear()
+    const sent = server.bodies.length
+    await phone.store.put(COAST.id, COAST_KEY)
+    await syncGalleryKeysIfEnrolled(galleries, store)
+    expect(server.bodies.length).toBe(sent)
+    expect(server.keys.size).toBe(0)
+  })
+
+  test('a pasted link still being checked does not enter custody', async () => {
+    const phone = device()
+    phone.use()
+    await expect(unlockWithLink(COAST, COAST_KEY, phone.store, async () => {
+      retireKeySync()
+      return { sourceUrl: COAST.sourceUrl, dispose: () => {} }
+    })).rejects.toThrow('signed out')
+    expect(await phone.store.get(COAST.id)).toBeNull()
+  })
+
+  test('a store that will not give up the vault key still loses the notes, and says so', async () => {
+    const phone = device()
+    phone.use()
+    localStorage.setItem('manorama.key-shared.v1', '["a"]')
+    phone.storage.removeItem = async () => { throw new Error('refused') }
+    const before = galleryKeyEpoch()
+    await expect(clearKeySync()).rejects.toThrow('refused')
+    expect(localStorage.getItem('manorama.key-shared.v1')).toBeNull()
+    expect(galleryKeyEpoch()).toBeGreaterThan(before)
+  })
+})
+
+describe('what the passphrase form is told', () => {
+  test('a device that cannot store the vault key unlocks, and says it was not kept', async () => {
+    await seedFromMac()
+    const phone = device()
+    phone.use()
+    const write = phone.storage.setItem.bind(phone.storage)
+    phone.storage.setItem = async (key, value) => { if (key === 'vk') throw new Error('full'); return write(key, value) }
+    expect(await unlockWithPassphrase(PASSPHRASE, galleries, phone.store)).toEqual({ unlocked: 2, shared: 0, notKept: true })
+    expect(await phone.store.get(COAST.id)).toBe(COAST_KEY)
+  })
+
+  test('turning sync on reads the account once, so a dropped connection is never called a wrong passphrase', async () => {
+    await seedFromMac()
+    const phone = device()
+    phone.use()
+    server.vaultReads = 1
+    expect(await turnOnKeySync(PASSPHRASE, galleries, phone.store)).toEqual({ unlocked: 2, shared: 0 })
   })
 })
