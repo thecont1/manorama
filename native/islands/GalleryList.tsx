@@ -996,6 +996,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   useEffect(() => {
     const controller = new AbortController()
     let active = true
+    // Held from the start: a refresh that times out is over for the ring, but
+    // this load is still its load, and still keeps the lists if it fails.
+    const requested = requestedRefresh.current
     void (async () => {
       const [token, slug] = await Promise.all([getSessionToken(), getOwnerSlug()])
       if (!active) return
@@ -1010,7 +1013,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         answeredTierRef.current = null
         setAccountProfile(null)
         setAccountTier(null)
-        requestedRefresh.current?.settle(true)
+        requested?.settle(true)
         return
       }
       if (slug && offlineStore === productionOfflineGalleryStore && navigator.onLine === false) {
@@ -1020,7 +1023,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         setOfflineCards(cards)
         setAccountGalleries(null)
         setAccountListFailed(true)
-        requestedRefresh.current?.settle(true)
+        requested?.settle(true)
         return
       }
       // Register this phone before reading the list, so the response already
@@ -1056,7 +1059,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         }))
       })().catch(() => {})
       // A requested refresh that fails leaves the Library as it stood.
-      const requested = requestedRefresh.current
       if (!requested || account.status === 'fulfilled') setOfflineCards([])
       setAccountGalleries((shown) => account.status === 'fulfilled' ? account.value : requested ? shown : null)
       setAccountListFailed((failed) => account.status === 'rejected' && (requested ? failed : true))

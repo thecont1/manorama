@@ -247,7 +247,7 @@ describe('signed-in account area', () => {
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
   type ApiStubs = {
-    galleries?: Response | Promise<Response> | (() => Response)
+    galleries?: Response | Promise<Response> | (() => Response | Promise<Response>)
     account?: Response
     deviceGalleries?: Response
     devices?: Response | (() => Response)
@@ -775,6 +775,7 @@ describe('signed-in account area', () => {
         await new Promise((resolve) => setTimeout(resolve, 5))
       }
       await settle()
+      expect(condition()).toBe(true)
     }
     /** Type, let the controlled field re-render, then submit the sheet. */
     const enter = async (container: HTMLElement, field: string, value: string) => {
@@ -1884,6 +1885,41 @@ describe('signed-in account area', () => {
     const cancel = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Cancel') as HTMLButtonElement
     cancel.click()
     await settle()
+  })
+
+  test('a refresh that times out and then fails still leaves the Library as it stood', async () => {
+    installLocalStorage()
+    signInStorage()
+    let asked = 0
+    let fail: (response: Response) => void = () => {}
+    stubFetch({ galleries: () => {
+      asked += 1
+      return asked === 1 ? json({ galleries: [accountSummary()] }) : new Promise<Response>((resolve) => { fail = resolve })
+    } })
+    // Libraries earlier tests mounted still listen on this window; only this
+    // one's own handlers should hear the key.
+    const handlers: ((event: unknown) => void)[] = []
+    const listen = dom.addEventListener
+    dom.addEventListener = ((type: string, run: (event: unknown) => void) => { if (type === 'keydown') handlers.push(run) }) as typeof listen
+    const { container } = mountAccount()
+    await settle()
+    dom.addEventListener = listen
+    expect(container.querySelector('[data-lib-card="kashmir"]')).not.toBeNull()
+    // The refresh gives up in a moment instead of after twenty seconds.
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((run: () => void, delay?: number) => realSetTimeout(run, delay === 20_000 ? 60 : delay)) as typeof setTimeout
+    try {
+      const press = new dom.KeyboardEvent('keydown', { key: 'r', metaKey: true })
+      for (const run of handlers) run(press)
+      await settle()
+      expect(asked).toBe(2)
+      await new Promise((resolve) => realSetTimeout(resolve, 80))
+      await settle()
+    } finally { globalThis.setTimeout = realSetTimeout }
+    expect(container.textContent).toContain('Your Library could not be refreshed. Try again.')
+    fail(new Response('{}', { status: 503 }))
+    await settle()
+    expect(container.querySelector('[data-lib-card="kashmir"]')).not.toBeNull()
   })
 
   test('confirmed gallery delete and refresh use owner-authenticated API routes', async () => {
