@@ -276,11 +276,11 @@ eyeballing where hardware is unavailable:
 
 | Surface | Evidence | Status |
 | --- | --- | --- |
-| iPhone | `demo-captures/ios/` six-state matrix | Refreshed 2026-12-05 |
-| iPad 2752×2064 landscape | `demo-captures/ipad/` six-state matrix | Refreshed 2026-12-05 on iOS 26.5 |
-| macOS | `demo-captures/macos/` six-state matrix | Six-state refresh pending; only the opening screen was recaptured 2026-12-05 |
+| iPhone 1290×2796 | `demo-captures/ios/` six-state matrix, dark and light | Refreshed 2026-12-26 on a physical iPhone 16 Plus |
+| iPad 2752×2064 landscape | `demo-captures/ipad/` six-state matrix | Refreshed 2026-12-26 on the iOS 26.5 simulator, dark and light |
+| macOS | `demo-captures/macos/` six-state matrix, dark and light | Refreshed 2026-12-26. States 02 to 06 use a synthetic account, see `EVIDENCE.md` there |
 | iPhone Duo | `demo-captures/duo/` | **Gap — real-device only.** iOS 27.x simulators on this host render blank; Playwright two-segment runs are geometry coverage, not native evidence |
-| Android | `demo-captures/android/` | **Gap — one stale capture.** No paired device/emulator; the Tier-A bend itself is pending (no producer sets `data-android-glass` yet) — bend trip, fold fallback and mid-range pass all outstanding |
+| Android 1224×2992 | `demo-captures/android/` six-state matrix | Refreshed 2026-12-26 on a physical Razr 60 Ultra, unfolded. The Tier-A bend itself is pending (no producer sets `data-android-glass` yet), so bend trip, fold fallback and mid-range pass are outstanding |
 | Web (unchanged) | `demo-captures/web/` | Machine-proven by the freeze spec; a fresh matrix is cosmetic, not load-bearing |
 
 ### Accessibility and performance notes
