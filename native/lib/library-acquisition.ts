@@ -4,6 +4,7 @@ import { reportCoverCounts } from './library-metrics'
 import { probeImageDimensions } from '../../packages/core/image-dims'
 import { cacheFillRegistry } from './cache-fill'
 import { gridPreviewSrcFor, mimeTypeForItem, railCoverIdentityFor, railPreviewSrcFor, type LibraryMediaLoader } from './library-media'
+import { libraryScope } from './vault'
 import { MAX_COVER_BYTES, readLibraryRecord, writeLibraryRecord, type LibraryVault } from './library-record'
 import { coverEntryId } from './thumbs'
 import { startCoverWarmup, type CoverWarmupCell, type CoverWarmupOptions } from './library-cover-warmup'
@@ -183,6 +184,13 @@ export function reconcileLibrary(vault: LibraryVault, loader: LibraryMediaLoader
         if (!work || !cell.identity || signal.aborted) return
         const since = vault.epoch()
         if (since.clear !== initial.clear) { controller.abort(); return }
+        // A gallery removed since these rows were read keeps no cover. The
+        // rest go on; the next account list brings its own fresh rows.
+        if (vault.clearedSince?.(libraryScope(cell.galleryId), initial)) {
+          pending.delete(cell)
+          report(cell, 'removed')
+          return
+        }
         const src = gridPreviewSrcFor(work.image)
         const provider = work.image.media?.kind === 'encrypted' ? 'encrypted'
           : /\/api\/(drive|dropbox|icloud|gphotos)\//.exec(src)?.[1] ?? 'other'

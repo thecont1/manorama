@@ -310,6 +310,8 @@ export class EncryptedVault {
   private replacementSequence = 0
   private clearEpoch = 0
   private mutationEpoch = 0
+  /** When each gallery was last cleared, by mutation epoch. */
+  private readonly clearedAt = new Map<string, number>()
   constructor(options: VaultOptions = {}) {
     this.storage = options.storage ?? nativeStorage; this.keys = options.keys ?? nativeKeys; this.crypto = options.crypto ?? webCryptoProvider
     this.capBytes = normalizeCap(options.maxBytes === undefined ? DEFAULT_VAULT_CAP_BYTES : options.maxBytes)
@@ -321,6 +323,12 @@ export class EncryptedVault {
   setCap(bytes: number | null): void { this.capBytes = normalizeCap(bytes) }
   epoch(): VaultEpoch {
     return { clear: this.clearEpoch, mutation: this.mutationEpoch }
+  }
+  /** Whether this one gallery was cleared after `since`. `isStale` refuses any
+   *  write that straddles a purge; this tells the gallery that is gone from
+   *  the ones that only need to try again. */
+  clearedSince(galleryId: string, since: VaultEpoch): boolean {
+    return since.clear !== this.clearEpoch || (this.clearedAt.get(galleryId) ?? 0) > since.mutation
   }
   private bumpMutationEpoch(): void {
     this.mutationEpoch += 1
@@ -592,6 +600,7 @@ export class EncryptedVault {
   async clearGallery(galleryId: string): Promise<void> {
     return this.serial(async () => {
       this.bumpMutationEpoch()
+      this.clearedAt.set(galleryId, this.mutationEpoch)
       const failures: string[] = []
       const index = await this.loadIndex()
       const indexedPaths = new Set(Object.values(index.entries).filter((entry) => entry.galleryId === galleryId).map((entry) => entry.path))

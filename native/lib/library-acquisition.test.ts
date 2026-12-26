@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
-import { acquirePreview, coverUpgradeCandidates, iCloudCoverCandidates, libraryIdentityFor } from './library-acquisition'
+import { acquirePreview, coverUpgradeCandidates, iCloudCoverCandidates, libraryIdentityFor, reconcileLibrary } from './library-acquisition'
 import { libraryCards, savedStrips } from './library-index'
 import { defaultGallerySettings } from '../../packages/core/gallery-settings'
 import { LibraryMediaLoader } from './library-media'
+import { readLibraryRecord } from './library-record'
+import { EncryptedVault, libraryScope, webCryptoProvider } from './vault'
 
 const base = { id: 'one', src: '/api/dropbox/file?filename=a', filename: 'a.jpg',
   width: 2048, height: 1536, alt: '', ref: 'one', placeholder: '' }
@@ -145,4 +147,61 @@ describe('Library discovery and acquisition', () => {
     loader.release()
     expect(revoked).toHaveLength(2)
   })
+})
+
+test('a gallery removed during the cover pass keeps no cover; the others still get theirs', async () => {
+  const files = new Map<string, Uint8Array>()
+  const keys = new Map<string, string>()
+  const vault = new EncryptedVault({
+    storage: {
+      async read(path) { return files.get(path)?.slice() ?? null },
+      async write(path, bytes) { files.set(path, bytes.slice()) },
+      async remove(path) { files.delete(path) },
+      async move(from, to) { files.set(to, files.get(from)!); files.delete(from) },
+      async list() { return [...files].map(([path, bytes]) => ({ path, bytes: bytes.length })) },
+    },
+    keys: {
+      async get(name) { return keys.get(name) ?? null },
+      async set(name, value) { keys.set(name, value) },
+      async remove(name) { keys.delete(name) },
+    },
+    crypto: webCryptoProvider,
+  })
+  const globals = globalThis as Record<string, unknown>
+  const previous = { window: globals.window, fetch: globalThis.fetch }
+  const page = new EventTarget()
+  globals.window = page
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  let asked = 0
+  globalThis.fetch = (async () => { asked += 1; await held; return new Response(png(1024)) }) as unknown as typeof fetch
+  const slugs = ['gone', 'stays', 'gone-later', 'stays-too']
+  const rows = slugs.map((slug) => ({ slug, id: slug, title: slug, images: [{ ...image, id: slug }] })) as unknown as GallerySummary[]
+  const loader = new LibraryMediaLoader({ read: async () => undefined, objectUrls: { create: () => 'blob:x', revoke: () => {} } })
+  const cover = async (slug: string) => Boolean(await readLibraryRecord(vault, slug, libraryIdentityFor({ ...image, id: slug })!))
+  const task = reconcileLibrary(vault, loader, rows, Object.fromEntries(slugs.map((slug) => [slug, slug])), { yieldControl: async () => {} })
+  try {
+    for (let i = 0; i < 100 && !asked; i += 1) await new Promise((resolve) => setTimeout(resolve, 2))
+    expect(asked).toBeGreaterThan(0)
+    await vault.clearGallery(libraryScope('gone'))
+    await vault.clearGallery(libraryScope('gone-later'))
+    release()
+    // Work that straddled the removal is refused and comes round again.
+    for (let i = 0; i < 100 && !(await cover('stays') && await cover('stays-too')); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      page.dispatchEvent(new Event('online'))
+    }
+    expect(await cover('stays')).toBe(true)
+    expect(await cover('stays-too')).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    page.dispatchEvent(new Event('online'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(await cover('gone')).toBe(false)
+    expect(await cover('gone-later')).toBe(false)
+  } finally {
+    task.cancel()
+    globalThis.fetch = previous.fetch
+    if (previous.window === undefined) delete globals.window
+    else globals.window = previous.window
+  }
 })

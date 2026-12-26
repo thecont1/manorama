@@ -3,7 +3,7 @@ import { libraryRecord, libraryScope, type EncryptedVault } from './vault'
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
 export const MAX_COVER_BYTES = 15 * 1024 * 1024
-export type LibraryVault = Pick<EncryptedVault, 'read' | 'write' | 'epoch' | 'clearGallery'>
+export type LibraryVault = Pick<EncryptedVault, 'read' | 'write' | 'epoch' | 'clearGallery'> & Partial<Pick<EncryptedVault, 'clearedSince'>>
 
 // One authenticated record, including the identity. A failed replacement can
 // never pair yesterday's stamp with today's photograph or vice versa.
