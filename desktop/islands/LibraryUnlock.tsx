@@ -28,6 +28,11 @@ const offlineState = (material: LibraryLockMaterial, nowSeconds: number): 'activ
     : nowSeconds >= material.exp ? 'expired'
     : 'active'
 
+/** The same mark the welcome screen and the Library rail carry. */
+const LockBrand = () => (
+  <img class="library-lock-brand" src="/manorama-merged-logo.png" alt="manorama" width="760" height="258" />
+)
+
 export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onInspection, unlock }: {
   inspection: OfflineLaunchInspection | null
   hasSession: boolean | null
@@ -98,7 +103,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     return <main class="desktop-shell library-lock-shell">
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-recovery-title">
-        <p class="library-lock-kicker">Offline Library</p>
+        <LockBrand />
         <h1 id="library-recovery-title" ref={headingRef} tabIndex={-1}>Offline access needs recovery.</h1>
         <p>An earlier update was interrupted before this device could finish protecting it. Your files have not been replaced.</p>
         {message ? <p class="library-lock-error" role="alert">{message}</p> : null}
@@ -116,7 +121,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     return <main class="desktop-shell library-lock-shell">
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-repair-title">
-        <p class="library-lock-kicker">Offline Library</p>
+        <LockBrand />
         <h1 id="library-repair-title" ref={headingRef} tabIndex={-1}>Library protection needs repair.</h1>
         <p>{inspection.markerRecovery
           ? 'The protection on this device is intact, but the preferences file that marks it cannot be read. Restoring rewrites only that non-secret marker — your photographs and the protection itself are untouched.'
@@ -140,7 +145,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     return <main class="desktop-shell library-lock-shell">
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-unavailable-title">
-        <p class="library-lock-kicker">Offline Library</p>
+        <LockBrand />
         <h1 id="library-unavailable-title" ref={headingRef} tabIndex={-1}>Secure storage is unavailable.</h1>
         <p>Offline access and Hidden galleries stay locked on this device.</p>
         <div class="library-lock-actions">
@@ -154,7 +159,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     return <main class="desktop-shell library-lock-shell">
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-unenrolled-title">
-        <p class="library-lock-kicker">Offline Library</p>
+        <LockBrand />
         <h1 id="library-unenrolled-title" ref={headingRef} tabIndex={-1}>Offline viewing is not set up.</h1>
         <p>Open the full Library online to look at your photographs.</p>
         <div class="library-lock-actions">
@@ -168,7 +173,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     return <main class="desktop-shell library-lock-shell">
       <div class="desktop-titlebar" data-tauri-drag-region />
       <section class="library-lock-panel" aria-labelledby="library-snapshot-title">
-        <p class="library-lock-kicker">Offline Library</p>
+        <LockBrand />
         <h1 id="library-snapshot-title" ref={headingRef} tabIndex={-1}>Offline viewing needs repair.</h1>
         <p>manorama cannot open the offline gallery list on this device. It may be missing or changed. Your online Library is unaffected.</p>
         <p>Open the full Library online, then choose Rebuild offline Library… in Settings.</p>
@@ -185,8 +190,8 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
   return <main class="desktop-shell library-lock-shell">
     <div class="desktop-titlebar" data-tauri-drag-region />
     <section class="library-lock-panel" aria-labelledby="library-lock-title">
-      <p class="library-lock-kicker">manorama</p>
-      <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}>Your Library</h1>
+      <LockBrand />
+      <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}>Library</h1>
       {state === 'active' ? (
         <>
           <form class="library-lock-form" onSubmit={(event) => void submit(event)}>

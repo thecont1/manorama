@@ -1304,7 +1304,8 @@ describe('desktop catalogue workbench', () => {
         'offline-library.json': sealed.envelope,
         'library-prefs.json': JSON.stringify({ version: 2, hidden: [], lockRequired: true }),
       })
-      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
+      expect(container.querySelector('.library-lock-panel h1')?.textContent).toBe('Library')
+      expect(container.querySelector('.library-lock-brand')?.getAttribute('alt')).toBe('manorama')
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
       expect(dom.document.activeElement).toBe(container.querySelector('#library-password'))
 
@@ -1693,7 +1694,7 @@ describe('desktop catalogue workbench', () => {
     }) as unknown as typeof fetch
     try {
       const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
-      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
+      expect(container.querySelector('.library-lock-panel h1')?.textContent).toBe('Library')
       expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
 
       byText(container, 'Open full Library online')!.click()
@@ -1798,7 +1799,7 @@ describe('desktop catalogue workbench', () => {
     }) as unknown as typeof fetch
     try {
       const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
-      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
+      expect(container.querySelector('.library-lock-panel h1')?.textContent).toBe('Library')
 
       byText(container, 'Open full Library online')!.click()
       // The sign-in surface appears without a single verification request.
@@ -1814,7 +1815,7 @@ describe('desktop catalogue workbench', () => {
       expect(back).toBeDefined()
       back!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
-      expect(container.querySelector('.library-lock-panel')?.textContent).toContain('Your Library')
+      expect(container.querySelector('.library-lock-panel h1')?.textContent).toBe('Library')
     } finally {
       globals.fetch = defaultFetch
     }
