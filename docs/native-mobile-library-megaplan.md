@@ -282,8 +282,7 @@ No tile moves as covers arrive. No horizontal scroll or hinge obstruction.
   title form one open action where available. Leave strip cells alone. Keep
   a separate, visually quiet 44 x 44 minimum actions button. On the wall
   it sits in the tile's top corner, drawn as three dots in the title's
-  ink (owner direction, 26 December 2026: the title band is gone). In the
-  other-devices register it ends the line. Use sibling controls, not
+  ink (owner direction, 26 December 2026: the title band is gone). Use sibling controls, not
   nested buttons. Label actions
   with the full gallery name. Keep the full name available in the menu or
   details even when the two-line preview truncates.
