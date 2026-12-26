@@ -2507,6 +2507,10 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       groups.set(gallery.deviceId, group)
     }
     const order = sortDevices(devices).map((device) => device.id)
+    // An index is read by name: each device's galleries run alphabetically.
+    for (const group of groups.values()) {
+      group.galleries.sort((left, right) => left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true }))
+    }
     return [...groups.values()].sort((left, right) =>
       (left.device ? order.indexOf(left.deviceId) : order.length) - (right.device ? order.indexOf(right.deviceId) : order.length))
   })()
@@ -3123,13 +3127,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         ) : null}
         {standaloneDeviceGalleries.length > 0 ? (
           /* A gallery that lives on another device has no photograph here:
-             the synced row is a title and a count. It is a register of
-             where the work is, grouped under the device that holds it, and
-             stays folded until asked for. Nothing here manages that device's
-             galleries from afar: forgetting a device is a device-level
-             decision and lives in Settings. Only a device the account no
-             longer lists, which Settings cannot reach, carries that action
-             on its own heading. */
+             all this phone knows is its name and how much work it holds.
+             So it is set as an index, the way the back of a photobook lists
+             its plates: names run across the full width under the device
+             that holds them, each followed by its count. Nothing here
+             manages that device's galleries from afar: forgetting a device
+             is a device-level decision and lives in Settings. Only a device
+             the account no longer lists, which Settings cannot reach,
+             carries that action on its own heading. */
           <section aria-labelledby="native-elsewhere-title" class="native-account" data-other-devices>
             <h2 class="lib-section-heading"><button type="button" id="native-elsewhere-title" class="lib-section-title lib-hidden-toggle" aria-expanded={elsewhereOpen ? 'true' : 'false'} aria-controls="native-elsewhere-list" onClick={() => setElsewhereOpen((open) => !open)}>
               <SectionChevron open={elsewhereOpen} />
@@ -3141,7 +3146,10 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                   <section key={group.deviceId} class="lib-elsewhere-device" data-device-group={group.deviceId} aria-label={group.device ? deviceShortName(group.device, devices) : UNKNOWN_DEVICE_LABEL}>
                     <h3 class="lib-elsewhere-head">
                       <DevicePill device={group.device} devices={devices} />
-                      <span class="lib-elsewhere-count">{group.galleries.length} {group.galleries.length === 1 ? 'gallery' : 'galleries'}</span>
+                      {/* One device: the section heading already counts them. */}
+                      {otherDeviceGroups.length > 1 ? (
+                        <span class="lib-elsewhere-count">{group.galleries.length} {group.galleries.length === 1 ? 'gallery' : 'galleries'}</span>
+                      ) : null}
                       {group.device ? null : (
                         <button type="button" class="lib-elsewhere-forget" onClick={() => setForgetMirrorGallery(group.galleries[0])}>Forget this device…</button>
                       )}
@@ -3149,14 +3157,15 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                     <ul class="lib-elsewhere-list">
                       {group.galleries.map((gallery) => {
                         const slug = gallery.publicGallerySlug
-                        const count = `${gallery.itemCount} ${gallery.itemCount === 1 ? 'photograph' : 'photographs'}${gallery.readOnly ? ' · Read-only' : ''}`
                         return <li key={gallery.id} class="lib-elsewhere-row" data-gallery-card={`device:${gallery.id}`} data-read-only={gallery.readOnly ? 'true' : undefined}>
                           {slug && ownerSlug ? (
-                            <button type="button" class="lib-device-title lib-device-open" title={gallery.title} onClick={() => enterGallery({ owner: ownerSlug, slug })}>{gallery.title}</button>
+                            <button type="button" class="lib-device-title lib-device-open" onClick={() => enterGallery({ owner: ownerSlug, slug })}>{gallery.title}</button>
                           ) : (
-                            <p class="lib-device-title" title={gallery.title}>{gallery.title}</p>
+                            <span class="lib-device-title">{gallery.title}</span>
                           )}
-                          <p class="lib-elsewhere-meta">{count}</p>
+                          {/* The figure alone is set; the unit is there for a screen reader. */}
+                          <span class="lib-elsewhere-meta">{gallery.itemCount}<span class="sr-only">{gallery.itemCount === 1 ? ' photograph' : ' photographs'}</span></span>
+                          {gallery.readOnly ? <span class="lib-elsewhere-state">Read-only</span> : null}
                         </li>
                       })}
                     </ul>

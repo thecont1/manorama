@@ -35,10 +35,10 @@ async function openWall(page: Page, count: number, tier: 'free' | 'pro', encrypt
     const path = new URL(route.request().url()).pathname
     if (path === '/api/account') return route.fulfill({ json: { ownerSlug: 'fixture', tier, galleryCount: count + 1 } })
     if (path === '/api/galleries') return route.fulfill({ json: { galleries } })
-    if (path === '/api/device-galleries') return route.fulfill({ json: { galleries: [{
-      id: 'abcdefab-1234-1234-1234-1234567890ab', title: 'Field card', deviceId: device.id,
-      sourceKind: 'card', itemCount: 9, updatedAt: device.lastSeenAt,
-    }] } })
+    if (path === '/api/device-galleries') return route.fulfill({ json: { galleries: ['Field card', 'Archive', 'Studio'].map((title, index) => ({
+      id: 'abcdefab-1234-1234-1234-1234567890a' + index, title, deviceId: device.id,
+      sourceKind: 'card', itemCount: 9 + index, updatedAt: device.lastSeenAt,
+    })) } })
     return route.fulfill({ json: { devices: [device], identities: [] } })
   })
   await page.goto(origin!, { waitUntil: 'domcontentloaded' })
@@ -223,19 +223,29 @@ test.describe('phone Library wall', () => {
       expect(ink.clear).toBe(true)
     }
     // A gallery that lives on the Mac is not a tile on this phone's wall.
-    // It waits in a folded register: one line, no cover, nowhere to open.
+    // It waits in a folded index: names run across the pane, alphabetical,
+    // each with its count, no cover and nowhere to open.
     await expect(page.locator('#native-local-list')).toHaveCount(0)
     const register = page.locator('#native-elsewhere-title')
     await expect(register).toHaveAttribute('aria-expanded', 'false')
-    await expect(register).toContainText('On other devices (1)')
+    await expect(register).toContainText('On other devices (3)')
     await register.click()
     const mirror = page.locator('#native-elsewhere-list .lib-elsewhere-row')
-    await expect(mirror).toHaveCount(1)
+    await expect(mirror).toHaveCount(3)
+    await expect(mirror.locator('.lib-device-title')).toHaveText(['Archive', 'Field card', 'Studio'])
+    await expect(mirror.first()).toContainText('10 photographs')
     await expect(mirror.locator('.lib-device-open')).toHaveCount(0)
     await expect(mirror.locator('img')).toHaveCount(0)
-    const line = (await mirror.boundingBox())!
-    expect(line.height).toBeLessThan(80)
-    expect(line.height).toBeGreaterThanOrEqual(44)
+    // Three short names share one line: the index spends width, not height.
+    const entries = await mirror.evaluateAll(rows => rows.map(row => {
+      const box = row.getBoundingClientRect()
+      return { top: Math.round(box.top), height: box.height, right: box.right }
+    }))
+    expect(new Set(entries.map(entry => entry.top)).size).toBe(1)
+    expect(entries[0]!.height).toBeLessThan(44)
+    expect(entries[2]!.right).toBeLessThanOrEqual(390)
+    // One device: the section heading already counts its galleries.
+    await expect(page.locator('#native-elsewhere-list .lib-elsewhere-count')).toHaveCount(0)
     // Grouped under its device, with nothing to press: the Mac's galleries
     // are not managed from this phone.
     await expect(page.locator('#native-elsewhere-list [data-device-group] .device-pill')).toHaveText('Mac')

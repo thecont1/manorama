@@ -1308,7 +1308,13 @@ describe('signed-in account area', () => {
     const section = await openOtherDevices(container)
     const rows = [...section.querySelectorAll<HTMLElement>('.lib-elsewhere-row')]
     expect(rows).toHaveLength(2)
-    expect(rows[1]!.textContent).toContain('Read-only')
+    // An index: a device's galleries run by name, each with its count, and
+    // the one device does not repeat the count the section heading gives.
+    expect(rows.map((row) => row.querySelector('.lib-device-title')?.textContent)).toEqual(['Field card', 'Living room folder'])
+    expect(rows[0]!.querySelector('.lib-elsewhere-meta')?.textContent).toBe('9 photographs')
+    expect(rows[0]!.textContent).toContain('Read-only')
+    expect(rows[1]!.textContent).not.toContain('Read-only')
+    expect(section.querySelector('.lib-elsewhere-count')).toBeNull()
     // A known device: no per-row action and no forget here at all.
     expect(section.querySelectorAll('button:not(#native-elsewhere-title)')).toHaveLength(0)
     expect(calls.some((call) => call.init?.method === 'DELETE')).toBe(false)
