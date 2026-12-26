@@ -68,6 +68,8 @@ import { libraryVisit } from '../lib/session'
 import { libraryCards, restoreCards, saveCards, savedStrips, type LibraryCards } from '../lib/library-index'
 import { readLibraryRecord } from '../lib/library-record'
 import { reconcileLibrary } from '../lib/library-acquisition'
+import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, lockedGalleryIds, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type UnlockHints } from '../lib/key-sync'
+import UnlockGallerySheet from './UnlockGallerySheet'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
 import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
 import { checkAppUpdate, dismissAppUpdate, dismissedUpdateVersion, type AppUpdate } from '../lib/app-update'
@@ -538,6 +540,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   vaultGalleriesRef.current = vaultGalleries
   const accountGalleriesRef = useRef(accountGalleries)
   accountGalleriesRef.current = accountGalleries
+  const ownerSlugRef = useRef(ownerSlug)
+  ownerSlugRef.current = ownerSlug
   const lastKnownAccountReadOnly = useRef<Record<string, boolean>>({})
   useEffect(() => {
     if (!accountGalleries) return
@@ -558,6 +562,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [cachedMenuGallery, setCachedMenuGallery] = useState<OfflineGridGallery | null>(null)
   const [removeCachedGallery, setRemoveCachedGallery] = useState<OfflineGridGallery | null>(null)
   const [galleryIds, setGalleryIds] = useState<Record<string, string>>({})
+  // Encrypted galleries this device holds no key for. Their tiles unlock in
+  // place; the hints say ahead of the tap whether the sync passphrase can.
+  const [lockedIds, setLockedIds] = useState<ReadonlySet<string>>(new Set())
+  const [unlockHintsState, setUnlockHintsState] = useState<UnlockHints>(NO_UNLOCK_HINTS)
+  const [unlockSlug, setUnlockSlug] = useState<string | null>(null)
+  const [keyEpoch, setKeyEpoch] = useState(galleryKeyEpoch())
+  useEffect(() => subscribeGalleryKeys(() => setKeyEpoch(galleryKeyEpoch())), [])
   const galleryIdsRef = useRef(galleryIds)
   galleryIdsRef.current = galleryIds
 
@@ -851,12 +862,18 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         .catch((reason: unknown) => {
           if (!active || controller.signal.aborted) return
           if (currentManifest && currentStatus === 'offline') return
-          // A keyless encrypted gallery cannot be unlocked in-app; the web
-          // sheet shows its locked panel and accepts a pasted full link. A
-          // mismatched link lands the same way — the page renders the real
-          // gallery's locked state rather than trusting the wrong fragment.
+          // An encrypted gallery this device has no key for. The owner's
+          // own gallery unlocks in the app — the sheet takes the sync
+          // passphrase or the full link. A gallery outside the account has
+          // no custody record to unlock against, so it still hands off to
+          // the web's locked panel. A mismatched link lands the same way:
+          // the real gallery's locked state, never the wrong fragment.
           if (reason instanceof EncryptedSourceLockedError || reason instanceof EncryptedSourceMismatchError) {
-            openExternally()
+            const own = selection.owner === ownerSlugRef.current
+              ? accountGalleriesRef.current?.find((gallery) => gallery.slug === selection.slug && gallery.id)
+              : undefined
+            if (own) setUnlockSlug(own.slug)
+            else openExternally()
             returnToGalleries()
             return
           }
@@ -1101,6 +1118,28 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return () => { active = false }
   }, [accountRevision, offlineStore])
 
+  // Key custody for the account's encrypted galleries. A device that has
+  // entered the sync passphrase picks up keys added elsewhere, and shares
+  // its own, without a prompt; whatever stays locked is marked so its tile
+  // unlocks in place instead of failing on open.
+  useEffect(() => {
+    if (!signedIn || !accountGalleries?.length) {
+      setLockedIds(new Set())
+      return
+    }
+    let active = true
+    void (async () => {
+      await syncGalleryKeysIfEnrolled(accountGalleries).catch(() => null)
+      const locked = await lockedGalleryIds(accountGalleries)
+      if (!active) return
+      setLockedIds(locked)
+      if (!locked.size) return
+      const hints = await unlockHints(accountGalleries.filter((gallery) => gallery.id && locked.has(gallery.id)))
+      if (active) setUnlockHintsState(hints)
+    })().catch(() => {})
+    return () => { active = false }
+  }, [signedIn, accountGalleries, keyEpoch])
+
   // Each card's vault identity is a digest of owner+slug — computed once per
   // list revision so rail cells can ask for saved bytes by their real key.
   useEffect(() => {
@@ -1258,7 +1297,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       if (coverWarmupRef.current === warmup) coverWarmupRef.current = null
       warmup.cancel()
     }
-  }, [ownerSlug, accountGalleries, galleryIds, effectiveTier, offlineStore, libraryLoader])
+  }, [ownerSlug, accountGalleries, galleryIds, effectiveTier, offlineStore, libraryLoader, keyEpoch])
   useEffect(() => {
     const warmup = coverWarmupRef.current
     if (!warmup) return
@@ -2221,6 +2260,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       // A failed verified purge must not trap sign-out — surviving keys
       // stay in the registry and are retried by the next purge.
     }
+    // The vault key leaves with the gallery keys it unwraps.
+    await clearKeySync().catch(() => {})
     await clearSessionToken()
     try {
       await billing?.signOut()
@@ -2315,6 +2356,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         // session teardown — surviving keys stay in the registry for the
         // next purge.
       }
+      await clearKeySync().catch(() => {})
       await clearSessionToken()
       try {
         await billing?.signOut()
@@ -2512,6 +2554,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       setGalleryActionNote(reason instanceof Error ? reason.message : 'That gallery could not be pinned')
     } finally { setGalleryActionBusy(null) }
   }
+  const unlockGallery = unlockSlug ? accountGalleries?.find((gallery) => gallery.slug === unlockSlug && gallery.id) ?? null : null
   const mutateGallery = async (gallery: GallerySummary) => {
     if (accountGalleries?.find((item) => item.slug === gallery.slug)?.readOnly) { setGalleryActionNote(GALLERY_READ_ONLY_MESSAGE); return }
     if (galleryActionBusy) return
@@ -2614,6 +2657,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       : false
     const mediaCount = summaryMediaCount(gallery)
     const useRail = rail
+    const needsKey = Boolean(gallery.id && lockedIds.has(gallery.id))
     const visibleImages = gallery.images.filter((image) => !image.hidden)
     const coverImage = visibleImages[0]
     const GalleryPreview = useRail ? LibraryRail : LibraryCover
@@ -2625,7 +2669,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         title={title}
         encryptedGalleryId={gallery.manifestVersion === 2 ? gallery.id : undefined}
         onEncryptedCoverResolved={ownerSlug ? (cover) => persistResolvedCover(ownerSlug, gallery.slug, cover) : undefined}
-        onOpen={(index) => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, index)}
+        needsKey={needsKey}
+        keyEpoch={keyEpoch}
+        onOpen={(index) => {
+          if (!ownerSlug) return
+          // A locked gallery unlocks where it hangs, then opens.
+          if (needsKey) setUnlockSlug(gallery.slug)
+          else openSelectionAt(ownerSlug, gallery.slug, index)
+        }}
       />
     )
     return (
@@ -3275,6 +3326,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           </p>
         })()}
         <div class="lib-menu" role="group" aria-label={`${galleryName(menuGallery)} actions`}>
+          {menuGallery.id && lockedIds.has(menuGallery.id) ? (
+            <button type="button" onClick={() => { setOpenMenuSlug(null); setUnlockSlug(menuGallery.slug) }}>Unlock on this device</button>
+          ) : null}
           <button type="button" disabled={galleryActionBusy !== null} onClick={() => void toggleGalleryPin(menuGallery)}>{menuGallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
           <button type="button" disabled={galleryActionBusy !== null || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void toggleGalleryHidden(menuGallery) }}>{menuGallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}</button>
           <button type="button" onClick={() => { setOpenMenuSlug(null); void shareGallery(menuGallery) }}>Copy link</button>
@@ -3302,6 +3356,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           }}>More settings…</button>
         </div>
       </Sheet>
+    ) : null}
+    {unlockGallery && ownerSlug ? (
+      <UnlockGallerySheet
+        key={unlockGallery.slug}
+        gallery={{ id: unlockGallery.id, slug: unlockGallery.slug, sourceUrl: unlockGallery.sourceUrl, readOnly: unlockGallery.readOnly, title: galleryName(unlockGallery) }}
+        galleries={accountGalleries ?? []}
+        hints={unlockHintsState}
+        onClose={() => setUnlockSlug(null)}
+        onUnlocked={(count) => {
+          const slug = unlockGallery.slug
+          setUnlockSlug(null)
+          if (count > 1) setGalleryActionNote(`${count} galleries unlocked on ${nativeDeviceLabel()}`)
+          openSelectionAt(ownerSlug, slug, 0)
+        }}
+      />
     ) : null}
     {postToX && ownerSlug ? (
       <PostToX

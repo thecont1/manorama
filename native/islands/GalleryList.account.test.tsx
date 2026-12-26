@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,6 +14,8 @@ import { configureEncryptedDisplayKeyStore, releaseEncryptedGallery } from '../.
 import { offlineGalleryId, type OfflineGalleryStore, type OfflineGridGallery } from '../lib/offline-gallery'
 import { GALLERY_STREAM_ONLY_KEY, galleryPolicyKey } from '../lib/vault-settings'
 import { newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
+import { cacheVaultKey, configureKeyVault, createVault, wrapSourceForVault, type OwnerVaultRecord, type WrappedGalleryKey } from '../../app/lib/key-vault'
+import { installNativeKeyVault, resetGalleryKeySubscribers } from '../lib/key-sync'
 
 /**
  * Exercise entitlement changes and reconnects through a mounted account
@@ -251,6 +253,8 @@ describe('signed-in account area', () => {
     scan?: Response | (() => Response)
     import?: () => Response
     mutation?: (url: string, init?: RequestInit) => Response | undefined
+    /** The key-vault routes, answered ahead of the gallery catch-all. */
+    keyVault?: (url: string, init?: RequestInit) => Response | undefined
     fallback?: (url: string, init?: RequestInit) => Response
   }
   const stubFetch = (stubs: ApiStubs = {}) => {
@@ -259,6 +263,9 @@ describe('signed-in account area', () => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
       calls.push({ url, init })
       if (url.endsWith('/api/galleries/creation-access')) return json({ ok: true })
+      if (url.endsWith('/api/account/key-vault') || /\/api\/galleries\/[^/]+\/key$/.test(url)) {
+        return stubs.keyVault?.(url, init) ?? json(url.endsWith('/key') ? { key: null } : { vault: null })
+      }
       // The verify scan is its own call — before the create catch-all,
       // which also matches the /api/galleries prefix.
       if (url.includes('/api/galleries/scan') && init?.method === 'POST') {
@@ -366,6 +373,9 @@ describe('signed-in account area', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     restoreLocalStorage()
+    // The mount is wiped without effect cleanup; its key subscription must
+    // not outlive the document it would re-render into.
+    resetGalleryKeySubscribers()
     delete (dom as unknown as Record<string, unknown>).__MANORAMA_IOS_LAYOUT__
     dom.document.body.innerHTML = ''
   })
@@ -741,6 +751,141 @@ describe('signed-in account area', () => {
       URL.createObjectURL = priorCreateObjectURL
       URL.revokeObjectURL = priorRevokeObjectURL
     }
+  })
+
+  describe('unlocking encrypted galleries in the app', () => {
+    const COAST = { id: '0123456789abcdef0123456789abcde1', slug: 'coast', title: 'Coast', keyless: 'https://mega.nz/folder/AbCdEf12' }
+    const NIGHT = { id: '0123456789abcdef0123456789abcde2', slug: 'night', title: 'Night', keyless: 'https://mega.nz/folder/ZyXwVu98' }
+    const keyed = (gallery: { keyless: string }) => `${gallery.keyless}#c2VjcmV0LWtleS1mb3ItdGVzdHM`
+    const encryptedSummary = (gallery: typeof COAST) => accountSummary({
+      id: gallery.id, slug: gallery.slug, title: gallery.title, manifestVersion: 2, sourceUrl: gallery.keyless, imageCount: 1,
+      images: [{
+        id: `mega-${gallery.slug}`, ref: 'node-1', filename: 'one.jpg', src: '', width: 4000, height: 3000, alt: '', placeholder: '',
+        media: { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: gallery.keyless.split('/').pop(), nodeId: 'node-1' },
+        contentVersion: 'a'.repeat(64),
+      }],
+    })
+    const storedKey = (id: string) => [...storage.entries()].find(([key]) => key.endsWith(`manorama.gallery-key.v1.${id}`))?.[1]
+    const vaultKeyStored = () => [...storage.keys()].some((key) => key.endsWith('manorama.vault-key.v1'))
+    const until = async (condition: () => boolean) => {
+      for (let round = 0; round < 200 && !condition(); round += 1) {
+        runFrames()
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      await settle()
+    }
+    /** Type, let the controlled field re-render, then submit the sheet. */
+    const enter = async (container: HTMLElement, field: string, value: string) => {
+      const input = container.querySelector(field) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event)
+      await settle()
+      ;(container.querySelector('#m-unlock-gallery-form') as HTMLFormElement)
+        .dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+    }
+    const tile = (container: HTMLElement, slug: string) =>
+      container.querySelector(`[data-lib-card="${slug}"] [data-lib-cover]`) as HTMLButtonElement
+    const step = (container: HTMLElement) => container.querySelector('#m-unlock-gallery-form')?.getAttribute('data-unlock-step') ?? null
+
+    // Mounts from files run earlier in this process may still be subscribed.
+    beforeEach(() => resetGalleryKeySubscribers())
+    afterEach(() => {
+      configureKeyVault({ slot: null, request: null })
+      mock.module('../../app/lib/encrypted-client', () => encryptedClientModule)
+    })
+
+    test('one sync passphrase entry on a locked tile unlocks every synced gallery', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      // Another device turned sync on earlier: the server holds ciphertext.
+      const { vaultKey, record } = await createVault('harbour lights')
+      const wrapped: Record<string, WrappedGalleryKey> = {
+        coast: await wrapSourceForVault(vaultKey, keyed(COAST), COAST.id),
+        night: await wrapSourceForVault(vaultKey, keyed(NIGHT), NIGHT.id),
+      }
+      const vault: OwnerVaultRecord & { updatedAt: string } = { ...record, updatedAt: '2026-12-01T00:00:00.000Z' }
+      stubFetch({
+        galleries: json({ galleries: [encryptedSummary(COAST), encryptedSummary(NIGHT)] }),
+        keyVault: (url) => {
+          if (url.endsWith('/api/account/key-vault')) return json({ vault })
+          const slug = url.split('/').at(-2)!
+          return json({ key: wrapped[slug] ? { ...wrapped[slug], updatedAt: '2026-12-01T00:00:00.000Z' } : null })
+        },
+      })
+      const { container } = mountAccount()
+      await until(() => tile(container, 'coast')?.getAttribute('data-needs-key') === 'true')
+
+      expect(tile(container, 'coast').getAttribute('aria-label')).toBe('Unlock Coast')
+      expect(tile(container, 'night').getAttribute('data-needs-key')).toBe('true')
+      // The key-vault reads carry this device's session, never a key.
+      const vaultRead = calls.find((call) => call.url === 'https://manorama.xyz/api/account/key-vault')
+      expect((vaultRead?.init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token-1')
+
+      tile(container, 'coast').click()
+      await until(() => step(container) === 'passphrase')
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Unlock “Coast”')
+
+      await enter(container, '#m-unlock-passphrase', 'harbor lights')
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('That passphrase did not unlock your galleries.')
+      expect(storedKey(COAST.id)).toBeUndefined()
+      expect(vaultKeyStored()).toBe(false)
+
+      await enter(container, '#m-unlock-passphrase', 'harbour lights')
+      await until(() => step(container) === null)
+
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(storedKey(NIGHT.id)).toBe(keyed(NIGHT))
+      expect(vaultKeyStored()).toBe(true)
+      expect(container.querySelector('.admin-toast')?.textContent).toBe('2 galleries unlocked on this iPhone')
+      // Nothing went to the server but reads.
+      expect(calls.filter((call) => call.url.includes('key') && call.init?.method === 'PUT')).toEqual([])
+    })
+
+    test('without a synced key the tile takes the gallery’s own link, and offers sync once', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      const opened: string[] = []
+      mock.module('../../app/lib/encrypted-client', () => ({
+        openEncryptedSource: async (source: string) => {
+          opened.push(source)
+          return { provider: 'mega', sourceUrl: source.split('#')[0], listing: Promise.resolve({ title: 'Coast', images: [] }), materialize: async () => null, dispose: () => {} }
+        },
+      }))
+      stubFetch({ galleries: json({ galleries: [encryptedSummary(COAST)] }) })
+      const { container } = mountAccount()
+      await until(() => tile(container, 'coast')?.getAttribute('data-needs-key') === 'true')
+
+      // The actions sheet reaches the same unlock.
+      ;(container.querySelector('[data-lib-card="coast"] .lib-card-menu') as HTMLButtonElement).click()
+      await settle()
+      const unlock = [...container.querySelectorAll('.lib-menu button')].find((button) => button.textContent === 'Unlock on this device') as HTMLButtonElement
+      expect(unlock).toBeDefined()
+      unlock.click()
+      await until(() => step(container) === 'link')
+
+      await enter(container, '#m-unlock-link', keyed(NIGHT))
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('That link opens a different album than this gallery.')
+      expect(opened).toEqual([])
+      expect(storedKey(COAST.id)).toBeUndefined()
+
+      await enter(container, '#m-unlock-link', keyed(COAST))
+      await until(() => step(container) === 'offer')
+      expect(opened[0]).toBe(keyed(COAST))
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Unlock on every device?')
+
+      const notNow = [...container.querySelectorAll('#m-unlock-gallery-form button')].find((button) => button.textContent === 'Not now') as HTMLButtonElement
+      notNow.click()
+      await until(() => step(container) === null)
+      expect(storage.get('manorama.key-sync-offer-dismissed.v1')).toBe('1')
+      expect(vaultKeyStored()).toBe(false)
+      // No vault was created and no key left the device.
+      expect(calls.filter((call) => call.init?.method === 'PUT' && /key(-vault)?$/.test(call.url))).toEqual([])
+    })
   })
 
   test('cover warm-up reaches covers no cell has painted, in feed order', async () => {
@@ -2077,6 +2222,34 @@ describe('signed-in account area', () => {
     expect(billingSignedOut).toBe(true)
     expect(storage.has(TOKEN_KEY)).toBe(false)
     expect(storage.has(SLUG_KEY)).toBe(false)
+  })
+
+  test('sign out erases the sync vault key and this device’s sync notes', async () => {
+    installLocalStorage()
+    signInStorage()
+    installNativeKeyVault('https://manorama.xyz')
+    try {
+      // A device that entered the sync passphrase holds the vault key.
+      const { vaultKey } = await createVault('harbour lights')
+      await cacheVaultKey(vaultKey)
+      storage.set('manorama.key-shared.v1', '["0123456789abcdef0123456789abcde1"]')
+      storage.set('manorama.key-sync-offer-dismissed.v1', '1')
+      const vaultKeySlot = () => [...storage.keys()].filter((key) => key.endsWith('manorama.vault-key.v1'))
+      expect(vaultKeySlot()).toHaveLength(1)
+      stubFetch()
+      const { container } = mountAccount({ client: { signOut: async () => {} } as unknown as RevenueCatBilling })
+      await settle()
+
+      await openSettings(container)
+      ;([...container.querySelectorAll('button')].find((button) => button.textContent === 'Sign out') as HTMLButtonElement).click()
+      await settle()
+
+      expect(vaultKeySlot()).toEqual([])
+      expect(storage.has('manorama.key-shared.v1')).toBe(false)
+      expect(storage.has('manorama.key-sync-offer-dismissed.v1')).toBe(false)
+    } finally {
+      configureKeyVault({ slot: null, request: null })
+    }
   })
 
   test('delete account asks once, then clears the session and billing', async () => {

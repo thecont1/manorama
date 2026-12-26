@@ -795,6 +795,26 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 }
 .lib-menu button:disabled { color: rgba(var(--ink), .35); cursor: default; }
 .lib-menu .lib-menu-danger:not(:disabled) { color: rgb(214, 88, 88); }
+/* Unlocking an encrypted gallery. The field carries its own visibility
+   toggle (the eye rides inside the trailing edge); the alternative way in
+   is a quiet text action under it, never a second button of equal weight. */
+.m-passwordwrap { position: relative; }
+.m-input--eyefield { padding-right: 48px; }
+.m-password-eye {
+  position: absolute; top: 50%; right: 2px; transform: translateY(-50%);
+  display: grid; place-items: center; width: 44px; height: 44px;
+  border: 0; border-radius: 10px; background: transparent; color: var(--m-meta); padding: 0;
+}
+.m-password-eye:focus-visible { outline: 2px solid var(--m-focus); outline-offset: -4px; color: var(--m-ink); }
+.m-password-eye[aria-pressed="true"] { color: var(--m-ink); }
+.m-password-eye:disabled { opacity: .4; }
+.native-unlock-other {
+  justify-self: start; min-height: 44px; margin: -6px 0 0; padding: 0;
+  border: 0; background: transparent; color: var(--m-secondary);
+  font: inherit; font-size: .875rem; text-decoration: underline; text-underline-offset: 3px;
+}
+.native-unlock-other:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 2px; border-radius: 4px; }
+.native-unlock-other:disabled { opacity: .4; }
 
 .native-library-heading,
 .native-settings-heading {

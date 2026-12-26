@@ -90,6 +90,10 @@ type Props = {
   onOpen(index: number): void
   encryptedGalleryId?: string
   onEncryptedCoverResolved?: (cover: ResolvedEncryptedCover) => void
+  /** This device holds no key for the gallery: the tile unlocks, not opens. */
+  needsKey?: boolean
+  /** Bumps when a gallery key arrives, so a cover that gave up tries again. */
+  keyEpoch?: number
   /** The details surface's preview strip — it never scrolls, so the mounted
    *  window is exactly the cells the visible width can hold (plus the small
    *  lookahead the collapse-cap grants cells still waiting on bytes). */
@@ -321,7 +325,7 @@ const RailCell = ({
   )
 }
 
-export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encryptedGalleryId, onEncryptedCoverResolved }: Props) => {
+export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encryptedGalleryId, onEncryptedCoverResolved, needsKey = false, keyEpoch = 0 }: Props) => {
   const [locked, setLocked] = useState(false)
   const host = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
@@ -333,10 +337,10 @@ export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encrypt
     return () => observer.disconnect()
   }, [])
   return (
-    <button type="button" class="lib-card-title native-tile-open" data-lib-cover="true"
-      aria-label={locked ? `Open ${title} to unlock` : `Open ${title}`} title={title} onClick={() => onOpen(0)}>
+    <button type="button" class="lib-card-title native-tile-open" data-lib-cover="true" data-needs-key={needsKey ? 'true' : undefined}
+      aria-label={needsKey || locked ? `Unlock ${title}` : `Open ${title}`} title={title} onClick={() => onOpen(0)}>
       <span ref={host} class="native-library-cover-slot">
-        {image ? <RailCell key={JSON.stringify([galleryId, image.id, image.libraryOnly ?? libraryIdentityFor(image)])} compact galleryId={galleryId} image={image} index={0} left={0} width={0}
+        {image ? <RailCell key={JSON.stringify([galleryId, image.id, image.libraryOnly ?? libraryIdentityFor(image), keyEpoch])} compact galleryId={galleryId} image={image} index={0} left={0} width={0}
           visible={visible} loader={loader} onOpen={onOpen} encryptedGalleryId={encryptedGalleryId} onLocked={setLocked}
           onEncryptedCoverResolved={onEncryptedCoverResolved} /> : <span class="native-cover-note">No preview</span>}
       </span>
