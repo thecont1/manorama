@@ -91,8 +91,8 @@ export const railPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): st
 export const gridPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): string => {
   const src = previewSrcFor(item)
   return rewriteProxyRendition(src, '/api/gphotos/image', 'r', 'h1024')
-    // The Drive proxy only accepts w2048. An unrecognised w1024 request
-    // succeeds with a 256px image, so HTTP status alone hides the downgrade.
+    // Drive covers deliberately use w2048. The picker can request w1024,
+    // but older proxies silently serve w256 for that intermediate size.
     ?? rewriteProxyRendition(src, '/api/drive/thumbnail', 'size', 'w2048', true)
     ?? rewriteProxyRendition(src, '/api/local/file', 'w', '768')
     ?? rewriteProxyRendition(src, '/api/dropbox/thumbnail', 'size', 'w1024h768', true)

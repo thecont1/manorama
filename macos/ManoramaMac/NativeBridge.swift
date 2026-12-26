@@ -3031,6 +3031,10 @@ final class NativeBridge {
         )
     }
 
+    /// The account sync key (manorama.vault-key.v1) currently follows the
+    /// gallery keys' AfterFirstUnlock policy, not the Library lock's device-only
+    /// policy. Any change must account for both the shared item and the legacy
+    /// copy, including direct builds that rely on the legacy store alone.
     private func keychainSet(_ name: String, _ value: String) throws {
         let shared = keychainWrite(Self.sharedQuery(name), value)
         if shared == errSecSuccess {
