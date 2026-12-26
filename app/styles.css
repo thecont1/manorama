@@ -2697,6 +2697,7 @@ button.lib-card-title {
 .lib-section-count, .lib-hidden-count { color: rgba(var(--ink), .45); }
 .gallery-list section + section { margin-top: clamp(44px, 6vw, 72px); }
 /* The section's one-line contract: permanent, strips, downloaded whole. */
+.lib-section-heading { margin: 0; font: inherit; }
 .lib-section-sub { margin: -10px 0 18px; color: rgba(var(--ink), .55); font-size: 13px; }
 
 /* Hidden galleries — a collapsed section at the foot of the Library. The
@@ -2807,44 +2808,92 @@ button.lib-card-title {
 .lib-compact-body .lib-card-title { min-height: 0; font-size: 15px; }
 .lib-compact-card > .lib-remove-confirm { padding-bottom: 6px; }
 
-/* Local galleries — synced device rows carry no paths, so each tile is a
-   super-compact index entry: title, count and the device's pill. The
-   auto-fill track's 150px floor is ~2/3 of a cover card's 240px, so six
-   tiles land across wherever the thumbnail feed fits four. */
-.lib-device-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  column-gap: 14px;
-  row-gap: 18px;
+/* Other devices: an index, not a wall. A gallery that lives elsewhere has
+   no photograph on this device, only a name and a count, so the names run
+   across the full pane like the plate list at the back of a book: one
+   surface per device, no rule between entries, the count set small after
+   each name. Nothing here acts on that device. */
+.lib-elsewhere { display: grid; gap: 12px; margin: 0 0 40px; }
+.lib-elsewhere-device {
+  padding: 12px 14px 8px;
+  background-color: var(--app-translucent-surface);
 }
-/* Titles clamp to two lines; the count line is single-line ellipsized — a
-   long folder name never reflows the tile. */
-.lib-device-title {
-  margin: 0;
-  color: var(--m-ink);
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -.01em;
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
+.lib-elsewhere-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 2px;
+  font: inherit;
 }
-.lib-device-sub { margin: 2px 0 0; color: var(--m-secondary); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A published tile's title is the way in; an unpublished one is plain text. */
-.lib-device-open {
+.lib-elsewhere-count { color: var(--m-secondary); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.lib-elsewhere-forget {
+  min-height: 44px;
+  margin-inline-start: auto;
   padding: 0;
   border: 0;
   background: none;
-  text-align: left;
+  color: var(--m-secondary);
+  font: inherit;
+  font-size: .8125rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
   cursor: pointer;
 }
-.lib-device-open:focus-visible { outline: 2px solid var(--m-focus, #ff2d95); outline-offset: 2px; border-radius: 4px; }
+.lib-elsewhere-list {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 22px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.lib-elsewhere-row {
+  min-width: 0;
+  max-width: 100%;
+  padding-block: 7px;
+  line-height: 1.35;
+}
+/* Inline, so a name that wraps keeps its count after its last word. */
+.lib-elsewhere-row .lib-device-title {
+  display: inline;
+  margin: 0;
+  font-size: .9375rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: inherit;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+/* A published entry opens; the underline says so before it is touched, and
+   the target reaches 44px without loosening the lines around it. */
+.lib-elsewhere-row .lib-device-open {
+  position: relative;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-decoration-color: var(--m-meta);
+  text-underline-offset: 3px;
+}
+.lib-elsewhere-row .lib-device-open::after { content: ""; position: absolute; inset: -12px -6px; }
+.lib-elsewhere-meta,
+.lib-elsewhere-state {
+  margin-inline-start: 6px;
+  color: var(--m-secondary);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lib-elsewhere button:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 2px;
+}
 
 /* ───────── Device pills ─────────
    One pill colour per live device, and no two devices on an account share
@@ -2916,37 +2965,6 @@ html.light {
   --pill-ink: rgba(var(--ink), .68);
   --pill-fill: rgba(var(--ink), .1);
 }
-
-/* The super-compact tile: a gallery that lives on another device. Title,
-   count, pill — no cover, because the synced row carries no paths and no
-   bytes ever leave the source device. */
-.lib-device-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(var(--ink), .04);
-}
-.lib-device-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin: 0;
-  min-width: 0;
-  color: var(--m-secondary);
-  font-size: 12px;
-}
-.lib-device-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A tile's own ··· sits at its top-right, out of the count-and-pill row.
-   The action arrives as a lib-card-menu from every caller, so the
-   positioning scopes to the card rather than a class nothing applies. */
-.lib-device-card { position: relative; }
-.lib-device-card > .lib-card-menu,
-.lib-device-menu { position: absolute; top: 4px; right: 4px; }
 
 /* The legend under the vault meter: one row per device, the pill as the
    term and where it was last seen as the description. */

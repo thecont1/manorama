@@ -60,7 +60,6 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
   .m-segmented-option:not([aria-checked="true"]),
   .lib-card-menu,
   .lib-card-action,
-  .lib-device-open,
   .lib-devices-legend-forget,
   .lib-remove-confirm button,
   .lib-menu > :is(button, a),
@@ -87,7 +86,6 @@ html:root:is(.app-page, :has(body.manorama-native), :has(body.manorama-desktop))
   .lib-card,
   .lib-compact-card,
   .native-library-compact-card,
-  .lib-device-card,
   .desktop-share--sheet,
   .web-settings--pane .m-actiongroup > .m-panel,
   .native-settings .native-vault-card

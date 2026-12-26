@@ -4631,7 +4631,7 @@ describe('desktop catalogue workbench', () => {
       title: 'manorama-boundary-disposable',
       sourceKind: 'folder',
       itemCount: 12,
-      deviceId: '99999999-1111-4222-8333-444444444444',
+      deviceId: DEVICE_ID,
       deviceLabel: 'Test Runner Mac',
       updatedAt: '2026-11-09T18:00:00.000Z',
     }
@@ -4901,7 +4901,7 @@ describe('desktop device legend', () => {
       // The device and its row stay on the list — nothing was forgotten.
       const legend = container.querySelector<HTMLElement>('.lib-devices-legend')!
       expect(legend.textContent).toContain('Mac 2')
-      expect(container.querySelector(`[data-gallery-card="device:${remoteRow.id}"]`)).not.toBeNull()
+      expect(container.querySelector('#lib-elsewhere-title')?.textContent).toContain('(1)')
     } finally {
       globals.fetch = defaultFetch
     }
@@ -4921,72 +4921,65 @@ describe('desktop device legend', () => {
     }
   })
 
-  test('a Local gallery on another device is a super-compact tile with its pill and no cover', async () => {
-    const defaultFetch = globals.fetch
-    globals.fetch = accountFetch({ devices: [selfDevice, otherDevice], mirrors: [remoteRow] })
-    try {
-      const container = await mount(true)
-      const tile = container.querySelector<HTMLElement>(`[data-gallery-card="device:${remoteRow.id}"]`)!
-      expect(tile.classList.contains('lib-device-card')).toBe(true)
-      expect(tile.classList.contains('lib-card')).toBe(false)
-      expect(tile.querySelector('img')).toBeNull()
-      expect(tile.textContent).toContain('12 photographs')
-      expect(tile.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('1')
-      expect(tile.textContent).toContain('Mac 2')
-      // The tile keeps the ··· menu so a remote row stays removable here.
-      expect(tile.querySelector(`[aria-label="${remoteRow.title} actions"]`)).not.toBeNull()
-    } finally {
-      globals.fetch = defaultFetch
-    }
-  })
+  const openIndex = async (container: HTMLElement) => {
+    container.querySelector<HTMLButtonElement>('#lib-elsewhere-title')!.click()
+    await settle()
+    return container.querySelector<HTMLElement>('[data-other-devices]')!
+  }
 
-  test('the mirror tile menu forgets the publishing device — every row it published leaves the list', async () => {
-    const secondRow = { ...remoteRow, id: 'dddddddd-2222-4222-8333-444444444444', title: 'second folder' }
-    const deleted: string[] = []
+  test('a gallery on another device is a name in a folded index, with no action on it', async () => {
     const defaultFetch = globals.fetch
-    globals.fetch = accountFetch({ devices: [selfDevice, otherDevice], mirrors: [remoteRow, secondRow], onDelete: (url) => deleted.push(url) })
+    globals.fetch = accountFetch({ devices: [selfDevice, otherDevice], mirrors: [{ ...remoteRow, readOnly: true }] })
     try {
       const container = await mount(true)
-      const tile = container.querySelector<HTMLElement>(`[data-gallery-card="device:${remoteRow.id}"]`)!
-      tile.querySelector<HTMLButtonElement>(`[aria-label="${remoteRow.title} actions"]`)!.click()
-      await settle()
-      menuItem(container, 'Forget that device…')!.click()
-      await settle()
-      // The confirmation names the device and counts everything it published.
-      expect(container.textContent).toContain('Forget Mac 2?')
-      expect(container.textContent).toContain('Its 2 Local galleries')
-      menuItem(container, 'Forget device')!.click()
-      await settle()
-      expect(deleted).toEqual([`https://manorama.xyz/api/devices/${otherDevice.id}`])
+      expect(container.querySelector('#lib-elsewhere-title')?.textContent).toContain('On other devices (1)')
       expect(container.querySelector(`[data-gallery-card="device:${remoteRow.id}"]`)).toBeNull()
-      expect(container.querySelector(`[data-gallery-card="device:${secondRow.id}"]`)).toBeNull()
+      // Local galleries names only what this Mac holds.
+      expect(container.querySelector('#local-galleries-title')?.textContent).toContain('(1)')
+      const section = await openIndex(container)
+      const row = section.querySelector<HTMLElement>(`[data-gallery-card="device:${remoteRow.id}"]`)!
+      expect(row.textContent).toContain('12 photographs')
+      expect(row.textContent).toContain('Read-only')
+      expect(section.querySelector('.lib-elsewhere-head')?.textContent).toContain('Mac 2')
+      expect(section.querySelectorAll('.lib-elsewhere button, img')).toHaveLength(0)
     } finally {
       globals.fetch = defaultFetch
     }
   })
 
-  test('a read-only mirror names the way out — and forget reaches a device already gone from the list', async () => {
-    // The orphan path: the publishing device expired or was swept, so the
-    // legend cannot offer Forget — the mirror row's own device id still can.
-    const orphanRow = { ...remoteRow, readOnly: true }
-    const deleted: string[] = []
+  test('a gallery hidden on its own device stays under Hidden galleries', async () => {
     const defaultFetch = globals.fetch
-    globals.fetch = accountFetch({ devices: [selfDevice], mirrors: [orphanRow], onDelete: (url) => deleted.push(url) })
+    globals.fetch = accountFetch({ devices: [selfDevice, otherDevice], mirrors: [{ ...remoteRow, hidden: true }] })
     try {
       const container = await mount(true)
-      const tile = container.querySelector<HTMLElement>(`[data-gallery-card="device:${orphanRow.id}"]`)!
-      expect(tile.textContent).toContain('Read-only')
-      tile.querySelector<HTMLButtonElement>(`[aria-label="${orphanRow.title} actions"]`)!.click()
+      expect(container.querySelector('[data-other-devices]')).toBeNull()
+      expect(container.textContent).not.toContain(remoteRow.title)
+      container.querySelector<HTMLButtonElement>('#lib-hidden-title')!.click()
       await settle()
-      expect(container.textContent).toContain('Sync your Library to refresh its permissions')
-      expect((menuItem(container, 'Remove gallery') as HTMLButtonElement).disabled).toBe(true)
-      menuItem(container, 'Forget that device…')!.click()
+      expect(container.querySelector(`.lib-hidden-section [data-gallery-card="device:${remoteRow.id}"]`)?.textContent).toContain(remoteRow.title)
+    } finally {
+      globals.fetch = defaultFetch
+    }
+  })
+
+  test('a device already gone from the list is forgotten from its heading, with everything it published', async () => {
+    const orphanRow = { ...remoteRow, readOnly: true }
+    const secondRow = { ...orphanRow, id: 'dddddddd-2222-4222-8333-444444444444', title: 'second folder' }
+    const deleted: string[] = []
+    const defaultFetch = globals.fetch
+    globals.fetch = accountFetch({ devices: [selfDevice], mirrors: [orphanRow, secondRow], onDelete: (url) => deleted.push(url) })
+    try {
+      const container = await mount(true)
+      const section = await openIndex(container)
+      section.querySelector<HTMLButtonElement>('.lib-elsewhere-forget')!.click()
       await settle()
       expect(container.textContent).toContain('Forget that device?')
-      menuItem(container, 'Forget device')!.click()
+      expect(container.textContent).toContain('Its 2 Local galleries')
+      expect(deleted).toEqual([])
+      ;[...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Forget device')!.click()
       await settle()
       expect(deleted).toEqual([`https://manorama.xyz/api/devices/${otherDevice.id}`])
-      expect(container.querySelector(`[data-gallery-card="device:${orphanRow.id}"]`)).toBeNull()
+      expect(container.querySelector('[data-other-devices]')).toBeNull()
     } finally {
       globals.fetch = defaultFetch
     }

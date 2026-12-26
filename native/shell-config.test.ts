@@ -25,6 +25,10 @@ describe('native platform adaptations', () => {
     const legacy = readFileSync(new URL('../android/app/src/main/res/xml/backup_rules.xml', import.meta.url), 'utf8')
     expect(section(legacy, 'full-backup-content')).toContain(exclude)
     const extraction = readFileSync(new URL('../android/app/src/main/res/xml/data_extraction_rules.xml', import.meta.url), 'utf8')
+    // The secure store's entries are sealed by a Keystore that never leaves
+    // the phone; a restored copy could only fail to open.
+    expect(legacy).toContain('path="WSSecureStorageSharedPreferences.xml"')
+    expect(extraction.match(/path="WSSecureStorageSharedPreferences\.xml"/g)).toHaveLength(2)
     expect(section(extraction, 'cloud-backup')).toContain(exclude)
     expect(section(extraction, 'device-transfer')).toContain(exclude)
   })
@@ -103,7 +107,6 @@ describe('native platform adaptations', () => {
     expect(phone).toContain('gap: 2px')
     expect(phone).toContain('grid-auto-flow: row')
     expect(phone).toContain('aspect-ratio: 1')
-    expect(phone).toContain('.lib-device-grid')
     expect(phone).not.toContain('grid-auto-rows: 4px')
     expect(phone).not.toContain('data-masonry')
     expect(phone).not.toMatch(/[^-]columns\s*:/)

@@ -1308,6 +1308,21 @@ describe('signed-in account area', () => {
     expect(container.innerHTML).toContain('Your address is now manorama.xyz/fieldnotes')
   })
 
+  test('a gallery hidden on its own device is listed under Hidden galleries, not in the open index', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ deviceGalleries: json({ galleries: [deviceGallery({ hidden: true })] }), devices: json({ devices: [] }) })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+    expect(container.querySelector('[data-other-devices]')).toBeNull()
+    expect(container.textContent).not.toContain('Living room folder')
+    const toggle = container.querySelector<HTMLButtonElement>('#native-hidden-title')!
+    expect(toggle.textContent).toContain('(1)')
+    toggle.click()
+    await settle()
+    expect(container.querySelector('#native-hidden-list .lib-elsewhere-row')?.textContent).toContain('Living room folder')
+  })
+
   test('galleries on other devices are a folded register grouped by device — no cover, no path, no menu', async () => {
     installLocalStorage()
     signInStorage()

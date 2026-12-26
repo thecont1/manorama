@@ -11,7 +11,7 @@ import { readRuntimeFoldLayout, subscribeToRuntimeFoldLayout } from '../../nativ
 import { AddGallerySheet } from '../components/AddGallerySheet'
 import { useMasonry } from '../components/library/useMasonry'
 import { CompactCoverImg } from '../components/library/CompactCoverImg'
-import { DeviceGalleriesGrid, DeviceGalleriesSection } from '../components/library/DeviceGalleriesSection'
+import { DeviceIndex, ForgetDeviceSheet, OtherDevicesSection } from '../components/library/OtherDevices'
 import { DeviceLegend } from '../components/library/DeviceLegend'
 import { SectionChevron } from '../components/library/SectionChevron'
 import { GalleryShareSheet } from '../components/GalleryShareSheet'
@@ -168,10 +168,11 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   const [galleryHashes, setGalleryHashes] = useState<Record<string, string>>({})
   const [menuSlug, setMenuSlug] = useState<string | null>(null)
   const [hiddenOpen, setHiddenOpen] = useState(false)
-  // Cloud and Local collapse like Hidden does — user choice per session,
-  // not persisted: the Library opens with every section showing.
+  // Cloud collapses like Hidden does — user choice per session, not
+  // persisted. Other devices' galleries open nothing here, so they start
+  // folded, as on the phone.
   const [cloudOpen, setCloudOpen] = useState(true)
-  const [localOpen, setLocalOpen] = useState(true)
+  const [elsewhereOpen, setElsewhereOpen] = useState(false)
   const [pinnedOpen, setPinnedOpen] = useState(true)
   // Quiet view: a rail toggle that sinks the gallery list's words to a
   // whisper, leaving only the photographs. Session-level — nothing to
@@ -274,8 +275,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   // The OAuth link callback lands back here on `?linked=` / `?link=conflict`;
   // the params become a one-line note and are stripped so a refresh is quiet.
   // The synced device feed is account metadata — the same rows the desktops
-  // mirror, deliberately carrying no paths. The web lists them compact and
-  // thumbnail-less; writes stay bound to the devices that own the folders.
+  // mirror, deliberately carrying no paths. The web lists them as an index
+  // without covers; writes stay bound to the devices that own the folders.
   const [deviceGalleries, setDeviceGalleries] = useState<DeviceGallery[]>([])
   // When the mirror feed fails, an empty array is not a count — the
   // server-computed account count stands in rather than undercounting.
@@ -286,6 +287,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   // device, so a web sign-in records nothing.
   const [devices, setDevices] = useState<Device[]>([])
   const [forgetDeviceBusy, setForgetDeviceBusy] = useState(false)
+  // Only a device the account no longer lists asks from its own heading.
+  const [forgetDeviceId, setForgetDeviceId] = useState<string | null>(null)
   useEffect(() => {
     let active = true
     void (async () => {
@@ -315,7 +318,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   /** Forget a device: the account drops it, and the Local gallery rows it
    *  published go with it — they are the same fact. The web is never itself
    *  a device, so every row in the legend is a valid target here. */
-  const forgetDeviceRow = async (device: Device) => {
+  const forgetDeviceRow = async (device: Pick<Device, 'id'>) => {
     if (forgetDeviceBusy) return
     setForgetDeviceBusy(true)
     try {
@@ -326,6 +329,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
       }
       setDevices((current) => current.filter((row) => row.id !== device.id))
       setDeviceGalleries((current) => current.filter((row) => row.deviceId !== device.id))
+      setForgetDeviceId(null)
       announce(`Forgot that device — its Local galleries are off the list.`)
     } catch (error) {
       announce(error instanceof Error ? error.message : 'That device could not be forgotten')
@@ -875,6 +879,7 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
   const standaloneDeviceRows = deviceGalleries.filter((gallery) => !gallery.publicGallerySlug || !publishedSlugs.has(gallery.publicGallerySlug))
   const visibleDeviceRows = standaloneDeviceRows.filter((gallery) => !gallery.hidden)
   const hiddenDeviceRows = standaloneDeviceRows.filter((gallery) => gallery.hidden)
+  const openDeviceGallery = (_gallery: DeviceGallery, slug: string) => { window.location.assign(galleryPath(slug)) }
 
   /** Proton's API answers CORS only to drive.proton.me itself, so a real
    *  browser can never reach it — the same verdict `protonTransport`
@@ -1084,10 +1089,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             ) : null}
           </section>
         ) : null}
-        {/* The synced device feed in compact form — titles, counts and the
-            device each folder lives on, no covers: the rows carry no paths
-            and the web keeps them that way. */}
-        <DeviceGalleriesSection galleries={visibleDeviceRows} devices={devices} open={localOpen} onToggle={() => setLocalOpen((open) => !open)} />
+        <OtherDevicesSection idPrefix="lib-elsewhere" open={elsewhereOpen} onToggle={() => setElsewhereOpen((open) => !open)}
+          galleries={visibleDeviceRows} devices={devices} onOpen={openDeviceGallery} onForget={setForgetDeviceId} />
         {/* Concealed galleries stay reachable — the flag is account-wide,
             so a gallery hidden on a device can be restored from the
             browser too. Collapsed by default: hidden means out of sight,
@@ -1106,8 +1109,8 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
             </button>
             {hiddenOpen ? (
               <>
-                <ul class="lib-compact-grid" ref={hiddenGridRef}>{hiddenGalleries.map(compactCard)}</ul>
-                {hiddenDeviceRows.length ? <DeviceGalleriesGrid galleries={hiddenDeviceRows} devices={devices} /> : null}
+                {hiddenGalleries.length ? <ul class="lib-compact-grid" ref={hiddenGridRef}>{hiddenGalleries.map(compactCard)}</ul> : null}
+                {hiddenDeviceRows.length ? <DeviceIndex galleries={hiddenDeviceRows} devices={devices} onOpen={openDeviceGallery} onForget={setForgetDeviceId} /> : null}
               </>
             ) : null}
           </section>
@@ -1173,6 +1176,10 @@ export default function Admin({ galleries: initialGalleries, owner, ownerName, p
         onSubmit={(input) => void addGallerySubmit(input)}
       />
 
+      {forgetDeviceId ? (
+        <ForgetDeviceSheet deviceId={forgetDeviceId} galleries={deviceGalleries} devices={devices} busy={forgetDeviceBusy}
+          onForget={() => void forgetDeviceRow({ id: forgetDeviceId })} onClose={() => setForgetDeviceId(null)} />
+      ) : null}
       {menuGallery ? (
         <Sheet open onClose={() => setMenuSlug(null)} title={menuGallery.title || menuGallery.slug}>
           {/* Native buttons and links, not menu/menuitem roles: there is no

@@ -1104,12 +1104,12 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 .native-pinned-show-all { display: none; }
 
 @container native-galleries (min-width: 380px) {
-  .native-library-layout :is(.native-library-grid, .lib-device-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .native-library-layout .native-library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 /* Once three comfortable columns fit, add another for every tile and gap
    the actual gallery pane can accommodate. Keep short final rows aligned. */
 @container native-galleries (min-width: 760px) {
-  .native-library-layout :is(.native-library-grid, .lib-device-grid) {
+  .native-library-layout .native-library-grid {
     grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
     column-gap: 16px;
   }
@@ -1139,7 +1139,6 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   text-align: start;
 }
 .native-library-cover-slot { display: grid; place-items: center; min-height: 44px; }
-.native-library-layout .lib-device-grid .native-folder-card { display: block; min-width: 0; margin: 0; padding: 0; }
 .native-tile-label {
   display: flex;
   align-items: center;
@@ -1333,92 +1332,6 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 }
 /* The facts a card once printed under its cover, stated in its sheet. */
 .lib-menu-facts { margin: 0 0 12px; color: var(--m-secondary); font-size: .8125rem; font-variant-numeric: tabular-nums; }
-/* Other devices: an index, not a wall. A gallery that lives elsewhere has
-   no photograph on this device, only a name and a count, so the names run
-   across the full pane like the plate list at the back of a book: one
-   surface per device, no rule between entries, the count set small after
-   each name. Nothing here acts on that device. */
-.native-library-layout .lib-elsewhere { display: grid; gap: 12px; margin: 0 0 40px; }
-.native-library-layout .lib-elsewhere-device {
-  padding: 12px 14px 8px;
-  background-color: var(--app-translucent-surface);
-}
-.native-library-layout .lib-elsewhere-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  margin: 0 0 2px;
-  font: inherit;
-}
-.native-library-layout .lib-elsewhere-count { color: var(--m-secondary); font-size: .8125rem; font-variant-numeric: tabular-nums; }
-.native-library-layout .lib-elsewhere-forget {
-  min-height: 44px;
-  margin-inline-start: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--m-secondary);
-  font: inherit;
-  font-size: .8125rem;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-.native-library-layout .lib-elsewhere-list {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 22px;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.native-library-layout .lib-elsewhere-row {
-  min-width: 0;
-  max-width: 100%;
-  padding-block: 7px;
-  line-height: 1.35;
-}
-/* Inline, so a name that wraps keeps its count after its last word. */
-.native-library-layout .lib-elsewhere-row .lib-device-title {
-  display: inline;
-  margin: 0;
-  font-size: .9375rem;
-  font-weight: 600;
-  letter-spacing: 0;
-  line-height: inherit;
-  overflow: visible;
-  overflow-wrap: anywhere;
-}
-/* A published entry opens; the underline says so before it is touched, and
-   the target reaches 44px without loosening the lines around it. */
-.native-library-layout .lib-elsewhere-row .lib-device-open {
-  position: relative;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  color: inherit;
-  font-family: inherit;
-  text-align: start;
-  text-decoration: underline;
-  text-decoration-color: var(--m-meta);
-  text-underline-offset: 3px;
-}
-.native-library-layout .lib-elsewhere-row .lib-device-open::after { content: ""; position: absolute; inset: -12px -6px; }
-.native-library-layout .lib-elsewhere-meta,
-.native-library-layout .lib-elsewhere-state {
-  margin-inline-start: 6px;
-  color: var(--m-secondary);
-  font-size: .75rem;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.native-library-layout .lib-elsewhere button:focus-visible {
-  outline: 2px solid var(--m-focus);
-  outline-offset: 2px;
-}
 @media (max-width: 759px) {
   .native-library-layout[data-compact-fold] .native-list-card { --compact-fold-wall: 1; }
   .native-library-layout .native-lib-foot { font-size: .875rem; color: var(--m-secondary); }
@@ -1426,7 +1339,7 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 /* Measure the gallery pane, not the window. Restore only the section's
    20px padding; the shell still owns safe insets and hinge exclusion. */
 @container native-galleries (max-width: 560px) or style(--compact-fold-wall: 1) {
-  .native-library-layout :is(.native-library-grid, .lib-device-grid) {
+  .native-library-layout .native-library-grid {
     --wall-band: max(44px, 2.75rem);
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1464,12 +1377,6 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
     padding-inline-start: 5px;
   }
   .native-library-layout .native-gallery-list .lib-card .native-tile-open,
-  .native-library-layout .lib-device-grid .lib-device-title {
-    font-size: .8125rem;
-    font-weight: 500;
-    line-height: 1.25;
-    letter-spacing: 0;
-  }
   .native-library-layout .native-library-compact-card :is(.lib-card-sub, .native-gallery-caption) { display: none; }
   .native-library-layout .native-library-compact-card .lib-badge-saved {
     position: absolute;
@@ -1478,55 +1385,13 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .native-library-layout .lib-device-grid .lib-device-card {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 44px;
-    grid-template-rows: auto var(--wall-band);
-    padding: 0;
-    gap: 0;
-    border-radius: 0;
-  }
-  .native-library-layout .lib-device-grid .lib-device-meta {
-    grid-area: 1 / 1 / 2 / -1;
-    aspect-ratio: 1;
-    width: 100%;
-    box-sizing: border-box;
-    padding: 6px;
-    flex-direction: column-reverse;
-    flex-wrap: nowrap;
-    justify-content: center;
-    text-align: center;
-    background: var(--m-surface);
-  }
-  .native-library-layout .lib-device-grid .lib-device-meta > span { max-width: 100%; }
-  .native-library-layout .lib-device-grid .lib-device-title {
-    grid-area: 2 / 1;
-    align-self: center;
-    padding: 0 0 0 5px;
-    border: 0;
-    min-width: 0;
-    text-align: start;
-  }
-  .native-library-layout .lib-device-grid .lib-device-open { min-height: 44px; }
-  .native-library-layout .lib-device-grid .lib-device-open::after {
-    content: "";
-    position: absolute;
-    inset: 0 0 var(--wall-band);
-  }
-  .native-library-layout .lib-device-grid .lib-card-menu {
-    grid-area: 2 / 2;
-    align-self: center;
-    position: static;
-    border: 0;
-    padding: 0;
-  }
-  .native-library-layout :is(.native-library-grid, .lib-device-grid) .lib-card-menu {
+  .native-library-layout .native-library-grid .lib-card-menu {
     width: 44px;
     height: 44px;
     font-size: 16px;
     color: var(--m-secondary);
   }
-  .native-library-layout :is(.native-library-grid, .lib-device-grid) button:focus-visible {
+  .native-library-layout .native-library-grid button:focus-visible {
     outline: 2px solid var(--m-focus);
     outline-offset: -2px;
   }
@@ -1553,12 +1418,12 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   .native-library-layout .native-pinned-show-all:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 2px; }
 }
 @container native-galleries (max-width: 15rem) {
-  .native-library-layout :is(.native-library-grid, .lib-device-grid) {
+  .native-library-layout .native-library-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @container native-galleries (max-width: 10rem) {
-  .native-library-layout :is(.native-library-grid, .lib-device-grid) {
+  .native-library-layout .native-library-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

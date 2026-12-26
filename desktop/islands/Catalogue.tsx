@@ -78,7 +78,7 @@ import type { DeviceGallery } from '../../packages/core/device-gallery'
 import { DEVICE_KIND_NAME, UNKNOWN_DEVICE_LABEL, deviceShortName, findDevice, isDeviceKind, type Device, type DeviceKind } from '../../packages/core/devices'
 import { DeviceLegend } from '../../app/components/library/DeviceLegend'
 import { DevicePill } from '../../app/components/library/DevicePill'
-import { DeviceGalleriesGrid } from '../../app/components/library/DeviceGalleriesSection'
+import { DeviceIndex, ForgetDeviceSheet, OtherDevicesSection } from '../../app/components/library/OtherDevices'
 import type { StandaloneDeviceGallery } from '../lib/account'
 import { cancelProviderConnect, handleProviderDeepLink } from '../lib/providers/oauth'
 import { encryptedProviderForUrl, encryptedSourceFromGalleryHash, galleryHashForSource, isEncryptedSourceUrl, keylessSourceUrl } from '../../packages/core/encrypted-source'
@@ -1026,6 +1026,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // the Library opens with every section showing.
   const [cloudOpen, setCloudOpen] = useState(true)
   const [localOpen, setLocalOpen] = useState(true)
+  // Other devices' galleries open nothing here, so they start folded, as on
+  // the phone.
+  const [elsewhereOpen, setElsewhereOpen] = useState(false)
+  // Only a device the account no longer lists asks from its own heading.
+  const [forgetDeviceId, setForgetDeviceId] = useState<string | null>(null)
   const [pinnedOpen, setPinnedOpen] = useState(true)
   // Quiet view: sinks the gallery list's words to a whisper so only the
   // photographs remain. Session-level — a launch always opens with the
@@ -1033,7 +1038,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // The card menu's own confirmations and sub-surfaces — the web keeps
   // the same range: pin, share, settings, reorder, source, rescan, remove.
   const [menuRemove, setMenuRemove] = useState(false)
-  const [menuForget, setMenuForget] = useState(false)
   const [galSettingsSlug, setGalSettingsSlug] = useState<string | null>(null)
   // "Post to X" — the picker's target. The decryption session for an
   // encrypted source is held in the ref so closing the picker can dispose
@@ -3038,16 +3042,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
    *  the one path that still reaches a device whose row expired or was swept:
    *  the server deletes every mirror that device published, read-only rows
    *  included, because the device and its presence are one record. */
-  const forgetMirrorDeviceConfirmed = async (gallery: DeviceGallery) => {
+  const forgetUnlistedDevice = async (deviceId: string) => {
     if (!session) return
     setBusy(true)
     try {
-      await protectDeviceMirrorsBeforeForget(session.token, gallery.deviceId)
-      await forgetDevice(base, session.token, gallery.deviceId)
-      setDevices((current) => current.filter((row) => row.id !== gallery.deviceId))
-      setDeviceRows((current) => current.filter((row) => row.deviceId !== gallery.deviceId))
-      setCardMenu(null)
-      setMenuForget(false)
+      await protectDeviceMirrorsBeforeForget(session.token, deviceId)
+      await forgetDevice(base, session.token, deviceId)
+      setDevices((current) => current.filter((row) => row.id !== deviceId))
+      setDeviceRows((current) => current.filter((row) => row.deviceId !== deviceId))
+      setForgetDeviceId(null)
       setNotice('Forgot that device — its Local galleries are off the list')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'That device could not be forgotten')
@@ -4658,14 +4661,18 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // kept on this device.
   const hiddenAccountGalleries = liveAccountGalleries.filter((g) => g.hiddenAt)
   const hiddenLocalGalleries = galleries.filter((r) => r.hiddenAt)
-  const hiddenDeviceGalleries = remoteDeviceGalleries.filter((entry) => entry.gallery.hidden)
+  const hiddenGhostGalleries = remoteDeviceGalleries.filter((entry) => entry.gallery.hidden && entry.ghost)
+  const hiddenForeignGalleries = remoteDeviceGalleries.filter((entry) => entry.gallery.hidden && !entry.ghost).map((entry) => entry.gallery)
   const visibleDeviceGalleries = remoteDeviceGalleries.filter((entry) => !entry.gallery.hidden)
   // A visible row splits by whose device it is: this Mac's own unlinked row
-  // keeps its "Link folder…" card, every other device's row collapses to a
-  // super-compact tile (it has no paths and no bytes to render a cover from).
+  // keeps its "Link folder…" card and its menu, every other device's row is a
+  // name in the index (it has no paths and no bytes to render a cover from).
   const ghostDeviceGalleries = visibleDeviceGalleries.filter((entry) => entry.ghost)
-  const foreignDeviceGalleries = visibleDeviceGalleries.filter((entry) => !entry.ghost)
-  const hiddenCount = hiddenAccountGalleries.length + hiddenLocalGalleries.length + hiddenDeviceGalleries.length
+  const foreignDeviceGalleries = visibleDeviceGalleries.filter((entry) => !entry.ghost).map((entry) => entry.gallery)
+  // Local names what this Mac holds; other devices have their own section.
+  const localShownCount = ghostDeviceGalleries.length + compactLocalGalleries.length
+  const localHiddenCount = hiddenGhostGalleries.length + hiddenLocalGalleries.length
+  const hiddenCount = hiddenAccountGalleries.length + localHiddenCount + hiddenForeignGalleries.length
 
   // Saved copies are a device fact, not an account fact — a gallery whose
   // account row is gone (removed upstream, or the list never landed) still
@@ -4772,18 +4779,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     </li>
   }
 
-  /** The tile's own control — the same ··· menu the full mirror card
-   *  carried, so a remote row stays removable from the device that lists
-   *  it. */
-  const deviceTileMenu = (gallery: DeviceGallery) => (
-    <button type="button" class="lib-card-menu lib-device-menu" aria-label={`${gallery.title} actions`} aria-haspopup="dialog" onClick={(event) => { cardMenuTrigger.current = event.currentTarget as HTMLButtonElement; setCardMenu({ kind: 'device', gallery }) }}>···</button>
-  )
-
   /** A synced row this Mac owns but no longer has a local record for — its
    *  catalogue reset, or an earlier install changed the deviceId. It gets a
    *  full card rather than a tile because it belongs to this device: the
    *  card offers to link the folder back. Rows from other devices carry no
-   *  paths and no thumbnails, so they collapse to super-compact tiles. */
+   *  paths and no thumbnails, so they are names in the index. */
   const deviceGhostCard = (entry: StandaloneDeviceGallery) => {
     const { gallery } = entry
     return <li key={`device-${gallery.id}`}><article class="lib-card" data-gallery-card={`device:${gallery.id}`}>
@@ -5069,7 +5069,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               ) : null}
             </section>
           ) : null}
-          {(visibleDeviceGalleries.length || compactLocalGalleries.length) ? (
+          {localShownCount ? (
             <section aria-labelledby="local-galleries-title">
               <button
                 type="button"
@@ -5079,18 +5079,17 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 onClick={() => setLocalOpen((open) => !open)}
               >
                 <SectionChevron open={localOpen} />
-                {/* The count reads the whole category — hidden rows
-                    included — so it reconciles with the rail's "hosting N"
-                    line instead of naming only what this grid shows. */}
-                Local galleries <span class="lib-hidden-count">({visibleDeviceGalleries.length + hiddenDeviceGalleries.length + compactLocalGalleries.length + hiddenLocalGalleries.length})</span>
+                {/* The count reads everything this Mac holds, hidden rows
+                    included, instead of naming only what this grid shows. */}
+                Local galleries <span class="lib-hidden-count">({localShownCount + localHiddenCount})</span>
               </button>
               {localOpen ? (
                 <>
                   <p class="lib-section-sub">
-                    {hiddenDeviceGalleries.length + hiddenLocalGalleries.length > 0
-                      ? `${visibleDeviceGalleries.length + compactLocalGalleries.length} shown here · ${hiddenDeviceGalleries.length + hiddenLocalGalleries.length} in Hidden galleries. `
+                    {localHiddenCount > 0
+                      ? `${localShownCount} shown here · ${localHiddenCount} in Hidden galleries. `
                       : null}
-                    Originals stay in their folders. Covers appear for folders on this Mac.
+                    Originals stay in their folders.
                   </p>
                   {ghostDeviceGalleries.length ? (
                     <ul class="lib-list">
@@ -5101,9 +5100,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                     <ul class="lib-compact-grid" ref={localGridRef} onPointerDown={beginCardDrag('local')}>
                       {compactLocalGalleries.map(localCompactCard)}
                     </ul>
-                  ) : null}
-                  {foreignDeviceGalleries.length ? (
-                    <DeviceGalleriesGrid galleries={foreignDeviceGalleries.map((entry) => entry.gallery)} devices={devices} action={deviceTileMenu} />
                   ) : null}
                 </>
               ) : null}
@@ -5133,6 +5129,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               ) : null}
             </section>
           ) : null}
+          <OtherDevicesSection idPrefix="lib-elsewhere" open={elsewhereOpen} onToggle={() => setElsewhereOpen((open) => !open)}
+            galleries={foreignDeviceGalleries} devices={devices} onForget={setForgetDeviceId} />
           {savedOnlyGalleries.length ? (
             <section aria-labelledby="lib-saved-title">
               <h2 id="lib-saved-title" class="lib-section-title lib-compact-title">Saved on this Mac <span class="lib-section-count">({savedOnlyGalleries.length})</span></h2>
@@ -5188,13 +5186,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               </button>
               {hiddenOpen ? (
                 <>
-                  <ul class="lib-compact-grid" ref={hiddenGridRef}>
+                  {hiddenAccountGalleries.length + hiddenLocalGalleries.length ? <ul class="lib-compact-grid" ref={hiddenGridRef}>
                     {hiddenAccountGalleries.map(accountCompactCard)}
                     {hiddenLocalGalleries.map(localCompactCard)}
-                  </ul>
-                  {hiddenDeviceGalleries.length ? (
-                    <DeviceGalleriesGrid galleries={hiddenDeviceGalleries.map((entry) => entry.gallery)} devices={devices} action={deviceTileMenu} />
-                  ) : null}
+                  </ul> : null}
+                  {hiddenGhostGalleries.length ? <ul class="lib-list">{hiddenGhostGalleries.map(deviceGhostCard)}</ul> : null}
+                  {hiddenForeignGalleries.length ? <DeviceIndex galleries={hiddenForeignGalleries} devices={devices} onForget={setForgetDeviceId} /> : null}
                 </>
               ) : null}
             </section>
@@ -5517,22 +5514,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         </Sheet>
       ) : null}
       {shareHost}
+      {forgetDeviceId ? (
+        <ForgetDeviceSheet deviceId={forgetDeviceId} galleries={deviceRows} devices={devices} busy={busy}
+          onForget={() => void forgetUnlistedDevice(forgetDeviceId)} onClose={() => setForgetDeviceId(null)} />
+      ) : null}
       {cardMenu ? (
-        <Sheet key="gallery-actions" open returnFocus={cardMenuTrigger.current} onClose={() => { setCardMenu(null); setMenuRemove(false); setMenuForget(false) }} title={cardMenu.kind === 'account' ? cardMenu.gallery.title || cardMenu.gallery.slug : cardMenu.kind === 'local' ? cardMenu.record.title : cardMenu.gallery.title}>
-          {/* Only synced-device cards still confirm removal inline —
+        <Sheet key="gallery-actions" open returnFocus={cardMenuTrigger.current} onClose={() => { setCardMenu(null); setMenuRemove(false) }} title={cardMenu.kind === 'account' ? cardMenu.gallery.title || cardMenu.gallery.slug : cardMenu.kind === 'local' ? cardMenu.record.title : cardMenu.gallery.title}>
+          {/* Only this Mac's own unlinked cards still confirm removal inline —
               account and local removes live inside Gallery settings. */}
-          {menuForget && cardMenu.kind === 'device' ? (() => {
-            const device = findDevice(devices, cardMenu.gallery.deviceId)
-            const name = device ? deviceShortName(device, devices) : 'that device'
-            const count = deviceRows.filter((row) => row.deviceId === cardMenu.gallery.deviceId).length
-            return (
-            <div class="lib-menu">
-              <p>Forget {name}? {count === 1 ? 'Its Local gallery' : `Its ${count} Local galleries`} — read-only or not — {count === 1 ? 'leaves' : 'leave'} this account. The originals on that device are untouched.</p>
-              <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => void forgetMirrorDeviceConfirmed(cardMenu.gallery)}>Forget device</button>
-              <button type="button" disabled={busy} onClick={() => setMenuForget(false)}>Cancel</button>
-            </div>
-            )
-          })() : menuRemove && cardMenu.kind === 'device' ? (
+          {menuRemove && cardMenu.kind === 'device' ? (
             <div class="lib-menu">
               <p>Remove “{cardMenu.gallery.title}” from manorama? The folder on that device is untouched.</p>
               <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => void removeDeviceGalleryConfirmed(cardMenu.gallery)}>Remove gallery</button>
@@ -5566,9 +5556,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               <button type="button" disabled={busy || accountReadOnly(cardMenu.gallery)} onClick={() => { void openPostToXAccount(cardMenu.gallery) }}>Post to X</button>
               <button type="button" disabled={busy} onClick={() => { setGalSettingsSlug(cardMenu.gallery.slug); setCardMenu(null) }}>More settings…</button>
             </>) : cardMenu.kind === 'device' ? (<>
-              {/* Read-only mirrors cannot be deleted one at a time — but the
-                  device-level forget is the documented exception, so the note
-                  names the way out instead of leaving a dead button. */}
               {cardMenu.gallery.readOnly ? (
                 <p>{GALLERY_READ_ONLY_MESSAGE}</p>
               ) : null}
@@ -5578,9 +5565,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 </button>
               ) : null}
               <button type="button" class="lib-menu-danger" disabled={busy || cardMenu.gallery.readOnly} onClick={() => setMenuRemove(true)}>Remove gallery</button>
-              {session && cardMenu.gallery.deviceId !== catalogue?.deviceId ? (
-                <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => setMenuForget(true)}>Forget that device…</button>
-              ) : null}
             </>) : (<>
               <button type="button" disabled={busy} onClick={() => { void toggleLocalPin(cardMenu.record) }}>{cardMenu.record.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
               {session ? (

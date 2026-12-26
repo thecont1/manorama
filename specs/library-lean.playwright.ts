@@ -184,7 +184,7 @@ test.describe('the lean Library', () => {
     await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
     await page.getByRole('button', { name: /Hidden galleries/ }).click()
-    await expect(page.locator('.lib-device-card[data-read-only="true"]')).toContainText('Read-only')
+    await expect(page.locator('.lib-hidden-section .lib-elsewhere-row[data-read-only="true"]')).toContainText('Read-only')
     await context.close()
   })
 
