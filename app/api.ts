@@ -1414,7 +1414,8 @@ export const createManoramaApi = () => {
   api.get('/api/drive/thumbnail', async (c) => {
     const id = c.req.query('id')
     const resourceKey = c.req.query('rk')
-    const size = c.req.query('size') === 'w2048' ? 'w2048' as const : 'w256' as const
+    const asked = c.req.query('size')
+    const size = asked === 'w2048' || asked === 'w1024' ? asked : 'w256' as const
     if (!id) return c.json({ error: 'Missing Google Drive image reference' }, 400)
     try {
       return await coalesce(c.req.url, async () => streamMediaResponse(await fetchDriveThumbnail(id, envOf(c), size, fetch, resourceKey), 'private, max-age=300'))

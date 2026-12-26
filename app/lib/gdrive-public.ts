@@ -181,8 +181,8 @@ export const fetchDriveFile = async (fileId: string, env: GDriveEnv, fetchImpl: 
  *  rendition (transcoding HEIC/HEIF) for any link-shared file without
  *  credentials. The resource key rides as a query parameter; the
  *  X-Goog-Drive-Resource-Keys header does not apply to this endpoint. */
-export const fetchDriveThumbnail = async (fileId: string, _env: GDriveEnv, size: 'w256' | 'w2048' = 'w256', fetchImpl: typeof fetch = fetch, resourceKey?: string) => {
-  const width = size === 'w2048' ? 2048 : 256
+export const fetchDriveThumbnail = async (fileId: string, _env: GDriveEnv, size: 'w256' | 'w1024' | 'w2048' = 'w256', fetchImpl: typeof fetch = fetch, resourceKey?: string) => {
+  const width = Number(size.slice(1))
   const response = await fetchImpl(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w${width}${resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : ''}`)
   if (!response.ok) throw new SourceFetchError(`Google Drive thumbnail fetch failed (${response.status})`, response.status)
   return response

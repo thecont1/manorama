@@ -68,6 +68,25 @@ describe('proxy response types', () => {
   })
 })
 
+describe('the Drive thumbnail size', () => {
+  test('a listed size goes upstream and anything else is the small one', async () => {
+    for (const [asked, sent] of [['w1024', 'w1024'], ['w2048', 'w2048'], ['w256', 'w256'], ['w9999', 'w256']]) {
+      const realFetch = globalThis.fetch
+      let upstream = ''
+      globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+        upstream = String(input)
+        return new Response(JPEG_PREFIX, { headers: { 'Content-Type': 'image/jpeg' } })
+      }) as typeof fetch
+      try {
+        await api.request(`/api/drive/thumbnail?id=size-${asked}&size=${asked}`, {}, driveEnv)
+      } finally {
+        globalThis.fetch = realFetch
+      }
+      expect(new URL(upstream).searchParams.get('sz')).toBe(sent)
+    }
+  })
+})
+
 describe('the Dropbox thumbnail size', () => {
   /** Reads the size the proxy actually sends upstream — the ThumbnailSize
    *  union is closed, so an invented tag fails the call, not just the size. */
