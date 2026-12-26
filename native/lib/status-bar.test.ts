@@ -31,4 +31,15 @@ describe('status bar ground', () => {
     const bar = createStatusBarGround(async () => { throw new Error('no plugin') })
     await bar.theme('light')
   })
+
+  test('a refused paint is tried again; one that landed is not', async () => {
+    let refuse = true
+    let asked = 0
+    const bar = createStatusBarGround(async () => { asked += 1; if (refuse) throw new Error('not ready') })
+    await bar.theme('light')
+    refuse = false
+    await bar.theme('light')
+    await bar.theme('light')
+    expect(asked).toBe(2)
+  })
 })

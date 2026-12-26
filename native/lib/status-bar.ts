@@ -15,8 +15,9 @@ export const createStatusBarGround = (paint: (ground: Ground) => Promise<void>) 
     const ground = picker ? 'dark' : stage ?? theme
     if (ground === painted) return
     painted = ground
-    // Capacitor plugins are no-ops in the browser preview.
-    await paint(ground).catch(() => undefined)
+    // Capacitor plugins are no-ops in the browser preview. A refused paint
+    // is not a painted one: the next ask for the same ground tries again.
+    await paint(ground).catch(() => { if (painted === ground) painted = null })
   }
   return {
     theme: (next: Ground) => { theme = next; return settle() },

@@ -1990,6 +1990,7 @@ html:has(.ops-page) { overflow-x: hidden; }
   white-space: nowrap;
   cursor: pointer;
 }
+@media (any-pointer: coarse) { .lib-place { min-height: var(--m-touch); } }
 .lib-place:hover:not(:disabled):not([aria-current="page"]) { color: var(--m-secondary, rgba(var(--ink), .8)); }
 .lib-place[aria-current="page"] { color: var(--m-ink, rgb(var(--ink))); font-weight: 700; cursor: default; }
 .lib-place:disabled { color: rgba(var(--ink), .38); cursor: default; }
