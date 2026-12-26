@@ -15,7 +15,8 @@ import { offlineGalleryId, type OfflineGalleryStore, type OfflineGridGallery } f
 import { GALLERY_STREAM_ONLY_KEY, galleryPolicyKey } from '../lib/vault-settings'
 import { newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
 import { cacheVaultKey, configureKeyVault, createVault, wrapSourceForVault, type OwnerVaultRecord, type WrappedGalleryKey } from '../../app/lib/key-vault'
-import { installNativeKeyVault, resetGalleryKeySubscribers } from '../lib/key-sync'
+import { installNativeKeyVault, configureKeyCustody, resetGalleryKeySubscribers } from '../lib/key-sync'
+import { nativeGalleryKeyStore } from '../lib/gallery-key-store'
 
 /**
  * Exercise entitlement changes and reconnects through a mounted account
@@ -789,7 +790,8 @@ describe('signed-in account area', () => {
     const step = (container: HTMLElement) => container.querySelector('#m-unlock-gallery-form')?.getAttribute('data-unlock-step') ?? null
 
     // Mounts from files run earlier in this process may still be subscribed.
-    beforeEach(() => resetGalleryKeySubscribers())
+    // The desktop shell's tests point key custody at the Keychain.
+    beforeEach(() => { resetGalleryKeySubscribers(); configureKeyCustody(nativeGalleryKeyStore) })
     afterEach(() => {
       configureKeyVault({ slot: null, request: null })
       mock.module('../../app/lib/encrypted-client', () => encryptedClientModule)
@@ -865,6 +867,9 @@ describe('signed-in account area', () => {
       const unlock = [...container.querySelectorAll('.lib-menu button')].find((button) => button.textContent === 'Unlock on this device') as HTMLButtonElement
       expect(unlock).toBeDefined()
       unlock.click()
+      // The key is on another device; the link is the way round that.
+      await until(() => step(container) === 'elsewhere')
+      ;(container.querySelector('.native-unlock-other') as HTMLButtonElement).click()
       await until(() => step(container) === 'link')
 
       await enter(container, '#m-unlock-link', keyed(NIGHT))

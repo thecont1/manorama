@@ -1,20 +1,22 @@
-import { useState } from 'hono/jsx'
+import { useEffect, useState } from 'hono/jsx'
 import { Button } from '../../app/components/ui/Button'
 import { PasswordInput } from '../../app/components/ui/PasswordInput'
 import { Sheet } from '../../app/components/ui/Sheet'
 import {
   SYNC_PASSPHRASE_MIN_LENGTH, dismissKeySyncOffer, isKeySyncEnrolled, keySyncOfferDismissed, keyVaultExists, lockedGalleryIds, syncGalleryKeysIfEnrolled,
-  turnOnKeySync, unlockWithLink, unlockWithPassphrase, type KeySyncGallery, type UnlockHints,
+  turnOnKeySync, unlockHints, unlockWithLink, unlockWithPassphrase, type KeySyncGallery, type UnlockHints,
 } from '../lib/key-sync'
 
 /**
  * Unlocking an encrypted gallery without leaving the app.
  *
- * Two ways in, and the sheet opens on whichever will work: the owner's sync
- * passphrase, when this gallery's key is already synced to the account —
- * one entry unlocks every synced gallery on this device, now and from then
- * on — or the gallery's own full link, which always works and needs no
- * account state at all. After a link unlock on a device that has not joined
+ * The sheet opens on whichever way in will work. When this gallery's key is
+ * already synced to the account that is the owner's sync passphrase: one
+ * entry unlocks every synced gallery on this device, now and from then on.
+ * When it is not, the key is on the device the gallery was added from, so the
+ * sheet says where to share it and watches for it to arrive; nobody carries a
+ * full link around on a phone. The link itself stays as the fallback that
+ * needs no account state at all, and is all a visitor has. After a link unlock on a device that has not joined
  * sync, the sheet offers it once, so the next device never has to ask.
  *
  * Settings opens the same sheet with no gallery: it is then only the sync
@@ -33,16 +35,22 @@ type Props = {
   onUnlocked: (count: number) => void
 }
 
-type Step = 'passphrase' | 'link' | 'offer'
+type Step = 'passphrase' | 'elsewhere' | 'link' | 'offer'
+
+/** How often an open sheet looks for a key being shared from another device. */
+const WATCH_MS = 3000
 
 const message = (reason: unknown, fallback: string) => reason instanceof Error && reason.message ? reason.message : fallback
 
 export default function UnlockGallerySheet({ gallery, offerSync = true, galleries, hints, onClose, onUnlocked }: Props) {
-  const synced = Boolean(gallery?.id && hints.synced.has(gallery.id))
+  const [arrived, setArrived] = useState(false)
+  const synced = arrived || Boolean(gallery?.id && hints.synced.has(gallery.id))
+  // Another account's gallery has no other device of this owner's behind it.
+  const own = offerSync && !gallery?.readOnly
   // Until the owner chooses, the sheet follows the hints — they can land a
   // moment after a fast tap, and the passphrase is the better first ask.
   const [choice, setStep] = useState<Step | null>(null)
-  const step: Step = !gallery ? 'offer' : choice ?? (synced ? 'passphrase' : 'link')
+  const step: Step = !gallery ? 'offer' : choice ?? (synced ? 'passphrase' : own ? 'elsewhere' : 'link')
   // The gallery this sheet just unlocked by link counts with the rest.
   const already = gallery ? 1 : 0
   const [passphrase, setPassphrase] = useState('')
@@ -53,6 +61,30 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
   // another device created, and a stale "none" must never ask for a new one.
   const [vaultExists, setVaultExists] = useState(hints.vaultExists)
   const creating = step === 'offer' && !vaultExists
+
+  // The owner turns sync on across the room and looks back at this screen, so
+  // the sheet moves on by itself. A device that already has the passphrase
+  // needs nothing more than the key.
+  const watched = step === 'elsewhere' ? gallery : undefined
+  useEffect(() => {
+    if (!watched?.id) return
+    const { id } = watched
+    let live = true
+    let reading = false
+    const look = async () => {
+      if (reading || document.visibilityState === 'hidden') return
+      reading = true
+      try {
+        const pass = await syncGalleryKeysIfEnrolled(galleries)
+        if (live && pass && !(await lockedGalleryIds([watched])).size) { live = false; onUnlocked(Math.max(1, pass.unlocked)); return }
+        const found = (await unlockHints([watched])).synced.has(id)
+        if (live && found) setArrived(true)
+      } catch { /* the next look may do better */ } finally { reading = false }
+    }
+    void look()
+    const timer = setInterval(() => void look(), WATCH_MS)
+    return () => { live = false; clearInterval(timer) }
+  }, [watched?.id])
 
   const go = (next: Step) => { setProblem(null); setPassphrase(''); setStep(next) }
 
@@ -121,7 +153,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
       onClose={() => { if (busy) return; if (step === 'offer' && gallery) onUnlocked(1); else onClose() }}
       title={title}
       dismissible={!busy}
-      footer={(
+      footer={step === 'elsewhere' ? undefined : (
         <Button variant="primary" block type="submit" form="m-unlock-gallery-form"
           disabled={busy || (step === 'link' ? !link.trim() : !passphrase)}>{submitLabel}</Button>
       )}
@@ -135,6 +167,10 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
         {step === 'passphrase' ? (
           <p class="m-note" id="m-unlock-note">
             Your sync passphrase unlocks this gallery and every other encrypted gallery in your account. This device asks once.
+          </p>
+        ) : step === 'elsewhere' ? (
+          <p class="m-note" id="m-unlock-note">
+            This gallery’s key is on the device you added it from. Open manorama there, go to Settings and turn on Sync passphrase. This screen will then ask for the same passphrase.
           </p>
         ) : step === 'link' ? (
           <p class="m-note" id="m-unlock-note">
@@ -153,7 +189,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
             Enter your sync passphrase to unlock your encrypted galleries on this device. Galleries unlocked here are shared with your other devices.
           </p>
         )}
-        {step === 'link' ? (
+        {step === 'elsewhere' ? null : step === 'link' ? (
           <label class="m-field" for="m-unlock-link">
             <span>Gallery link</span>
             <input
@@ -188,7 +224,7 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
           </label>
         )}
         {problem ? <p class="m-error" id="m-unlock-problem" role="alert">{problem}</p> : null}
-        {step === 'passphrase' ? (
+        {step === 'passphrase' || step === 'elsewhere' ? (
           <button type="button" class="native-unlock-other" disabled={busy} onClick={() => go('link')}>Paste the gallery’s link instead</button>
         ) : step === 'link' && synced ? (
           <button type="button" class="native-unlock-other" disabled={busy} onClick={() => go('passphrase')}>Use your sync passphrase instead</button>

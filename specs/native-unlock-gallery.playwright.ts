@@ -47,7 +47,8 @@ async function openLockedLibrary(page: Page) {
   })
   await page.goto(origin!, { waitUntil: 'domcontentloaded' })
   await expect(page.locator('#native-cloud-list [data-needs-key]')).toHaveCount(3)
-  return { writes }
+  const share = async (gallery: typeof LOOSE) => { wrapped[gallery.slug] = await wrapSourceForVault(vaultKey, keyed(gallery), gallery.id) }
+  return { writes, share }
 }
 
 const storedKeys = (page: Page) => page.evaluate(() =>
@@ -94,10 +95,30 @@ test.describe('unlocking encrypted galleries in the phone app', () => {
     expect(writes).toEqual([])
   })
 
+  test('a gallery that is not synced points to its own device, and moves on when the key arrives', async ({ page }) => {
+    const { share } = await openLockedLibrary(page)
+    await tile(page, 'loose').click()
+    const form = page.locator('#m-unlock-gallery-form')
+    await expect(form).toHaveAttribute('data-unlock-step', 'elsewhere')
+    await expect(form).toContainText('turn on Sync passphrase')
+    // Nothing to submit until there is something to enter.
+    await expect(form.locator('input')).toHaveCount(0)
+    await expect(page.locator('.m-sheet .m-btn--primary')).toHaveCount(0)
+
+    // The owner turns sync on at the other device; this screen follows.
+    await share(LOOSE)
+    await expect(form).toHaveAttribute('data-unlock-step', 'passphrase')
+    await page.locator('#m-unlock-passphrase').fill(PASSPHRASE)
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click()
+    await expect(form).toHaveCount(0)
+    expect(await storedKeys(page)).toEqual(['1', '2', '3'])
+  })
+
   test('a gallery that is not synced asks for its own link and refuses the wrong one', async ({ page, context }) => {
     await openLockedLibrary(page)
     await tile(page, 'loose').click()
     const form = page.locator('#m-unlock-gallery-form')
+    await page.getByRole('button', { name: 'Paste the gallery’s link instead' }).click()
     await expect(form).toHaveAttribute('data-unlock-step', 'link')
     // No passphrase route is offered for a key the vault does not hold.
     await expect(page.locator('.native-unlock-other')).toHaveCount(0)

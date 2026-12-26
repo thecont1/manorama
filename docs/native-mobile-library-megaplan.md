@@ -259,6 +259,9 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   encrypted gallery. A locked gallery from another account unlocks in the
   app from its link. The desktop unlock form reaches the same key vault and
   keeps its key in the Keychain.
+- [x] No link is needed on the phone. The desktop's Settings turns sync on for
+  every key the computer holds, and a locked gallery's sheet on the phone
+  points there and moves on by itself when the key arrives.
 - [x] Linked Camera Roll records store a protected cover from the photo
   library's own rendition, without a network request or a prompt. Not yet
   exercised on a device that holds a linked gallery.
