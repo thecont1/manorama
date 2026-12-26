@@ -92,7 +92,7 @@ import { setAndroidImmersiveViewing } from '../lib/system-bars'
 import Paywall from './Paywall'
 import Privacy from './Privacy'
 import Settings from './Settings'
-import CameraRoll, { LibraryModeToggle, type CameraRollCreation } from './CameraRoll'
+import CameraRoll, { LibraryPlaces, type CameraRollCreation } from './CameraRoll'
 import Welcome from './Welcome'
 import Diptych, { type DiptychFrame } from './Diptych'
 import GlobalView from './GlobalView'
@@ -2840,14 +2840,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           dispatchNav({ type: 'open-visionary', from: nav.screen.kind === 'settings' ? 'settings' : 'library' })
         }}>Subscription options</button> : null}
       </ExploreVisionary> : null}
-      <aside class="native-library-rail" style={libraryRegionStyle(libraryControlRegion)} aria-label="Library controls">
+      <aside class="native-library-rail" style={libraryRegionStyle(libraryControlRegion)} aria-label={cameraRollOpen ? 'Camera Roll controls' : 'Library controls'}>
         <div class="native-library-tools">
         <img class="m-topbar-logo" src="/manorama-merged-logo.png" alt="manorama" width="140" height="47" />
-        <div class="native-library-heading"><h1>Library</h1>
-        {/* The Library is one product with two mutually exclusive modes —
-            the toggle sits with the title so the modes read as peers, and
-            the row below carries the active mode's own actions. */}
-        <LibraryModeToggle cameraRollAllowed mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
+        {/* Library and Camera Roll are two places, not two modes of one:
+            the current place's name is the screen's title, and the row
+            below carries that place's own actions. */}
+        <div class="native-library-heading">
+        <LibraryPlaces cameraRollAllowed place={cameraRollOpen ? 'camera-roll' : 'library'} onPlace={(next, trigger) => {
           cameraRollTriggerRef.current = trigger
           if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
           if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)

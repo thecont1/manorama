@@ -19,17 +19,20 @@ import { useEventClustering } from '../lib/event-clustering-state'
 import EventSection from './EventSection'
 import '../styles/event-clustering.css'
 
-export type LibraryMode = 'galleries' | 'camera-roll'
+export type LibraryPlace = 'library' | 'camera-roll'
 
-/** The Library's one-of-two-modes switch, seated next to the Library title —
- *  the modes are peers, so the control reads as the mode switch it is rather
- *  than one more action in the row. Unsupported shells render no toggle at
- *  all: with one mode there is nothing to switch. */
-export function LibraryModeToggle({ client, mode, onMode, cameraRollAllowed = false }: {
+/** The app's two places, named where a screen's title goes. The Library is
+ *  the owner's galleries; Camera Roll turns the device's photographs into new
+ *  ones. They are separate screens with separate jobs, so the choice is
+ *  between their names and the current one is the title — not a switch
+ *  hanging off a title that only ever said "Library". The heading role moves
+ *  between two buttons that stay mounted, so focus survives the change.
+ *  A shell without Camera Roll has one place, and that is simply its title. */
+export function LibraryPlaces({ client, place, onPlace, cameraRollAllowed = false }: {
   cameraRollAllowed?: boolean
   client?: EventClusteringClient
-  mode: LibraryMode
-  onMode: (mode: LibraryMode, trigger: HTMLElement) => void
+  place: LibraryPlace
+  onPlace: (place: LibraryPlace, trigger: HTMLElement) => void
 }) {
   const [available, setAvailable] = useState(false)
   useEffect(() => {
@@ -37,13 +40,19 @@ export function LibraryModeToggle({ client, mode, onMode, cameraRollAllowed = fa
     void isEventClusteringAvailable(client).then((supported) => { if (live) setAvailable(supported) })
     return () => { live = false }
   }, [client])
-  if (!available) return null
-  return <div class="library-mode-toggle" role="group" aria-label="Library mode">
-    <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
-      onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
-    <button type="button" disabled={!cameraRollAllowed} title={!cameraRollAllowed ? 'Explore Camera Roll' : undefined} aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
-      onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
-  </div>
+  if (!available) return <h1>Library</h1>
+  const entry = (id: LibraryPlace, label: string, disabled = false) => {
+    const current = place === id
+    return <span class="native-place-title" role={current ? 'heading' : undefined} aria-level={current ? 1 : undefined}>
+      <button type="button" class="native-place" aria-current={current ? 'page' : undefined} disabled={disabled}
+        title={disabled ? `Explore ${label}` : undefined}
+        onClick={(event) => onPlace(id, event.currentTarget as HTMLElement)}>{label}</button>
+    </span>
+  }
+  return <nav class="native-places" aria-label="manorama">
+    {entry('library', 'Library')}
+    {entry('camera-roll', 'Camera Roll', !cameraRollAllowed)}
+  </nav>
 }
 
 export function CameraRollFolderAction({ client }: { client?: EventClusteringClient }) {
