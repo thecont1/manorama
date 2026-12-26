@@ -50,6 +50,7 @@ is their own collection, not a promise of future advertising.
 | The title is written on the cover. | White ink with a soft halo, bottom edge, two lines at most, whatever the theme. Dark ink on a drawn cover. Geometry never depends on the title or the text scale. |
 | Never crop, stretch, upscale, round, re-encode or recompress. | The tile takes the photograph's shape, not the reverse. A cover the Vault holds too few pixels for floats centred at its honest size on the tile's dark mount. |
 | Library and Camera Roll are two places (owner direction, 26 December 2026). | The rail names both where the screen's title goes; the current one is the title. No "Galleries" label and no mode switch: the Library is the galleries. Each place keeps its own action row. The desktop shells use the same shared component. Camera Roll itself is not redesigned here. |
+| An encrypted gallery unlocks where it hangs (owner direction, 26 December 2026). | A locked tile opens an unlock sheet in the app, never the browser. The owner's sync passphrase, entered once on a device, unlocks every synced gallery there and keeps later ones unlocked; the gallery's own full link always works. The vault key rests in the device's secure store beside the gallery keys and is erased with them. |
 | No advertising anywhere. | Remove placements, requests and insertion logic. Never replace them with a house promotion, subscription pitch or blank space. |
 | Keep account status where it is. | Retain the existing position, information and actions. Reduce visual weight, not access. |
 | Full pass. | Address layout, interaction, states, language, accessibility and verification together. Not a mandate to add unrelated management features. |
@@ -245,6 +246,13 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
 - [x] Local galleries on this device hang on the same wall. Galleries that
   live on another device leave the wall for a folded "On other devices"
   register without per-gallery actions (see the table in section 1).
+- [x] A locked encrypted gallery unlocks from its tile and from its actions
+  sheet ("Unlock on this device"), by sync passphrase or by its full link.
+  One passphrase entry unlocks every synced gallery; the covers and the
+  cover reconcile restart when a key arrives.
+- [ ] Key sync has no entry in Settings yet. A device that holds every
+  key already is never offered it, and one that declined is not asked
+  again until it signs out. The desktop shells do not read the vault.
 - [ ] Linked Camera Roll records still have no protected cover, which the
   cover invariant requires. Left for the Camera Roll work.
 

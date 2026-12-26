@@ -120,7 +120,18 @@ Legacy MEGA galleries whose stored `source_url` still carries a `#`-fragment key
 
 **Concurrency ceiling.** The `images_json` snapshot guard doubles a statement's size, and D1 rejects statements over 100,000 bytes — galleries past roughly 62 items exceed it. For those, the script emits the UPDATE with only `id` + `source_url LIKE '%#%'` + `key_retired_at IS NULL` guards (idempotency is preserved; owner edits between snapshot and apply are last-writer-wins) and prints a warning per gallery. Manifests large enough that the SET clause alone exceeds the limit are skipped with an error — migrate that row through the owner's own two-device flow instead. Apply the file at a quiet moment — owners are not editing galleries mid-migration in this cohort — and if a gallery's stored manifest changes in the window regardless, re-run step 2 to regenerate, or migrate that row through the owner's own two-device flow instead.
 
-The script refuses a schema that lacks the custody columns and skips any gallery whose scan truncates, matching the `PARTIAL_SCAN` rule on the `/migrate` endpoint. Owner devices pick up keys the usual way: opening the gallery's full link once per device.
+The script refuses a schema that lacks the custody columns and skips any gallery whose scan truncates, matching the `PARTIAL_SCAN` rule on the `/migrate` endpoint. Owner devices pick up keys the usual way: the gallery's full link once per device, or the owner's sync passphrase (see "Encrypted gallery keys on the owner's devices").
+
+## Encrypted gallery keys on the owner's devices
+
+A MEGA, Ente or Proton gallery's key is its full share link. The server stores the keyless link only; each device keeps the full link in its own secure store (Keychain or Keystore on the phone app).
+
+- **A device without the key shows the gallery locked.** In the phone app the tile says "Unlock" and opens an unlock sheet in the app. It no longer hands off to the browser. A gallery that is not the signed-in owner's still hands off to the web page's locked panel.
+- **Two ways to unlock.** The gallery's full link, pasted once on that device: it must name the same album as the gallery and must open it before the app keeps it. Or the owner's sync passphrase, when the gallery's key has been synced.
+- **Sync passphrase.** Key sync is the zero-knowledge key vault: each full link is encrypted on the device under an account vault key, and that key is encrypted under the passphrase. The server holds ciphertext and key-derivation parameters only (`GET/PUT /api/account/key-vault`, `GET/PUT /api/galleries/:slug/key`). Entering the passphrase once on a phone unlocks every synced gallery there. From then on that phone unlocks galleries synced later without asking, and shares the keys it holds. A read-only gallery is unlocked but never written to the vault.
+- **Where the vault key rests on the phone.** In the same secure store as the gallery keys, this device only. Sign-out and account deletion erase it with them.
+- **Turning sync on.** After a link unlock on a phone that has not joined sync, the app offers it once. If the account has no passphrase yet, the owner chooses one there (six characters or more). "Not now" is remembered on that device until sign-out.
+- **A lost passphrase cannot be reset or recovered.** Nothing server-side can decrypt the vault. Each gallery's own full link still unlocks it. There is no procedure for replacing a vault.
 
 ## MEGA CDN allowlist
 
