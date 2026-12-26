@@ -114,6 +114,8 @@ import { EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../../
 import { clearDesktopKeySync, installDesktopKeyVault } from '../lib/key-sync'
 import { openGalleryNetworkFirst, offlineGalleryId, OfflineGalleryUnavailableError, type OfflineGallerySummary, type OfflineGridGallery } from '../../native/lib/offline-gallery'
 import { applyVaultCap, galleryPolicyKey, loadGalleryStreamOnly, loadVaultCapPreference, loadVaultLoadPolicy, saveGalleryStreamOnly, type GalleryLoadOverride, type VaultLoadPolicy } from '../../native/lib/vault-settings'
+import UnlockGallerySheet from '../../native/islands/UnlockGallerySheet'
+import { configureKeyCustody, isKeySyncEnrolled, keyVaultExists, subscribeGalleryKeys, syncGalleryKeysIfEnrolled } from '../../native/lib/key-sync'
 import VaultSettings, { formatBytes } from '../../native/islands/VaultSettings'
 import { Meter } from '../../app/components/ui/Meter'
 import { WebSettings, type AccountIdentityWeb } from '../../app/components/WebSettings'
@@ -516,6 +518,7 @@ type AccountViewerState = { manifest: GalleryManifest; settings: GallerySettings
 // The shared display resolver reads the session-scoped web store by
 // default; this shell's custody is the durable local one.
 configureEncryptedDisplayKeyStore(desktopKeyStore)
+configureKeyCustody(desktopKeyStore)
 type SyncState = 'idle' | 'syncing' | 'synced' | 'partial' | 'failed'
 
 /** Dimensions learned from decoded thumbs — ephemeral by design, never
@@ -2969,6 +2972,32 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     void persistPrefs({ ...prefs, dismissedUpdateVersion: appUpdate.version }).catch(() => {})
   }
 
+  // The sync passphrase, for the whole machine rather than one open gallery at
+  // a time. This Mac or PC is usually where the links were pasted, so it holds
+  // the keys the owner's phone is missing. Once the passphrase has been
+  // entered here, every key it holds is shared, and every key another device
+  // shared arrives, without asking again.
+  const [keySyncEnrolled, setKeySyncEnrolled] = useState(false)
+  const [keySyncSheet, setKeySyncSheet] = useState<{ vaultExists: boolean } | null>(null)
+  const [keyEpoch, setKeyEpoch] = useState(0)
+  useEffect(() => subscribeGalleryKeys(() => setKeyEpoch((epoch) => epoch + 1)), [])
+  const hasEncryptedGalleries = accountGalleries?.some((gallery) => gallery.sourceUrl && isEncryptedSourceUrl(gallery.sourceUrl)) ?? false
+  useEffect(() => {
+    if (!session || !accountGalleries) { setKeySyncEnrolled(false); setKeySyncSheet(null); return }
+    let live = true
+    void syncGalleryKeysIfEnrolled(accountGalleries).catch(() => null)
+      .then(() => isKeySyncEnrolled())
+      .then((enrolled) => { if (live) setKeySyncEnrolled(enrolled) })
+      .catch(() => undefined)
+    return () => { live = false }
+  }, [session?.token, accountGalleries])
+  const openKeySync = async () => {
+    // An unreadable answer is not "none": it must never offer a second vault.
+    const vaultExists = await keyVaultExists()
+    if (vaultExists === null) { setNotice('Connect to the internet to set up your sync passphrase.'); return }
+    setKeySyncSheet({ vaultExists })
+  }
+
   // Encrypted cards only produce a full link — the shareable form with the
   // fragment key — when this device holds it in custody. The map mirrors
   // the web dashboard's galleryHashes; a card without a hash shares its
@@ -2989,7 +3018,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       })
     }
     return () => { live = false }
-  }, [accountGalleries])
+  }, [accountGalleries, keyEpoch])
 
   // The card menu's account actions — the same calls the web dashboard
   // issues, against manorama.xyz with the desktop session's bearer. Every
@@ -5305,6 +5334,21 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                           Sends each local gallery's title and photograph count — never the photographs — so
                           your other devices can list this Mac's folders.
                         </p>
+                        {hasEncryptedGalleries || keySyncEnrolled ? (
+                          <>
+                            <ActionRow
+                              label="Sync passphrase"
+                              value={keySyncEnrolled ? 'On' : undefined}
+                              chevron={false}
+                              control={keySyncEnrolled ? undefined : (
+                                <Button variant="quiet" onClick={() => void openKeySync()}>Turn on…</Button>
+                              )}
+                            />
+                            <p class="m-note m-panel-note">
+                              Unlocks your encrypted galleries on your other devices, so they never need the gallery’s link.
+                            </p>
+                          </>
+                        ) : null}
                         <div ref={offlineRowFocusRef} tabIndex={-1} class="offline-settings-row-focus" role="group" aria-label="Offline viewing settings">
                           <ActionRow
                             label="Offline viewing"
@@ -5645,6 +5689,20 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           mode={offlineEnrollmentMode}
           expectedSlot={offlineMaterial?.slot}
           migrationPending={hasMacosShell() ? migrationRemaining : null}
+        />
+      ) : null}
+      {keySyncSheet && session ? (
+        <UnlockGallerySheet
+          galleries={accountGalleries ?? []}
+          hints={{ vaultExists: keySyncSheet.vaultExists, synced: new Set() }}
+          onClose={() => setKeySyncSheet(null)}
+          onUnlocked={(count) => {
+            setKeySyncSheet(null)
+            setKeySyncEnrolled(true)
+            setNotice(count > 0
+              ? `Sync passphrase is on. ${count} ${count === 1 ? 'gallery' : 'galleries'} unlocked here.`
+              : 'Sync passphrase is on.')
+          }}
         />
       ) : null}
       {offlineSecurityOpen && session && offlineMaterial ? (

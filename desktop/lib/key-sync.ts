@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
-import { clearCachedVaultKey, configureKeyVault } from '../../app/lib/key-vault'
+import { clearKeySync } from '../../native/lib/key-sync'
+import { configureKeyVault } from '../../app/lib/key-vault'
 
 /**
  * The owner's key vault on the desktop.
@@ -48,4 +49,4 @@ export const installDesktopKeyVault = (apiBase: string, token: () => string | un
 }
 
 /** Sign-out: the vault key belongs to the account that entered it. */
-export const clearDesktopKeySync = (): Promise<void> => clearCachedVaultKey().catch(() => undefined)
+export const clearDesktopKeySync = (): Promise<void> => clearKeySync().catch(() => undefined)
