@@ -139,10 +139,12 @@ describe('native platform adaptations', () => {
     expect(css).toMatch(/\.native-welcome-logo img \{[^}]*height: auto/)
   })
 
-  test('status-bar content follows the owner theme', () => {
+  test('status-bar content follows the owner theme, unless a gallery stands in front of it', () => {
     const main = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
+    const bar = readFileSync(new URL('./lib/status-bar.ts', import.meta.url), 'utf8')
     // Capacitor names the background: Dark = light glyphs; Light = dark glyphs.
-    expect(main).toContain("theme === 'light' ? Style.Light : Style.Dark")
+    expect(bar).toContain("ground === 'light' ? Style.Light : Style.Dark")
+    expect(main).toContain('statusBarGround.theme(theme)')
     expect(main).toContain('void configureNativeChrome(ownerTheme)')
   })
 })

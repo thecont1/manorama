@@ -30,7 +30,7 @@ const placeholderFor = (width: number, height: number): string =>
  * work rather than a corner to cut. Creation order is the order until it
  * lands; the card menu simply offers no reorder entry for these records.
  */
-export default function ReferencedGalleryViewer({ record, client, initialIndex, scanDimensions, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata }: {
+export default function ReferencedGalleryViewer({ record, client, initialIndex, scanDimensions, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onStageGround, onViewerOpenChange, readMetadata }: {
   record: LocalGalleryRecord
   client: EventAssetClient
   initialIndex: number
@@ -42,6 +42,7 @@ export default function ReferencedGalleryViewer({ record, client, initialIndex, 
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
   onChromeFocus?: (control: ViewerChromeControl) => void
+  onStageGround?: (ground: 'light' | 'dark' | null) => void
   onPositionChange?: (position: { index: number; total: number }) => void
   onViewerOpenChange?: (open: boolean, close?: () => void) => void
   readMetadata?: (image: GalleryImage, assetUrl?: string) => Promise<import('../../lib/imagesource').ExifData | undefined>
@@ -152,7 +153,7 @@ export default function ReferencedGalleryViewer({ record, client, initialIndex, 
       <GalleryShell settings={settings} mediaCount={{ stills: itemIds.length, videos: 0 }} entered landmark={false}>
         <Viewer slug={record.id} galleryTitle={settings.title} images={images} settings={settings}
           allowFullscreen={false} onReturnToGalleries={closeViewer} initialIndex={initialIndex}
-          navigationRef={navigation} chromeRef={chromeRef} onChromeFocus={onChromeFocus}
+          navigationRef={navigation} chromeRef={chromeRef} onChromeFocus={onChromeFocus} onStageGround={onStageGround}
           onOpenGlobalView={() => setPicker(true)} nativePickerOpen={picker}
           readMetadata={readMetadata ? (image) => readMetadata(image, photoFor(image.id)?.url ?? undefined) : undefined}
           onPositionChange={(position: { imageId: string; index: number }) => {

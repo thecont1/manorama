@@ -32,6 +32,7 @@ import type { GallerySummary } from '../../app/lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { Device } from '../../packages/core/devices'
 import { DeviceIndex, ForgetDeviceSheet, OtherDevicesSection } from '../../app/components/library/OtherDevices'
+import { statusBarGround } from '../lib/status-bar'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { syncQuietFade } from '../../app/components/library/quiet'
 import type { BillingState, RevenueCatBilling } from '../lib/billing'
@@ -677,6 +678,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     installIosShellBridge()
     publishIosChrome(chromeRef)
   }, [])
+
+  useEffect(() => { void statusBarGround.picker(globalViewOpen) }, [globalViewOpen])
 
   useEffect(() => {
     let active = true
@@ -2162,6 +2165,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           return readEmbeddedMetadata(fetchRangeReader(assetUrl)).catch(() => undefined)
         }}
         {...chromeProps}
+        onStageGround={statusBarGround.stage}
         onClose={returnToGalleries}
       />
     )
@@ -2202,6 +2206,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             onReturnToGalleries={returnToGalleries}
             allowFullscreen={false}
             suspended={suspendedViewer}
+            onStageGround={statusBarGround.stage}
             onPositionChange={(position) => { positionRef.current = position }}
             onOpenDetails={currentGallerySummary && ownerSlug === selection.owner ? () => {
               dispatchNav({ type: 'open-details', gallery: { kind: 'published', owner: selection.owner, slug: selection.slug }, from: 'viewer' })
