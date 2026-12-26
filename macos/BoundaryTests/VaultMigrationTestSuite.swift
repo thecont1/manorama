@@ -93,6 +93,11 @@ enum VaultMigrationTestSuite {
             try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
             check("a vault that cannot be listed dismisses nothing", VaultMigration.storedScopes(in: root) == nil, "")
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            let inner = root.appendingPathComponent("vault")
+            try? FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+            check("a vault behind a folder that cannot be read is not taken for a missing one", VaultMigration.storedScopes(in: inner) == nil, "")
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
             try? FileManager.default.removeItem(at: root)
 
             let counters = Counters()

@@ -55,8 +55,12 @@ enum VaultMigration {
     /// exist holds none; one that cannot be listed answers nil, so nothing
     /// is ever dismissed on a guess.
     static func storedScopes(in root: URL) -> Set<String>? {
-        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return nil }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path) else {
+            // Foundation says "no such file" for a root behind a folder it may
+            // not read, too. Only the system's own error tells them apart.
+            var info = stat()
+            return lstat(root.path, &info) != 0 && errno == ENOENT ? [] : nil
+        }
         return Set(files.compactMap { file in
             let parts = file.split(separator: ".", omittingEmptySubsequences: false)
             return parts.count >= 5 && parts[0] == "g" && parts[2] == "e" ? String(parts[1]) : nil
