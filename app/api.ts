@@ -20,6 +20,7 @@ import { defaultGallerySettings } from './lib/gallery-settings'
 import { createDeviceGalleryApi } from './device-gallery-api'
 import { createDeviceApi } from './device-api'
 import { getGalleryKey, getOwnerVault, putGalleryKey, putOwnerVault } from './lib/key-vault-repository'
+import { validVaultIterations } from './lib/key-vault-policy'
 import { createDesktopHandoffToken, isDesktopChallenge, verifyDesktopHandoffToken } from './lib/desktop-auth'
 import { AccountDisabledError, findAccountByIdentity, LastIdentityError, listIdentities, stashAppleOnboarding, unlinkIdentity, upsertIdentitySignIn, type AuthProvider } from './lib/identity-repository'
 import { PROXY_RESPONSE_CSP } from './lib/security-headers'
@@ -649,7 +650,7 @@ export const createManoramaApi = () => {
     // current stamp costs nothing: anyone could GET it anyway.
     const expectedUpdatedAt = payload?.expectedUpdatedAt
     if (payload?.version !== 1 || !kdfSalt || kdfSalt.length > 64
-      || kdfIterations < 100_000 || kdfIterations > 10_000_000
+      || !validVaultIterations(kdfIterations)
       || !wrappedVk || wrappedVk.length > 256 || !vkNonce || vkNonce.length > 64
       || (expectedUpdatedAt !== undefined && expectedUpdatedAt !== null && typeof expectedUpdatedAt !== 'string')) {
       return c.json({ error: 'That key vault payload is not valid' }, 400)

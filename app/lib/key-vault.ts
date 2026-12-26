@@ -1,3 +1,5 @@
+import { validVaultIterations } from './key-vault-policy'
+
 /** Local base64url helpers — app/lib files must not import the client
  *  decryptor family (mega-crypto) per the architecture guard, and the vault
  *  needs nothing from it but these six lines. */
@@ -17,8 +19,8 @@ const b64uDecode = (input: string) => {
  * vault key (VK) wraps each gallery's complete source link, and the VK itself
  * is wrapped by a key derived from the owner's sync passphrase. The API moves
  * ciphertext only — the passphrase, the VK, and source links never leave the
- * client's own crypto context, so a server-side reader holds undecryptable
- * blobs gated by a memory-hard KDF. */
+ * client's own crypto context. PBKDF2-SHA256 adds computational cost, not
+ * memory hardness. Protection still depends on the chosen passphrase. */
 
 const PBKDF2_ITERATIONS = 600_000
 const KEY_LENGTH = 256
@@ -80,6 +82,7 @@ export const createVault = async (passphrase: string): Promise<{ vaultKey: Crypt
 /** Rejects with a WebCrypto error on a wrong passphrase — GCM's auth tag is
  *  the verification, no separate password hash is stored. */
 export const openVault = async (passphrase: string, record: OwnerVaultRecord): Promise<CryptoKey> => {
+  if (!validVaultIterations(record.kdfIterations)) throw new Error('Invalid key vault iteration count')
   const kek = await deriveKek(passphrase, b64uDecode(record.kdfSalt), record.kdfIterations)
   return subtle().unwrapKey(
     'raw', b64uDecode(record.wrappedVk) as BufferSource, kek,
@@ -215,7 +218,7 @@ export type PutOutcome = 'stored' | 'conflict'
 
 const vaultReadFrom = (vault: (OwnerVaultRecord & { updatedAt?: unknown }) | null | undefined): VaultRecordRead => {
   if (!vault || vault.version !== 1
-    || typeof vault.kdfSalt !== 'string' || typeof vault.kdfIterations !== 'number'
+    || typeof vault.kdfSalt !== 'string' || !validVaultIterations(vault.kdfIterations)
     || typeof vault.wrappedVk !== 'string' || typeof vault.vkNonce !== 'string'
     || typeof vault.updatedAt !== 'string') {
     throw new Error('The key vault response was not valid')

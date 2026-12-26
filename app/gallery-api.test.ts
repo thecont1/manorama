@@ -1102,6 +1102,8 @@ describe('the key vault routes', () => {
     for (const body of [
       {},
       { ...vaultBody, kdfIterations: 10 },
+      { ...vaultBody, kdfIterations: 600_000.5 },
+      { ...vaultBody, kdfIterations: 10_000_001 },
       { ...vaultBody, version: 2 },
       { ...vaultBody, wrappedVk: '' },
       // A token of the wrong type is malformed — but an absent token is a

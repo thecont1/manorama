@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import {
   cacheVaultKey, cachedVaultKey, createVault, ensureVaultKey, fetchGalleryKey, keySyncShouldPrompt,
-  openVault, unwrapSourceForVault, wrapSourceForVault, type OwnerVaultRecord,
+  fetchVaultRecord, openVault, unwrapSourceForVault, wrapSourceForVault, type OwnerVaultRecord,
 } from './key-vault'
 
 const SOURCE = 'https://mega.nz/collection/MzBkCAJQ#trUGvGYJjEXwekPxeAkUHQ'
@@ -49,6 +49,21 @@ const stubFetch = (record: OwnerVaultRecord | null) => {
 }
 
 describe('the key vault', () => {
+  test('only integer work factors in the API range reach key derivation', async () => {
+    const { record } = await createVault('sample passphrase')
+    for (const kdfIterations of [0, -1, 99_999, 600_000.5, 10_000_001]) {
+      const invalid = { ...record, kdfIterations }
+      stubFetch(invalid)
+      await expect(fetchVaultRecord()).rejects.toThrow('response was not valid')
+      await expect(openVault('sample passphrase', invalid)).rejects.toThrow('iteration count')
+    }
+    for (const kdfIterations of [100_000, 600_000, 10_000_000]) {
+      stubFetch({ ...record, kdfIterations })
+      expect((await fetchVaultRecord())?.record.kdfIterations).toBe(kdfIterations)
+    }
+    expect(putBodies).toHaveLength(0)
+  })
+
   test('a vault round-trips: create, open with the passphrase, wrap and unwrap a source', async () => {
     const { vaultKey, record } = await createVault('correct horse battery staple')
     expect(record.version).toBe(1)
