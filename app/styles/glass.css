@@ -251,9 +251,10 @@ html.light {
 /* Same contract as the .glass-* arm above — a shell-stamped
    data-reduced-transparency drops the repainted m-* surfaces to solid,
    scrim included. */
-/* A native HDR photograph is behind the WebView, outside the backdrop
-   filter's input. Use the existing high-contrast material until it returns. */
-:root[data-android-shell].hdr-native-active .gallery-shell :is(.m-chrome-pill, .m-sheet, .stage-arrows > button),
+/* Native pixels are not a backdrop-filter input. Only the sheet has a
+   matching web copy beneath it; keep the other controls legible. */
+:root[data-android-shell].hdr-native-active .gallery-shell:not([data-hdr-backdrop]) .m-sheet,
+:root[data-android-shell].hdr-native-active .gallery-shell :is(.m-chrome-pill, .stage-arrows > button),
 :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])[data-reduced-transparency]
   .gallery-shell :is(.m-chrome-pill, .m-sheet) {
   background: var(--glass-solid);
@@ -265,6 +266,16 @@ html.light {
   .gallery-shell .m-scrim:not(.m-scrim--ghost) {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+@supports (backdrop-filter: blur(1px)) and (clip-path: inset(1px)) {
+  :root[data-android-shell].hdr-native-active .gallery-shell[data-hdr-backdrop] .viewer-frame[aria-current="true"] img.frame-img {
+    visibility: visible !important;
+    clip-path: var(--hdr-sheet-clip, inset(100%));
+  }
+  :root[data-android-shell].hdr-native-active .gallery-shell[data-hdr-backdrop] .m-sheet {
+    --glass-fill-frost: rgba(18, 18, 24, .64);
+  }
 }
 
 /* G4 — Duo vertical-bar pills keep their near-opaque .92: a Tier-B blur

@@ -224,7 +224,16 @@ test("Android controls stay legible over native HDR and regain frost on return t
   for (const control of [sheet, page.locator(".gallery-shell .m-chrome-pill").first()]) {
     expect(await control.evaluate(paint)).toEqual({ backdrop: "none", background: "rgba(16, 16, 18, 0.94)" });
   }
+  await page.locator(".gallery-shell").evaluate((shell) => {
+    shell.setAttribute("data-hdr-backdrop", "");
+    shell.style.setProperty("--hdr-sheet-clip", "inset(15px 20px 30px 10px round 22px)");
+  });
+  await expect(sheet).toHaveCSS("backdrop-filter", "blur(24px) saturate(1.4)");
+  const photo = page.locator('.viewer-frame[aria-current="true"] img.frame-img').first();
+  await expect(photo).toHaveCSS("visibility", "visible");
+  await expect(photo).toHaveCSS("clip-path", /inset\(15px 20px 30px 10px/);
   await page.evaluate(() => document.documentElement.classList.remove("hdr-native-active"));
+  await expect(photo).toHaveCSS("clip-path", "none");
   await expect(sheet).toHaveCSS("backdrop-filter", "blur(24px) saturate(1.4)");
 });
 

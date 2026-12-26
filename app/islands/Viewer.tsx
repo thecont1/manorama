@@ -2954,7 +2954,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let frame = 0
     let detach: (() => void) | null = null
     void (async () => {
-      const { createHdrStageController, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
+      const { createHdrStageController, hdrSheetClip, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
       const { bearerHeaders } = await import('../../native/lib/api')
       if (cancelled) return
       const controller = createHdrStageController()
@@ -2967,7 +2967,17 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       let stableCount = 0
       let revision = 0
       let pending = false
+      const shell = stage.closest<HTMLElement>('.gallery-shell')
+      let clip = ''
+      const setClip = (next: string) => {
+        if (next === clip || !shell) return
+        clip = next
+        shell.toggleAttribute('data-hdr-backdrop', !!clip)
+        if (clip) shell.style.setProperty('--hdr-sheet-clip', clip)
+        else shell.style.removeProperty('--hdr-sheet-clip')
+      }
       const hide = () => {
+        setClip('')
         stableCount = 0
         stableRect = ''
         if (!pending && !shownRect) return
@@ -2991,6 +3001,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         // The surface is pinned to the geometry it was shown at; a settled
         // move (a pan that stopped elsewhere) must re-show at the new box.
         if ((pending || shownRect) && geometry !== stableRect) { hide(); return }
+        if (shownRect && shell) {
+          const sheet = shell.querySelector('.m-sheet:not(.m-sheet--entering)')
+          setClip(sheet ? hdrSheetClip(rect, sheet.getBoundingClientRect()) : '')
+        }
         // The strip captures even a stationary tap. Wait for actual movement
         // before replacing HDR, and never promote a frame mid-gesture.
         if (draggingRef.current) return
@@ -3015,6 +3029,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       }
       frame = requestAnimationFrame(tick)
       detach = () => {
+        setClip('')
         setHdrNativeKey(null)
         void controller.hide()
       }

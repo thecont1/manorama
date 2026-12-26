@@ -5,6 +5,17 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
  *  HDR to SDR. Android-only; any failure falls back to the web <img>. */
 export type HdrStageCapabilities = { hdrDisplay: boolean; gainMapSupported: boolean; apiLevel: number }
 export type HdrStageRect = { x: number; y: number; width: number; height: number }
+
+// The WebView cannot sample the native photograph. Reveal the already
+// decoded web copy only beneath the sheet, in the photo's own coordinates.
+// Negative insets preserve the sheet corners when it spans a letterbox.
+export const hdrSheetClip = (photo: HdrStageRect, sheet: HdrStageRect): string => {
+  const x = sheet.x - photo.x
+  const y = sheet.y - photo.y
+  if (sheet.width <= 0 || sheet.height <= 0 || x >= photo.width || y >= photo.height ||
+      x + sheet.width <= 0 || y + sheet.height <= 0) return ''
+  return `inset(${y}px ${photo.width - x - sheet.width}px ${photo.height - y - sheet.height}px ${x}px round var(--m-radius-sheet))`
+}
 export type HdrStageBridge = {
   capabilities(): Promise<HdrStageCapabilities>
   show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string }): Promise<{ gainMap: boolean; width: number; height: number }>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createHdrStageController, hdrStageAvailable, shouldUseNativeStage, type HdrStageBridge } from './hdr-stage'
+import { createHdrStageController, hdrSheetClip, hdrStageAvailable, shouldUseNativeStage, type HdrStageBridge } from './hdr-stage'
 
 const caps = { hdrDisplay: true, gainMapSupported: true, apiLevel: 34 }
 const rect = { x: 0, y: 0, width: 100, height: 100 }
@@ -16,6 +16,11 @@ const stub = (over: Partial<HdrStageBridge> = {}) => {
 }
 
 describe('hdr stage controller', () => {
+  test('the blur source follows the sheet across letterboxes and disappears off the photo', () => {
+    expect(hdrSheetClip(rect, { x: -10, y: 25, width: 90, height: 100 }))
+      .toBe('inset(25px 20px -25px -10px round var(--m-radius-sheet))')
+    expect(hdrSheetClip(rect, { ...rect, y: 100 })).toBe('')
+  })
   test('non-Android never touches the plugin', async () => {
     const { bridge, calls } = stub()
     const c = createHdrStageController({ bridge, platform: 'ios' })
