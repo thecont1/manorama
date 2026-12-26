@@ -273,9 +273,9 @@ test('Library and Settings only probe, declare and clear; activation alone scans
   expect(await assetCalls(page)).toHaveLength(0)
   expect(network.leases()).toEqual([])
 
-  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect(page.locator('[data-camera-roll-mode]')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Galleries', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Library', exact: true })).toBeFocused()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
   await expectQuietEventCommands(page)
   expectNoRealNetwork(network)
@@ -315,7 +315,7 @@ test('activation scans once and exposes named event cards, list items and day gr
   expect(errors).toEqual([])
 
   await page.screenshot({ path: testInfo.outputPath('camera-roll-events.png'), animations: 'disabled' })
-  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
 })
 
@@ -434,7 +434,7 @@ test('the matrix drills into the strip; every exit restores Camera Roll and trig
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 
-  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
 })
 
@@ -579,7 +579,7 @@ test('a source revision cancels a late viewer reply before it reaches the DOM or
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 
-  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
   await page.keyboard.press('Escape')
   await expect(page.locator('[data-camera-roll-mode]')).toHaveCount(0)
@@ -708,6 +708,6 @@ test('opening Settings retires the controller; a late scan cannot mount events o
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 
-  await page.getByRole('button', { name: 'Galleries', exact: true }).click()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
 })

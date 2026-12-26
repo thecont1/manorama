@@ -1936,6 +1936,29 @@ html:has(.ops-page) { overflow-x: hidden; }
 .admin-page--selector input::placeholder { color: rgba(var(--ink), var(--admin-muted)); opacity: 1; }
 
 .admin-galleries-heading { margin: 0; color: rgb(var(--ink)); font-size: 32px; font-weight: 600; letter-spacing: -.03em; }
+/* Two places, set as titles (Library and Camera Roll in the app shells).
+   The current one is the screen's heading in full ink; the other waits
+   beside it, lighter in weight and tone, at the same size, so the pair
+   reads as a choice of where to be rather than a switch on one screen. */
+.lib-places { display: flex; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; }
+.lib-place-title { display: block; margin: 0; }
+.lib-place {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--m-meta, rgba(var(--ink), .6));
+  font-family: inherit;
+  font-size: var(--lib-place-size, 32px);
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lib-place:hover:not(:disabled):not([aria-current="page"]) { color: var(--m-secondary, rgba(var(--ink), .8)); }
+.lib-place[aria-current="page"] { color: var(--m-ink, rgb(var(--ink))); font-weight: 700; cursor: default; }
+.lib-place:disabled { color: rgba(var(--ink), .38); cursor: default; }
+.lib-place:focus-visible { outline: 2px solid var(--m-focus, rgb(var(--ink))); outline-offset: 4px; }
 /* The PNG carries transparent bearing, and the bold "m" starts a further
    ~4.6% in — the calligraphic overlay is what touches the canvas edge
    (9.17% total, col 199 of 2170). The -28px margin pulls that bearing

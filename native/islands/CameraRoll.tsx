@@ -17,17 +17,13 @@ import {
 import { eventClusteringClient, isEventClusteringAvailable, type EventClusteringClient } from '../lib/event-clustering'
 import { useEventClustering } from '../lib/event-clustering-state'
 import EventSection from './EventSection'
+import { LibraryPlacesNav, type LibraryPlace } from '../../app/components/library/LibraryPlaces'
 import '../styles/event-clustering.css'
 
-export type LibraryPlace = 'library' | 'camera-roll'
+export type { LibraryPlace }
 
-/** The app's two places, named where a screen's title goes. The Library is
- *  the owner's galleries; Camera Roll turns the device's photographs into new
- *  ones. They are separate screens with separate jobs, so the choice is
- *  between their names and the current one is the title — not a switch
- *  hanging off a title that only ever said "Library". The heading role moves
- *  between two buttons that stay mounted, so focus survives the change.
- *  A shell without Camera Roll has one place, and that is simply its title. */
+/** Library and Camera Roll as the rail's two titled places. A shell without
+ *  Camera Roll has one place, and that is simply its title. */
 export function LibraryPlaces({ client, place, onPlace, cameraRollAllowed = false }: {
   cameraRollAllowed?: boolean
   client?: EventClusteringClient
@@ -41,18 +37,7 @@ export function LibraryPlaces({ client, place, onPlace, cameraRollAllowed = fals
     return () => { live = false }
   }, [client])
   if (!available) return <h1>Library</h1>
-  const entry = (id: LibraryPlace, label: string, disabled = false) => {
-    const current = place === id
-    return <span class="native-place-title" role={current ? 'heading' : undefined} aria-level={current ? 1 : undefined}>
-      <button type="button" class="native-place" aria-current={current ? 'page' : undefined} disabled={disabled}
-        title={disabled ? `Explore ${label}` : undefined}
-        onClick={(event) => onPlace(id, event.currentTarget as HTMLElement)}>{label}</button>
-    </span>
-  }
-  return <nav class="native-places" aria-label="manorama">
-    {entry('library', 'Library')}
-    {entry('camera-roll', 'Camera Roll', !cameraRollAllowed)}
-  </nav>
+  return <LibraryPlacesNav place={place} onPlace={onPlace} cameraRollAllowed={cameraRollAllowed} />
 }
 
 export function CameraRollFolderAction({ client }: { client?: EventClusteringClient }) {

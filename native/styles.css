@@ -804,33 +804,12 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   gap: 16px;
   margin-bottom: 8px;
 }
-/* Two places, set as titles. The current one is the screen's heading in
-   full ink; the other waits beside it, lighter in weight and tone, at the
-   same size so the pair reads as a choice of where to be. */
 .native-library-heading { justify-content: flex-start; }
-.native-places { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 20px; row-gap: 0; min-width: 0; }
-.native-place-title { display: block; margin: 0; }
-.native-place {
-  min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--m-meta);
-  font-family: inherit;
-  font-size: var(--m-fs-title);
-  font-weight: 500;
-  line-height: 1.1;
-  letter-spacing: -.02em;
-  font-variation-settings: "opsz" 36;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.native-place[aria-current="page"] { color: var(--m-ink); font-weight: 700; cursor: default; }
-.native-place:disabled { color: rgba(var(--ink), .38); cursor: default; }
-.native-place:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 4px; }
+.native-library-heading .lib-places { --lib-place-size: var(--m-fs-title); flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 20px; }
+.native-library-heading .lib-place { min-height: 44px; font-variation-settings: "opsz" 36; }
 /* In the left rail the places stack, one to a line. */
 @media (min-width: 760px) {
-  .native-library-layout:not([data-library-divided]) .native-places { flex-direction: column; align-items: flex-start; }
+  .native-library-layout:not([data-library-divided]) .native-library-heading .lib-places { flex-direction: column; align-items: flex-start; }
 }
 .native-library-heading h1,
 .native-settings-heading h1 { margin: 0; font-size: var(--m-fs-title); line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variation-settings: "opsz" 36; }

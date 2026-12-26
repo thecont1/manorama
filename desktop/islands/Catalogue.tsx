@@ -87,11 +87,11 @@ import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import { desktopScreen, showPasteFallback } from '../lib/welcome'
 import ShareFlow from './ShareFlow'
 import LocalGalleryDetails from './LocalGalleryDetails'
-import CameraRoll, { CameraRollFolderAction, LibraryModeToggle, type EventViewerOpenChange } from './EventClusters'
+import CameraRoll, { CameraRollFolderAction, LibraryPlaces, type EventViewerOpenChange } from './EventClusters'
 import { DropFoldersSheet, DropVeil } from './DropFoldersSheet'
 import { Sheet } from '../../app/components/ui/Sheet'
 import { LinkIcon, SourceIcon, RefreshIcon, FolderIcon } from '../../app/components/admin-icons'
-import { LibraryActions, LibraryRail, LibrarySettingsButton, LibraryTitle, type LibraryRequest } from './LibraryRail'
+import { LibraryActions, LibraryRail, LibrarySettingsButton, type LibraryRequest } from './LibraryRail'
 import { AddGallerySheet } from '../../app/components/AddGallerySheet'
 import OwnerGalleryPanel from '../../app/components/viewer/OwnerGalleryPanel'
 import type { PickerEditItem } from '../../app/components/viewer/PickerEditor'
@@ -4857,18 +4857,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             system browser — the same interception the Settings surface uses. */}
         <LibraryRail quiet={quietActive} onClick={interceptSettingsLink}>
           <div class="admin-library-heading">
-            <LibraryTitle />
-            {/* The Library is one product with two mutually exclusive modes
-                — the toggle answers the title directly beneath it, a breath
-                of air, then the row carrying the active mode's actions. */}
-            <div class="admin-library-mode-row">
-              <LibraryModeToggle cameraRollAllowed={cameraRollAllowed || !!session} mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
-                cameraRollTriggerRef.current = trigger
-                if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
-                if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
-                else closeCameraRoll()
-              }} />
-            </div>
+            {/* Library and Camera Roll are two places, not two modes of one:
+                the current place's name is the title, and the row below
+                carries that place's own actions. */}
+            <LibraryPlaces cameraRollAllowed={cameraRollAllowed || !!session} place={cameraRollOpen ? 'camera-roll' : 'library'} onPlace={(next, trigger) => {
+              cameraRollTriggerRef.current = trigger
+              if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
+              if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
+              else closeCameraRoll()
+            }} />
             <div class="admin-heading-actions">
               {/* Settings leads either mode's row — the one action both
                   modes share — and the mode's own actions follow it. */}
