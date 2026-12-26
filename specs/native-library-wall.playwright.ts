@@ -229,13 +229,17 @@ test.describe('phone Library wall', () => {
     await expect(register).toHaveAttribute('aria-expanded', 'false')
     await expect(register).toContainText('On other devices (1)')
     await register.click()
-    const mirror = page.locator('#native-elsewhere-list .lib-device-card')
+    const mirror = page.locator('#native-elsewhere-list .lib-elsewhere-row')
     await expect(mirror).toHaveCount(1)
     await expect(mirror.locator('.lib-device-open')).toHaveCount(0)
     await expect(mirror.locator('img')).toHaveCount(0)
     const line = (await mirror.boundingBox())!
     expect(line.height).toBeLessThan(80)
     expect(line.height).toBeGreaterThanOrEqual(44)
+    // Grouped under its device, with nothing to press: the Mac's galleries
+    // are not managed from this phone.
+    await expect(page.locator('#native-elsewhere-list [data-device-group] .device-pill')).toHaveText('Mac')
+    await expect(page.locator('#native-elsewhere-list button')).toHaveCount(0)
     await register.click()
     await expect(mirror).toHaveCount(0)
     const trigger = tiles.first().getByRole('button', { name: 'Study 0 actions' })

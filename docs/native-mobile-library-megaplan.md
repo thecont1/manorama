@@ -131,7 +131,7 @@ same section heading does not guarantee the same tile implementation.
 | --- | --- | --- |
 | Cloud, unlocked Hidden, Saved on this device | `NativeLibraryGrid` with account or cached rows | Equal slots, shared title and actions; keep saved-only access during account failure. |
 | Local on this phone | Wall tiles in `NativeLibraryGrid` | The same wall as Cloud covers. Open the device copy, not a network substitute. A linked Camera Roll record has no stored cover yet and shows "No preview". |
-| Other-device records | `deviceTileCard` rows in a folded register | "On other devices": one line each with title, count, device pill and valid actions. No tile, because no photograph of it exists on this device. Proposed 26 December 2026; awaiting the owner's confirmation. |
+| Other-device records | Rows in a folded register, grouped by device | "On other devices": each device's pill heads its galleries; a row is a title and a count, and opens only a gallery that is also published. No menus (owner decision, 26 December 2026): a gallery on another device is not removed from here, and forgetting a device is done once, in Settings. A device the account no longer lists carries "Forget this device…" on its own heading, since Settings cannot reach it. |
 | Pinned | Separate strip list | Retain strips and home tiles. Do not hang the strips as wall tiles. |
 
 - [ ] Confirm these paths on the baseline build, including which surfaces
@@ -244,7 +244,7 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   actions sheet states the count, read-only state and saved copy instead.
 - [x] Local galleries on this device hang on the same wall. Galleries that
   live on another device leave the wall for a folded "On other devices"
-  register (proposed; see the table in section 1).
+  register without per-gallery actions (see the table in section 1).
 - [ ] Linked Camera Roll records still have no protected cover, which the
   cover invariant requires. Left for the Camera Roll work.
 

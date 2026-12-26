@@ -24,14 +24,14 @@ import { CloseIcon, QuietIcon, SettingsIcon, RefreshIcon, FolderIcon } from '../
 import { Sheet } from '../../app/components/ui/Sheet'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import { BundledSource } from '../../app/lib/imagesource'
-import { adoptGallery, createGalleryFromQuickAdd, createGalleryFromSource, deleteAccount, fetchAccountGalleries, fetchAccountIdentities, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, fetchGallery, deleteDeviceGallery, forgetDevice, normalizeApiBase, probeAccountGallery, refreshGallery, refreshGalleryWithManifest, registerDevice, renameOwnerSlug, scanSourceUrl, setGalleryHidden, unlinkAccountIdentity, type AccountIdentity } from '../lib/api'
+import { adoptGallery, createGalleryFromQuickAdd, createGalleryFromSource, deleteAccount, fetchAccountGalleries, fetchAccountIdentities, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, fetchGallery, forgetDevice, normalizeApiBase, probeAccountGallery, refreshGallery, refreshGalleryWithManifest, registerDevice, renameOwnerSlug, scanSourceUrl, setGalleryHidden, unlinkAccountIdentity, type AccountIdentity } from '../lib/api'
 import { nativeDeviceId, nativeDeviceKindFor } from '../lib/device-identity'
 import { hasIosGlass, installIosShellBridge, iosPost, publishIosChrome } from '../lib/ios-shell'
 import { isEncryptedSourceUrl, manifestIsEncryptedSource, galleryHashForSource } from '../../packages/core/encrypted-source'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
-import { deviceShortName, findDevice, type Device } from '../../packages/core/devices'
-import { deviceTileCard } from '../../app/components/library/DeviceGalleriesSection'
+import { deviceShortName, findDevice, sortDevices, UNKNOWN_DEVICE_LABEL, type Device } from '../../packages/core/devices'
+import { DevicePill } from '../../app/components/library/DevicePill'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { syncQuietFade } from '../../app/components/library/quiet'
 import type { BillingState, RevenueCatBilling } from '../lib/billing'
@@ -497,10 +497,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [addChooserOpen, setAddChooserOpen] = useState(false)
   const [localAddBusy, setLocalAddBusy] = useState(false)
   const [localMenuRecord, setLocalMenuRecord] = useState<LocalGalleryRecord | null>(null)
-  const [mirrorMenuGallery, setMirrorMenuGallery] = useState<DeviceGallery | null>(null)
   const [forgetMirrorGallery, setForgetMirrorGallery] = useState<DeviceGallery | null>(null)
-  const [removeMirrorGallery, setRemoveMirrorGallery] = useState<DeviceGallery | null>(null)
-  const [removeMirrorBusy, setRemoveMirrorBusy] = useState(false)
   const [removeLocalRecord, setRemoveLocalRecord] = useState<LocalGalleryRecord | null>(null)
   // The account's device list — anonymous ids, kinds, numbers and pill
   // colours. This phone's own row is the one whose id the secure store holds.
@@ -2039,27 +2036,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     }
   }
 
-  /** Remove one editable mirror row. Read-only rows never reach here — the
-   *  menu disables the action and points at the device forget instead, which
-   *  is the one way a read-only mirror leaves. The owning device's folder is
-   *  untouched; if that device is alive its next sync may publish the row
-   *  again, which is the owner-visible truth of where the gallery lives. */
-  const removeMirrorConfirmed = async (gallery: DeviceGallery) => {
-    if (removeMirrorBusy) return
-    if (gallery.readOnly) { setError(GALLERY_READ_ONLY_MESSAGE); return }
-    setRemoveMirrorBusy(true)
-    try {
-      await deleteDeviceGallery(base, gallery.id)
-      setDeviceGalleries((current) => current ? current.filter((row) => row.id !== gallery.id) : current)
-      setRemoveMirrorGallery(null)
-      setGalleryActionNote('Gallery removed — the folder on that device is untouched.')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'That gallery could not be removed.')
-    } finally {
-      setRemoveMirrorBusy(false)
-    }
-  }
-
   const unlinkIdentity = async (provider: string) => {
     if (identityBusy) return
     if (accountIdentities && accountIdentities.length <= 1) {
@@ -2479,6 +2455,19 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const standaloneDeviceGalleries = deviceGalleries?.filter((gallery) =>
     !localIds.has(gallery.id) &&
     (!gallery.publicGallerySlug || !accountGalleries?.some((published) => published.slug === gallery.publicGallerySlug))) ?? []
+  // Grouped under the device that holds them, in the same order the device
+  // legend uses; rows whose device the account no longer lists come last.
+  const otherDeviceGroups = (() => {
+    const groups = new Map<string, { deviceId: string; device: Device | null; galleries: DeviceGallery[] }>()
+    for (const gallery of standaloneDeviceGalleries) {
+      const group = groups.get(gallery.deviceId) ?? { deviceId: gallery.deviceId, device: findDevice(devices, gallery.deviceId), galleries: [] }
+      group.galleries.push(gallery)
+      groups.set(gallery.deviceId, group)
+    }
+    const order = sortDevices(devices).map((device) => device.id)
+    return [...groups.values()].sort((left, right) =>
+      (left.device ? order.indexOf(left.deviceId) : order.length) - (right.device ? order.indexOf(right.deviceId) : order.length))
+  })()
   const galleryCount = accountProfile?.galleryCount ?? (allAccountGalleries.length + (deviceGalleries?.length ?? 0))
   const accountName = ownerName ?? ownerSlug ?? 'friend'
   const galleryRegion = foldLayout?.controlRegions[0]
@@ -3083,29 +3072,46 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         ) : null}
         {standaloneDeviceGalleries.length > 0 ? (
           /* A gallery that lives on another device has no photograph here:
-             the synced row is a title, a count and the device it is on. It
-             is a register of where the work is, not a wall, and stays folded
-             until asked for. */
+             the synced row is a title and a count. It is a register of
+             where the work is, grouped under the device that holds it, and
+             stays folded until asked for. Nothing here manages that device's
+             galleries from afar: forgetting a device is a device-level
+             decision and lives in Settings. Only a device the account no
+             longer lists, which Settings cannot reach, carries that action
+             on its own heading. */
           <section aria-labelledby="native-elsewhere-title" class="native-account" data-other-devices>
             <h2 class="lib-section-heading"><button type="button" id="native-elsewhere-title" class="lib-section-title lib-hidden-toggle" aria-expanded={elsewhereOpen ? 'true' : 'false'} aria-controls="native-elsewhere-list" onClick={() => setElsewhereOpen((open) => !open)}>
               <SectionChevron open={elsewhereOpen} />
               On other devices <span class="lib-hidden-count">({standaloneDeviceGalleries.length})</span>
             </button></h2>
             {elsewhereOpen ? (
-              <ul id="native-elsewhere-list" class="lib-elsewhere-list">
-                {standaloneDeviceGalleries.map((gallery) => {
-                  const slug = gallery.publicGallerySlug
-                  return deviceTileCard(gallery, devices, {
-                    onOpen: slug && ownerSlug ? () => enterGallery({ owner: ownerSlug, slug }) : undefined,
-                    action: gallery.deviceId === localCatalogue?.deviceId ? null : (
-                      <button type="button" class="lib-card-menu" aria-label={`${gallery.title} actions`}
-                        aria-haspopup="dialog" onClick={() => setMirrorMenuGallery(gallery)}>
-                        <span aria-hidden="true">···</span>
-                      </button>
-                    ),
-                  })
-                })}
-              </ul>
+              <div id="native-elsewhere-list" class="lib-elsewhere">
+                {otherDeviceGroups.map((group) => (
+                  <section key={group.deviceId} class="lib-elsewhere-device" data-device-group={group.deviceId} aria-label={group.device ? deviceShortName(group.device, devices) : UNKNOWN_DEVICE_LABEL}>
+                    <h3 class="lib-elsewhere-head">
+                      <DevicePill device={group.device} devices={devices} />
+                      <span class="lib-elsewhere-count">{group.galleries.length} {group.galleries.length === 1 ? 'gallery' : 'galleries'}</span>
+                      {group.device ? null : (
+                        <button type="button" class="lib-elsewhere-forget" onClick={() => setForgetMirrorGallery(group.galleries[0])}>Forget this device…</button>
+                      )}
+                    </h3>
+                    <ul class="lib-elsewhere-list">
+                      {group.galleries.map((gallery) => {
+                        const slug = gallery.publicGallerySlug
+                        const count = `${gallery.itemCount} ${gallery.itemCount === 1 ? 'photograph' : 'photographs'}${gallery.readOnly ? ' · Read-only' : ''}`
+                        return <li key={gallery.id} class="lib-elsewhere-row" data-gallery-card={`device:${gallery.id}`} data-read-only={gallery.readOnly ? 'true' : undefined}>
+                          {slug && ownerSlug ? (
+                            <button type="button" class="lib-device-title lib-device-open" title={gallery.title} onClick={() => enterGallery({ owner: ownerSlug, slug })}>{gallery.title}</button>
+                          ) : (
+                            <p class="lib-device-title" title={gallery.title}>{gallery.title}</p>
+                          )}
+                          <p class="lib-elsewhere-meta">{count}</p>
+                        </li>
+                      })}
+                    </ul>
+                  </section>
+                ))}
+              </div>
             ) : null}
           </section>
         ) : null}
@@ -3206,35 +3212,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         </div>
       </Sheet>
     ) : null}
-    {mirrorMenuGallery ? (
-      <Sheet open onClose={() => setMirrorMenuGallery(null)} title={mirrorMenuGallery.title}>
-        <div class="lib-menu">
-          {mirrorMenuGallery.publicGallerySlug && ownerSlug ? (
-            <button type="button" onClick={() => {
-              const gallery = mirrorMenuGallery
-              setMirrorMenuGallery(null)
-              if (gallery.publicGallerySlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
-            }}>Open gallery</button>
-          ) : null}
-          {/* Read-only mirrors cannot be deleted one at a time — but the
-              device-level forget is the documented exception, so the note
-              names the way out instead of leaving a dead end. */}
-          {mirrorMenuGallery.readOnly ? (
-            <p class="m-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p>
-          ) : null}
-          <button type="button" class="lib-menu-danger" disabled={mirrorMenuGallery.readOnly === true} onClick={() => {
-            const gallery = mirrorMenuGallery
-            setMirrorMenuGallery(null)
-            setRemoveMirrorGallery(gallery)
-          }}>Remove gallery…</button>
-          <button type="button" class="lib-menu-danger" onClick={() => {
-            const gallery = mirrorMenuGallery
-            setMirrorMenuGallery(null)
-            setForgetMirrorGallery(gallery)
-          }}>Forget that device…</button>
-        </div>
-      </Sheet>
-    ) : null}
     {forgetMirrorGallery ? (() => {
       const device = findDevice(devices, forgetMirrorGallery.deviceId)
       const name = device ? deviceShortName(device, devices) : 'that device'
@@ -3251,17 +3228,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       </Sheet>
       )
     })() : null}
-    {removeMirrorGallery ? (
-      <Sheet open onClose={() => { if (!removeMirrorBusy) setRemoveMirrorGallery(null) }} title={`Remove “${removeMirrorGallery.title}” from manorama?`} dismissible={!removeMirrorBusy}>
-        <p>The folder on that device is untouched. If that device is still in use, its next sync may publish the gallery again.</p>
-        <div class="m-form-inline">
-          <button type="button" class="m-btn m-btn--destructive" disabled={removeMirrorBusy} onClick={() => void removeMirrorConfirmed(removeMirrorGallery)}>
-            {removeMirrorBusy ? 'Removing…' : 'Remove gallery'}
-          </button>
-          <button type="button" class="m-btn m-btn--secondary" disabled={removeMirrorBusy} onClick={() => setRemoveMirrorGallery(null)}>Cancel</button>
-        </div>
-      </Sheet>
-    ) : null}
     {shareFallback}
     {cachedMenuGallery ? (
       <Sheet open onClose={() => setCachedMenuGallery(null)} title={cachedMenuGallery.title}>

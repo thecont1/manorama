@@ -1045,7 +1045,7 @@ describe('signed-in account area', () => {
     expect(container.innerHTML).toContain('Your address is now manorama.xyz/fieldnotes')
   })
 
-  test('galleries on other devices are a folded register below the wall — no cover, no path', async () => {
+  test('galleries on other devices are a folded register grouped by device — no cover, no path, no menu', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -1073,27 +1073,38 @@ describe('signed-in account area', () => {
 
     // Nothing on this phone: no Local section, and the register is folded.
     expect(container.querySelector('[data-local-galleries]')).toBeNull()
-    expect(container.querySelector('[data-other-devices] .lib-device-card')).toBeNull()
+    expect(container.querySelector('[data-other-devices] .lib-elsewhere-row')).toBeNull()
     expect(container.querySelector('#native-elsewhere-title')?.textContent).toContain('On other devices (2)')
     const section = await openOtherDevices(container)
     expect(section).not.toBeNull()
-    const tiles = [...section!.querySelectorAll<HTMLElement>('.lib-device-card')]
-    expect(tiles).toHaveLength(2)
-    expect(tiles[0]!.textContent).toContain('Living room folder')
-    expect(tiles[1]!.textContent).toContain('Field card')
-    // The count and the pill — never a cover: the row carries no bytes.
-    expect(tiles[0]!.textContent).toContain('34 photographs')
-    expect(tiles[0]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('0')
-    expect(tiles[0]!.textContent).toContain('Mac 1')
-    expect(tiles[1]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('1')
-    expect(tiles[1]!.textContent).toContain('Mac 2')
+    // One group per device, in the device legend's order; the pill names
+    // the device once, on the group, not on every row.
+    const groups = [...section!.querySelectorAll<HTMLElement>('[data-device-group]')]
+    expect(groups).toHaveLength(2)
+    expect(groups[0]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('0')
+    expect(groups[0]!.querySelector('.lib-elsewhere-head')?.textContent).toContain('Mac 1')
+    expect(groups[0]!.querySelector('.lib-elsewhere-head')?.textContent).toContain('1 gallery')
+    expect(groups[1]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('1')
+    expect(groups[1]!.querySelector('.lib-elsewhere-head')?.textContent).toContain('Mac 2')
+    const rows = [...section!.querySelectorAll<HTMLElement>('.lib-elsewhere-row')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.textContent).toContain('Living room folder')
+    expect(rows[0]!.textContent).toContain('34 photographs')
+    expect(rows[1]!.textContent).toContain('Field card')
+    expect(rows[0]!.querySelector('.device-pill')).toBeNull()
+    // Nothing here manages another device's galleries: no menu on a row,
+    // and a device the account lists is forgotten from Settings.
+    expect(section!.querySelector('.lib-card-menu')).toBeNull()
+    expect(section!.querySelector('[aria-haspopup]')).toBeNull()
+    expect(section!.textContent).not.toContain('Forget')
+    expect(section!.textContent).not.toContain('Remove')
     expect(section!.querySelector('img')).toBeNull()
     // The id is an attribute the client already holds; the visible text is
     // the pill's name, never an identifier.
     expect(section!.textContent).not.toContain('87654321')
   })
 
-  test('a mirror tile menu forgets the publishing device — even one already gone from the list', async () => {
+  test('a device the account no longer lists is forgotten once, from its own group', async () => {
     installLocalStorage()
     signInStorage()
     // The device list answers empty: the publishing device expired or was
@@ -1112,25 +1123,27 @@ describe('signed-in account area', () => {
     await settle()
 
     const section = await openOtherDevices(container)
-    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(2)
-    const menuButton = (label: string) =>
+    expect(section.querySelectorAll('.lib-elsewhere-row')).toHaveLength(2)
+    // Settings lists only devices the account still knows, so this one
+    // group carries the forget itself: once, on the device, never per row.
+    expect(section.querySelectorAll('.lib-card-menu')).toHaveLength(0)
+    const forgetButtons = [...section.querySelectorAll<HTMLButtonElement>('.lib-elsewhere-forget')]
+    expect(forgetButtons).toHaveLength(1)
+    expect(section.querySelector('.lib-elsewhere-head')?.textContent).toContain('Another device')
+    const sheetButton = (label: string) =>
       [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
-    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
-    await settle()
-    // The read-only note names the way out rather than leaving a dead end.
-    expect(container.textContent).toContain('Sync your Library to refresh its permissions')
-    menuButton('Forget that device…')!.click()
+    forgetButtons[0]!.click()
     await settle()
     expect(container.textContent).toContain('Forget that device?')
     expect(container.textContent).toContain('Its 2 Local galleries')
-    menuButton('Forget device')!.click()
+    sheetButton('Forget device')!.click()
     await settle()
     const forget = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/devices/'))
     expect(forget?.url).toContain('/api/devices/87654321-4321-4321-4321-ba0987654321')
-    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(0)
+    expect(container.querySelectorAll('.lib-elsewhere-row')).toHaveLength(0)
   })
 
-  test('an editable mirror tile menu removes the row — a read-only one disables it', async () => {
+  test('a gallery on another device cannot be removed from here', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -1140,36 +1153,20 @@ describe('signed-in account area', () => {
           deviceGallery({ id: 'abcdefab-1234-1234-1234-1234567890ab', title: 'Field card', itemCount: 9, readOnly: true }),
         ],
       }),
-      devices: json({ devices: [] }),
+      devices: json({
+        devices: [{ id: '87654321-4321-4321-4321-ba0987654321', kind: 'mac', ordinal: 1, colour: 0, firstSeenAt: '2026-10-01T00:00:00.000Z', lastSeenAt: '2026-10-02T00:00:00.000Z' }],
+      }),
     })
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
     const section = await openOtherDevices(container)
-    const menuButton = (label: string) =>
-      [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
-
-    // The read-only row offers the action but keeps it disabled — the
-    // read-only note beside it names the device-forget way out.
-    ;(section.querySelector('[aria-label="Field card actions"]') as HTMLButtonElement).click()
-    await settle()
-    expect(menuButton('Remove gallery…')!.disabled).toBe(true)
-    expect(container.textContent).toContain('Sync your Library to refresh its permissions')
-    expect(menuButton('Forget that device…')).toBeDefined()
-    ;(container.querySelector('.m-sheet [aria-label="Close"]') as HTMLButtonElement).click()
-    await settle()
-    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
-    await settle()
-    expect(menuButton('Remove gallery…')!.disabled).toBe(false)
-    menuButton('Remove gallery…')!.click()
-    await settle()
-    expect(container.textContent).toContain('The folder on that device is untouched.')
-    menuButton('Remove gallery')!.click()
-    await settle()
-    const removal = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/device-galleries/'))
-    expect(removal?.url).toContain('/api/device-galleries/12345678-1234-1234-1234-1234567890ab')
-    // Only the removed row leaves; the read-only mirror stays.
-    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(1)
+    const rows = [...section.querySelectorAll<HTMLElement>('.lib-elsewhere-row')]
+    expect(rows).toHaveLength(2)
+    expect(rows[1]!.textContent).toContain('Read-only')
+    // A known device: no per-row action and no forget here at all.
+    expect(section.querySelectorAll('button:not(#native-elsewhere-title)')).toHaveLength(0)
+    expect(calls.some((call) => call.init?.method === 'DELETE')).toBe(false)
   })
 
   test('a Free account sees the galleries on its other devices', async () => {

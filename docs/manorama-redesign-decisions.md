@@ -58,7 +58,7 @@ tile's top corner. Nothing is cropped, stretched or upscaled to make a row
 fit. The wall hangs at every pane width, tablets and open folds included,
 and holds Cloud galleries and the Local galleries on this device. Galleries
 that live on another device are not tiles: they are listed in a folded
-"On other devices" register (proposed, awaiting confirmation).
+"On other devices" register, grouped by device, with no per-gallery actions.
 
 See the [mobile Library execution plan](native-mobile-library-megaplan.md).
 These are design decisions, not a claim that the UI has shipped.
