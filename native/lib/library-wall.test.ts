@@ -98,6 +98,17 @@ describe('layoutWall', () => {
     expect(tablet.options.targetRowHeight).toBeGreaterThan(phone.options.targetRowHeight)
   })
 
+  test('a short pane that scrolls on its own hangs shorter rows', () => {
+    // The lower half of a fold in laptop pose: wide, and barely 335px tall.
+    const laptop = wallOptionsFor(951, 3, 335)
+    expect(laptop.targetRowHeight).toBeLessThan(wallOptionsFor(951, 3).targetRowHeight)
+    expect(laptop.targetRowHeight).toBeLessThan(335 * 0.6)
+    expect(laptop.targetRowHeight).toBeGreaterThanOrEqual(132)
+    // A tall pane, or none reported, leaves the width in charge.
+    expect(wallOptionsFor(408, 3, 2000)).toEqual(wallOptionsFor(408, 3))
+    expect(wallOptionsFor(408, 3, 0)).toEqual(wallOptionsFor(408, 3))
+  })
+
   test('the same input always hangs the same wall, and nothing hangs without a pane', () => {
     expect(hang(mixed, 408).wall).toEqual(hang(mixed, 408).wall)
     expect(layoutWall(mixed, 0, wallOptionsFor(0, 3))).toBeNull()

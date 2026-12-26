@@ -67,8 +67,8 @@ describe('native platform adaptations', () => {
     const start = css.indexOf('.native-library-layout .native-library-grid[data-wall] {')
     const end = css.indexOf('@media (max-width: 759px)', start)
     expect(start).toBeGreaterThan(-1)
-    // Phone-width panes only: wider layouts keep their cards and metadata.
-    expect(css.slice(start - 120, start)).toContain('@container native-galleries (max-width: 560px) or style(--compact-fold-wall: 1) {')
+    // Every pane width hangs the wall: it is not inside the phone query.
+    expect(css.slice(start - 120, start)).not.toContain('@container native-galleries')
     const wall = css.slice(start, end)
     expect(wall).toContain('height: var(--wall-height)')
     expect(wall).toContain('inset-inline-start: var(--wall-x)')

@@ -11,9 +11,13 @@ const place = (element: HTMLElement, name: string, value: string) => {
  *  manifest dimensions each card already carries and the measured pane, so
  *  it is settled before any cover decodes and never changes when one does.
  *  The tiles stay in feed order in the DOM; only their boxes are placed.
- *  Without a measurable pane the list keeps the stylesheet's plain grid. */
-export const NativeLibraryGrid = ({ children, id }: { children?: Child; id?: string }) => {
+ *  Without a measurable pane the list keeps the stylesheet's plain grid.
+ *  `paneHeight` is passed only where the gallery pane scrolls inside a fold
+ *  region of its own. */
+export const NativeLibraryGrid = ({ children, id, paneHeight }: { children?: Child; id?: string; paneHeight?: number }) => {
   const listRef = useRef<HTMLUListElement>(null)
+  const paneHeightRef = useRef(paneHeight)
+  paneHeightRef.current = paneHeight
   const hang = () => {
     const list = listRef.current
     if (!list) return
@@ -34,7 +38,7 @@ export const NativeLibraryGrid = ({ children, id }: { children?: Child; id?: str
         return wallAspect(card?.dataset.coverWidth, card?.dataset.coverHeight)
       }),
       width,
-      wallOptionsFor(width, deviceImageDpr(typeof window === 'undefined' ? 1 : window.devicePixelRatio)),
+      wallOptionsFor(width, deviceImageDpr(typeof window === 'undefined' ? 1 : window.devicePixelRatio), paneHeightRef.current),
     )
     if (!wall) {
       delete list.dataset.wall
@@ -52,7 +56,7 @@ export const NativeLibraryGrid = ({ children, id }: { children?: Child; id?: str
     const rows = String(wall.rows)
     if (list.dataset.wall !== rows) list.dataset.wall = rows
   }
-  useLayoutEffect(hang, [children])
+  useLayoutEffect(hang, [children, paneHeight])
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list || typeof ResizeObserver === 'undefined') return

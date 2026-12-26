@@ -54,11 +54,15 @@ export const wallAspect = (width: unknown, height: unknown): number => {
   return clamp(w / h, WALL_MIN_ASPECT, WALL_MAX_ASPECT)
 }
 
-export const wallOptionsFor = (width: number, pixelRatio: number): WallOptions => {
+/** `paneHeight` is the visible height of a pane that scrolls on its own,
+ *  such as the lower half of a fold in laptop pose. A short, wide pane hangs
+ *  shorter rows so it still shows more than one of them. */
+export const wallOptionsFor = (width: number, pixelRatio: number, paneHeight?: number): WallOptions => {
   const ratio = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1
+  const visible = paneHeight && Number.isFinite(paneHeight) && paneHeight > 0 ? paneHeight * 0.55 : Infinity
   return {
     gap: 2,
-    targetRowHeight: clamp(width * 0.46, 132, 240),
+    targetRowHeight: clamp(Math.min(width * 0.46, visible), 132, 240),
     maxRowHeight: Math.min(width * 0.68, RENDITION_SHORT_EDGE / ratio),
     minTileWidth: 88,
     maxTileWidth: RENDITION_LONG_EDGE / ratio,

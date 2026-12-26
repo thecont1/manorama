@@ -2483,6 +2483,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const galleryRegion = foldLayout?.controlRegions[0]
   const libraryControlRegion = foldLayout?.controlRegions[1]
   const dividedLibrary = foldLayout?.mode === 'diptych' && Boolean(galleryRegion && libraryControlRegion)
+  // Only a pane that scrolls inside its own fold region limits how tall a
+  // row of covers may hang.
+  const wallPaneHeight = dividedLibrary ? galleryRegion?.height : undefined
   const libraryRegionStyle = (region: NonNullable<typeof galleryRegion> | undefined) => dividedLibrary && region ? {
     position: 'absolute', left: `${region.x}px`, top: `${region.y}px`,
     width: `${region.width}px`, height: `${region.height}px`,
@@ -3008,7 +3011,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             {offlineCards.length && ownerSlug ? (
               <section aria-labelledby="offline-cloud-title">
                 <h2 class="lib-section-heading" id="offline-cloud-title">Cloud galleries</h2>
-                <NativeLibraryGrid id="native-cloud-list">
+                <NativeLibraryGrid id="native-cloud-list" paneHeight={wallPaneHeight}>
                   {offlineCards.map(card => <li key={card.galleryId}>
                     <article class="lib-card native-library-compact-card" data-cover-width={card.image.width} data-cover-height={card.image.height}>
                       <LibraryCover galleryId={card.galleryId} images={[card.image]} title={card.title} loader={libraryLoader}
@@ -3031,7 +3034,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
                   <SectionChevron open={cloudOpen} />
                   Cloud galleries <span class="lib-hidden-count">({accountLayout.compact.length})</span>
                 </button></h2>
-                {cloudOpen ? <NativeLibraryGrid id="native-cloud-list">
+                {cloudOpen ? <NativeLibraryGrid id="native-cloud-list" paneHeight={wallPaneHeight}>
                   {cloudGridItems}
                 </NativeLibraryGrid> : null}
               </section> : null}
@@ -3116,7 +3119,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {cachedOnlyGalleries.length > 0 ? (
           <div class="native-account" data-cached-library>
             <h2 class="lib-section-title">Saved on this device <span class="lib-section-count">({cachedOnlyGalleries.length})</span></h2>
-            <NativeLibraryGrid>
+            <NativeLibraryGrid paneHeight={wallPaneHeight}>
               {cachedOnlyGalleries.map((gallery) => <li key={gallery.galleryId}>{cachedGalleryRow(gallery)}</li>)}
             </NativeLibraryGrid>
           </div>
@@ -3127,7 +3130,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
               <SectionChevron open={hiddenOpen} />
               Hidden galleries <span class="lib-hidden-count">({hiddenAccountGalleries.length})</span>
             </button></h2>
-            {hiddenOpen ? <NativeLibraryGrid id="native-hidden-list">
+            {hiddenOpen ? <NativeLibraryGrid id="native-hidden-list" paneHeight={wallPaneHeight}>
               {hiddenAccountGalleries.map((gallery) => <li key={gallery.slug}>{accountGalleryRow(gallery)}</li>)}
             </NativeLibraryGrid> : null}
           </section>
@@ -3300,6 +3303,18 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         onClose={() => setOpenMenuSlug(null)}
         title={galleryName(menuGallery)}
       >
+        {/* The wall carries only the photograph and its title, so the facts
+            a card used to print under it are stated here instead. */}
+        {(() => {
+          const count = summaryMediaCount(menuGallery)
+          const menuGalleryId = galleryIds[menuGallery.slug] ?? ''
+          const summary = menuGalleryId ? vaultGalleries.get(menuGalleryId) : undefined
+          return <p class="lib-menu-facts">
+            {formatMediaCount({ stills: count.stills, videos: count.videos })}
+            {menuGallery.readOnly ? ' · Read-only' : ''}
+            {savedCopyComplete(summary, menuGallery) ? ' · Saved on this device' : ''}
+          </p>
+        })()}
         <div class="lib-menu" role="group" aria-label={`${galleryName(menuGallery)} actions`}>
           <button type="button" disabled={galleryActionBusy !== null} onClick={() => void toggleGalleryPin(menuGallery)}>{menuGallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
           <button type="button" disabled={galleryActionBusy !== null || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void toggleGalleryHidden(menuGallery) }}>{menuGallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}</button>

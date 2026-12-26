@@ -89,7 +89,7 @@ test.describe('phone Library wall', () => {
     await expect(strips).toHaveCount(2)
   })
 
-  test('phone panes hang the wall; wider panes keep columns that follow their width', async ({ page }) => {
+  test('rows fill whatever pane they are given and return to phone scale in portrait', async ({ page }) => {
     const tiles = await openWall(page, 9, 'free', true)
     const grid = page.locator('#native-cloud-list')
     const rows = () => tiles.evaluateAll(items => {
@@ -99,31 +99,38 @@ test.describe('phone Library wall', () => {
         const key = Math.round(box.top)
         tops.set(key, [...(tops.get(key) ?? []), box])
       }
-      return [...tops.values()].map(row => ({ count: row.length, left: row[0].left, right: row.at(-1)!.right }))
+      return [...tops.values()].map(row => ({ count: row.length, left: row[0].left, right: row.at(-1)!.right, height: row[0].height }))
     })
     let phoneRows = 0
+    let phoneWidest = 0
+    let phoneHeight = 0
     for (const width of [390, 900, 1150, 1440, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 768 })
-      if (width === 390) {
-        await expect(tiles.first()).toHaveCSS('position', 'absolute')
-        await expect.poll(async () => {
-          const pane = await grid.evaluate(node => node.getBoundingClientRect().toJSON())
-          const hung = await rows()
-          return hung.slice(0, -1).every(row => Math.abs(row.left - pane.left) < 1 && Math.abs(row.right - pane.right) < 1)
-        }).toBe(true)
+      await expect(tiles.first()).toHaveCSS('position', 'absolute')
+      await expect.poll(async () => {
+        const pane = await grid.evaluate(node => node.getBoundingClientRect().toJSON())
         const hung = await rows()
+        return hung.slice(0, -1).every(row => Math.abs(row.left - pane.left) < 1 && Math.abs(row.right - pane.right) < 1)
+      }).toBe(true)
+      const hung = await rows()
+      const widest = Math.max(...hung.map(row => row.count))
+      if (width === 390) {
         phoneRows ||= hung.length
+        phoneWidest ||= widest
+        phoneHeight ||= hung[0].height
         // Rotating back hangs exactly the wall the phone started with.
         expect(hung.length).toBe(phoneRows)
-        expect(Math.max(...hung.map(row => row.count))).toBeLessThanOrEqual(3)
+        expect(widest).toBe(phoneWidest)
       } else {
-        await expect(tiles.first()).toHaveCSS('position', 'static')
-        await expect.poll(() => grid.evaluate(node => {
-          const expected = Math.floor((node.clientWidth + 16) / 256)
-          return getComputedStyle(node).gridTemplateColumns.split(' ').length === expected
-        })).toBe(true)
-        const columns = await grid.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length)
-        if (width === 1440) expect(columns).toBeGreaterThan(3)
+        // A wider pane hangs larger covers, and more of them to a row.
+        expect(hung[0].height).toBeGreaterThan(phoneHeight)
+        // The wall stays inside the pane's own inset beside the rail.
+        const inset = await grid.evaluate(node => node.getBoundingClientRect().left - node.closest('.native-list-card')!.getBoundingClientRect().left)
+        expect(inset).toBeGreaterThanOrEqual(16)
+      }
+      if (width === 1440) {
+        expect(widest).toBeGreaterThan(phoneWidest)
+        expect(hung.length).toBeLessThan(phoneRows)
       }
       await expect(tiles).toHaveCount(9)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

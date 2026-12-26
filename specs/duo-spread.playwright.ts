@@ -426,7 +426,6 @@ describeNative('Duo responsive Spread', () => {
     await expect(library.locator('.lib-rail')).toHaveCount(1)
     // Five unpinned covers plus the pinned gallery's own home card.
     await expect(library.locator('.native-library-cover')).toHaveCount(6)
-    const wallSeen = { active: 0, inactive: 0 }
     const waitForVisibleCovers = async () => {
       await expect.poll(() => library.locator('.native-library-cover-slot').evaluateAll(slots =>
         slots.every(slot => {
@@ -458,22 +457,15 @@ describeNative('Duo responsive Spread', () => {
       }
       const compactGrid = library.locator('#native-cloud-list')
       await expect(compactGrid).toHaveCount(1)
-      const phoneGrid = await compactGrid.evaluate(node => {
-        const pane = node.closest('.native-list-card')!
-        const css = getComputedStyle(pane)
-        const width = pane.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
-        return width > 0 && (width <= 560 || (innerWidth < 760 && !!pane.closest('[data-compact-fold]')))
-      })
       await expect(library.locator('[data-account-ad], [data-account-ad-repeat], [data-library-ad-break], .native-library-sponsor')).toHaveCount(0)
       expect(await compactGrid.evaluate(node => [...node.children].every(tile => tile.querySelector('[data-lib-card]')))).toBe(true)
       await expect(library.locator('.native-library-footer')).toContainText('© 2026 Mahesh Shantaram')
       const actionBoxes = await library.locator('.native-library-actions button').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))
       expect(Math.max(...actionBoxes.map((box) => box.y)) - Math.min(...actionBoxes.map((box) => box.y))).toBeLessThan(1)
       const galleryBox = (await library.locator('.native-list-card').boundingBox())!
-      if (phoneGrid) {
-        // The phone wall: justified rows of covers at their own
+      {
+        // One wall at every pose: justified rows of covers at their own
         // proportions, filling whichever pane the fold leaves.
-        wallSeen.active += 1
         await expect(compactGrid).not.toHaveAttribute('data-masonry', 'on')
         await expect(compactGrid).toHaveAttribute('data-wall', /^\d+$/)
         const metrics = await compactGrid.evaluate((node) => {
@@ -489,6 +481,9 @@ describeNative('Duo responsive Spread', () => {
           }
         })
         expect(metrics.order).toEqual(galleries.map(gallery => gallery.slug))
+        // The lower half of a fold in laptop pose is wide and short: rows
+        // shrink so the pane still shows more than one of them.
+        if (state === 'laptop') expect(metrics.boxes[0]!.height).toBeLessThan(height * .54 * .62)
         const rows: (typeof metrics.boxes)[] = []
         for (const [index, box] of metrics.boxes.entries()) {
           expect(Math.abs(box.width / box.height - metrics.aspects[index]!)).toBeLessThan(.03)
@@ -529,11 +524,6 @@ describeNative('Duo responsive Spread', () => {
         expect(tinyBox.width).toBeLessThanOrEqual(60 / tinyDpr + .5)
         expect(tinyBox.height).toBeLessThanOrEqual(40 / tinyDpr + .5)
         await expect(tiny.locator('img')).toHaveCSS('object-fit', 'contain')
-      } else {
-        // Wider panes keep their cards: nothing is lifted out of the grid.
-        wallSeen.inactive += 1
-        await expect(compactGrid).not.toHaveAttribute('data-masonry', 'on')
-        await expect(compactGrid.locator(':scope > li').first()).toHaveCSS('position', 'static')
       }
       if (state === 'flat') {
         expect(galleryBox.y).toBeCloseTo(24, 0)
@@ -562,8 +552,6 @@ describeNative('Duo responsive Spread', () => {
         node.querySelector('.native-library-rail')!.scrollTop = 0
       })
     }
-    expect(wallSeen.active).toBeGreaterThan(0)
-    expect(wallSeen.inactive).toBeGreaterThan(0)
     await library.getByRole('button', { name: 'Settings', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Back to the library', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Back to the library', exact: true }).click()
