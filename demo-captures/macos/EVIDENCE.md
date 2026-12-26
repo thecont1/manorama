@@ -1,10 +1,25 @@
 # macOS evidence notes
 
+## Current six-state matrix, 26 December 2026
+
+`01` to `06` here and in `light/` were captured at 2880×1800 from a 1440×900
+window of the SwiftUI shell, built from this branch under the separate bundle
+id `in.thecontrarian.manorama.capture065` with its own container. The installed
+app and its session were not used.
+
+`01` in the dark set is the plain bundle. The rest use the same source with the
+API answered inside the page by a synthetic Visionary account holding no Cloud
+galleries, so nothing private is in frame. The one Local gallery is the
+owner-authorized Italy folder, its originals unedited. `01`, `05` and `06` do
+not follow the gallery's canvas, so they look alike in both sets.
+
+The matrices below are earlier records.
+
 ## Fresh six-state matrix — 23 November 2026
 
 The `01`–`06` matrix in this folder and `light/` was regenerated on
 23 November 2026 for the 256 CSS-pixel artwork revision — this set, not the
-20 November matrix below, is the current visual evidence. All twelve PNGs are
+20 November matrix below, was the current visual evidence at that date. All twelve PNGs are
 2880×1800, captured from a 1440×900 logical window with
 `screencapture -x -o -l <windowID>` against the real `manorama` Library window
 (the app owns auxiliary windows — full-width 33pt strips and a 500×500 scene —

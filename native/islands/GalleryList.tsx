@@ -24,14 +24,18 @@ import { CloseIcon, QuietIcon, SettingsIcon, RefreshIcon, FolderIcon } from '../
 import { Sheet } from '../../app/components/ui/Sheet'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import { BundledSource } from '../../app/lib/imagesource'
-import { adoptGallery, createGalleryFromQuickAdd, createGalleryFromSource, deleteAccount, fetchAccountGalleries, fetchAccountIdentities, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, fetchGallery, deleteDeviceGallery, forgetDevice, normalizeApiBase, probeAccountGallery, refreshGallery, refreshGalleryWithManifest, registerDevice, renameOwnerSlug, scanSourceUrl, setGalleryHidden, unlinkAccountIdentity, type AccountIdentity } from '../lib/api'
+import { adoptGallery, createGalleryFromQuickAdd, createGalleryFromSource, deleteAccount, fetchAccountGalleries, fetchAccountIdentities, fetchAccountOwnerSlug, fetchAccountProfile, fetchDeviceGalleries, fetchDevices, fetchGallery, forgetDevice, normalizeApiBase, probeAccountGallery, refreshGallery, refreshGalleryWithManifest, registerDevice, renameOwnerSlug, scanSourceUrl, setGalleryHidden, unlinkAccountIdentity, type AccountIdentity } from '../lib/api'
 import { nativeDeviceId, nativeDeviceKindFor } from '../lib/device-identity'
 import { hasIosGlass, installIosShellBridge, iosPost, publishIosChrome } from '../lib/ios-shell'
 import { isEncryptedSourceUrl, manifestIsEncryptedSource, galleryHashForSource } from '../../packages/core/encrypted-source'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
-import { deviceShortName, findDevice, type Device } from '../../packages/core/devices'
-import { DeviceGalleriesGrid, deviceTileCard } from '../../app/components/library/DeviceGalleriesSection'
+import type { Device } from '../../packages/core/devices'
+import { DeviceIndex, ForgetDeviceSheet, OtherDevicesSection } from '../../app/components/library/OtherDevices'
+import { RefreshRing, showRing } from '../../app/components/library/RefreshRing'
+import { onRefreshCommand } from '../../app/lib/refresh-command'
+import { attachPullToRefresh } from '../lib/pull-refresh'
+import { statusBarGround } from '../lib/status-bar'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { syncQuietFade } from '../../app/components/library/quiet'
 import type { BillingState, RevenueCatBilling } from '../lib/billing'
@@ -63,9 +67,15 @@ import { LibraryCover, LibraryRail, type ResolvedEncryptedCover } from './Librar
 import { NativeLibraryGrid } from './LibraryGrid'
 import { libraryLayout } from '../../packages/core/library-layout'
 import { canUseCameraRoll, GALLERY_READ_ONLY_MESSAGE, type AccountTier } from '../../packages/core/account'
-import { productionVault } from '../lib/vault'
+import { libraryScope, productionVault } from '../lib/vault'
+import { libraryVisit } from '../lib/session'
+import { libraryCards, restoreCards, saveCards, savedStrips, type LibraryCards } from '../lib/library-index'
+import { readLibraryRecord } from '../lib/library-record'
+import { reconcileLibrary } from '../lib/library-acquisition'
+import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, keySyncResetNotice, keyVaultStatus, lockedGalleryIds, retireKeySync, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type KeyVaultStatus, type UnlockHints } from '../lib/key-sync'
+import UnlockGallerySheet from './UnlockGallerySheet'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
-import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
+import { deviceListingOutcome, sourceCheckDue, sourceCheckDueOnRequest } from '../../app/lib/source-freshness'
 import { checkAppUpdate, dismissAppUpdate, dismissedUpdateVersion, type AppUpdate } from '../lib/app-update'
 import { loadGlobalViewEnabled, saveGlobalViewEnabled } from '../lib/global-view'
 import { beginProviderSignIn, clearPendingQuickAdd, clearSessionToken, getOwnerSlug, getPendingQuickAdd, getSessionToken, setOwnerSlug as persistOwnerSlug, type AuthProvider, type NativeGallerySelection } from '../lib/session'
@@ -75,6 +85,9 @@ import { addExtractedEventGallery } from '../lib/event-extraction'
 import { eventClusteringClient } from '../lib/event-clustering'
 import { confirmIndex, ExploreVisionary, tryCameraRoll } from '../../app/components/events/ExploreVisionary'
 import { isReferencedRecord } from '../../desktop/lib/referenced-gallery'
+import { coverItemFor } from '../../desktop/lib/catalogue'
+import { localCoverGalleryId, localCoverIdentity, vaultLocalCover } from '../../desktop/lib/local-covers'
+import { forgetLinkedCoverSize, readLinkedCoverSizes, vaultLinkedCover, type LinkedCoverSize } from '../lib/linked-cover'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
 import { addReferencedEventGallery } from '../lib/event-referenced'
 import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
@@ -86,7 +99,7 @@ import { setAndroidImmersiveViewing } from '../lib/system-bars'
 import Paywall from './Paywall'
 import Privacy from './Privacy'
 import Settings from './Settings'
-import CameraRoll, { LibraryModeToggle, type CameraRollCreation } from './CameraRoll'
+import CameraRoll, { LibraryPlaces, type CameraRollCreation } from './CameraRoll'
 import Welcome from './Welcome'
 import Diptych, { type DiptychFrame } from './Diptych'
 import GlobalView from './GlobalView'
@@ -372,6 +385,9 @@ export const galleryStatusMessage = (status: GalleryStatus): string => {
   return 'Connect to manorama to view a public gallery.'
 }
 
+/** Long enough for a slow mobile connection, short enough to admit defeat. */
+const REFRESH_TIMEOUT_MS = 20_000
+
 /** Opens native galleries from the network or local vault and presents eligible
  *  photo pairs in the fold layout when the device has two usable segments. */
 export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, onSignIn, authError, linkConflict, onClearLinkConflict, billing, billingState: liveBilling, ownerTheme = 'dark', onOwnerThemeChange = () => {}, offlineStore = productionOfflineGalleryStore }: Props) {
@@ -406,6 +422,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [showAllPinned, setShowAllPinned] = useState(false)
   const [cloudOpen, setCloudOpen] = useState(true)
   const [localOpen, setLocalOpen] = useState(true)
+  const [elsewhereOpen, setElsewhereOpen] = useState(false)
   const [hiddenOpen, setHiddenOpen] = useState(false)
   const [loaded, setLoaded] = useState<ReturnType<typeof loadedGallery> | null>(null)
   const manifest = loaded?.manifest ?? null
@@ -477,6 +494,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [slugNote, setSlugNote] = useState<string | null>(null)
   const [accountGalleries, setAccountGalleries] = useState<GallerySummary[] | null>(null)
   const [accountListFailed, setAccountListFailed] = useState(false)
+  const [offlineCards, setOfflineCards] = useState<LibraryCards>([])
+  const [offlinePins, setOfflinePins] = useState<Awaited<ReturnType<typeof savedStrips>>>([])
   // The account-record tier. Web purchases and support grants live only
   // here — RevenueCat never hears about them, so a store read alone would
   // call a paying owner a Free User. `null` is unanswered, not free.
@@ -488,10 +507,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [addChooserOpen, setAddChooserOpen] = useState(false)
   const [localAddBusy, setLocalAddBusy] = useState(false)
   const [localMenuRecord, setLocalMenuRecord] = useState<LocalGalleryRecord | null>(null)
-  const [mirrorMenuGallery, setMirrorMenuGallery] = useState<DeviceGallery | null>(null)
-  const [forgetMirrorGallery, setForgetMirrorGallery] = useState<DeviceGallery | null>(null)
-  const [removeMirrorGallery, setRemoveMirrorGallery] = useState<DeviceGallery | null>(null)
-  const [removeMirrorBusy, setRemoveMirrorBusy] = useState(false)
+  const [forgetDeviceId, setForgetDeviceId] = useState<string | null>(null)
   const [removeLocalRecord, setRemoveLocalRecord] = useState<LocalGalleryRecord | null>(null)
   // The account's device list — anonymous ids, kinds, numbers and pill
   // colours. This phone's own row is the one whose id the secure store holds.
@@ -532,6 +548,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   vaultGalleriesRef.current = vaultGalleries
   const accountGalleriesRef = useRef(accountGalleries)
   accountGalleriesRef.current = accountGalleries
+  const ownerSlugRef = useRef(ownerSlug)
+  ownerSlugRef.current = ownerSlug
   const lastKnownAccountReadOnly = useRef<Record<string, boolean>>({})
   useEffect(() => {
     if (!accountGalleries) return
@@ -552,6 +570,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [cachedMenuGallery, setCachedMenuGallery] = useState<OfflineGridGallery | null>(null)
   const [removeCachedGallery, setRemoveCachedGallery] = useState<OfflineGridGallery | null>(null)
   const [galleryIds, setGalleryIds] = useState<Record<string, string>>({})
+  // Encrypted galleries this device holds no key for. Their tiles unlock in
+  // place; the hints say ahead of the tap whether the sync passphrase can.
+  const [lockedIds, setLockedIds] = useState<ReadonlySet<string>>(new Set())
+  const [unlockHintsState, setUnlockHintsState] = useState<UnlockHints>(NO_UNLOCK_HINTS)
+  const [unlockSlug, setUnlockSlug] = useState<string | null>(null)
+  // A locked gallery from another account: its manifest says which gallery
+  // it is, and the visitor's link unlocks it here without leaving the app.
+  const [unlockForeign, setUnlockForeign] = useState<{ owner: string; slug: string; id: string; sourceUrl: string; title: string } | null>(null)
+  // Settings' way into key sync, for a device no locked tile will prompt.
+  const [keySyncSheet, setKeySyncSheet] = useState<KeyVaultStatus | null>(null)
+  const [keySyncEnrolled, setKeySyncEnrolled] = useState(false)
+  const signedInRef = useRef(signedIn)
+  signedInRef.current = signedIn
+  const [keyEpoch, setKeyEpoch] = useState(galleryKeyEpoch())
+  useEffect(() => subscribeGalleryKeys(() => setKeyEpoch(galleryKeyEpoch())), [])
   const galleryIdsRef = useRef(galleryIds)
   galleryIdsRef.current = galleryIds
 
@@ -591,6 +624,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // One loader per mounted Library — its queue and budgets are the whole
   // surface's media ceiling, shared by every rail.
   const libraryLoader = useMemo(() => new LibraryMediaLoader({
+    readLibrary: offlineStore === productionOfflineGalleryStore
+      ? (id, identity) => readLibraryRecord(productionVault, id, identity) : undefined,
     read: (galleryId, entryId) => offlineStore.readThumbnail(galleryId, entryId),
     objectUrls: {
       create: (bytes, mimeType) => URL.createObjectURL(new Blob([bytes.slice().buffer], { type: mimeType })),
@@ -649,6 +684,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     installIosShellBridge()
     publishIosChrome(chromeRef)
   }, [])
+
+  useEffect(() => { void statusBarGround.picker(globalViewOpen) }, [globalViewOpen])
 
   useEffect(() => {
     let active = true
@@ -843,12 +880,20 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         .catch((reason: unknown) => {
           if (!active || controller.signal.aborted) return
           if (currentManifest && currentStatus === 'offline') return
-          // A keyless encrypted gallery cannot be unlocked in-app; the web
-          // sheet shows its locked panel and accepts a pasted full link. A
-          // mismatched link lands the same way — the page renders the real
-          // gallery's locked state rather than trusting the wrong fragment.
+          // An encrypted gallery this device has no key for unlocks in the
+          // app. The owner's own gallery takes the sync passphrase or its
+          // full link; someone else's takes its link, checked against the
+          // album its manifest names. A mismatched link lands the same
+          // way: the real gallery's locked state, never the wrong fragment.
+          // Only a signed-out visitor, who has no Library to unlock from,
+          // or a manifest too old to name its album, hands off to the web.
           if (reason instanceof EncryptedSourceLockedError || reason instanceof EncryptedSourceMismatchError) {
-            openExternally()
+            const own = selection.owner === ownerSlugRef.current
+              ? accountGalleriesRef.current?.find((gallery) => gallery.slug === selection.slug && gallery.id)
+              : undefined
+            if (own) setUnlockSlug(own.slug)
+            else if (reason.gallery && signedInRef.current === true) setUnlockForeign({ owner: selection.owner, slug: selection.slug, ...reason.gallery })
+            else openExternally()
             returnToGalleries()
             return
           }
@@ -918,11 +963,42 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return () => document.removeEventListener('visibilitychange', refresh)
   }, [])
 
+  // A refresh the owner asked for. It runs the same load a return to the app
+  // does, and keeps the ring turning until the lists have answered.
+  const refreshRingRef = useRef<HTMLElement | null>(null)
+  const requestedRefresh = useRef<{ running: Promise<void>; settle: (ok: boolean) => void } | null>(null)
+  const checkSourcesNow = useRef(false)
+  const refreshLibrary = (): Promise<void> => {
+    if (requestedRefresh.current) return requestedRefresh.current.running
+    if (navigator.onLine === false) {
+      setGalleryActionNote(`You’re offline. These are the galleries on ${nativeDeviceLabel()}.`)
+      return Promise.resolve()
+    }
+    let settle: (ok: boolean) => void = () => {}
+    const answered = new Promise<boolean>((resolve) => { settle = resolve })
+    const giveUp = setTimeout(() => settle(false), REFRESH_TIMEOUT_MS)
+    const running = answered.then((ok) => {
+      clearTimeout(giveUp)
+      requestedRefresh.current = null
+      checkSourcesNow.current = checkSourcesNow.current && ok
+      if (!ok) setGalleryActionNote('Your Library could not be refreshed. Try again.')
+    })
+    requestedRefresh.current = { running, settle }
+    checkSourcesNow.current = true
+    setAccountRevision((revision) => revision + 1)
+    return running
+  }
+  const refreshLibraryRef = useRef(refreshLibrary)
+  refreshLibraryRef.current = refreshLibrary
+
   // The account area resolves once per base from secure storage; a failed
   // list keeps its section quiet rather than blocking the manual form.
   useEffect(() => {
     const controller = new AbortController()
     let active = true
+    // Held from the start: a refresh that times out is over for the ring, but
+    // this load is still its load, and still keeps the lists if it fails.
+    const requested = requestedRefresh.current
     void (async () => {
       const [token, slug] = await Promise.all([getSessionToken(), getOwnerSlug()])
       if (!active) return
@@ -933,9 +1009,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       setOwnerSlugDraft(slug ?? '')
       setSignedIn(Boolean(token))
       if (!token) {
+        setOfflineCards([])
         answeredTierRef.current = null
         setAccountProfile(null)
         setAccountTier(null)
+        requested?.settle(true)
+        return
+      }
+      if (slug && offlineStore === productionOfflineGalleryStore && navigator.onLine === false) {
+        const visit = await libraryVisit().catch(() => null)
+        const cards = visit ? await restoreCards(productionVault, slug, visit).catch(() => []) : []
+        if (!active) return
+        setOfflineCards(cards)
+        setAccountGalleries(null)
+        setAccountListFailed(true)
+        requested?.settle(true)
         return
       }
       // Register this phone before reading the list, so the response already
@@ -970,11 +1058,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           if (active && reconciled) setLocalCatalogue(reconciled)
         }))
       })().catch(() => {})
-      setAccountGalleries(account.status === 'fulfilled' ? account.value : null)
-      setAccountListFailed(account.status === 'rejected')
-      setDeviceGalleries(device.status === 'fulfilled' ? device.value : null)
-      setDeviceListFailed(device.status === 'rejected')
-      setDevices(deviceList.status === 'fulfilled' ? deviceList.value : [])
+      // A requested refresh that fails leaves the Library as it stood.
+      if (!requested || account.status === 'fulfilled') setOfflineCards([])
+      setAccountGalleries((shown) => account.status === 'fulfilled' ? account.value : requested ? shown : null)
+      setAccountListFailed((failed) => account.status === 'rejected' && (requested ? failed : true))
+      setDeviceGalleries((shown) => device.status === 'fulfilled' ? device.value : requested ? shown : null)
+      setDeviceListFailed((failed) => device.status === 'rejected' && (requested ? failed : true))
+      setDevices((shown) => deviceList.status === 'fulfilled' ? deviceList.value : requested ? shown : [])
+      requested?.settle(account.status === 'fulfilled')
       // The greeting borrows the first name the providers handed over; when
       // none came back the URL name stands in.
       if (identities.status === 'fulfilled') {
@@ -999,8 +1090,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // triggers from re-probing.
   useEffect(() => {
     if (!accountGalleries?.length) return
+    const force = checkSourcesNow.current
+    checkSourcesNow.current = false
+    const isDue = force ? sourceCheckDueOnRequest : sourceCheckDue
     const due = accountGalleries.filter((gallery) =>
-      gallery.sourceUrl && !gallery.readOnly && sourceCheckDue(gallery.lastSourceCheckAt))
+      gallery.sourceUrl && !gallery.readOnly && isDue(gallery.lastSourceCheckAt))
     if (!due.length) return
     let live = true
     const probeEncrypted = async (gallery: GallerySummary): Promise<boolean> => {
@@ -1024,7 +1118,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       }
     }
     const probeOne = async (gallery: GallerySummary): Promise<boolean> => {
-      const probe = await probeAccountGallery(base, gallery.slug)
+      const probe = await probeAccountGallery(base, gallery.slug, force ? { force } : {})
       if (!probe?.status) return false
       if (probe.status === 'device') return probeEncrypted(gallery)
       if (probe.status !== 'changed') return false
@@ -1082,6 +1176,29 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return () => { active = false }
   }, [accountRevision, offlineStore])
 
+  // Key custody for the account's encrypted galleries. A device that has
+  // entered the sync passphrase picks up keys added elsewhere, and shares
+  // its own, without a prompt; whatever stays locked is marked so its tile
+  // unlocks in place instead of failing on open.
+  useEffect(() => {
+    if (!signedIn || !accountGalleries?.length) {
+      setLockedIds(new Set())
+      return
+    }
+    let active = true
+    void (async () => {
+      await syncGalleryKeysIfEnrolled(accountGalleries).catch(() => null)
+      const [locked, enrolled] = await Promise.all([lockedGalleryIds(accountGalleries), isKeySyncEnrolled()])
+      if (!active) return
+      setLockedIds(locked)
+      setKeySyncEnrolled(enrolled)
+      if (!locked.size) return
+      const hints = await unlockHints(accountGalleries.filter((gallery) => gallery.id && locked.has(gallery.id)))
+      if (active) setUnlockHintsState(hints)
+    })().catch(() => {})
+    return () => { active = false }
+  }, [signedIn, accountGalleries, keyEpoch])
+
   // Each card's vault identity is a digest of owner+slug — computed once per
   // list revision so rail cells can ask for saved bytes by their real key.
   useEffect(() => {
@@ -1097,6 +1214,35 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     })().catch(() => {})
     return () => { active = false }
   }, [ownerSlug, accountGalleries])
+
+  useEffect(() => {
+    if (!signedIn || !ownerSlug || !accountGalleries || offlineStore !== productionOfflineGalleryStore ||
+        accountGalleries.some(gallery => !galleryIds[gallery.slug])) return
+    let active = true
+    void libraryVisit(true).then(visit => {
+      if (active && visit) return saveCards(productionVault, ownerSlug, visit, libraryCards(accountGalleries, galleryIds))
+    }).catch(() => {})
+    return () => { active = false }
+  }, [signedIn, ownerSlug, accountGalleries, galleryIds, offlineStore])
+  useEffect(() => {
+    if (!signedIn) return
+    const retry = () => setAccountRevision(revision => revision + 1)
+    window.addEventListener('online', retry)
+    window.addEventListener('offline', retry)
+    return () => {
+      window.removeEventListener('online', retry)
+      window.removeEventListener('offline', retry)
+    }
+  }, [signedIn])
+  useEffect(() => {
+    setOfflinePins([])
+    if (!signedIn || !ownerSlug || !offlineCards.length || offlineStore !== productionOfflineGalleryStore) return
+    const controller = new AbortController()
+    void savedStrips(offlineCards, ownerSlug, productionOfflineGalleryStore, controller.signal).then(pins => {
+      if (!controller.signal.aborted) setOfflinePins(pins)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [signedIn, ownerSlug, offlineCards, offlineStore])
 
   const galleryOpen = Boolean(manifest && settings)
 
@@ -1121,11 +1267,54 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // holds costs one probe and no bytes. Encrypted covers are left to the
   // paint-time decrypted-byte write: their rendition is a dead URL a plain
   // fetch can never satisfy, and the two fills share one attempt per session.
-  const coverWarmupRef = useRef<CoverWarmup | null>(null)
+  const coverWarmupRef = useRef<Pick<CoverWarmup, 'pause' | 'resume' | 'cancel'> | null>(null)
+  // The shape of each linked Camera Roll gallery's cover, known from the
+  // last time its photograph was read: the wall needs it before any pixel.
+  const [linkedCoverSizes, setLinkedCoverSizes] = useState<Record<string, LinkedCoverSize>>(readLinkedCoverSizes)
   // Either viewer owning the stage owns bandwidth — a referenced gallery's
   // viewer is still the viewer, so the pause condition must be the same
   // union the immersive-mode effect already computes.
   const viewerOpen = galleryOpen || referencedViewerOpen
+  useEffect(() => {
+    if (!localCatalogue?.galleries.length || viewerOpen || !Capacitor.isNativePlatform() || offlineStore !== productionOfflineGalleryStore) return
+    let active = true
+    const readBytes = async (url: string) => {
+      const response = await fetch(url)
+      if (!response.ok) throw Error('Local cover unavailable')
+      return new Uint8Array(await response.arrayBuffer())
+    }
+    void (async () => {
+      const root = await localGalleriesRootUri()
+      for (const record of localCatalogue.galleries) {
+        if (!active) return
+        const item = coverItemFor(record)
+        if (!item) continue
+        const id = localCoverGalleryId(record.id)
+        if (isReferencedRecord(record)) {
+          // A linked Camera Roll gallery owns no bytes; its cover is the
+          // photo library's own rendition of the first photograph, stored
+          // once so the tile survives the library being out of reach.
+          await libraryLoader.whenIdle()
+          if (!active) return
+          const size = await vaultLinkedCover({ store: offlineStore, client: eventClusteringClient(), recordId: record.id, item, readBytes }).catch(() => null)
+          if (!active) return
+          if (size) setLinkedCoverSizes((sizes) => ({ ...sizes, [record.id]: size }))
+          libraryLoader.refreshCover(id)
+          cacheFillRegistry.publish({ galleryId: id, item: { id: item.id, entryId: coverEntryId(item.id, 'grid'), mimeType: 'image/jpeg', index: 0 } })
+          continue
+        }
+        const path = localGalleryManifest(record, root).images[0]?.src
+        if (!path) continue
+        await libraryLoader.whenIdle()
+        if (!active) return
+        await vaultLocalCover({ store: offlineStore, recordId: record.id, item, path, assetUrl: path, readBytes }).catch(() => {})
+        if (!active) return
+        libraryLoader.refreshCover(id)
+        cacheFillRegistry.publish({ galleryId: id, item: { id: item.id, entryId: coverEntryId(item.id, 'grid'), mimeType: 'image/jpeg', index: 0 } })
+      }
+    })().catch(() => {})
+    return () => { active = false }
+  }, [localCatalogue, viewerOpen, offlineStore, libraryLoader])
   const galleryOpenRef = useRef(false)
   galleryOpenRef.current = viewerOpen
   useEffect(() => {
@@ -1135,6 +1324,17 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       ...accountGalleries.filter((gallery) => gallery.hiddenAt).map((gallery) => gallery.slug),
     ]
     const bySlug = new Map(accountGalleries.map((gallery) => [gallery.slug, gallery]))
+    if (offlineStore === productionOfflineGalleryStore) {
+      const task = reconcileLibrary(productionVault, libraryLoader, ordered.map(slug => bySlug.get(slug)!), galleryIds, {
+        metered: () => networkConstrained(), yieldControl: libraryWarmupYield,
+      })
+      if (galleryOpenRef.current) task.pause()
+      coverWarmupRef.current = task
+      return () => {
+        if (coverWarmupRef.current === task) coverWarmupRef.current = null
+        task.cancel()
+      }
+    }
     const cells: CoverWarmupCell[] = []
     for (const slug of ordered) {
       const gallery = bySlug.get(slug)
@@ -1170,7 +1370,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       if (coverWarmupRef.current === warmup) coverWarmupRef.current = null
       warmup.cancel()
     }
-  }, [ownerSlug, accountGalleries, galleryIds, effectiveTier, offlineStore, libraryLoader])
+  }, [ownerSlug, accountGalleries, galleryIds, effectiveTier, offlineStore, libraryLoader, keyEpoch])
   useEffect(() => {
     const warmup = coverWarmupRef.current
     if (!warmup) return
@@ -1204,6 +1404,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const libraryLiveViewRef = useRef<LibraryViewMemory | null>(null)
   const librarySavedViewRef = useRef<LibraryViewMemory | null>(null)
   const libraryVisible = nav.screen.kind === 'library' && !galleryOpen
+  const canRefresh = libraryVisible && signedIn === true && !cameraRollOpen
+  useEffect(() => {
+    if (!canRefresh) return
+    const detach = attachPullToRefresh({
+      root: () => libraryLayoutElementRef.current,
+      ring: () => refreshRingRef.current,
+      enabled: () => overlayDepth() === 0,
+      refresh: () => refreshLibraryRef.current(),
+    })
+    const release = onRefreshCommand(() => {
+      showRing(refreshRingRef.current, 'busy', 1)
+      void refreshLibraryRef.current().then(() => showRing(refreshRingRef.current, 'idle'))
+    })
+    return () => { detach(); release() }
+  }, [canRefresh])
   // The peppiness epoch: each arrival at a visible Library re-measures the
   // time to every requested tile painted and the vault share behind those
   // paints. The probe read is window.__manoramaLibraryMetrics.snapshot().
@@ -1442,6 +1657,10 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     setLocalAddBusy(true)
     try {
       await removeLocalGallery(base, record)
+      if (offlineStore === productionOfflineGalleryStore) {
+        await productionVault.clearGallery(libraryScope(localCoverGalleryId(record.id))).catch(() => {})
+      }
+      forgetLinkedCoverSize(record.id)
       setLocalCatalogue(await loadLocalCatalogue())
       setRemoveLocalRecord(null)
       setAccountRevision((revision) => revision + 1)
@@ -1819,6 +2038,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     }
     const galleryId = galleryIds[gallery.slug]
     if (galleryId) libraryLoader.invalidate(galleryId)
+    if (galleryId && offlineStore === productionOfflineGalleryStore) {
+      await productionVault.clearGallery(libraryScope(galleryId)).catch(() => {})
+    }
     setAccountGalleries((previous) => previous?.filter((item) => item.slug !== gallery.slug) ?? null)
     setAccountRevision((revision) => revision + 1)
     setGalleryActionNote(keyRemoved
@@ -1926,40 +2148,19 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
    *  the one path that still reaches a device whose row expired or was swept:
    *  the server deletes every mirror that device published, read-only rows
    *  included, because the device and its presence are one record. */
-  const forgetMirrorDeviceConfirmed = async (gallery: DeviceGallery) => {
+  const forgetUnlistedDevice = async (deviceId: string) => {
     if (forgetDeviceBusy) return
     setForgetDeviceBusy(true)
     try {
-      await forgetDevice(base, gallery.deviceId)
-      setDevices((current) => current.filter((row) => row.id !== gallery.deviceId))
-      setDeviceGalleries((current) => current ? current.filter((row) => row.deviceId !== gallery.deviceId) : current)
-      setForgetMirrorGallery(null)
+      await forgetDevice(base, deviceId)
+      setDevices((current) => current.filter((row) => row.id !== deviceId))
+      setDeviceGalleries((current) => current ? current.filter((row) => row.deviceId !== deviceId) : current)
+      setForgetDeviceId(null)
       setGalleryActionNote('Forgot that device — its Local galleries are off the list.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'That device could not be forgotten.')
     } finally {
       setForgetDeviceBusy(false)
-    }
-  }
-
-  /** Remove one editable mirror row. Read-only rows never reach here — the
-   *  menu disables the action and points at the device forget instead, which
-   *  is the one way a read-only mirror leaves. The owning device's folder is
-   *  untouched; if that device is alive its next sync may publish the row
-   *  again, which is the owner-visible truth of where the gallery lives. */
-  const removeMirrorConfirmed = async (gallery: DeviceGallery) => {
-    if (removeMirrorBusy) return
-    if (gallery.readOnly) { setError(GALLERY_READ_ONLY_MESSAGE); return }
-    setRemoveMirrorBusy(true)
-    try {
-      await deleteDeviceGallery(base, gallery.id)
-      setDeviceGalleries((current) => current ? current.filter((row) => row.id !== gallery.id) : current)
-      setRemoveMirrorGallery(null)
-      setGalleryActionNote('Gallery removed — the folder on that device is untouched.')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'That gallery could not be removed.')
-    } finally {
-      setRemoveMirrorBusy(false)
     }
   }
 
@@ -2023,6 +2224,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           return readEmbeddedMetadata(fetchRangeReader(assetUrl)).catch(() => undefined)
         }}
         {...chromeProps}
+        onStageGround={statusBarGround.stage}
         onClose={returnToGalleries}
       />
     )
@@ -2063,6 +2265,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             onReturnToGalleries={returnToGalleries}
             allowFullscreen={false}
             suspended={suspendedViewer}
+            onStageGround={statusBarGround.stage}
             onPositionChange={(position) => { positionRef.current = position }}
             onOpenDetails={currentGallerySummary && ownerSlug === selection.owner ? () => {
               dispatchNav({ type: 'open-details', gallery: { kind: 'published', owner: selection.owner, slug: selection.slug }, from: 'viewer' })
@@ -2137,15 +2340,22 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   }
 
   const signOut = async () => {
+    coverWarmupRef.current?.cancel()
+    setOfflineCards([])
     libraryLoader.release()
     cacheFillRegistry.reset()
     dispatchNav({ type: 'signed-out' })
+    // A key sync still running must not put back what the purge takes.
+    retireKeySync()
     try {
       await clearAllEncryptedSources()
     } catch {
       // A failed verified purge must not trap sign-out — surviving keys
       // stay in the registry and are retried by the next purge.
     }
+    // The vault key leaves with the gallery keys it unwraps. One the device
+    // refuses to give up is not read again, and its removal is retried.
+    await clearKeySync().catch(() => {})
     await clearSessionToken()
     try {
       await billing?.signOut()
@@ -2233,6 +2443,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         setAccountDeleted(true)
         deletedNow = true
       }
+      retireKeySync()
       try {
         await clearAllEncryptedSources()
       } catch {
@@ -2240,6 +2451,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         // session teardown — surviving keys stay in the registry for the
         // next purge.
       }
+      await clearKeySync().catch(() => {})
       await clearSessionToken()
       try {
         await billing?.signOut()
@@ -2380,11 +2592,20 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const standaloneDeviceGalleries = deviceGalleries?.filter((gallery) =>
     !localIds.has(gallery.id) &&
     (!gallery.publicGallerySlug || !accountGalleries?.some((published) => published.slug === gallery.publicGallerySlug))) ?? []
+  // A gallery hidden on its own device stays out of the open index here too.
+  const visibleDeviceGalleries = standaloneDeviceGalleries.filter((gallery) => !gallery.hidden)
+  const hiddenDeviceGalleries = standaloneDeviceGalleries.filter((gallery) => gallery.hidden)
+  const openDeviceGallery = ownerSlug
+    ? (_gallery: DeviceGallery, slug: string) => { void enterGallery({ owner: ownerSlug, slug }) }
+    : undefined
   const galleryCount = accountProfile?.galleryCount ?? (allAccountGalleries.length + (deviceGalleries?.length ?? 0))
   const accountName = ownerName ?? ownerSlug ?? 'friend'
   const galleryRegion = foldLayout?.controlRegions[0]
   const libraryControlRegion = foldLayout?.controlRegions[1]
   const dividedLibrary = foldLayout?.mode === 'diptych' && Boolean(galleryRegion && libraryControlRegion)
+  // Only a pane that scrolls inside its own fold region limits how tall a
+  // row of covers may hang.
+  const wallPaneHeight = dividedLibrary ? galleryRegion?.height : undefined
   const libraryRegionStyle = (region: NonNullable<typeof galleryRegion> | undefined) => dividedLibrary && region ? {
     position: 'absolute', left: `${region.x}px`, top: `${region.y}px`,
     width: `${region.width}px`, height: `${region.height}px`,
@@ -2421,6 +2642,16 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       setGalleryActionNote(reason instanceof Error ? reason.message : 'That gallery could not be pinned')
     } finally { setGalleryActionBusy(null) }
   }
+  const hasEncryptedGalleries = accountGalleries?.some((gallery) => gallery.manifestVersion === 2 && gallery.id) ?? false
+  /** Settings' sync row. Whether the account has a passphrase decides what
+   *  the sheet asks for, so it is read first; an unreadable answer opens
+   *  nothing rather than offering to create a second vault. */
+  const openKeySync = async () => {
+    const status = await keyVaultStatus()
+    if (!status) { setGalleryActionNote('Connect to the internet to set up your sync passphrase.'); return }
+    setKeySyncSheet(status)
+  }
+  const unlockGallery = unlockSlug ? accountGalleries?.find((gallery) => gallery.slug === unlockSlug && gallery.id) ?? null : null
   const mutateGallery = async (gallery: GallerySummary) => {
     if (accountGalleries?.find((item) => item.slug === gallery.slug)?.readOnly) { setGalleryActionNote(GALLERY_READ_ONLY_MESSAGE); return }
     if (galleryActionBusy) return
@@ -2483,6 +2714,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // Library rather than flicker into this section first (the Catalogue's
   // savedOnlyGalleries contract).
   const cachedOnlyGalleries = cachedLibraryGalleries.filter((cached) => {
+    if (offlineCards.some(card => card.galleryId === cached.galleryId)) return false
     if (cached.owner !== ownerSlug) return true
     if (accountGalleries === null && !accountListFailed) return false
     return !(accountGalleries ?? []).some((gallery) => gallery.slug === cached.slug)
@@ -2522,6 +2754,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       : false
     const mediaCount = summaryMediaCount(gallery)
     const useRail = rail
+    const needsKey = Boolean(gallery.id && lockedIds.has(gallery.id))
     const visibleImages = gallery.images.filter((image) => !image.hidden)
     const coverImage = visibleImages[0]
     const GalleryPreview = useRail ? LibraryRail : LibraryCover
@@ -2533,7 +2766,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         title={title}
         encryptedGalleryId={gallery.manifestVersion === 2 ? gallery.id : undefined}
         onEncryptedCoverResolved={ownerSlug ? (cover) => persistResolvedCover(ownerSlug, gallery.slug, cover) : undefined}
-        onOpen={(index) => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, index)}
+        needsKey={needsKey}
+        keyEpoch={keyEpoch}
+        onOpen={(index) => {
+          if (!ownerSlug) return
+          // A locked gallery unlocks where it hangs, then opens.
+          if (needsKey) setUnlockSlug(gallery.slug)
+          else openSelectionAt(ownerSlug, gallery.slug, index)
+        }}
       />
     )
     return (
@@ -2550,14 +2790,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           </CompactCoverLongPress>
         )}
         <div class="lib-card-head">
-          <button
+          {useRail ? <button
             type="button"
             class="lib-card-title"
             onClick={() => ownerSlug && openSelectionAt(ownerSlug, gallery.slug, 0)}
             disabled={!ownerSlug}
           >
             <span class="lib-card-title-text">{title}</span>
-          </button>
+          </button> : null}
           <button
             type="button"
             class="lib-card-menu"
@@ -2611,7 +2851,6 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           />
         </CompactCoverLongPress>
         <div class="lib-card-head">
-          <button type="button" class="lib-card-title" onClick={() => openSelectionAt(gallery.owner, gallery.slug, 0)}><span class="lib-card-title-text">{galleryName(gallery)}</span></button>
           <button type="button" class="lib-card-menu" aria-label={`${galleryName(gallery)} saved-copy actions`} aria-haspopup="dialog" onClick={() => setCachedMenuGallery(gallery)}><span aria-hidden="true">···</span></button>
         </div>
         <p class="lib-card-sub">{formatMediaCount({ stills: gallery.frames.length - gallery.frames.filter((frame) => frame.video).length, videos: gallery.frames.filter((frame) => frame.video).length })} · Saved on this device{accountListFailed ? ' · account list unavailable' : accountGalleries ? ' · not in the online account list' : ' · account list pending'}</p>
@@ -2640,6 +2879,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const cloudGridItems = accountLayout.compact.map((slug) => (
     <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!)}</li>
   ))
+  const pinnedRows = offlineCards.length && ownerSlug
+    ? offlinePins.filter(({ card }) => offlineCards.includes(card)).map(({ card, images }) => (
+      <li key={card.galleryId}>
+        <article class="lib-card" data-lib-card={card.slug}>
+          <LibraryRail galleryId={card.galleryId} images={images} loader={libraryLoader} title={card.title}
+            onOpen={index => openSelectionAt(ownerSlug, card.slug, index)} />
+          <div class="lib-card-head">
+            <button type="button" class="lib-card-title" onClick={() => openSelectionAt(ownerSlug, card.slug, 0)}>
+              <span class="lib-card-title-text">{card.title}</span>
+            </button>
+          </div>
+        </article>
+      </li>
+    ))
+    : accountLayout.strips.map(slug => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)
 
   // Settings takes over the list column — the topbar stays mounted and the
   // gear becomes the way back.
@@ -2681,6 +2935,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       onRequestDelete={() => { void openDeleteConfirm() }}
       onConfirmDelete={() => { void deleteAccountForever() }}
       onCancelDelete={() => { setDeleteConfirming(false); setDeleteError(null) }}
+      keySync={hasEncryptedGalleries || keySyncEnrolled ? { enrolled: keySyncEnrolled, onOpen: () => { void openKeySync() } } : undefined}
       onBack={() => dispatchNav({ type: 'back' })}
     />
   ) : null
@@ -2700,7 +2955,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
 
   return (
     <>
-    <main ref={libraryLayoutElementRef} class="m-owner native-list-shell native-account-shell native-library-layout" style={librarySafeStyle} data-library-divided={dividedLibrary || undefined} data-library-settings={nav.screen.kind === 'settings' || undefined}>
+    <main ref={libraryLayoutElementRef} class="m-owner native-list-shell native-account-shell native-library-layout" style={librarySafeStyle} data-compact-fold={foldLayout?.mode === 'single' && foldLayout.horizontalSizeClass === 'compact' || undefined} data-library-divided={dividedLibrary || undefined} data-library-settings={nav.screen.kind === 'settings' || undefined}>
+      <RefreshRing ringRef={refreshRingRef} />
       {exploring ? <ExploreVisionary key={ownerSlug ?? ''} onClose={() => setExploring(false)}
         start={accountProfile?.cameraRollTrialAvailable ? async current => {
           const token = answeredTierRef.current?.token
@@ -2723,14 +2979,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           dispatchNav({ type: 'open-visionary', from: nav.screen.kind === 'settings' ? 'settings' : 'library' })
         }}>Subscription options</button> : null}
       </ExploreVisionary> : null}
-      <aside class="native-library-rail" style={libraryRegionStyle(libraryControlRegion)} aria-label="Library controls">
+      <aside class="native-library-rail" style={libraryRegionStyle(libraryControlRegion)} aria-label={cameraRollOpen ? 'Camera Roll controls' : 'Library controls'}>
         <div class="native-library-tools">
         <img class="m-topbar-logo" src="/manorama-merged-logo.png" alt="manorama" width="140" height="47" />
-        <div class="native-library-heading"><h1>Library</h1>
-        {/* The Library is one product with two mutually exclusive modes —
-            the toggle sits with the title so the modes read as peers, and
-            the row below carries the active mode's own actions. */}
-        <LibraryModeToggle cameraRollAllowed mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
+        {/* Library and Camera Roll are two places, not two modes of one:
+            the current place's name is the screen's title, and the row
+            below carries that place's own actions. */}
+        <div class="native-library-heading">
+        <LibraryPlaces cameraRollAllowed place={cameraRollOpen ? 'camera-roll' : 'library'} onPlace={(next, trigger) => {
           cameraRollTriggerRef.current = trigger
           if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
           if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
@@ -2872,7 +3128,39 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         {status === 'loading' && !manifest ? <p class="native-account-note" role="status">{galleryStatusMessage('loading')}</p> : null}
         {signedIn ? (
           <div class="native-account" data-account>
-            {accountListFailed ? (
+            {pinnedRows.length > 0 ? <section aria-labelledby="native-pinned-title">
+              <h2 class="lib-section-heading"><button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} aria-controls="native-pinned-list" onClick={() => setPinnedOpen((open) => !open)}>
+                <SectionChevron open={pinnedOpen} />
+                Pinned galleries <span class="lib-hidden-count">({pinnedRows.length})</span>
+              </button></h2>
+              {pinnedOpen ? <>
+                <ul id="native-pinned-list" class="native-gallery-list native-pinned-list" data-show-all={showAllPinned ? 'true' : undefined}>
+                  {pinnedRows}
+                </ul>
+                {pinnedRows.length > 3 ? (
+                  <button
+                    type="button"
+                    class="native-pinned-show-all"
+                    aria-expanded={showAllPinned ? 'true' : 'false'}
+                    aria-controls="native-pinned-list"
+                    onClick={() => setShowAllPinned((show) => !show)}
+                  >{showAllPinned ? 'Show fewer pinned' : `Show all ${pinnedRows.length} pinned`}</button>
+                ) : null}
+              </> : null}
+            </section> : null}
+            {offlineCards.length && ownerSlug ? (
+              <section aria-labelledby="offline-cloud-title">
+                <h2 class="lib-section-heading" id="offline-cloud-title">Cloud galleries</h2>
+                <NativeLibraryGrid id="native-cloud-list" paneHeight={wallPaneHeight}>
+                  {offlineCards.map(card => <li key={card.galleryId}>
+                    <article class="lib-card native-library-compact-card" data-cover-width={card.image.width} data-cover-height={card.image.height}>
+                      <LibraryCover galleryId={card.galleryId} images={[card.image]} title={card.title} loader={libraryLoader}
+                        onOpen={() => openSelectionAt(ownerSlug, card.slug, 0)} />
+                    </article>
+                  </li>)}
+                </NativeLibraryGrid>
+              </section>
+            ) : accountListFailed ? (
               <p class="native-account-note">
                 Your galleries could not be loaded.{' '}
                 <button type="button" class="m-btn m-btn--quiet native-retry" onClick={retryAccountLists}>
@@ -2881,32 +3169,12 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
               </p>
             ) : null}
             {visibleAccountGalleries.length > 0 ? (<>
-              {accountLayout.strips.length > 0 ? <section aria-labelledby="native-pinned-title">
-                <h2 class="lib-section-heading"><button type="button" id="native-pinned-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={pinnedOpen ? 'true' : 'false'} aria-controls="native-pinned-list" onClick={() => setPinnedOpen((open) => !open)}>
-                  <SectionChevron open={pinnedOpen} />
-                  Pinned galleries <span class="lib-hidden-count">({accountLayout.strips.length})</span>
-                </button></h2>
-                {pinnedOpen ? <>
-                  <ul id="native-pinned-list" class="native-gallery-list native-pinned-list" data-show-all={showAllPinned ? 'true' : undefined}>
-                    {accountLayout.strips.map((slug) => <li key={slug}>{accountGalleryRow(accountBySlug.get(slug)!, true)}</li>)}
-                  </ul>
-                  {accountLayout.strips.length > 3 ? (
-                    <button
-                      type="button"
-                      class="native-pinned-show-all"
-                      aria-expanded={showAllPinned ? 'true' : 'false'}
-                      aria-controls="native-pinned-list"
-                      onClick={() => setShowAllPinned((show) => !show)}
-                    >{showAllPinned ? 'Show fewer pinned' : `Show all ${accountLayout.strips.length} pinned`}</button>
-                  ) : null}
-                </> : null}
-              </section> : null}
               {accountLayout.compact.length > 0 ? <section aria-labelledby="native-cloud-title">
                 <h2 class="lib-section-heading"><button type="button" id="native-cloud-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={cloudOpen ? 'true' : 'false'} aria-controls="native-cloud-list" onClick={() => setCloudOpen((open) => !open)}>
                   <SectionChevron open={cloudOpen} />
                   Cloud galleries <span class="lib-hidden-count">({accountLayout.compact.length})</span>
                 </button></h2>
-                {cloudOpen ? <NativeLibraryGrid id="native-cloud-list">
+                {cloudOpen ? <NativeLibraryGrid id="native-cloud-list" paneHeight={wallPaneHeight}>
                   {cloudGridItems}
                 </NativeLibraryGrid> : null}
               </section> : null}
@@ -2919,80 +3187,64 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             ) : null}
           </div>
         ) : null}
-        {(ownLocalGalleries.length + standaloneDeviceGalleries.length) > 0 ? (
-          /* This phone's own records open the shared viewer over the copied
-             originals; mirror rows are title, count and the device pill.
-             Neither is a subscription entitlement. */
+        {localCatalogue && ownLocalGalleries.length > 0 ? (
+          /* Only what is on this device hangs here: its records open the
+             shared viewer over the copied originals, and their covers join
+             the same wall as Cloud galleries. Not a subscription entitlement. */
           <section aria-labelledby="native-local-title" class="native-account" data-local-galleries>
             <h2 class="lib-section-heading"><button type="button" id="native-local-title" class="lib-section-title lib-hidden-toggle" aria-expanded={localOpen ? 'true' : 'false'} aria-controls="native-local-list" onClick={() => setLocalOpen((open) => !open)}>
               <SectionChevron open={localOpen} />
-              Local galleries <span class="lib-hidden-count">({ownLocalGalleries.length + standaloneDeviceGalleries.length})</span>
+              Local galleries <span class="lib-hidden-count">({ownLocalGalleries.length})</span>
             </button></h2>
-            {localOpen ? <div id="native-local-list">
-            {ownLocalGalleries.length > 0 && localCatalogue ? (
-              <ul class="lib-device-grid">
-                {ownLocalGalleries.map((record) => deviceTileCard(
-                  {
-                    id: record.id,
-                    title: record.title,
-                    itemCount: record.itemCount,
-                    deviceId: localCatalogue.deviceId,
-                    sourceKind: record.sourceKind,
-                    readOnly: record.readOnly,
-                    updatedAt: record.lastSeenAt,
-                  },
-                  devices,
-                  {
-                    onOpen: () => void enterLocalGallery(record),
-                    action: (
-                      <button
-                        type="button"
-                        class="lib-card-menu"
-                        aria-label={`${record.title} actions`}
-                        aria-haspopup="dialog"
-                        onClick={() => setLocalMenuRecord(record)}
-                      ><span aria-hidden="true">···</span></button>
-                    ),
-                  },
-                ))}
-              </ul>
+            {localOpen ? (
+              <NativeLibraryGrid id="native-local-list" paneHeight={wallPaneHeight}>
+                {ownLocalGalleries.map((record) => {
+                  const item = coverItemFor(record)
+                  // A linked Camera Roll record's item carries no shape of
+                  // its own; the stored cover's remembered one stands in.
+                  const linked = isReferencedRecord(record) ? linkedCoverSizes[record.id] : undefined
+                  const shaped = item && linked?.itemId === item.id ? { ...item, width: linked.width, height: linked.height } : item
+                  const cover = shaped && offlineStore === productionOfflineGalleryStore ? shaped : undefined
+                  return <li key={record.id} class="native-folder-card" data-gallery-card={`device:${record.id}`} data-read-only={record.readOnly ? 'true' : undefined}>
+                    <article class="lib-card native-library-compact-card" data-cover-width={cover ? cover.width ?? 1024 : undefined} data-cover-height={cover ? cover.height ?? 1024 : undefined}>
+                      <CompactCoverLongPress onMenu={() => setLocalMenuRecord(record)}>
+                        <LibraryCover galleryId={localCoverGalleryId(record.id)} title={record.title} loader={libraryLoader}
+                          images={cover ? [{ id: cover.id, libraryOnly: localCoverIdentity(cover.id), filename: 'cover.jpg',
+                            src: '', alt: '', width: cover.width ?? 1024, height: cover.height ?? 1024 }] : []}
+                          onOpen={() => void enterLocalGallery(record)} />
+                      </CompactCoverLongPress>
+                      <div class="lib-card-head"><button type="button" class="lib-card-menu" aria-label={`${record.title} actions`}
+                        aria-haspopup="dialog" onClick={() => setLocalMenuRecord(record)}><span aria-hidden="true">···</span></button>
+                      </div>
+                    </article>
+                  </li>
+                })}
+              </NativeLibraryGrid>
             ) : null}
-            <DeviceGalleriesGrid
-              galleries={standaloneDeviceGalleries}
-              devices={devices}
-              action={(gallery) => gallery.deviceId === localCatalogue?.deviceId ? null : (
-                <button
-                  type="button"
-                  class="lib-card-menu"
-                  aria-label={`${gallery.title} actions`}
-                  aria-haspopup="dialog"
-                  onClick={() => setMirrorMenuGallery(gallery)}
-                ><span aria-hidden="true">···</span></button>
-              )}
-              onOpen={(gallery) => {
-                if (gallery.publicGallerySlug && ownerSlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
-              }}
-            />
-            </div> : null}
           </section>
         ) : null}
+        <OtherDevicesSection idPrefix="native-elsewhere" class="native-account" open={elsewhereOpen} onToggle={() => setElsewhereOpen((open) => !open)}
+          galleries={visibleDeviceGalleries} devices={devices} onOpen={openDeviceGallery} onForget={setForgetDeviceId} />
         {cachedOnlyGalleries.length > 0 ? (
           <div class="native-account" data-cached-library>
             <h2 class="lib-section-title">Saved on this device <span class="lib-section-count">({cachedOnlyGalleries.length})</span></h2>
-            <NativeLibraryGrid>
+            <NativeLibraryGrid paneHeight={wallPaneHeight}>
               {cachedOnlyGalleries.map((gallery) => <li key={gallery.galleryId}>{cachedGalleryRow(gallery)}</li>)}
             </NativeLibraryGrid>
           </div>
         ) : null}
-        {hiddenAccountGalleries.length > 0 ? (
+        {hiddenAccountGalleries.length + hiddenDeviceGalleries.length > 0 ? (
           <section aria-labelledby="native-hidden-title">
             <h2 class="lib-section-heading"><button type="button" id="native-hidden-title" class="lib-section-title lib-compact-title lib-hidden-toggle" aria-expanded={hiddenOpen ? 'true' : 'false'} aria-controls="native-hidden-list" onClick={() => setHiddenOpen((open) => !open)}>
               <SectionChevron open={hiddenOpen} />
-              Hidden galleries <span class="lib-hidden-count">({hiddenAccountGalleries.length})</span>
+              Hidden galleries <span class="lib-hidden-count">({hiddenAccountGalleries.length + hiddenDeviceGalleries.length})</span>
             </button></h2>
-            {hiddenOpen ? <NativeLibraryGrid id="native-hidden-list">
-              {hiddenAccountGalleries.map((gallery) => <li key={gallery.slug}>{accountGalleryRow(gallery)}</li>)}
-            </NativeLibraryGrid> : null}
+            {hiddenOpen ? <div id="native-hidden-list">
+              {hiddenAccountGalleries.length ? <NativeLibraryGrid paneHeight={wallPaneHeight}>
+                {hiddenAccountGalleries.map((gallery) => <li key={gallery.slug}>{accountGalleryRow(gallery)}</li>)}
+              </NativeLibraryGrid> : null}
+              {hiddenDeviceGalleries.length ? <DeviceIndex galleries={hiddenDeviceGalleries} devices={devices} onOpen={openDeviceGallery} onForget={setForgetDeviceId} /> : null}
+            </div> : null}
           </section>
         ) : null}
         </>}
@@ -3073,61 +3325,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         </div>
       </Sheet>
     ) : null}
-    {mirrorMenuGallery ? (
-      <Sheet open onClose={() => setMirrorMenuGallery(null)} title={mirrorMenuGallery.title}>
-        <div class="lib-menu">
-          {mirrorMenuGallery.publicGallerySlug && ownerSlug ? (
-            <button type="button" onClick={() => {
-              const gallery = mirrorMenuGallery
-              setMirrorMenuGallery(null)
-              if (gallery.publicGallerySlug) enterGallery({ owner: ownerSlug, slug: gallery.publicGallerySlug })
-            }}>Open gallery</button>
-          ) : null}
-          {/* Read-only mirrors cannot be deleted one at a time — but the
-              device-level forget is the documented exception, so the note
-              names the way out instead of leaving a dead end. */}
-          {mirrorMenuGallery.readOnly ? (
-            <p class="m-note" role="status">{GALLERY_READ_ONLY_MESSAGE}</p>
-          ) : null}
-          <button type="button" class="lib-menu-danger" disabled={mirrorMenuGallery.readOnly === true} onClick={() => {
-            const gallery = mirrorMenuGallery
-            setMirrorMenuGallery(null)
-            setRemoveMirrorGallery(gallery)
-          }}>Remove gallery…</button>
-          <button type="button" class="lib-menu-danger" onClick={() => {
-            const gallery = mirrorMenuGallery
-            setMirrorMenuGallery(null)
-            setForgetMirrorGallery(gallery)
-          }}>Forget that device…</button>
-        </div>
-      </Sheet>
-    ) : null}
-    {forgetMirrorGallery ? (() => {
-      const device = findDevice(devices, forgetMirrorGallery.deviceId)
-      const name = device ? deviceShortName(device, devices) : 'that device'
-      const count = (deviceGalleries ?? []).filter((row) => row.deviceId === forgetMirrorGallery.deviceId).length
-      return (
-      <Sheet open onClose={() => { if (!forgetDeviceBusy) setForgetMirrorGallery(null) }} title={`Forget ${name}?`} dismissible={!forgetDeviceBusy}>
-        <p>{count === 1 ? 'Its Local gallery' : `Its ${count} Local galleries`} — read-only or not — {count === 1 ? 'leaves' : 'leave'} this account. The originals on that device are untouched.</p>
-        <div class="m-form-inline">
-          <button type="button" class="m-btn m-btn--destructive" disabled={forgetDeviceBusy} onClick={() => void forgetMirrorDeviceConfirmed(forgetMirrorGallery)}>
-            {forgetDeviceBusy ? 'Forgetting…' : 'Forget device'}
-          </button>
-          <button type="button" class="m-btn m-btn--secondary" disabled={forgetDeviceBusy} onClick={() => setForgetMirrorGallery(null)}>Cancel</button>
-        </div>
-      </Sheet>
-      )
-    })() : null}
-    {removeMirrorGallery ? (
-      <Sheet open onClose={() => { if (!removeMirrorBusy) setRemoveMirrorGallery(null) }} title={`Remove “${removeMirrorGallery.title}” from manorama?`} dismissible={!removeMirrorBusy}>
-        <p>The folder on that device is untouched. If that device is still in use, its next sync may publish the gallery again.</p>
-        <div class="m-form-inline">
-          <button type="button" class="m-btn m-btn--destructive" disabled={removeMirrorBusy} onClick={() => void removeMirrorConfirmed(removeMirrorGallery)}>
-            {removeMirrorBusy ? 'Removing…' : 'Remove gallery'}
-          </button>
-          <button type="button" class="m-btn m-btn--secondary" disabled={removeMirrorBusy} onClick={() => setRemoveMirrorGallery(null)}>Cancel</button>
-        </div>
-      </Sheet>
+    {forgetDeviceId ? (
+      <ForgetDeviceSheet deviceId={forgetDeviceId} galleries={deviceGalleries ?? []} devices={devices} busy={forgetDeviceBusy}
+        onForget={() => void forgetUnlistedDevice(forgetDeviceId)} onClose={() => setForgetDeviceId(null)} />
     ) : null}
     {shareFallback}
     {cachedMenuGallery ? (
@@ -3163,7 +3363,22 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         onClose={() => setOpenMenuSlug(null)}
         title={galleryName(menuGallery)}
       >
+        {/* The wall carries only the photograph and its title, so the facts
+            a card used to print under it are stated here instead. */}
+        {(() => {
+          const count = summaryMediaCount(menuGallery)
+          const menuGalleryId = galleryIds[menuGallery.slug] ?? ''
+          const summary = menuGalleryId ? vaultGalleries.get(menuGalleryId) : undefined
+          return <p class="lib-menu-facts">
+            {formatMediaCount({ stills: count.stills, videos: count.videos })}
+            {menuGallery.readOnly ? ' · Read-only' : ''}
+            {savedCopyComplete(summary, menuGallery) ? ' · Saved on this device' : ''}
+          </p>
+        })()}
         <div class="lib-menu" role="group" aria-label={`${galleryName(menuGallery)} actions`}>
+          {menuGallery.id && lockedIds.has(menuGallery.id) ? (
+            <button type="button" onClick={() => { setOpenMenuSlug(null); setUnlockSlug(menuGallery.slug) }}>Unlock on this device</button>
+          ) : null}
           <button type="button" disabled={galleryActionBusy !== null} onClick={() => void toggleGalleryPin(menuGallery)}>{menuGallery.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
           <button type="button" disabled={galleryActionBusy !== null || menuGallery.readOnly} onClick={() => { setOpenMenuSlug(null); void toggleGalleryHidden(menuGallery) }}>{menuGallery.hiddenAt ? 'Unhide gallery' : 'Hide this gallery'}</button>
           <button type="button" onClick={() => { setOpenMenuSlug(null); void shareGallery(menuGallery) }}>Copy link</button>
@@ -3191,6 +3406,60 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           }}>More settings…</button>
         </div>
       </Sheet>
+    ) : null}
+    {unlockGallery && ownerSlug ? (
+      <UnlockGallerySheet
+        key={unlockGallery.slug}
+        gallery={{ id: unlockGallery.id, slug: unlockGallery.slug, sourceUrl: unlockGallery.sourceUrl, readOnly: unlockGallery.readOnly, title: galleryName(unlockGallery) }}
+        galleries={accountGalleries ?? []}
+        hints={unlockHintsState}
+        onClose={() => setUnlockSlug(null)}
+        onUnlocked={(count, kept) => {
+          const slug = unlockGallery.slug
+          setUnlockSlug(null)
+          if (!kept) setGalleryActionNote(`Unlocked, but ${nativeDeviceLabel()} could not keep your sync passphrase. You will be asked for it again.`)
+          else if (count > 1) setGalleryActionNote(`${count} galleries unlocked on ${nativeDeviceLabel()}`)
+          openSelectionAt(ownerSlug, slug, 0)
+        }}
+      />
+    ) : null}
+    {unlockForeign ? (
+      <UnlockGallerySheet
+        key={`${unlockForeign.owner}/${unlockForeign.slug}`}
+        gallery={{ id: unlockForeign.id, slug: unlockForeign.slug, sourceUrl: unlockForeign.sourceUrl, title: unlockForeign.title }}
+        offerSync={false}
+        galleries={[]}
+        hints={NO_UNLOCK_HINTS}
+        onClose={() => setUnlockForeign(null)}
+        onUnlocked={() => {
+          const { owner, slug, id } = unlockForeign
+          setUnlockForeign(null)
+          setFrameKick({ index: 0, nonce: 0 })
+          enterGallery({ owner, slug, galleryId: id })
+        }}
+      />
+    ) : null}
+    {keySyncSheet ? (
+      <UnlockGallerySheet
+        galleries={accountGalleries ?? []}
+        hints={{ ...keySyncSheet, synced: new Set() }}
+        enrolled={keySyncEnrolled}
+        onReset={(result) => {
+          setKeySyncSheet(null)
+          setKeySyncEnrolled(!result.notKept)
+          setGalleryActionNote(keySyncResetNotice(result))
+        }}
+        onClose={() => setKeySyncSheet(null)}
+        onUnlocked={(count, kept) => {
+          setKeySyncSheet(null)
+          setKeySyncEnrolled(kept)
+          setGalleryActionNote(!kept
+            ? `${nativeDeviceLabel()} could not keep your sync passphrase. You will be asked for it again.`
+            : count > 0
+            ? `${count} ${count === 1 ? 'gallery' : 'galleries'} unlocked on ${nativeDeviceLabel()}`
+            : `Sync passphrase is on for ${nativeDeviceLabel()}`)
+        }}
+      />
     ) : null}
     {postToX && ownerSlug ? (
       <PostToX

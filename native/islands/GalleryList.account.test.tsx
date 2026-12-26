@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,6 +14,9 @@ import { configureEncryptedDisplayKeyStore, releaseEncryptedGallery } from '../.
 import { offlineGalleryId, type OfflineGalleryStore, type OfflineGridGallery } from '../lib/offline-gallery'
 import { GALLERY_STREAM_ONLY_KEY, galleryPolicyKey } from '../lib/vault-settings'
 import { newCatalogue, serializeLocalCatalogue, type LocalGalleryRecord } from '../../desktop/lib/catalogue'
+import { cacheVaultKey, configureKeyVault, createVault, wrapSourceForVault, type OwnerVaultRecord, type WrappedGalleryKey } from '../../app/lib/key-vault'
+import { installNativeKeyVault, configureKeyCustody, resetGalleryKeySubscribers } from '../lib/key-sync'
+import { nativeGalleryKeyStore } from '../lib/gallery-key-store'
 
 /**
  * Exercise entitlement changes and reconnects through a mounted account
@@ -41,6 +44,17 @@ const settle = async () => {
     runFrames()
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
+}
+
+/** Galleries that live on other devices sit in a register that starts
+ *  folded; open it the way an owner would. */
+const openOtherDevices = async (container: HTMLElement) => {
+  const toggle = container.querySelector<HTMLButtonElement>('#native-elsewhere-title')
+  if (toggle?.getAttribute('aria-expanded') === 'false') {
+    toggle.click()
+    await settle()
+  }
+  return container.querySelector('[data-other-devices]') as HTMLElement
 }
 
 let dom: Window
@@ -233,13 +247,15 @@ describe('signed-in account area', () => {
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
   type ApiStubs = {
-    galleries?: Response | Promise<Response> | (() => Response)
+    galleries?: Response | Promise<Response> | (() => Response | Promise<Response>)
     account?: Response
     deviceGalleries?: Response
     devices?: Response | (() => Response)
     scan?: Response | (() => Response)
     import?: () => Response
     mutation?: (url: string, init?: RequestInit) => Response | undefined
+    /** The key-vault routes, answered ahead of the gallery catch-all. */
+    keyVault?: (url: string, init?: RequestInit) => Response | undefined
     fallback?: (url: string, init?: RequestInit) => Response
   }
   const stubFetch = (stubs: ApiStubs = {}) => {
@@ -248,6 +264,9 @@ describe('signed-in account area', () => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
       calls.push({ url, init })
       if (url.endsWith('/api/galleries/creation-access')) return json({ ok: true })
+      if (url.endsWith('/api/account/key-vault') || /\/api\/galleries\/[^/]+\/key$/.test(url)) {
+        return stubs.keyVault?.(url, init) ?? json(url.endsWith('/key') ? { key: null } : { vault: null })
+      }
       // The verify scan is its own call — before the create catch-all,
       // which also matches the /api/galleries prefix.
       if (url.includes('/api/galleries/scan') && init?.method === 'POST') {
@@ -302,7 +321,7 @@ describe('signed-in account area', () => {
     ...overrides,
   })
 
-  const mountAccount = (options: { billing?: BillingState; client?: RevenueCatBilling; store?: OfflineGalleryStore; linkConflict?: string; onClearLinkConflict?: () => void } = {}) => {
+  const mountAccount = (options: { billing?: BillingState; client?: RevenueCatBilling; store?: OfflineGalleryStore; linkConflict?: string; onClearLinkConflict?: () => void; deepLink?: { owner: string; slug: string } } = {}) => {
     const Harness = () => {
       const [billingState] = useState<BillingState | undefined>(options.billing)
       return (
@@ -314,6 +333,7 @@ describe('signed-in account area', () => {
           offlineStore={options.store}
           linkConflict={options.linkConflict}
           onClearLinkConflict={options.onClearLinkConflict}
+          deepLinkSelection={options.deepLink}
         />
       )
     }
@@ -355,6 +375,9 @@ describe('signed-in account area', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     restoreLocalStorage()
+    // The mount is wiped without effect cleanup; its key subscription must
+    // not outlive the document it would re-render into.
+    resetGalleryKeySubscribers()
     delete (dom as unknown as Record<string, unknown>).__MANORAMA_IOS_LAYOUT__
     dom.document.body.innerHTML = ''
   })
@@ -488,71 +511,19 @@ describe('signed-in account area', () => {
       { id: 'second', ref: 'second', filename: 'second.jpg', src: 'https://cdn.example/second.jpg', width: 800, height: 1200 },
     ]
     stubFetch({ galleries: json({ galleries: ['kashmir', 'inlet', 'opal', 'coral'].map((slug) => accountSummary({ slug, title: slug, images: covers })) }) })
-    // A ResizeObserver the test can re-fire — the island reads the gallery
-    // pane's content width to decide cover vs rail.
-    const observed: { callback: ResizeObserverCallback; elements: Element[] }[] = []
-    const previousObserver = globals.ResizeObserver
-    globals.ResizeObserver = class {
-      callback: ResizeObserverCallback
-      elements: Element[] = []
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback
-        observed.push(this as unknown as { callback: ResizeObserverCallback; elements: Element[] })
-      }
-      observe(element: Element) {
-        this.elements.push(element)
-        this.callback([], this as unknown as ResizeObserver)
-      }
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver
-    try {
-      const { container } = mountAccount({ billing: entitlement('free') })
-      await settle()
-      // An unlaid-out pane reports no width and uses the same compact card
-      // it keeps at phone width — narrowness is a grid concern, not a reason
-      // to download a whole filmstrip for every gallery.
-      let card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
-      expect(card.className).toContain('native-library-compact-card')
-      expect(card.querySelector('.native-library-cover')).not.toBeNull()
-      expect(card.querySelector('.lib-rail')).toBeNull()
-
-      const pane = container.querySelector('.native-list-card') as HTMLElement
-      const watcher = observed.find((instance) => instance.elements.includes(pane))
-      Object.defineProperty(pane, 'clientWidth', { value: 400, configurable: true })
-      watcher?.callback([], watcher as unknown as ResizeObserver)
-      await settle()
-
-      // Phone width: the unpinned card remains one cover. A future narrow-
-      // width rail swap would fail here whether or not it reintroduces the
-      // pane ResizeObserver.
-      card = container.querySelector('[data-lib-card="kashmir"]') as HTMLElement
-      expect(card.className).toContain('native-library-compact-card')
-      expect(card.querySelector('.native-library-cover')).not.toBeNull()
-      expect(card.querySelector('.lib-rail')).toBeNull()
-
-      // With the grid itself measured at the phone pane's 371px, the island
-      // adopts the three-column masonry in feed order — not a one-column
-      // cover list and not a CSS column reordering.
-      const list = container.querySelector('#native-cloud-list') as HTMLUListElement
-      Object.defineProperty(list, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({ width: 371, height: 0, x: 0, y: 0, top: 0, left: 0, right: 371, bottom: 0, toJSON: () => ({}) }),
-      })
-      const gridWatcher = observed.find((instance) => instance.elements.includes(list))
-      gridWatcher?.callback([], gridWatcher as unknown as ResizeObserver)
-      await settle()
-      expect(list.dataset.masonry).toBe('on')
-      expect(list.style.getPropertyValue('--native-library-cols')).toBe('3')
-      const tiles = [...list.querySelectorAll<HTMLElement>(':scope > li')]
-      expect(tiles.slice(0, 3).map((tile) => tile.style.gridColumn)).toEqual(['1 / span 1', '2 / span 1', '3 / span 1'])
-      expect(tiles.map((tile) => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card'))).toEqual(['kashmir', 'inlet', 'opal', 'coral'])
-    } finally {
-      globals.ResizeObserver = previousObserver
+    const { container } = mountAccount({ billing: entitlement('free') })
+    await settle()
+    const tiles = [...container.querySelectorAll('#native-cloud-list > li')]
+    expect(tiles.map(tile => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')))
+      .toEqual(['kashmir', 'inlet', 'opal', 'coral'])
+    for (const tile of tiles) {
+      expect(tile.querySelectorAll('.native-library-cover')).toHaveLength(1)
+      expect(tile.querySelector('.lib-rail')).toBeNull()
+      expect(tile.getAttribute('style')).toBeNull()
     }
   })
 
-  test('compact tiles expose cover, title and menu as sibling controls in feed order', async () => {
+  test('each compact tile has a single open control and a separate menu in feed order', async () => {
     installLocalStorage()
     signInStorage()
     const image = { id: 'first', ref: 'first', filename: 'first.jpg', src: 'https://cdn.example/first.jpg', width: 1200, height: 800 }
@@ -568,7 +539,10 @@ describe('signed-in account area', () => {
     const menu = card.querySelector('.lib-card-menu') as HTMLButtonElement
     const title = card.querySelector('.lib-card-title') as HTMLButtonElement
     expect(cover.getAttribute('aria-label')).toBe('Open Kashmir')
-    expect(cover.closest('.lib-card-head')).toBeNull()
+    expect(cover).toBe(title)
+    expect(cover.querySelector('.native-library-cover-slot')).not.toBeNull()
+    expect(card.querySelectorAll('button')).toHaveLength(2)
+    expect(card.querySelector('button button')).toBeNull()
     expect(menu.closest('.native-library-cover-slot')).toBeNull()
     expect(cover.contains(menu)).toBe(false)
     expect(menu.contains(cover)).toBe(false)
@@ -577,8 +551,7 @@ describe('signed-in account area', () => {
     expect(title.textContent).toBe('Kashmir')
     expect(card.dataset.coverWidth).toBe('1200')
     expect(card.dataset.coverHeight).toBe('800')
-    // Set adoption remains useful even before the phone-width hook activates:
-    // assistive technology can announce position without the visual columns.
+    // Assistive position follows source order, not cover geometry.
     const item = card.closest('li') as HTMLLIElement
     expect(item.dataset.posinset).toBe('1')
     expect(item.dataset.setsize).toBe('2')
@@ -780,6 +753,265 @@ describe('signed-in account area', () => {
       URL.createObjectURL = priorCreateObjectURL
       URL.revokeObjectURL = priorRevokeObjectURL
     }
+  })
+
+  describe('unlocking encrypted galleries in the app', () => {
+    const COAST = { id: '0123456789abcdef0123456789abcde1', slug: 'coast', title: 'Coast', keyless: 'https://mega.nz/folder/AbCdEf12' }
+    const NIGHT = { id: '0123456789abcdef0123456789abcde2', slug: 'night', title: 'Night', keyless: 'https://mega.nz/folder/ZyXwVu98' }
+    const keyed = (gallery: { keyless: string }) => `${gallery.keyless}#c2VjcmV0LWtleS1mb3ItdGVzdHM`
+    const encryptedSummary = (gallery: typeof COAST) => accountSummary({
+      id: gallery.id, slug: gallery.slug, title: gallery.title, manifestVersion: 2, sourceUrl: gallery.keyless, imageCount: 1,
+      images: [{
+        id: `mega-${gallery.slug}`, ref: 'node-1', filename: 'one.jpg', src: '', width: 4000, height: 3000, alt: '', placeholder: '',
+        media: { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: gallery.keyless.split('/').pop(), nodeId: 'node-1' },
+        contentVersion: 'a'.repeat(64),
+      }],
+    })
+    const storedKey = (id: string) => [...storage.entries()].find(([key]) => key.endsWith(`manorama.gallery-key.v1.${id}`))?.[1]
+    const vaultKeyStored = () => [...storage.keys()].some((key) => key.endsWith('manorama.vault-key.v1'))
+    const until = async (condition: () => boolean) => {
+      for (let round = 0; round < 200 && !condition(); round += 1) {
+        runFrames()
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      await settle()
+      expect(condition()).toBe(true)
+    }
+    /** Type, let the controlled field re-render, then submit the sheet. */
+    const enter = async (container: HTMLElement, field: string, value: string) => {
+      const input = container.querySelector(field) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event)
+      await settle()
+      ;(container.querySelector('#m-unlock-gallery-form') as HTMLFormElement)
+        .dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+    }
+    const tile = (container: HTMLElement, slug: string) =>
+      container.querySelector(`[data-lib-card="${slug}"] [data-lib-cover]`) as HTMLButtonElement
+    const step = (container: HTMLElement) => container.querySelector('#m-unlock-gallery-form')?.getAttribute('data-unlock-step') ?? null
+
+    // Mounts from files run earlier in this process may still be subscribed.
+    // The desktop shell's tests point key custody at the Keychain.
+    beforeEach(() => { resetGalleryKeySubscribers(); configureKeyCustody(nativeGalleryKeyStore) })
+    afterEach(() => {
+      configureKeyVault({ slot: null, request: null })
+      mock.module('../../app/lib/encrypted-client', () => encryptedClientModule)
+    })
+
+    test('one sync passphrase entry on a locked tile unlocks every synced gallery', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      // Another device turned sync on earlier: the server holds ciphertext.
+      const { vaultKey, record } = await createVault('harbour lights')
+      const wrapped: Record<string, WrappedGalleryKey> = {
+        coast: await wrapSourceForVault(vaultKey, keyed(COAST), COAST.id),
+        night: await wrapSourceForVault(vaultKey, keyed(NIGHT), NIGHT.id),
+      }
+      const vault: OwnerVaultRecord & { updatedAt: string } = { ...record, updatedAt: '2026-12-01T00:00:00.000Z' }
+      stubFetch({
+        galleries: json({ galleries: [encryptedSummary(COAST), encryptedSummary(NIGHT)] }),
+        keyVault: (url) => {
+          if (url.endsWith('/api/account/key-vault')) return json({ vault })
+          const slug = url.split('/').at(-2)!
+          return json({ key: wrapped[slug] ? { ...wrapped[slug], updatedAt: '2026-12-01T00:00:00.000Z' } : null })
+        },
+      })
+      const { container } = mountAccount()
+      await until(() => tile(container, 'coast')?.getAttribute('data-needs-key') === 'true')
+
+      expect(tile(container, 'coast').getAttribute('aria-label')).toBe('Unlock Coast')
+      expect(tile(container, 'night').getAttribute('data-needs-key')).toBe('true')
+      // The key-vault reads carry this device's session, never a key.
+      const vaultRead = calls.find((call) => call.url === 'https://manorama.xyz/api/account/key-vault')
+      expect((vaultRead?.init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token-1')
+
+      tile(container, 'coast').click()
+      await until(() => step(container) === 'passphrase')
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Unlock “Coast”')
+
+      await enter(container, '#m-unlock-passphrase', 'harbor lights')
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('That passphrase did not unlock your galleries.')
+      expect(storedKey(COAST.id)).toBeUndefined()
+      expect(vaultKeyStored()).toBe(false)
+
+      await enter(container, '#m-unlock-passphrase', 'harbour lights')
+      await until(() => step(container) === null)
+
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(storedKey(NIGHT.id)).toBe(keyed(NIGHT))
+      expect(vaultKeyStored()).toBe(true)
+      expect(container.querySelector('.admin-toast')?.textContent).toBe('2 galleries unlocked on this iPhone')
+      // Nothing went to the server but reads.
+      expect(calls.filter((call) => call.url.includes('key') && call.init?.method === 'PUT')).toEqual([])
+    })
+
+    test('without a synced key the tile takes the gallery’s own link, and offers sync once', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      const opened: string[] = []
+      mock.module('../../app/lib/encrypted-client', () => ({
+        openEncryptedSource: async (source: string) => {
+          opened.push(source)
+          return { provider: 'mega', sourceUrl: source.split('#')[0], listing: Promise.resolve({ title: 'Coast', images: [] }), materialize: async () => null, dispose: () => {} }
+        },
+      }))
+      stubFetch({ galleries: json({ galleries: [encryptedSummary(COAST)] }) })
+      const { container } = mountAccount()
+      await until(() => tile(container, 'coast')?.getAttribute('data-needs-key') === 'true')
+
+      // The actions sheet reaches the same unlock.
+      ;(container.querySelector('[data-lib-card="coast"] .lib-card-menu') as HTMLButtonElement).click()
+      await settle()
+      const unlock = [...container.querySelectorAll('.lib-menu button')].find((button) => button.textContent === 'Unlock on this device') as HTMLButtonElement
+      expect(unlock).toBeDefined()
+      unlock.click()
+      // The key is on another device; the link is the way round that.
+      await until(() => step(container) === 'elsewhere')
+      ;(container.querySelector('.native-unlock-other') as HTMLButtonElement).click()
+      await until(() => step(container) === 'link')
+
+      await enter(container, '#m-unlock-link', keyed(NIGHT))
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('That link opens a different album than this gallery.')
+      expect(opened).toEqual([])
+      expect(storedKey(COAST.id)).toBeUndefined()
+
+      await enter(container, '#m-unlock-link', keyed(COAST))
+      await until(() => step(container) === 'offer')
+      expect(opened[0]).toBe(keyed(COAST))
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Unlock on every device?')
+
+      const notNow = [...container.querySelectorAll('#m-unlock-gallery-form button')].find((button) => button.textContent === 'Not now') as HTMLButtonElement
+      notNow.click()
+      await until(() => step(container) === null)
+      expect(storage.get('manorama.key-sync-offer-dismissed.v1')).toBe('1')
+      expect(vaultKeyStored()).toBe(false)
+      // No vault was created and no key left the device.
+      expect(calls.filter((call) => call.init?.method === 'PUT' && /key(-vault)?$/.test(call.url))).toEqual([])
+    })
+
+    test('Settings turns sync on for a device that already holds its keys', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      // Nothing is locked here, so no tile will ever ask.
+      storage.set(`capacitor-storage_manorama.gallery-key.v1.${COAST.id}`, keyed(COAST))
+      const server: { vault: Record<string, unknown> | null; keys: Record<string, unknown>; bodies: string[] } = { vault: null, keys: {}, bodies: [] }
+      stubFetch({
+        galleries: json({ galleries: [encryptedSummary(COAST)] }),
+        keyVault: (url, init) => {
+          const body = typeof init?.body === 'string' ? init.body : ''
+          if (body) server.bodies.push(body)
+          if (url.endsWith('/api/account/key-vault')) {
+            if (init?.method === 'PUT') {
+              const { expectedUpdatedAt: _expected, ...record } = JSON.parse(body)
+              server.vault = { ...record, updatedAt: '2026-12-02T00:00:00.000Z' }
+            }
+            return json({ vault: server.vault })
+          }
+          const slug = url.split('/').at(-2)!
+          if (init?.method === 'PUT') {
+            const { expectedUpdatedAt: _expected, ...wrapped } = JSON.parse(body)
+            server.keys[slug] = { ...wrapped, updatedAt: '2026-12-02T00:00:00.000Z' }
+            return json({ ok: true })
+          }
+          return json({ key: server.keys[slug] ?? null })
+        },
+      })
+      const { container } = mountAccount()
+      await settle()
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(tile(container, 'coast').getAttribute('data-needs-key')).toBeNull()
+
+      await openSettings(container)
+      const row = () => [...container.querySelectorAll('.m-actionrow')].find((item) => item.querySelector('.m-actionrow-label')?.textContent === 'Sync passphrase') as HTMLElement
+      expect(row().querySelector('.m-actionrow-value')?.textContent).toBe('Off')
+      row().click()
+      await until(() => step(container) === 'offer')
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Sync passphrase')
+      expect(container.querySelector('label[for="m-unlock-passphrase"] span')?.textContent).toBe('New sync passphrase, 6 characters or more')
+      // Settings asked; there is nothing to decline.
+      expect([...container.querySelectorAll('#m-unlock-gallery-form button')].some((button) => button.textContent === 'Not now')).toBe(false)
+
+      await enter(container, '#m-unlock-passphrase', 'short')
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('Use at least 6 characters.')
+      expect(server.vault).toBeNull()
+
+      await enter(container, '#m-unlock-passphrase', 'harbour lights')
+      await until(() => step(container) === null)
+      expect(server.vault).not.toBeNull()
+      expect(server.keys.coast).toBeDefined()
+      expect(vaultKeyStored()).toBe(true)
+      expect(row().querySelector('.m-actionrow-value')?.textContent).toBe('On')
+      // On, the row is where a forgotten passphrase is replaced.
+      row().click()
+      await until(() => step(container) === 'reset')
+      // Ciphertext and derivation parameters only.
+      for (const body of server.bodies) {
+        for (const secret of ['harbour lights', 'c2VjcmV0LWtleS1mb3ItdGVzdHM', 'mega.nz']) expect(body.includes(secret)).toBe(false)
+      }
+    })
+
+    test('an account with no encrypted gallery has no sync row in Settings', async () => {
+      installLocalStorage()
+      signInStorage()
+      stubFetch({ galleries: json({ galleries: [accountSummary()] }) })
+      const { container } = mountAccount()
+      await settle()
+      await openSettings(container)
+      expect([...container.querySelectorAll('.m-actionrow-label')].some((label) => label.textContent === 'Sync passphrase')).toBe(false)
+    })
+
+    test('someone else’s locked gallery unlocks in the app from its link, and is never offered to this account’s vault', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      const opened: string[] = []
+      mock.module('../../app/lib/encrypted-client', () => ({
+        openEncryptedSource: async (source: string) => {
+          opened.push(source)
+          return { provider: 'mega', sourceUrl: source.split('#')[0], listing: Promise.resolve({ title: 'Coast', images: [] }), materialize: async () => null, dispose: () => {} }
+        },
+      }))
+      const summary = encryptedSummary(COAST)
+      stubFetch({
+        galleries: json({ galleries: [] }),
+        fallback: (url) => url.includes('/api/gallery/ana/coast')
+          ? json({
+              manifest: { id: COAST.id, manifestVersion: 2, sourceUrl: COAST.keyless, slug: 'coast', title: 'Ana’s coast', caption: '', date: '', images: summary.images.map((image: Record<string, unknown>) => ({ ...image, c2pa: false })) },
+              settings: { title: 'Ana’s coast', caption: '', date: '', curtainKicker: '', curtainPrompt: '', defaultMode: 'strip', defaultShowArrows: false, defaultShowCaptions: false, imageCaptions: {}, imageAlts: {} },
+            })
+          : new Response('{}', { status: 404 }),
+      })
+      // No saved copy of it on this device.
+      const store = {
+        listGalleries: async () => [], listGridGalleries: async () => [], readThumbnail: async () => undefined,
+        open: async () => null, invalidate: async () => {},
+      } as unknown as OfflineGalleryStore
+      const { container } = mountAccount({ store, deepLink: { owner: 'ana', slug: 'coast' } })
+      await until(() => step(container) === 'link')
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Unlock “Ana’s coast”')
+      expect(container.querySelector('.native-unlock-other')).toBeNull()
+
+      await enter(container, '#m-unlock-link', keyed(NIGHT))
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('That link opens a different album than this gallery.')
+
+      const before = galleryCalls().length
+      await enter(container, '#m-unlock-link', keyed(COAST))
+      await until(() => step(container) === null && galleryCalls().length > before)
+      // The key is on this device under the gallery's own id; the sheet did
+      // not offer sync, and the gallery was asked for again, now unlockable.
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(opened[0]).toBe(keyed(COAST))
+      expect(calls.filter((call) => /key(-vault)?$/.test(call.url))).toEqual([])
+      expect(storage.has('manorama.key-sync-offer-dismissed.v1')).toBe(false)
+    })
   })
 
   test('cover warm-up reaches covers no cell has painted, in feed order', async () => {
@@ -1084,7 +1316,22 @@ describe('signed-in account area', () => {
     expect(container.innerHTML).toContain('Your address is now manorama.xyz/fieldnotes')
   })
 
-  test('Local galleries from other devices are pill tiles in the Library — no cover, no path', async () => {
+  test('a gallery hidden on its own device is listed under Hidden galleries, not in the open index', async () => {
+    installLocalStorage()
+    signInStorage()
+    stubFetch({ deviceGalleries: json({ galleries: [deviceGallery({ hidden: true })] }), devices: json({ devices: [] }) })
+    const { container } = mountAccount({ billing: entitlement('pro') })
+    await settle()
+    expect(container.querySelector('[data-other-devices]')).toBeNull()
+    expect(container.textContent).not.toContain('Living room folder')
+    const toggle = container.querySelector<HTMLButtonElement>('#native-hidden-title')!
+    expect(toggle.textContent).toContain('(1)')
+    toggle.click()
+    await settle()
+    expect(container.querySelector('#native-hidden-list .lib-elsewhere-row')?.textContent).toContain('Living room folder')
+  })
+
+  test('galleries on other devices are a folded register grouped by device — no cover, no path, no menu', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -1110,25 +1357,40 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
-    const section = container.querySelector('[data-local-galleries]') as HTMLElement | null
+    // Nothing on this phone: no Local section, and the register is folded.
+    expect(container.querySelector('[data-local-galleries]')).toBeNull()
+    expect(container.querySelector('[data-other-devices] .lib-elsewhere-row')).toBeNull()
+    expect(container.querySelector('#native-elsewhere-title')?.textContent).toContain('On other devices (2)')
+    const section = await openOtherDevices(container)
     expect(section).not.toBeNull()
-    const tiles = [...section!.querySelectorAll<HTMLElement>('.lib-device-card')]
-    expect(tiles).toHaveLength(2)
-    expect(tiles[0]!.textContent).toContain('Living room folder')
-    expect(tiles[1]!.textContent).toContain('Field card')
-    // The count and the pill — never a cover: the row carries no bytes.
-    expect(tiles[0]!.textContent).toContain('34 photographs')
-    expect(tiles[0]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('0')
-    expect(tiles[0]!.textContent).toContain('Mac 1')
-    expect(tiles[1]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('1')
-    expect(tiles[1]!.textContent).toContain('Mac 2')
+    // One group per device, in the device legend's order; the pill names
+    // the device once, on the group, not on every row.
+    const groups = [...section!.querySelectorAll<HTMLElement>('[data-device-group]')]
+    expect(groups).toHaveLength(2)
+    expect(groups[0]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('0')
+    expect(groups[0]!.querySelector('.lib-elsewhere-head')?.textContent).toContain('Mac 1')
+    expect(groups[0]!.querySelector('.lib-elsewhere-head')?.textContent).toContain('1 gallery')
+    expect(groups[1]!.querySelector('.device-pill')?.getAttribute('data-colour')).toBe('1')
+    expect(groups[1]!.querySelector('.lib-elsewhere-head')?.textContent).toContain('Mac 2')
+    const rows = [...section!.querySelectorAll<HTMLElement>('.lib-elsewhere-row')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.textContent).toContain('Living room folder')
+    expect(rows[0]!.textContent).toContain('34 photographs')
+    expect(rows[1]!.textContent).toContain('Field card')
+    expect(rows[0]!.querySelector('.device-pill')).toBeNull()
+    // Nothing here manages another device's galleries: no menu on a row,
+    // and a device the account lists is forgotten from Settings.
+    expect(section!.querySelector('.lib-card-menu')).toBeNull()
+    expect(section!.querySelector('[aria-haspopup]')).toBeNull()
+    expect(section!.textContent).not.toContain('Forget')
+    expect(section!.textContent).not.toContain('Remove')
     expect(section!.querySelector('img')).toBeNull()
     // The id is an attribute the client already holds; the visible text is
     // the pill's name, never an identifier.
     expect(section!.textContent).not.toContain('87654321')
   })
 
-  test('a mirror tile menu forgets the publishing device — even one already gone from the list', async () => {
+  test('a device the account no longer lists is forgotten once, from its own group', async () => {
     installLocalStorage()
     signInStorage()
     // The device list answers empty: the publishing device expired or was
@@ -1146,26 +1408,28 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
-    const section = container.querySelector('[data-local-galleries]') as HTMLElement
-    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(2)
-    const menuButton = (label: string) =>
+    const section = await openOtherDevices(container)
+    expect(section.querySelectorAll('.lib-elsewhere-row')).toHaveLength(2)
+    // Settings lists only devices the account still knows, so this one
+    // group carries the forget itself: once, on the device, never per row.
+    expect(section.querySelectorAll('.lib-card-menu')).toHaveLength(0)
+    const forgetButtons = [...section.querySelectorAll<HTMLButtonElement>('.lib-elsewhere-forget')]
+    expect(forgetButtons).toHaveLength(1)
+    expect(section.querySelector('.lib-elsewhere-head')?.textContent).toContain('Another device')
+    const sheetButton = (label: string) =>
       [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
-    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
-    await settle()
-    // The read-only note names the way out rather than leaving a dead end.
-    expect(container.textContent).toContain('Sync your Library to refresh its permissions')
-    menuButton('Forget that device…')!.click()
+    forgetButtons[0]!.click()
     await settle()
     expect(container.textContent).toContain('Forget that device?')
     expect(container.textContent).toContain('Its 2 Local galleries')
-    menuButton('Forget device')!.click()
+    sheetButton('Forget device')!.click()
     await settle()
     const forget = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/devices/'))
     expect(forget?.url).toContain('/api/devices/87654321-4321-4321-4321-ba0987654321')
-    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(0)
+    expect(container.querySelectorAll('.lib-elsewhere-row')).toHaveLength(0)
   })
 
-  test('an editable mirror tile menu removes the row — a read-only one disables it', async () => {
+  test('a gallery on another device cannot be removed from here', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -1175,39 +1439,29 @@ describe('signed-in account area', () => {
           deviceGallery({ id: 'abcdefab-1234-1234-1234-1234567890ab', title: 'Field card', itemCount: 9, readOnly: true }),
         ],
       }),
-      devices: json({ devices: [] }),
+      devices: json({
+        devices: [{ id: '87654321-4321-4321-4321-ba0987654321', kind: 'mac', ordinal: 1, colour: 0, firstSeenAt: '2026-10-01T00:00:00.000Z', lastSeenAt: '2026-10-02T00:00:00.000Z' }],
+      }),
     })
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
-    const section = container.querySelector('[data-local-galleries]') as HTMLElement
-    const menuButton = (label: string) =>
-      [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
-
-    // The read-only row offers the action but keeps it disabled — the
-    // read-only note beside it names the device-forget way out.
-    ;(section.querySelector('[aria-label="Field card actions"]') as HTMLButtonElement).click()
-    await settle()
-    expect(menuButton('Remove gallery…')!.disabled).toBe(true)
-    expect(container.textContent).toContain('Sync your Library to refresh its permissions')
-    expect(menuButton('Forget that device…')).toBeDefined()
-    ;(container.querySelector('.m-sheet [aria-label="Close"]') as HTMLButtonElement).click()
-    await settle()
-    ;(section.querySelector('[aria-label="Living room folder actions"]') as HTMLButtonElement).click()
-    await settle()
-    expect(menuButton('Remove gallery…')!.disabled).toBe(false)
-    menuButton('Remove gallery…')!.click()
-    await settle()
-    expect(container.textContent).toContain('The folder on that device is untouched.')
-    menuButton('Remove gallery')!.click()
-    await settle()
-    const removal = calls.find((call) => call.init?.method === 'DELETE' && call.url.includes('/api/device-galleries/'))
-    expect(removal?.url).toContain('/api/device-galleries/12345678-1234-1234-1234-1234567890ab')
-    // Only the removed row leaves; the read-only mirror stays.
-    expect(section.querySelectorAll('.lib-device-card')).toHaveLength(1)
+    const section = await openOtherDevices(container)
+    const rows = [...section.querySelectorAll<HTMLElement>('.lib-elsewhere-row')]
+    expect(rows).toHaveLength(2)
+    // An index: a device's galleries run by name, each with its count, and
+    // the one device does not repeat the count the section heading gives.
+    expect(rows.map((row) => row.querySelector('.lib-device-title')?.textContent)).toEqual(['Field card', 'Living room folder'])
+    expect(rows[0]!.querySelector('.lib-elsewhere-meta')?.textContent).toBe('9 photographs')
+    expect(rows[0]!.textContent).toContain('Read-only')
+    expect(rows[1]!.textContent).not.toContain('Read-only')
+    expect(section.querySelector('.lib-elsewhere-count')).toBeNull()
+    // A known device: no per-row action and no forget here at all.
+    expect(section.querySelectorAll('button:not(#native-elsewhere-title)')).toHaveLength(0)
+    expect(calls.some((call) => call.init?.method === 'DELETE')).toBe(false)
   })
 
-  test('a Free account sees Local galleries in its shared allowance', async () => {
+  test('a Free account sees the galleries on its other devices', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -1218,7 +1472,7 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
 
-    expect(container.querySelector('[data-local-galleries]')).not.toBeNull()
+    expect(await openOtherDevices(container)).not.toBeNull()
     expect(container.textContent).toContain('Living room folder')
   })
 
@@ -1242,6 +1496,7 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
+    await openOtherDevices(container)
     const opener = [...container.querySelectorAll<HTMLButtonElement>('.lib-device-open')]
       .find((button) => button.textContent === 'Published selects')
     expect(opener).not.toBeUndefined()
@@ -1327,8 +1582,8 @@ describe('signed-in account area', () => {
     })
 
     const openLocalTile = async (container: HTMLElement, title: string) => {
-      const opener = [...container.querySelectorAll<HTMLButtonElement>('.lib-device-open')]
-        .find((button) => button.textContent === title)
+      const opener = [...container.querySelectorAll<HTMLButtonElement>('[data-local-galleries] .native-tile-open')]
+        .find((button) => button.getAttribute('aria-label') === 'Open ' + title)
       expect(opener).not.toBeUndefined()
       opener!.click()
       await settle()
@@ -1634,6 +1889,41 @@ describe('signed-in account area', () => {
     await settle()
   })
 
+  test('a refresh that times out and then fails still leaves the Library as it stood', async () => {
+    installLocalStorage()
+    signInStorage()
+    let asked = 0
+    let fail: (response: Response) => void = () => {}
+    stubFetch({ galleries: () => {
+      asked += 1
+      return asked === 1 ? json({ galleries: [accountSummary()] }) : new Promise<Response>((resolve) => { fail = resolve })
+    } })
+    // Libraries earlier tests mounted still listen on this window; only this
+    // one's own handlers should hear the key.
+    const handlers: ((event: unknown) => void)[] = []
+    const listen = dom.addEventListener
+    dom.addEventListener = ((type: string, run: (event: unknown) => void) => { if (type === 'keydown') handlers.push(run) }) as typeof listen
+    const { container } = mountAccount()
+    await settle()
+    dom.addEventListener = listen
+    expect(container.querySelector('[data-lib-card="kashmir"]')).not.toBeNull()
+    // The refresh gives up in a moment instead of after twenty seconds.
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((run: () => void, delay?: number) => realSetTimeout(run, delay === 20_000 ? 60 : delay)) as typeof setTimeout
+    try {
+      const press = new dom.KeyboardEvent('keydown', { key: 'r', metaKey: true })
+      for (const run of handlers) run(press)
+      await settle()
+      expect(asked).toBe(2)
+      await new Promise((resolve) => realSetTimeout(resolve, 80))
+      await settle()
+    } finally { globalThis.setTimeout = realSetTimeout }
+    expect(container.textContent).toContain('Your Library could not be refreshed. Try again.')
+    fail(new Response('{}', { status: 503 }))
+    await settle()
+    expect(container.querySelector('[data-lib-card="kashmir"]')).not.toBeNull()
+  })
+
   test('confirmed gallery delete and refresh use owner-authenticated API routes', async () => {
     installLocalStorage()
     signInStorage()
@@ -1729,7 +2019,8 @@ describe('signed-in account area', () => {
     stubFetch({ galleries: json({ galleries: Array.from({ length: 5 }, (_, index) => accountSummary({ slug: `album-${index}`, title: `Album ${index}` })) }) })
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
-    expect(container.querySelectorAll('.native-gallery-list > li')).toHaveLength(5)
+    // Cloud galleries only: this device's Local records hang on a wall of their own.
+    expect(container.querySelectorAll('#native-cloud-list > li')).toHaveLength(5)
     // The plan line at the foot is the warning now — every gallery still lists.
     const foot = container.querySelector('.native-lib-foot')
     expect(foot?.textContent).toContain('5 galleries')
@@ -1892,7 +2183,7 @@ describe('signed-in account area', () => {
     stubFetch({ galleries: json({ galleries: [accountSummary({ slug: 'inlet-opal-coral', title: '' })] }) })
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
-    expect(container.querySelector('.lib-card-title')?.textContent).toBe('Inlet Opal Coral')
+    expect(container.querySelector('.lib-card-title-text')?.textContent).toBe('Inlet Opal Coral')
     expect(container.querySelector('.lib-card-menu')?.getAttribute('aria-label')).toBe('Inlet Opal Coral actions')
     expect(container.querySelector('.native-gallery-list')?.textContent).not.toContain('inlet-opal-coral')
   })
@@ -2113,6 +2404,34 @@ describe('signed-in account area', () => {
     expect(billingSignedOut).toBe(true)
     expect(storage.has(TOKEN_KEY)).toBe(false)
     expect(storage.has(SLUG_KEY)).toBe(false)
+  })
+
+  test('sign out erases the sync vault key and this device’s sync notes', async () => {
+    installLocalStorage()
+    signInStorage()
+    installNativeKeyVault('https://manorama.xyz')
+    try {
+      // A device that entered the sync passphrase holds the vault key.
+      const { vaultKey } = await createVault('harbour lights')
+      await cacheVaultKey(vaultKey)
+      storage.set('manorama.key-shared.v1', '["0123456789abcdef0123456789abcde1"]')
+      storage.set('manorama.key-sync-offer-dismissed.v1', '1')
+      const vaultKeySlot = () => [...storage.keys()].filter((key) => key.endsWith('manorama.vault-key.v1'))
+      expect(vaultKeySlot()).toHaveLength(1)
+      stubFetch()
+      const { container } = mountAccount({ client: { signOut: async () => {} } as unknown as RevenueCatBilling })
+      await settle()
+
+      await openSettings(container)
+      ;([...container.querySelectorAll('button')].find((button) => button.textContent === 'Sign out') as HTMLButtonElement).click()
+      await settle()
+
+      expect(vaultKeySlot()).toEqual([])
+      expect(storage.has('manorama.key-shared.v1')).toBe(false)
+      expect(storage.has('manorama.key-sync-offer-dismissed.v1')).toBe(false)
+    } finally {
+      configureKeyVault({ slot: null, request: null })
+    }
   })
 
   test('delete account asks once, then clears the session and billing', async () => {
@@ -2767,7 +3086,8 @@ describe('signed-in account area', () => {
     expect(container.querySelector('.native-list-card')?.classList.contains('lib-quiet')).toBe(true)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(container.querySelector('.native-library-rail')?.classList.contains('lib-quiet')).toBe(false)
-    expect(container.querySelectorAll('.native-library-cover-slot .lib-th').length).toBe(1)
+    expect(container.querySelectorAll('#native-cloud-list .native-library-cover-slot .lib-th').length).toBe(1)
+    expect(container.querySelectorAll('[data-local-galleries] .native-folder-card .lib-th').length).toBe(2)
 
     toggle.click()
     await settle()

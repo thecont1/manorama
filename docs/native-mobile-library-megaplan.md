@@ -46,17 +46,25 @@ is their own collection, not a promise of future advertising.
 | Decision | Consequence |
 | --- | --- |
 | Keep mobile masonry for density. | Keep the multi-column wall, not a rail per home gallery. Use all available safe width. |
-| Every tile is the same size, including title. | Equal outer widths and heights at a given pane width and text scale. No shorter tiles for small images, taller tiles for titles or full-row panoramas. |
-| Fit every photograph inside its frame. | Show the whole image, centred, at its original proportions. Space around it is intentional. Never crop, stretch, upscale, round, re-encode or recompress it. |
+| Cloud covers hang as a wall of photographs (owner direction, 26 December 2026). | Justified rows: every cover keeps its own proportions, every complete row runs the full pane, 2 CSS px seams. No square slots, no title band, no space around a cover that has the pixels. Supersedes the equal-tile decision of 25 December. Every pane width hangs the same wall, tablets and open folds included; only its scale changes. |
+| The title is written on the cover. | White ink with a soft halo, bottom edge, two lines at most, whatever the theme. Dark ink on a drawn cover. Geometry never depends on the title or the text scale. |
+| Never crop, stretch, upscale, round, re-encode or recompress. | The tile takes the photograph's shape, not the reverse. A cover the Vault holds too few pixels for floats centred at its honest size on the tile's dark mount. |
+| Library and Camera Roll are two places (owner direction, 26 December 2026). | The rail names both where the screen's title goes; the current one is the title. No "Galleries" label and no mode switch: the Library is the galleries. Each place keeps its own action row. The desktop shells use the same shared component. Camera Roll itself is not redesigned here. |
+| An encrypted gallery unlocks where it hangs (owner direction, 26 December 2026). | A locked tile opens an unlock sheet in the app, never the browser. The owner's sync passphrase, entered once on a device, unlocks every synced gallery there and keeps later ones unlocked; the gallery's own full link always works. The vault key rests in the device's secure store beside the gallery keys and is erased with them. |
 | No advertising anywhere. | Remove placements, requests and insertion logic. Never replace them with a house promotion, subscription pitch or blank space. |
 | Keep account status where it is. | Retain the existing position, information and actions. Reduce visual weight, not access. |
 | Full pass. | Address layout, interaction, states, language, accessibility and verification together. Not a mandate to add unrelated management features. |
 
 **Geometry resolves the apparent contradiction.** Traditional masonry varies
-tile heights. With equal tiles the mobile wall reads in aligned rows. Retain
-the density and photographic variety, not the shortest-column algorithm.
-Edge-to-edge describes the wall, not a requirement to fill every frame with
-pixels. A portrait and a panorama occupy identical slots, not identical ink.
+tile heights within a row and breaks reading order. Justified rows do
+neither: a row shares one height, solved from the proportions of the covers
+in it, and rows read left to right, newest first. Row breaks are chosen for
+the whole section at once, so one awkward cover never strands a sliver or
+stretches a neighbour. Rows are planned within the pixels of the protected
+cover rendition (a 1024 × 768 box); on a 3× phone that caps a row near
+256 CSS px and a tile near 341. A short final row keeps the wall's scale
+and stops where it ends. The equal-slot grid survives only as the fallback
+before a pane can be measured.
 
 ### Boundaries and prior decisions
 
@@ -123,9 +131,9 @@ same section heading does not guarantee the same tile implementation.
 | Surface | Current path | Required outcome |
 | --- | --- | --- |
 | Cloud, unlocked Hidden, Saved on this device | `NativeLibraryGrid` with account or cached rows | Equal slots, shared title and actions; keep saved-only access during account failure. |
-| Local on this phone | `deviceTileCard` in `lib-device-grid` | Same geometry; open the device copy, not a network substitute. |
-| Other-device records | `DeviceGalleriesGrid` | Same geometry; identify the device and offer only valid actions, including a linked published gallery when available. |
-| Pinned | Separate strip list | Retain strips and home tiles. Do not apply square wall slots to the strips. |
+| Local on this phone | Wall tiles in `NativeLibraryGrid` | The same wall as Cloud covers. Open the device copy, not a network substitute. A linked Camera Roll record's cover is the photo library's own rendition of its first photograph, stored in the Vault once and shaped from its remembered proportions; a photograph still in the cloud has no cover until it is on the device. |
+| Other-device records | A folded index, grouped by device | "On other devices": each device's pill heads its galleries, set as an index (owner direction, 26 December 2026): names run across the full pane in alphabetical order, each followed by its count, so a device's galleries take lines rather than a row each. An entry opens only a gallery that is also published. No menus (owner decision, 26 December 2026): a gallery on another device is not removed from here, and forgetting a device is done once, in Settings. A device the account no longer lists carries "Forget this device…" on its own heading, since Settings cannot reach it. |
+| Pinned | Separate strip list | Retain strips and home tiles. Do not hang the strips as wall tiles. |
 
 - [ ] Confirm these paths on the baseline build, including which surfaces
   remain reachable when disconnected, signed out or locked. Record the
@@ -154,7 +162,7 @@ scripts/test-playwright.sh --fixture-only --workers=1 \
 ```
 
 The original tests asserted sponsorship and variable masonry. Keep the
-ad-absence checks and replace phone masonry assertions with equal-slot
+ad-absence checks and replace phone masonry assertions with justified-row
 checks. Retain hinge, draft, honest-pixel, strip and navigation
 assertions. The homepage band is not a native wall fixture. These browser
 captures do not establish physical-device timings, missing-media recovery,
@@ -200,54 +208,85 @@ Visionary and visitor paths online, offline where supported, and on reconnect.
   Use secondary text and a quiet action rather than a competing raised panel.
   Preserve Settings, Explore Visionary, save progress and actionable
   storage, billing or genuine legacy warnings. Never show quota pressure.
-- [ ] Isolate Library styles from viewer wallpaper. Use the flat owner ground
-  (`#0a0a0a` dark, `#f3f0e8` light), square photographs and restrained rules.
-  No decorative texture, repeated card shadows, faux glass or entrance motion.
+- [ ] Retain the shared light and dark doodle canvas behind the Library,
+  including phones and compact folds. Keep photographs unobstructed and
+  floating sheets flat. No repeated card shadows, faux glass or entrance motion.
   Keep pink for existing data and selection semantics.
 
 **Exit:** no sponsored text, focus stop, request solely for a removed slot,
 or unexplained gap in empty, short, long, collapsed or rotated phone layouts.
 Account status and its actions remain available. Non-ad viewer behaviour is unchanged.
 
-### 2. P1 /arrange and /adapt - build the uniform wall
+### 2. P1 /arrange and /adapt - hang the wall
 
-- [ ] In `native/islands/LibraryGrid.tsx`, `native/lib/library-masonry.ts`
-  and `native/styles.css`, separate slot geometry from media measurement.
-  Prefer ordinary row-major CSS grid in the phone path. Retire explicit row
-  spans, panorama breaks and shortest-column packing there. Share the slot
-  rules with both Local paths rather than just changing the Cloud grid.
-  Keep newest-first
-  data order, DOM order, visual order and focus order aligned within sections.
-- [ ] Start with three equal columns, 2 CSS px internal gaps and zero outer
-  gallery gutters. Keep headings and touch controls inside safe insets.
-  Measure the usable pane, not `100vw`. Check the existing 560px boundary,
-  compact folded landscape exception and divided layouts separately.
-- [ ] Start with a square cover viewport plus a shared two-line title band
-  at least 44 CSS px high. For usable width `W`, gap `g` and column count `n`,
-  `side = (W - (n - 1) * g) / n`; tile height is `side + band`. At 390px
-  with no side insets this gives about 128.7px per side before rounding.
-  Short titles reserve the same band. A partial last row never stretches.
-- [ ] Reserve the frame before decoding. For actual decoded pixel dimensions
-  `w,h`, effective pixel ratio `d` and available frame `Wf,Hf`, fit using
-  `scale = min(Wf/w, Hf/h, 1/d)`. Centre `w*scale` by `h*scale` in CSS pixels.
-  Reuse existing image-staging semantics; verify the actual rendition, not
-  just manifest dimensions. Never calculate from zero or unknown dimensions.
-  `object-fit: contain` alone does not prevent upscaling.
-- [ ] At large text or narrow widths, grow the common band and reduce the
-  column count for the whole wall before clipping controls or shrinking type.
-  Test with similar names, unbroken strings and translated text. Do not
-  reflow individual cells on decode, retry, pinning or title changes.
+- [x] `packages/core/photo-wall.ts` solves justified rows from aspect ratios,
+  pane width and pixel ratio alone; `native/islands/LibraryGrid.tsx` measures
+  the pane and hands each tile its box. No row spans, panorama breaks or
+  shortest-column packing. Keep newest-first data order, DOM order, visual
+  order and focus order aligned within sections.
+- [x] 2 CSS px seams in the ground colour and zero outer gutters on phones.
+  Wider panes keep their own inset beside the rail. Keep headings and
+  touch controls inside safe insets. Measure the usable pane, not `100vw`:
+  the row height aims for 46% of the pane, between 132 and 240 CSS px, so
+  a tablet or open fold hangs larger covers and more of them to a row. A
+  pane that scrolls inside its own fold region (laptop pose) also limits a
+  row to 55% of its visible height, so more than one row shows. Never count
+  the hinge or an adjacent pane.
+- [x] Hang the inside of a gallery the same way. `app/components/ui/PhotoWall.tsx`
+  carries the solver to the viewer's picker, Reorder, Global View, Post to X
+  and linked Local galleries; the native editor lays out the same rows and
+  mounts only those on screen. The size slider sets the row height the wall
+  aims for. Camera Roll keeps its fixed-height matrix until its own redesign.
+- [x] A pin adds a photostrip above the wall when online, or offline only
+  for a complete matching Vault copy. A cover alone never creates a strip.
+  Keep the wall tile, pin order and tapped frame position in either case.
+- [x] Take geometry from the manifest dimensions each card carries, so the
+  wall is hung before any cover decodes. A gallery with no media, and a
+  cover of unknown shape, takes a square. Proportions beyond 1:2 or 4:1
+  keep a usable tile and float inside it. A partial last row never stretches.
+- [x] The decoded rendition still sets the pixel ceiling. For decoded
+  dimensions `w,h` and pixel ratio `d` the cover draws no larger than
+  `w/d` by `h/d`, centred. `object-fit: contain` alone does not prevent
+  upscaling. Plan rows inside the protected rendition so this is rare.
+- [x] Titles and the actions target live inside the tile, so text scale,
+  long names, decode, retry and pinning never move a tile. Narrow tiles
+  set the title one step smaller rather than clipping it early.
+- [x] Large tiles (320 CSS px and wider) set the title one step larger.
+  The wall prints no count, status or caption at any width: the gallery's
+  actions sheet states the count, read-only state and saved copy instead.
+- [x] Local galleries on this device hang on the same wall. Galleries that
+  live on another device leave the wall for a folded "On other devices"
+  register without per-gallery actions (see the table in section 1).
+- [x] A locked encrypted gallery unlocks from its tile and from its actions
+  sheet ("Unlock on this device"), by sync passphrase or by its full link.
+  One passphrase entry unlocks every synced gallery; the covers and the
+  cover reconcile restart when a key arrives.
+- [x] Settings carries a sync passphrase row whenever the account has an
+  encrypted gallery. A locked gallery from another account unlocks in the
+  app from its link. The desktop unlock form reaches the same key vault and
+  keeps its key in the Keychain.
+- [x] A forgotten sync passphrase is replaced from Settings on any device that
+  holds gallery keys. The old one stops working everywhere; photographs and
+  galleries are untouched.
+- [x] No link is needed on the phone. The desktop's Settings turns sync on for
+  every key the computer holds, and a locked gallery's sheet on the phone
+  points there and moves on by itself when the key arrives.
+- [x] Linked Camera Roll records store a protected cover from the photo
+  library's own rendition, without a network request or a prompt. Not yet
+  exercised on a device that holds a linked gallery.
 
-**Exit:** all complete slots align to within one CSS pixel of rounding.
+**Exit:** every complete row spans the pane to within one device pixel.
 Portrait, landscape, square, panoramic and tiny covers show every edge.
 No tile moves as covers arrive. No horizontal scroll or hinge obstruction.
 
 ### 3. P1 /normalize - make opening and managing distinct
 
 - [ ] Refactor the compact cover button in `LibraryRail.tsx` so cover and
-  title form one open action where available. Leave strip cells alone. Place
-  a separate, visually quiet 44 x 44 minimum actions button in the title band,
-  never over media. Use sibling controls, not nested buttons. Label actions
+  title form one open action where available. Leave strip cells alone. Keep
+  a separate, visually quiet 44 x 44 minimum actions button. On the wall
+  it sits in the tile's top corner, drawn as three dots in the title's
+  ink (owner direction, 26 December 2026: the title band is gone). Use sibling controls, not
+  nested buttons. Label actions
   with the full gallery name. Keep the full name available in the menu or
   details even when the two-line preview truncates.
 - [ ] Apply the same title, action and availability conventions to native Local
@@ -284,7 +323,15 @@ or elapsed time. Examples below are draft copy, subject to the label guide.
   to the requested action, never to Library entry. Distinguish
   an empty account (one sentence and Add) from account-load failure (recovery
   plus permitted saved copies). Preserve successful add/open feedback.
-- [ ] Check `native/lib/library-media.ts`, cover warmup and vault identity.
+- [ ] Enforce AGENTS.md §2.14 on mobile and desktop. Reconcile every visible
+  first photograph or poster at discovery, including offscreen and encrypted
+  galleries. Keep the best valid cover through rendition upgrades and removal
+  of offline contents. Retry blocked acquisition; never count a miss as ready.
+- [ ] Gate the grid on a cold airplane-mode relaunch after acquisition: scroll
+  the entire collection, including never-opened galleries, with zero provider
+  requests. Compare decoded covers against eligible galleries, not loaded
+  images. Exercise missing keys, reconnect, full disk, cap reduction, replacement,
+  concealment, deletion and account changes on phone, tablet and desktop.
   No empty image URL, stale completion after a source change, duplicate
   requests per rerender, eager full-library decode or plaintext fallback.
   Verify cold, warm, offline and reconnect paths with actual request evidence.
@@ -321,7 +368,7 @@ can tell which galleries are accessible here without opening each one.
 
 | Layer | Required evidence |
 | --- | --- |
-| Unit/component | Extend grid, rail, media, metrics and warmup tests. Assert equal slots, DPR limits, order, state transitions, pin duplication rules and account presence. Replace positive ad expectations with explicit regressions, not skips. |
+| Unit/component | Extend grid, rail, media, metrics and warmup tests. Assert justified rows, DPR limits, order, state transitions, pin duplication rules and account presence. Replace positive ad expectations with explicit regressions, not skips. |
 | Ad-free playback | Exercise 1, 3, 4, 20, 21, 25 and 100 items across web, desktop, iOS and Android. Compare every viewer position with the source sequence, including mixed media. Check keyboard, swipe, strip, spread, picker, end and rewind. Assert no ad nodes, clicks, requests or tracking. |
 | Browser | Review `specs/home-library.playwright.ts`, `library-lean`, `library-quiet`, `library-hidden` and `add-to-library`. Assert measured rectangles before/after decode, separate hit targets, full accessible names, menu dismissal and scroll restoration. Exercise slot boundaries at 5/6/7 galleries and repeated-break lengths. |
 | Scale | Empty, one, incomplete row, 30, 100 and 500 galleries on both plans. Include mixed Cloud/Local, pinned, hidden, legacy read-only and saved copies. Compare first visible covers, request count, scroll stability and return position to phase 0. |

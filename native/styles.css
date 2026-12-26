@@ -470,12 +470,6 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   -webkit-overflow-scrolling: touch;
 }
 .native-editor-virtual { position: relative; min-width: 100%; }
-.native-editor-row {
-  margin: 0 auto;
-  height: 12dvh;
-  display: flex;
-  align-items: stretch;
-}
 .native-editor .native-global-cell {
   position: relative;
   flex: 0 0 auto;
@@ -795,7 +789,19 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
 }
 .lib-menu button:disabled { color: rgba(var(--ink), .35); cursor: default; }
 .lib-menu .lib-menu-danger:not(:disabled) { color: rgb(214, 88, 88); }
-
+/* Unlocking an encrypted gallery. The field carries its own visibility
+   toggle (the eye rides inside the trailing edge); the alternative way in
+   is a quiet text action under it, never a second button of equal weight. */
+.m-passwordwrap { position: relative; }
+.m-input--eyefield { padding-right: 48px; }
+.m-password-eye {
+  position: absolute; top: 50%; right: 2px; transform: translateY(-50%);
+  display: grid; place-items: center; width: 44px; height: 44px;
+  border: 0; border-radius: 10px; background: transparent; color: var(--m-meta); padding: 0;
+}
+.m-password-eye:focus-visible { outline: 2px solid var(--m-focus); outline-offset: -4px; color: var(--m-ink); }
+.m-password-eye[aria-pressed="true"] { color: var(--m-ink); }
+.m-password-eye:disabled { opacity: .4; }
 .native-library-heading,
 .native-settings-heading {
   display: flex;
@@ -804,14 +810,13 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   gap: 16px;
   margin-bottom: 8px;
 }
-/* The mode toggle belongs to the title — it reads as the Library's own
-   switch, not as a far-edge action. */
-.native-library-heading { justify-content: flex-start; gap: 12px; flex-wrap: nowrap; }
-.native-library-heading .library-mode-toggle { flex: none; }
-.library-mode-toggle { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
-.library-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 11px; width: 100%; white-space: nowrap; text-align: center; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12px; letter-spacing: .01em; cursor: pointer; min-height: 32px; }
-.library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
-.library-mode-toggle button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
+.native-library-heading { justify-content: flex-start; }
+.native-library-heading .lib-places { --lib-place-size: var(--m-fs-title); flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 20px; }
+.native-library-heading .lib-place { min-height: 44px; font-variation-settings: "opsz" 36; }
+/* In the left rail the places stack, one to a line. */
+@media (min-width: 760px) {
+  .native-library-layout:not([data-library-divided]) .native-library-heading .lib-places { flex-direction: column; align-items: flex-start; }
+}
 .native-library-heading h1,
 .native-settings-heading h1 { margin: 0; font-size: var(--m-fs-title); line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variation-settings: "opsz" 36; }
 
@@ -980,14 +985,16 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
    four edges read against the dimmed Library, never docked to the screen.
    (:has keeps the rule on the three-dot menus alone — sheets carrying
    forms or confirmations keep the docked treatment.) */
-.m-sheet:has(.lib-menu) {
-  left: 14px;
-  right: 14px;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
-  max-width: 560px;
-  margin: 0 auto;
-  border-radius: var(--m-radius-sheet);
-  padding-bottom: 12px;
+/* At 720px the shared sheet centres itself with a two-axis transform.
+   Combining that transform with a bottom inset pushes actions off screen. */
+@media (width < 720px) {
+  .m-sheet:has(.lib-menu) {
+    left: 14px;
+    right: 14px;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+    border-radius: var(--m-radius-sheet);
+    padding-bottom: 12px;
+  }
 }
 /* …and the Library sinks further behind a floating menu than behind a
    docked sheet, so the card it belongs to stays readable as context. */
@@ -1036,7 +1043,9 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   font-family: inherit;
 }
 .native-library-layout .lib-section-heading { margin: 0; font: inherit; }
-.native-library-layout .lib-hidden-chevron { flex-shrink: 0; display: inline-flex; font-size: 30px; line-height: 1; color: rgba(var(--ink), .5); }
+/* The web hangs this glyph in its wide page margin. The pane here scrolls
+   and clips at its own edge, so the glyph stays in the heading. */
+.native-library-layout .lib-hidden-chevron { position: static; flex-shrink: 0; display: inline-flex; font-size: 30px; line-height: 1; color: rgba(var(--ink), .5); }
 .native-library-layout .lib-hidden-chevron svg { display: block; }
 /* A section break needs more air than the 28px card gap, or the heading
    reads as just another card line. */
@@ -1066,7 +1075,7 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
      the keyless-encrypted case — holds its honest box in the raised tone
      rather than the ground's black: against the near-black ground the tile
      reads as an intentional wall space with edges, never as a broken frame
-     or a hole in the masonry. A decoded photograph or the placeholder weave
+     or a hole in the wall. A decoded photograph or the placeholder weave
      paints over it, so loaded tiles are unaffected. */
   background-color: var(--m-raised);
 }
@@ -1091,84 +1100,295 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
 @container native-galleries (min-width: 380px) {
   .native-library-layout .native-library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-/* Three columns only when each keeps the plan's comfortable item width —
-   at 700px the cells sank to ~222px; 760px guarantees ~242px apiece
-   (3×240 + 2×16 gap) and anything narrower takes two roomy columns. */
+/* Once three comfortable columns fit, add another for every tile and gap
+   the actual gallery pane can accommodate. Keep short final rows aligned. */
 @container native-galleries (min-width: 760px) {
-  .native-library-layout .native-library-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-/* At phone width the home cards become a three-column masonry of honest
-   covers: fixed column width, source-aspect height, no crop and no upscale.
-   The hook writes explicit placement only inside this same ≤560px measure;
-   above it the 380px/760px rules above remain exactly in charge. Later in
-   source than the min-width rules so it decides the 380–560px band too. */
-@container native-galleries (max-width: 560px) {
   .native-library-layout .native-library-grid {
-    grid-template-columns: repeat(var(--native-library-cols, 3), minmax(0, 1fr));
-    column-gap: 2px;
-    row-gap: 2px;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    column-gap: 16px;
   }
-  .native-library-layout .native-library-grid[data-masonry='on'] {
-    grid-auto-rows: 4px;
-    row-gap: 0;
+}
+/* The cover and its title open the same gallery. The independent menu
+   owns the trailing 44px of the label, never any of the photograph. */
+.native-library-layout .native-library-compact-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  --label-height: max(44px, 2.75rem);
+}
+.native-library-layout .native-library-tile-frame,
+.native-library-layout .native-library-compact-card .lib-card-head {
+  grid-area: 1 / 1;
+}
+.native-library-layout .native-library-compact-card .lib-card-head {
+  align-self: end;
+  justify-self: end;
+  height: var(--label-height);
+  margin: 0;
+  z-index: 1;
+}
+.native-library-layout .native-gallery-list .lib-card .native-tile-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  text-align: start;
+}
+.native-library-cover-slot { display: grid; place-items: center; min-height: 44px; }
+.native-tile-label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-inline-end: 44px;
+  min-height: var(--label-height);
+}
+.native-cover-note { font-size: .75rem; font-weight: 400; color: var(--m-secondary); text-align: center; }
+.native-library-layout .native-gallery-list .lib-card .native-library-cover.native-doodle-cover {
+  background: var(--cover-paper);
+  border: 0;
+  box-shadow: none;
+  aspect-ratio: 1;
+}
+/* Keep the resolver mounted for recovery, but never paint a browser's
+   empty-image frame or give it a second row in the square. */
+.native-doodle-cover img { position: absolute; visibility: hidden; }
+.native-cover-doodle {
+  display: block;
+  width: 60%;
+  height: 60%;
+  color: #252323;
+  pointer-events: none;
+}
+.native-library-layout .native-library-compact-card .lib-card-title-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* The wall. NativeLibraryGrid solves justified rows from each cover's own
+   proportions and hands every tile its box; nothing here crops, stretches
+   or enlarges a photograph. Until a pane can be measured the list keeps the
+   plain grid. Every pane width hangs the same wall; only its scale
+   changes. Each tile draws its own seam in the ground colour, so
+   the wallpaper never shows through a gap yet still runs beside a short
+   final row. A cover the Vault holds fewer pixels for floats on the tile's
+   surface at its honest size. */
+.native-library-layout .native-library-grid[data-wall] {
+  display: block;
+  position: relative;
+  height: var(--wall-height);
+  /* Words set on a photograph get no panel behind them. */
+  --app-translucent-surface: transparent;
+  /* A tile is a mount, dark in both themes like the viewer's stage, so the
+     title's white ink holds while a cover is loading or floating small. */
+  --wall-mount: #161616;
+}
+.native-library-layout .native-library-grid[data-wall] > li {
+  position: absolute;
+  inset-block-start: var(--wall-y);
+  inset-inline-start: var(--wall-x);
+  width: var(--wall-w);
+  height: var(--wall-h);
+  overflow: hidden;
+  outline: 2px solid var(--m-ground);
+  background: var(--wall-mount);
+  container: wall-tile / size;
+}
+.native-library-layout .native-library-grid[data-wall] .native-library-compact-card {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  --label-height: 44px;
+  /* Titles are written on the photograph, so their ink answers to the
+     picture rather than the theme: white, with a soft dark halo that keeps
+     it legible over a pale sky without laying a band across the image. */
+  --wall-ink: rgba(255, 255, 255, .94);
+  --wall-halo: 0 1px 2px rgba(0, 0, 0, .6), 0 0 12px rgba(0, 0, 0, .5);
+}
+/* A drawn cover is flat colour: plain dark ink reads on it unaided. */
+.native-library-layout .native-library-grid[data-wall] .native-library-compact-card:has(.native-doodle-cover) {
+  --wall-ink: rgba(37, 35, 35, .92);
+  --wall-halo: none;
+}
+.native-library-layout .native-library-grid[data-wall] .native-library-compact-card:has(.native-cover-note) {
+  --wall-ink: #f3f0e8;
+  --wall-halo: none;
+}
+.native-library-layout .native-library-grid[data-wall] .native-library-tile-frame,
+.native-library-layout .native-library-grid[data-wall] .lib-card .native-tile-open {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+}
+.native-library-layout .native-library-grid[data-wall] .lib-card .native-tile-open:active { opacity: .86; }
+.native-library-layout .native-library-grid[data-wall] .native-library-cover-slot {
+  aspect-ratio: auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+/* The inline pixel ceiling still caps both edges, so a short source sits
+   smaller inside the tile instead of filling it. */
+.native-library-layout .native-library-grid[data-wall] .lib-card .native-library-cover {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  min-width: 0;
+  min-height: 0;
+  background: none;
+}
+.native-library-layout .native-library-grid[data-wall] .native-library-cover img { transition: none; }
+/* The drawing sits above the title's two lines, never under them. */
+.native-library-layout .native-library-grid[data-wall] .lib-card .native-library-cover.native-doodle-cover {
+  aspect-ratio: auto;
+  max-width: none;
+  max-height: none;
+  box-sizing: border-box;
+  padding-block-end: 2.4rem;
+  background: var(--cover-paper);
+  container-type: size;
+}
+.native-library-layout .native-library-grid[data-wall] .native-cover-doodle {
+  width: min(64cqw, 64cqh);
+  height: min(64cqw, 64cqh);
+}
+.native-library-layout .native-library-grid[data-wall] .native-cover-note {
+  color: #b8b4ab;
+  padding: 0 8px 2.4rem;
+  overflow-wrap: anywhere;
+}
+.native-library-layout .native-library-grid[data-wall] .native-tile-label {
+  position: absolute;
+  inset: auto 0 0;
+  display: block;
+  box-sizing: border-box;
+  height: auto;
+  min-height: 0;
+  padding: 0 8px 7px;
+  pointer-events: none;
+}
+.native-library-layout .native-library-grid[data-wall] .native-tile-label .lib-card-title-text {
+  font-size: .8125rem;
+  font-weight: 600;
+  line-height: 1.22;
+  letter-spacing: .005em;
+  color: var(--wall-ink);
+  text-shadow: var(--wall-halo);
+  text-wrap: balance;
+  overflow-wrap: break-word;
+}
+@container wall-tile (max-width: 140px) {
+  .native-library-layout .native-library-grid[data-wall] .native-tile-label .lib-card-title-text {
+    font-size: .75rem;
+    letter-spacing: 0;
   }
-  .native-library-layout .native-library-grid > li { min-width: 0; align-items: start; }
-  .native-library-layout .native-library-compact-card .lib-card-head {
-    position: relative;
-    min-height: 44px;
-    margin-top: 0;
+}
+/* The actions button keeps a 44px target in the top corner, leaving the
+   title the tile's full width; only its three dots are drawn, in the
+   title's ink. */
+.native-library-layout .native-library-grid[data-wall] .native-library-compact-card .lib-card-head {
+  align-self: start;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+}
+.native-library-layout .native-library-grid[data-wall] .lib-card .lib-card-menu {
+  align-items: flex-start;
+  justify-content: flex-end;
+  width: 44px;
+  height: 44px;
+  padding: 3px 8px 0 0;
+  font-size: 15px;
+  letter-spacing: .06em;
+  color: var(--wall-ink);
+  text-shadow: var(--wall-halo);
+}
+.native-library-layout .native-library-grid[data-wall] button:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: -2px;
+}
+.native-library-layout .native-library-grid[data-wall] .native-library-compact-card :is(.lib-card-sub, .native-gallery-caption) { display: none; }
+.native-library-layout .native-library-grid[data-wall] .native-library-compact-card .lib-badge-saved {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* A large tile on a tablet or an open fold carries its title one step
+   larger and further from the edge; the wall itself is unchanged. */
+@container wall-tile (min-width: 320px) {
+  .native-library-layout .native-library-grid[data-wall] .native-tile-label { padding: 0 12px 10px; }
+  .native-library-layout .native-library-grid[data-wall] .native-tile-label .lib-card-title-text { font-size: .9375rem; }
+  .native-library-layout .native-library-grid[data-wall] .lib-card .lib-card-menu { padding: 6px 12px 0 0; }
+}
+/* The facts a card once printed under its cover, stated in its sheet. */
+.lib-menu-facts { margin: 0 0 12px; color: var(--m-secondary); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+@media (max-width: 759px) {
+  .native-library-layout[data-compact-fold] .native-list-card { --compact-fold-wall: 1; }
+  .native-library-layout .native-lib-foot { font-size: .875rem; color: var(--m-secondary); }
+}
+/* Measure the gallery pane, not the window. Restore only the section's
+   20px padding; the shell still owns safe insets and hinge exclusion. */
+@container native-galleries (max-width: 560px) or style(--compact-fold-wall: 1) {
+  .native-library-layout .native-library-grid {
+    --wall-band: max(44px, 2.75rem);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row;
+    gap: 2px;
+    margin-inline: -20px;
+    padding: 0;
+    width: auto;
+    min-width: 0;
+    --app-translucent-surface: transparent;
   }
-  .native-library-layout .native-library-compact-card .lib-card-title {
-    min-height: 44px;
+  .native-library-layout .native-library-grid > li { min-width: 0; }
+  .native-library-layout .native-library-compact-card {
+    --label-height: var(--wall-band);
+    border-radius: 0;
+  }
+  .native-library-layout .native-library-cover-slot {
+    aspect-ratio: 1;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    min-height: 0;
     overflow: hidden;
-    font-size: 13px;
-    overflow-wrap: normal;
   }
-  .native-library-layout .native-library-compact-card .lib-card-title-text {
-    display: block;
-    max-width: 100%;
+  .native-library-layout .native-gallery-list .lib-card .native-library-cover {
+    height: 100%;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    min-height: 0;
+    min-width: 0;
+    background: none;
+  }
+  .native-library-layout .native-library-cover img { transition: none; }
+  .native-library-layout .native-library-cover-slot .native-cover-note { overflow-wrap: anywhere; }
+  .native-library-layout .native-tile-label {
+    height: var(--wall-band);
+    box-sizing: border-box;
+    padding-inline-start: 5px;
+  }
+  .native-library-layout .native-gallery-list .lib-card .native-tile-open,
+  .native-library-layout .native-library-compact-card :is(.lib-card-sub, .native-gallery-caption) { display: none; }
+  .native-library-layout .native-library-compact-card .lib-badge-saved {
+    position: absolute;
+    width: 1px;
+    height: 1px;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    clip-path: inset(50%);
   }
-  .native-library-layout .native-library-compact-card .lib-card-sub { display: none; }
-  /* Captions are the one text tier the masonry cannot afford: they wrap to
-     uneven heights under otherwise identical tiles, which reads as clutter
-     in a space-crunched phone grid. The title row already names the gallery;
-     the caption stays available on the details surface and on wider panes. */
-  .native-library-layout .native-library-compact-card .native-gallery-caption { display: none; }
-  /* The menu is a sibling of the cover button, never nested inside it. At
-     phone width it leaves the title row and overlays the tile's bottom-right
-     corner; bottom: 100% + 2px measures from the head's own box, so the 44px
-     hit target ends 2px above the cover's end without knowing its aspect. */
-  .native-library-layout .native-library-compact-card .lib-card-menu {
-    position: absolute;
-    right: 2px;
-    bottom: calc(100% + 2px);
-    z-index: 2;
-    color: #fff;
+  .native-library-layout .native-library-grid .lib-card-menu {
+    width: 44px;
+    height: 44px;
+    font-size: 16px;
+    color: var(--m-secondary);
   }
-  .native-library-layout .native-library-compact-card .lib-card-menu::before {
-    content: "";
-    position: absolute;
-    inset: 6px;
-    border: 1px solid rgba(255, 255, 255, .5);
-    border-radius: 999px;
-    background: rgba(10, 10, 10, .88);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, .48);
+  .native-library-layout .native-library-grid button:focus-visible {
+    outline: 2px solid var(--m-focus);
+    outline-offset: -2px;
   }
-  .native-library-layout .native-library-compact-card .lib-card-menu > span {
-    position: relative;
-    z-index: 1;
-    display: block;
-    transform: translateY(-1px);
-  }
-  .native-library-layout .native-library-compact-card .lib-card-menu:focus-visible {
-    outline: 2px solid #fff;
-    outline-offset: 2px;
-    box-shadow: 0 0 0 4px rgba(0, 0, 0, .86);
-  }
-  .native-library-layout .native-gallery-list .lib-card .native-library-cover { max-height: none; }
   .native-library-layout .lib-rail { margin-inline: -20px; height: clamp(240px, 68cqw, 330px); }
   /* Strips stay strips, but the phone section caps its first screen at
      three. Wider layouts never match this query, so their uncapped strip
@@ -1190,6 +1410,16 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
     cursor: pointer;
   }
   .native-library-layout .native-pinned-show-all:focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 2px; }
+}
+@container native-galleries (max-width: 15rem) {
+  .native-library-layout .native-library-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container native-galleries (max-width: 10rem) {
+  .native-library-layout .native-library-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (min-width: 760px) {
   .native-library-layout:not([data-library-divided]):not([data-library-settings]) {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import type { JSX } from 'hono/jsx/jsx-runtime'
 
 import { cacheFillRegistry } from '../../native/lib/cache-fill'
+import { libraryIdentityFor } from '../../native/lib/library-acquisition'
 import { coverSourceIdentity, mimeTypeForItem, type LibraryMediaCell, type LibraryMediaLease, type LibraryMediaLoader } from '../../native/lib/library-media'
 import { coverEntryId, thumbnailEntryId } from '../../native/lib/thumbs'
 import type { MediaReference } from '../../packages/core/encrypted-source'
@@ -37,12 +38,14 @@ type CellImage = {
  * `undefined` and the caller's remote URL keeps painting.
  */
 export function AccountCellImg({
+  compact,
   loader,
   vaultGalleryId,
   image,
   remote,
   render,
 }: {
+  compact?: boolean
   loader: LibraryMediaLoader
   /** The gallery's vault identity — `offlineGalleryId(owner, slug)`. Empty
    *  until the digest resolves; the remote paint carries that gap. */
@@ -55,6 +58,7 @@ export function AccountCellImg({
     if (!vaultGalleryId) return null
     return {
       galleryId: vaultGalleryId,
+      libraryIdentity: compact ? libraryIdentityFor({ ...image, src: image.src ?? '' }) : undefined,
       // Encrypted items probe cover first: a `cover:` entry is a preview-sized
       // rendition (remote-fetched, or vaulted from a resolved frame), while
       // `thumb:` holds the materialized original — the heavier fallback a
@@ -71,10 +75,11 @@ export function AccountCellImg({
       // plain ones, so a rendition swap reads as a new source.
       identity: image.media ? coverSourceIdentity(image) : remote ? `src:${remote}` : undefined,
     }
-  }, [vaultGalleryId, image.id, image.media, image.src, image.contentVersion, remote])
+  }, [compact, vaultGalleryId, image.id, image.media, image.src, image.variants, image.contentVersion, remote])
   const [leaseSrc, setLeaseSrc] = useState<{
     galleryId: string
     entryId: string
+    identity?: string
     kind: string
     src: string | undefined
   } | null>(null)
@@ -96,21 +101,23 @@ export function AccountCellImg({
   useEffect(() => {
     if (!cell || !inView) return
     let cancelled = false
+    let sequence = 0
     const acquire = async () => {
+      const current = ++sequence
       const lease = await loader.acquire(cell)
-      if (cancelled) {
+      if (cancelled || current !== sequence) {
         lease?.release()
         return
       }
       leaseRef.current?.release()
       leaseRef.current = lease ?? null
-      setLeaseSrc(lease ? { galleryId: cell.galleryId, entryId: cell.entryId, kind: lease.kind, src: lease.src } : null)
+      setLeaseSrc(lease ? { galleryId: cell.galleryId, entryId: cell.entryId, identity: cell.libraryIdentity ?? cell.identity, kind: lease.kind, src: lease.src } : null)
     }
     void acquire()
     const off = cacheFillRegistry.subscribe(cell.galleryId, (item) => {
       // A cover fill publishes its `cover:` id; a kept fill the `thumb:` id —
       // either landing means better bytes exist now.
-      if (item.entryId === cell.entryId || item.entryId === cell.coverId) void acquire()
+      if (item.entryId === cell.entryId || item.entryId === cell.coverId || (compact && item.entryId === coverEntryId(image.id, 'grid'))) void acquire()
     })
     return () => {
       cancelled = true
@@ -125,11 +132,11 @@ export function AccountCellImg({
     // The cell identity is stable for a mounted cell; `cell` rebuilds per
     // render but describes the same frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cell?.galleryId, cell?.entryId, loader, inView])
+  }, [cell?.galleryId, cell?.entryId, cell?.identity, cell?.libraryIdentity, loader, inView])
   // A lease belongs to the cell that acquired it — a rebuilt cell must not
   // paint the previous gallery's vaulted bytes while its own read is out.
   const vaulted = cell && leaseSrc?.kind === 'vault' &&
-    leaseSrc.galleryId === cell.galleryId && leaseSrc.entryId === cell.entryId
+    leaseSrc.galleryId === cell.galleryId && leaseSrc.entryId === cell.entryId && leaseSrc.identity === (cell.libraryIdentity ?? cell.identity)
     ? leaseSrc.src
     : undefined
   return <>

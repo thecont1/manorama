@@ -41,6 +41,8 @@ const mountViewer = (props: {
   onReturnToGalleries?: () => void
   libraryHref?: string
   viewerRole?: 'owner' | 'member' | 'visitor'
+  suspended?: boolean
+  onStageGround?: (ground: 'light' | 'dark' | null) => void
 }): HTMLElement => {
   const root = dom.document.createElement('div')
   dom.document.body.appendChild(root)
@@ -170,6 +172,27 @@ describe('the curtain Library pill', () => {
     pointermove()
     await settle()
     expect(root.querySelector('[data-veil-chrome]')).toBeNull()
+  })
+
+  test('the ground reported to the host is dark under the veil and the canvas once it lifts', async () => {
+    const storage = globals.localStorage
+    globals.localStorage = dom.localStorage
+    dom.localStorage.setItem(`manorama:view:${SLUG}`, JSON.stringify({ background: 'light' }))
+    const veiled: (string | null)[] = []
+    curtainEl()
+    mountViewer({ onStageGround: (ground) => { veiled.push(ground) } })
+    await settle()
+    expect(veiled.at(-1)).toBe('dark')
+    mounts.unmountAll()
+    expect(veiled.at(-1)).toBeNull()
+
+    dom.document.body.innerHTML = ''
+    const entered: (string | null)[] = []
+    mountViewer({ onStageGround: (ground) => { entered.push(ground) } })
+    await settle()
+    expect(entered.at(-1)).toBe('light')
+    dom.localStorage.clear()
+    globals.localStorage = storage
   })
 
   test('a curtain hidden before hydration counts as gallery entry', async () => {

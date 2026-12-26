@@ -39,7 +39,7 @@ the branch. Verification highlights, all physical-device:
 | D1 | Phone Library home sections become a **three-column cover grid** (Instagram density). Covers are **never cropped, never stretched, aspect ratio untouched** (invariants 2 and 13). | Owner, this session |
 | D2 | Phone ads move **in-feed**: one labelled slot after the first rows of the first home section, at most two repeats in long libraries. Implemented for **iOS and Android**. | Owner accepted the recommendation |
 | D3 | This **supersedes the E4 decision of 2026-12-10** (account slot at the column foot) for phone-width panes only. Wide layouts (≥760px two-pane, iPad, macOS, Duo spread) keep the column-foot slot. Recorded in `docs/manorama-redesign-decisions.md` before any code lands. | Follows D2 |
-| D4 | Every Library gallery cover should live in the on-device Vault so browsing is fast. Today that is only partly true — see §1.2. | Owner expectation, this session |
+| D4 | Every native Library gallery with visible media must have a protected on-device Vault cover, independently of offline copies, provider, tier and visitation. | Settled, AGENTS.md §2.14 |
 | D5 | Grid layout variant: **three-column masonry** — fixed-width columns, each tile at its own aspect height (Option A in §1.1). | Owner, this session |
 | D6 | Playwright specs pinned to copy that changed on purpose may be updated: homepage headline, privacy date, brand-mark geometry. | Owner, this session |
 
@@ -89,7 +89,10 @@ Masonry details:
 
 ### 1.2 Covers in the on-device Vault — current behaviour and the fix
 
-**Answer: covers are still vaulted, but lazily, not for every gallery.**
+**0.8.0 decision:** The historical analysis below is not the acceptance
+criterion. Reconcile the entire Library on mobile and desktop, retry missing
+covers and verify every eligible gallery after a cold offline restart, not
+just warmed covers. See the native mobile megaplan §4 for the release gate.
 
 What the code does today (`ba08899d`, "vault gallery covers for offline Library renders"):
 
@@ -264,5 +267,5 @@ One commit per item; each keeps `tsc` clean and `bash scripts/test-mirror.sh` gr
 - **Masonry confirmed (D5).** Panorama spans can leave short column gaps; if review dislikes them, fall back to justified segments for spanning rows only.
 - **iPhone availability** blocks the iOS capture matrix and the on-device ad check.
 - **Live AdMob in-feed** is out of scope; the fixed-position banner must stay retired on the Library.
-- **Vault cap** — warm-up respects headroom, so a nearly full capped vault will keep some covers remote. That is correct, but "peppy" then degrades for those covers.
+- **Vault cap** — the discretionary offline budget must not displace Library covers or let them evict kept media. Actual storage exhaustion defers acquisition.
 - **Spec copy updates** are approved (D6); the first three (homepage headline, privacy date, brand-mark) land with this plan's first commit.

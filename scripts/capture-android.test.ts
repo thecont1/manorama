@@ -35,10 +35,17 @@ case "$*" in
   *devices*)
     printf 'stubdevice\\tdevice\\n'
     ;;
+  *dumpsys\\ display*)
+    if [[ "\${STUB_FOLDABLE:-0}" == 1 ]]; then
+      printf "isActive=false, displayId=1, uniqueId='local:111'\\nisActive=true, displayId=0, uniqueId='local:222'\\n"
+    fi
+    ;;
   *getprop*)
     printf 'IN2025\\n'
     ;;
   *exec-out\\ screencap*)
+    if [[ "\${STUB_FOLDABLE:-0}" == 1 && "$*" != *'-d 222'* ]]; then printf '[Warning] Multiple displays were found'; fi
+    printf '\\x89PNG\\r\\n\\x1a\\n'
     head -c 300000 /dev/zero
     ;;
   *install*cap${'ture-harness'}.apk*)
@@ -184,6 +191,15 @@ describe('capture-android.sh (stub adb)', () => {
     expect(uninstalls).toHaveLength(1)
     expect(plainInstalls.length).toBeGreaterThanOrEqual(1)
     expect(uninstalls[0]).toBeLessThan(plainInstalls[0])
+  }, 60_000)
+
+  test('a foldable is captured from the screen that is showing, as a clean PNG', async () => {
+    const { code, log } = await runScript(['--skip-build'], { STUB_FOLDABLE: '1' })
+    expect(code).toBe(0)
+    const shots = log.filter((line) => line.includes('exec-out screencap'))
+    expect(shots).toHaveLength(6)
+    expect(shots.every((line) => line.includes('screencap -d 222 -p'))).toBe(true)
+    expect(readFileSync(join(outDir, '02-gallery-curtain.png')).subarray(1, 4).toString()).toBe('PNG')
   }, 60_000)
 
   test('SIGINT during the harness install exits 130 and cleanup restores the plain build', async () => {

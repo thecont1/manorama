@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DeviceGalleriesSection } from './components/library/DeviceGalleriesSection'
+import { OtherDevicesSection } from './components/library/OtherDevices'
 import type { DeviceGallery } from '../packages/core/device-gallery'
 import type { Device } from '../packages/core/devices'
 
@@ -32,48 +32,53 @@ const gallery = (overrides: Partial<DeviceGallery> = {}): DeviceGallery => ({
   ...overrides,
 })
 
-describe('the web Local galleries section', () => {
-  test('renders super-compact tiles — title, count and the device pill', () => {
-    const html = String(DeviceGalleriesSection({
-      galleries: [gallery(), gallery({ id: 'ffffffff-1111-4222-8333-555555555555', title: 'BRUXELLES', itemCount: 1 })],
-      devices: [device()],
-    }))
-    expect(html).toContain('Local galleries')
-    expect(html).toContain('(2)')
-    // Six tiles land across wherever the thumbnail feed fits four — the
-    // grid class is the density contract, not the full-width row list.
-    expect(html).toContain('lib-device-grid')
-    expect(html).not.toContain('lib-list')
-    expect(html).toContain('UGANDA')
-    expect(html).toContain('28 photographs')
-    expect(html).toContain('1 photograph')
-    expect(html).toContain('device-pill')
-    expect(html).toContain('data-colour="0"')
-    expect(html).toContain('>Mac<')
-    expect(html).toContain('open them in the app')
+const render = (galleries: DeviceGallery[], devices: Device[] = [], open = true) => String(OtherDevicesSection({
+  idPrefix: 'lib-elsewhere', open, onToggle: () => {}, onForget: () => {}, galleries, devices,
+}))
+
+describe('the galleries on other devices', () => {
+  test('folded, it is a heading and a count', () => {
+    const html = render([gallery()], [device()], false)
+    expect(html).toContain('On other devices')
+    expect(html).toContain('(1)')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('UGANDA')
+  })
+
+  test('is an index: names in order, each with its count, under one device', () => {
+    const html = render([gallery(), gallery({ id: 'ffffffff-1111-4222-8333-555555555555', title: 'BRUXELLES', itemCount: 1 })], [device()])
+    expect(html.indexOf('BRUXELLES')).toBeLessThan(html.indexOf('UGANDA'))
+    expect(html).toContain('>28<span class="sr-only"> photographs</span>')
+    expect(html).toContain('>1<span class="sr-only"> photograph</span>')
+    expect(html.match(/device-pill/g)).toHaveLength(1)
+    // Nothing here acts on the other device's galleries.
+    expect(html.match(/<button/g)).toHaveLength(1)
+    expect(html).not.toContain('actions')
+    // One device: the heading already counted its galleries.
+    expect(html).not.toContain('lib-elsewhere-count')
     // No machine name can appear — the server never receives one.
     expect(html).not.toContain('MacBook')
   })
 
-  test('two Macs wear different pills and their own numbers', () => {
+  test('two Macs are two groups with their own pills and counts', () => {
     const secondId = 'aaaaaaaa-2222-4333-8444-555555555555'
-    const html = String(DeviceGalleriesSection({
-      galleries: [gallery(), gallery({ id: 'bbbbbbbb-2222-4333-8444-555555555555', deviceId: secondId })],
-      devices: [device(), device({ id: secondId, ordinal: 2, colour: 1 })],
-    }))
+    const html = render([gallery(), gallery({ id: 'bbbbbbbb-2222-4333-8444-555555555555', deviceId: secondId })],
+      [device(), device({ id: secondId, ordinal: 2, colour: 1 })])
     expect(html).toContain('>Mac 1<')
     expect(html).toContain('>Mac 2<')
-    expect(html).toContain('data-colour="1"')
+    expect(html.match(/data-device-group/g)).toHaveLength(2)
+    expect(html).toContain('1 gallery')
   })
 
-  test('a row whose device is off the account wears the neutral pill', () => {
-    const html = String(DeviceGalleriesSection({ galleries: [gallery({ deviceId: 'cccccccc-2222-4333-8444-555555555555' })], devices: [device()] }))
+  test('only a device off the account can be forgotten from its heading', () => {
+    const html = render([gallery({ deviceId: 'cccccccc-2222-4333-8444-555555555555' })], [device()])
     expect(html).toContain('Another device')
-    expect(html).toContain('data-colour="none"')
+    expect(html).toContain('Forget this device…')
+    expect(render([gallery()], [device()])).not.toContain('Forget')
   })
 
   test('never emits an image, a link, or a filesystem path', () => {
-    const html = String(DeviceGalleriesSection({ galleries: [gallery()], devices: [device()] }))
+    const html = render([gallery()], [device()])
     expect(html).not.toContain('<img')
     expect(html).not.toContain('<a ')
     expect(html).not.toContain('/Users/')
@@ -82,6 +87,6 @@ describe('the web Local galleries section', () => {
   })
 
   test('an empty feed renders no section', () => {
-    expect(String(DeviceGalleriesSection({ galleries: [] }))).not.toContain('Local galleries')
+    expect(render([])).not.toContain('On other devices')
   })
 })

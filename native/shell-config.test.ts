@@ -25,6 +25,10 @@ describe('native platform adaptations', () => {
     const legacy = readFileSync(new URL('../android/app/src/main/res/xml/backup_rules.xml', import.meta.url), 'utf8')
     expect(section(legacy, 'full-backup-content')).toContain(exclude)
     const extraction = readFileSync(new URL('../android/app/src/main/res/xml/data_extraction_rules.xml', import.meta.url), 'utf8')
+    // The secure store's entries are sealed by a Keystore that never leaves
+    // the phone; a restored copy could only fail to open.
+    expect(legacy).toContain('path="WSSecureStorageSharedPreferences.xml"')
+    expect(extraction.match(/path="WSSecureStorageSharedPreferences\.xml"/g)).toHaveLength(2)
     expect(section(extraction, 'cloud-backup')).toContain(exclude)
     expect(section(extraction, 'device-transfer')).toContain(exclude)
   })
@@ -62,40 +66,63 @@ describe('native platform adaptations', () => {
     expect(rule).toContain('height: auto')
   })
 
-  test('the phone Library grid is three-column masonry while wider breakpoints stay in charge', () => {
+  test('a measured wall hangs covers at their own proportions with titles in the picture', () => {
+    const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    const start = css.indexOf('.native-library-layout .native-library-grid[data-wall] {')
+    const end = css.indexOf('@media (max-width: 759px)', start)
+    expect(start).toBeGreaterThan(-1)
+    // Every pane width hangs the wall: it is not inside the phone query.
+    expect(css.slice(start - 120, start)).not.toContain('@container native-galleries')
+    const wall = css.slice(start, end)
+    expect(wall).toContain('height: var(--wall-height)')
+    expect(wall).toContain('inset-inline-start: var(--wall-x)')
+    expect(wall).toContain('inset-block-start: var(--wall-y)')
+    expect(wall).toContain('width: var(--wall-w)')
+    expect(wall).toContain('height: var(--wall-h)')
+    expect(wall).toContain('outline: 2px solid var(--m-ground)')
+    // Nothing in the wall may crop, stretch or round a photograph.
+    expect(wall).not.toContain('object-fit')
+    expect(wall).not.toContain('border-radius: 1')
+    expect(wall).not.toContain('gradient')
+    // The title is written on the cover; the actions target stays 44px.
+    expect(wall).toMatch(/\.native-tile-label \{[^}]*position: absolute;[^}]*pointer-events: none/)
+    expect(wall).toMatch(/\.lib-card-menu \{[^}]*width: 44px;[^}]*height: 44px/)
+    expect(wall).toContain('outline: 2px solid var(--m-focus)')
+    expect(wall).not.toContain('--wall-band')
+  })
+
+  test('an unmeasured list and Local galleries keep equal rows while wider breakpoints stay in charge', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     const twoUp = css.indexOf('@container native-galleries (min-width: 380px)')
     const threeUp = css.indexOf('@container native-galleries (min-width: 760px)')
     const phoneStart = css.indexOf('@container native-galleries (max-width: 560px)')
     expect(twoUp).toBeGreaterThan(-1)
     expect(threeUp).toBeGreaterThan(-1)
+    expect(css.slice(threeUp, phoneStart)).toContain('repeat(auto-fill, minmax(240px, 1fr))')
     expect(phoneStart).toBeGreaterThan(twoUp)
     expect(phoneStart).toBeGreaterThan(threeUp)
     const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)
     const phone = css.slice(phoneStart, phoneEnd)
-    expect(phone).toContain('repeat(var(--native-library-cols, 3), minmax(0, 1fr))')
-    expect(phone).toContain('column-gap: 2px')
-    expect(phone).toContain("data-masonry='on'")
-    expect(phone).toContain('grid-auto-rows: 4px')
-    expect(phone).toContain('align-items: start')
-    expect(phone).toContain('max-height: none')
-    // CSS multi-column packing is forbidden: its column-first order is not
-    // feed order. The hook owns explicit grid-row/grid-column writes instead.
+    expect(phone).toContain('repeat(2, minmax(0, 1fr))')
+    expect(phone).toContain('gap: 2px')
+    expect(phone).toContain('grid-auto-flow: row')
+    expect(phone).toContain('aspect-ratio: 1')
+    expect(phone).not.toContain('grid-auto-rows: 4px')
+    expect(phone).not.toContain('data-masonry')
     expect(phone).not.toMatch(/[^-]columns\s*:/)
   })
 
-  test('the phone tile menu is plated, sibling chrome and pinned strips cap at three', () => {
+  test('phone actions share the label band and pinned strips cap at three', () => {
     const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     const phoneStart = css.indexOf('@container native-galleries (max-width: 560px)')
     const phoneEnd = css.indexOf('@media (min-width: 760px)', phoneStart)
     const phone = css.slice(phoneStart, phoneEnd)
-    expect(phone).toContain('bottom: calc(100% + 2px)')
-    expect(phone).toContain('background: rgba(10, 10, 10, .88)')
-    expect(phone).toContain('z-index: 2')
+    expect(phone).not.toContain('bottom: calc(100% + 2px)')
+    expect(phone).toContain('height: var(--wall-band)')
+    expect(phone).toContain('width: 44px')
     expect(phone).toContain(".native-pinned-list:not([data-show-all='true']) > li:nth-of-type(n+4)")
     expect(phone).toContain('min-height: 44px')
-    expect(phone).toContain('text-overflow: ellipsis')
-    expect(phone).toContain('white-space: nowrap')
+    expect(phone).toContain('grid-template-columns: repeat(2, minmax(0, 1fr))')
   })
 
   test('the native body ground behind welcome/library matches the splash ground', () => {
@@ -112,10 +139,12 @@ describe('native platform adaptations', () => {
     expect(css).toMatch(/\.native-welcome-logo img \{[^}]*height: auto/)
   })
 
-  test('status-bar content follows the owner theme', () => {
+  test('status-bar content follows the owner theme, unless a gallery stands in front of it', () => {
     const main = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
+    const bar = readFileSync(new URL('./lib/status-bar.ts', import.meta.url), 'utf8')
     // Capacitor names the background: Dark = light glyphs; Light = dark glyphs.
-    expect(main).toContain("theme === 'light' ? Style.Light : Style.Dark")
+    expect(bar).toContain("ground === 'light' ? Style.Light : Style.Dark")
+    expect(main).toContain('statusBarGround.theme(theme)')
     expect(main).toContain('void configureNativeChrome(ownerTheme)')
   })
 })

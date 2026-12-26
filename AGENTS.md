@@ -108,6 +108,16 @@ exactly as before.
     If a provider cannot offer a larger rendition, the surface shrinks to the
     bitmap's own size rather than stretch it (invariant 2 applies to the bytes
     behind it; this governs the box it lands in).
+14. **Gallery covers are Library data (owner amendment, 0.8.0).** On mobile
+    and desktop, automatically store a representative cover for every gallery
+    with visible media in the encrypted on-device Vault. All providers, Local
+    and Cloud, either tier, whether opened, pinned or kept offline or not.
+    Protect the current cover separately from the discretionary offline budget
+    and retain it when removing an offline copy. Prefer an adequate rendition
+    without upscaling. Replace atomically; never show concealed or invalidated
+    media. Retry missing covers after restart and recovery of connectivity,
+    local authorisation or space. Never bypass key custody, explicit erasure,
+    account isolation, device storage limits or the web's no-persistence rule.
 
 ---
 
@@ -228,16 +238,21 @@ submission dimensions. Android captures come from a physical device via
 `scripts/capture-android.sh` at the device's native resolution. Captures must come from freshly built bundles, use authorized source
 photographs without editing their pixels, and be reviewed before commit.
 
-**Photo Picker layout requirement:** the picker and Global View are a **matrix of loosely
-organised and closely hanging together thumbnails**, not a horizontal or single-column strip.
-The matrix scrolls vertically; every thumbnail has the same fixed viewport-relative height,
-its width follows the source aspect ratio, gaps remain zero, and the active photograph is
-highlighted in shocking pink.
+**Photo Picker layout requirement (owner amendment, 2026-12-26, 0.8.0):** inside a gallery,
+the picker and Global View hang the photographs as **the same wall the Library does**, not a
+fixed-height matrix, a horizontal strip or a single column. Rows are justified edge to edge
+from the source aspect ratios, so row height varies around a viewport-relative target
+(12dvh by default, set by the size slider where there is one); a short final row keeps that
+target and ends where its photographs end. Photographs hang a 2px seam apart, in source
+order, and the wall scrolls vertically. Nothing is cropped or stretched to fill a row, and a
+bitmap smaller than its tile floats inside it at its own size (invariant 13). The active
+photograph is highlighted in shocking pink. One solver, `packages/core/photo-wall.ts`, serves
+the Library and every picker. Camera Roll keeps its fixed-height matrix until its own redesign.
 
 **Web photo editing (the horizontal-row exception retired):** the owner's reorder and
 hide editing on web now lives inside the gallery picker's Edit mode, so it follows the
-same picker matrix rule as everywhere else — the dashboard's one-row overlay is gone.
-The native picker and Global View keep the matrix rule above; the photograph viewer is
+same picker wall rule as everywhere else — the dashboard's one-row overlay is gone.
+The native picker and Global View keep the wall rule above; the photograph viewer is
 untouched by it.
 
 ---

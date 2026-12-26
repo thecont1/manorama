@@ -3,6 +3,8 @@ import { METADATA_ENTRY_ID, offlineGalleryId, type OfflineGalleryStore } from '.
 import { LOCAL_COVER_ENTRY_ID, localCoverGalleryId, localCoverIdentity } from './local-covers'
 import { readOfflineCardDetail } from './offline-card-details'
 import type { SavedRow } from './offline-library'
+import { readLibraryRecord, type LibraryVault } from '../../native/lib/library-record'
+import { libraryIdentityFor } from '../../native/lib/library-acquisition'
 
 /**
  * Cover resolution for the offline Library grid.
@@ -24,12 +26,13 @@ import type { SavedRow } from './offline-library'
  * is not a hole in the layout — the tile stays, honestly unpainted, and
  * the next online visit warms what was missing. Corrupt or unexpected
  * bytes are never fatal: a cover is recognition, not evidence, so every
- * failure mode degrades to the same quiet unpainted tile.
+ * failure mode degrades to the same quiet unpainted tile. An unreadable
+ * current record is a miss too, so the earlier cover still gets its turn.
  */
 
 export type OfflineCover = { bytes: Uint8Array; mimeType: string }
 
-type ReadOnlyStore = Pick<OfflineGalleryStore, 'readThumbnail'>
+type ReadOnlyStore = Pick<OfflineGalleryStore, 'readThumbnail'> & { libraryVault?: LibraryVault }
 
 /** Vaulted covers are JPEG either way — derived locally at exactly that
  *  type, or provider previews and decrypted renditions the vaulting paths
@@ -42,7 +45,7 @@ const COVER_MIME_TYPE = 'image/jpeg'
  *  Anything unexpected is simply no cover — this is display cache, and the
  *  strict validation of the same record already ran when the copy proved
  *  itself complete. */
-const coverImageIdFromMetadata = (bytes: Uint8Array): string | undefined => {
+const coverImageFromMetadata = (bytes: Uint8Array) => {
   let parsed: unknown
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes))
@@ -55,10 +58,10 @@ const coverImageIdFromMetadata = (bytes: Uint8Array): string | undefined => {
   if (!manifest || !Array.isArray(manifest.images) || !Array.isArray(record.images) ||
       record.images.length !== manifest.images.length) return undefined
   for (let index = 0; index < manifest.images.length; index += 1) {
-    const item = manifest.images[index] as { id?: unknown; hidden?: unknown } | undefined
+    const item = manifest.images[index] as (Parameters<typeof libraryIdentityFor>[0] & { hidden?: unknown }) | undefined
     const cached = record.images[index] as { id?: unknown } | undefined
     if (!item || item.hidden === true) continue
-    if (typeof item.id === 'string' && item.id && cached?.id === item.id) return item.id
+    if (typeof item.id === 'string' && item.id && cached?.id === item.id) return item
   }
   return undefined
 }
@@ -71,10 +74,12 @@ export const resolveOfflineCover = async (
     const galleryId = await offlineGalleryId({ owner: row.owner, slug: row.slug })
     const metadataBytes = await store.readThumbnail(galleryId, METADATA_ENTRY_ID, { readOnly: true })
     if (!metadataBytes) return undefined
-    const imageId = coverImageIdFromMetadata(metadataBytes)
+    const image = coverImageFromMetadata(metadataBytes)
     metadataBytes.fill(0)
-    if (!imageId) return undefined
-    const bytes = await store.readThumbnail(galleryId, coverEntryId(imageId), { readOnly: true })
+    if (!image) return undefined
+    const identity = store.libraryVault && typeof image.src === 'string' ? libraryIdentityFor(image) : undefined
+    const current = store.libraryVault && identity ? await readLibraryRecord(store.libraryVault, galleryId, identity).catch(() => undefined) : undefined
+    const bytes = current ?? await store.readThumbnail(galleryId, coverEntryId(image.id), { readOnly: true })
     return bytes ? { bytes, mimeType: COVER_MIME_TYPE } : undefined
   }
   // A folder cover paints only when its stamp names the row's CURRENT
@@ -86,6 +91,13 @@ export const resolveOfflineCover = async (
   // the case that must never paint, concealing the very photograph the
   // cover shows. Missing pieces degrade to the honest unpainted tile.
   const scope = localCoverGalleryId(row.id)
+  if (store.libraryVault) {
+    const detail = await readOfflineCardDetail(store, row).catch(() => undefined)
+    if (detail?.coverItemId) {
+      const current = await readLibraryRecord(store.libraryVault, scope, localCoverIdentity(detail.coverItemId)).catch(() => undefined)
+      if (current) return { bytes: current, mimeType: COVER_MIME_TYPE }
+    }
+  }
   const [bytes, stamp, detail] = await Promise.all([
     store.readThumbnail(scope, LOCAL_COVER_ENTRY_ID, { readOnly: true }),
     store.readThumbnail(scope, coverSourceEntryId(LOCAL_COVER_ENTRY_ID), { readOnly: true }),

@@ -824,10 +824,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 
 .admin-library-heading { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
 .admin-heading-actions { display: flex; align-items: center; justify-content: flex-start; gap: 10px; flex-wrap: wrap; }
-.admin-library-mode-row { margin-block-start: 6px; }
-/* The toggle answers the title; the actions follow a breath later, not on
-   the same exhale — 6px within the pair, 12px before the row. */
-.admin-library-mode-row + .admin-heading-actions { margin-block-start: 8px; }
+.admin-library-titlebar + .admin-heading-actions { margin-block-start: 8px; }
 .camera-roll-mode { min-inline-size: 0; }
 /* The sheet header speaks the Library view's language: a quiet navigation
    whisper above, the title wearing the lib-section-title look, and the folder
@@ -936,15 +933,10 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   .event-curation-bar { border-radius: 22px; }
 }
 
-/* The Library's mode switch — one product, two mutually exclusive modes.
-   The active segment reads as selected rather than accented: this is
-   navigation, not an action. */
-.library-mode-toggle { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center; gap: 2px; padding: 2px; border: 1px solid rgba(var(--ink), .22); border-radius: 999px; }
-.library-mode-toggle button { border: 0; border-radius: 999px; padding: 5px 12px; width: 100%; text-align: center; background: transparent; color: rgba(var(--ink), .62); font-family: inherit; font-size: 12.5px; letter-spacing: .01em; cursor: pointer; }
-.library-mode-toggle button[aria-pressed="true"] { background: rgba(var(--ink), .14); color: rgb(var(--ink)); font-weight: 600; }
-.library-mode-toggle button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
 .admin-library-titlebar { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 16px; }
-.admin-library-titlebar .library-mode-toggle { flex: none; }
+.admin-library-titlebar .lib-places { --lib-place-size: 32px; }
+.admin-library-titlebar .lib-place { letter-spacing: -.03em; }
+.admin-library-titlebar .lib-place[aria-current="page"] { font-weight: 600; }
 .admin-library-titlebar h1 { margin: 0; }
 
 /* Captions breathe inside the card rather than sticking to its edges. */
@@ -1073,14 +1065,16 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   margin-inline: auto;
   color: var(--m-ink);
 }
-.library-lock-kicker {
-  margin: 0 0 10px;
-  color: var(--m-meta);
-  font-family: 'DM Mono', ui-monospace, monospace;
-  font-size: 11px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
+/* The mark's own left bearing is pulled back so its letters, not its canvas,
+   line up with the heading and the field. */
+.library-lock-brand {
+  display: block;
+  width: min(60vw, 240px);
+  height: auto;
+  margin: 0 0 20px -13px;
 }
+.library-lock-panel h1 > .library-lock-brand { margin-bottom: 0; }
+html.light .library-lock-brand { filter: brightness(0); }
 .library-lock-panel h1:focus { outline: none; }
 .library-lock-panel h1 {
   margin: 0;

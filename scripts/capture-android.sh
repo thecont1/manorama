@@ -184,8 +184,20 @@ for _ in $(seq 1 60); do
 done
 curl -sf "http://localhost:$PORT/state/0" >/dev/null || { echo "harness did not start; see /tmp/capture-server.log" >&2; exit 1; }
 
+# A foldable has two screens, and screencap given no choice writes a warning
+# into the picture itself, ahead of the PNG. Name the one that is showing.
+screencap() { # <name>
+  local display
+  display="$(adb -s "$SERIAL" shell dumpsys display 2>/dev/null | tr -d '\r' \
+    | grep -oE "isActive=true, displayId=[0-9]+, uniqueId='local:[0-9]+'" | sed -nE "1s/.*local:([0-9]+)'/\1/p" || true)"
+  adb -s "$SERIAL" exec-out screencap ${display:+-d "$display"} -p > "$OUT/$1"
+}
+
+is_png() { [[ "$(head -c 8 "$OUT/$1" | xxd -p)" == 89504e470d0a1a0a ]]; }
+
 shoot() { # <name>
-  adb -s "$SERIAL" exec-out screencap -p > "$OUT/$1"
+  screencap "$1"
+  is_png "$1" || { echo "$1 is not a PNG, refusing invalid evidence" >&2; exit 1; }
   local dimensions
   dimensions="$(sips -g pixelWidth -g pixelHeight "$OUT/$1" 2>/dev/null | awk '/pixelWidth/{w=$2}/pixelHeight/{h=$2}END{print w"x"h}')"
   local bytes
@@ -238,11 +250,12 @@ launch
 bytes=0
 for _ in $(seq 1 10); do
   sleep 3
-  adb -s "$SERIAL" exec-out screencap -p > "$OUT/01-opening-screen.png"
+  screencap 01-opening-screen.png
   bytes="$(stat -f %z "$OUT/01-opening-screen.png" 2>/dev/null || echo 0)"
   [[ "$bytes" -gt 204800 ]] && break
 done
 [[ "$bytes" -gt 204800 ]] || { echo "01-opening-screen.png still showed a pre-door frame after retries" >&2; exit 1; }
+is_png 01-opening-screen.png || { echo "01-opening-screen.png is not a PNG, refusing invalid evidence" >&2; exit 1; }
 printf '  %-30s %s bytes\n' 01-opening-screen.png "$bytes"
 
 log "02 curtain, 03 first image, 04 controls"

@@ -6,7 +6,7 @@ import { render } from 'hono/jsx/dom'
 import { overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
 import type { EventAssetRequest, EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
 import { createEventClustering, type RawDumpBridge } from '../lib/event-clustering'
-import CameraRoll, { CameraRollFolderAction, LibraryModeToggle } from './EventClusters'
+import CameraRoll, { CameraRollFolderAction, LibraryPlaces } from './EventClusters'
 import { eventCurationImages } from '../../app/components/events/EventCurationViewer'
 import { eventClusterGroups } from '../../packages/core/event-clustering'
 
@@ -183,28 +183,41 @@ describe('Camera Roll controls', () => {
     expect(deps.commands().filter((command) => command === 'pick_raw_dump_root')).toHaveLength(1)
   })
 
-  test('the mode toggle performs only the cheap capability probe', async () => {
+  test('the two places perform only the cheap capability probe, and the current one is the title', async () => {
     const deps = fake()
     let trigger: HTMLElement | null = null
     function Fixture() {
-      const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
-      return <LibraryModeToggle cameraRollAllowed={true} client={deps.client} native mode={mode} onMode={(next, from) => { trigger = from; setMode(next) }} />
+      const [place, setPlace] = useState<'library' | 'camera-roll'>('library')
+      return <LibraryPlaces cameraRollAllowed={true} client={deps.client} native place={place} onPlace={(next, from) => { trigger = from; setPlace(next) }} />
     }
     render(<Fixture />, root)
     await until(() => !!button('Camera Roll'))
     expect(deps.commands()).toEqual(['get_raw_dump_status'])
-    // Both modes are visible peers; the active one wears the pressed state.
-    expect(button('Galleries')?.getAttribute('aria-pressed')).toBe('true')
+    // Both places are named; the current one is the screen's heading and
+    // there is no "Galleries": the Library is the galleries.
+    const title = () => root.querySelector('[role="heading"][aria-level="1"]')?.textContent
+    expect([...root.querySelectorAll('nav button')].map((node) => node.textContent)).toEqual(['Library', 'Camera Roll'])
+    expect(title()).toBe('Library')
+    expect(root.querySelector('#galleries-heading')?.textContent).toBe('Library')
+    expect(button('Library')?.getAttribute('aria-current')).toBe('page')
     expect(button('Camera Roll')?.getAttribute('aria-pressed')).toBe('false')
     click(button('Camera Roll'))
     await until(() => button('Camera Roll')?.getAttribute('aria-pressed') === 'true')
-    expect(button('Galleries')?.getAttribute('aria-pressed')).toBe('false')
+    expect(title()).toBe('Camera Roll')
+    expect(button('Library')?.getAttribute('aria-current')).toBeNull()
+    // The galleries region keeps its label whichever place is current.
+    expect(root.querySelector('#galleries-heading')?.textContent).toBe('Library')
     expect(trigger).toBe(button('Camera Roll'))
     expect(deps.commands()).toEqual(['get_raw_dump_status'])
   })
 
   test('unsupported shells and plain web render no Camera Roll control', async () => {
-    render(<LibraryModeToggle client={fake().client} native={false} mode="galleries" onMode={() => {}} />, root)
+    render(<LibraryPlaces client={fake().client} native={false} place="library" onPlace={() => {}} />, root)
+    await settle()
+    // One place: the plain Library title and nothing to choose between.
+    expect(root.querySelector('h1#galleries-heading')?.textContent).toBe('Library')
+    expect(root.querySelector('button')).toBeNull()
+    expect(root.textContent).not.toContain('Camera Roll')
     render(<CameraRollFolderAction client={fake().client} native={false} />, root)
     await settle()
     expect(root.innerHTML).toBe('')
@@ -249,9 +262,9 @@ describe('Camera Roll rail', () => {
   test('activation replaces gallery contents and closing restores them', async () => {
     const deps = fake()
     function Fixture() {
-      const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
+      const [mode, setMode] = useState<'library' | 'camera-roll'>('library')
       return <>
-        <LibraryModeToggle cameraRollAllowed={true} client={deps.client} native mode={mode} onMode={(next) => setMode(next)} />
+        <LibraryPlaces cameraRollAllowed={true} client={deps.client} native place={mode} onPlace={(next) => setMode(next)} />
         <section data-test-rail>{mode === 'camera-roll'
           ? <CameraRoll beforeCreate={async () => {}} client={deps.client} native />
           : <div data-gallery-list>Cloud galleries</div>}</section>
@@ -267,7 +280,7 @@ describe('Camera Roll rail', () => {
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(1)
     // The mode owns no back chrome of its own — the toggle is the way back.
     expect(root.querySelector('[aria-label="Back to galleries"]')).toBeNull()
-    click(button('Galleries'))
+    click(button('Library'))
     await until(() => !!root.querySelector('[data-gallery-list]'))
     expect(root.querySelector('.event-card')).toBeNull()
   })
@@ -612,7 +625,7 @@ describe('event viewer contract and host wiring', () => {
 
   test('Catalogue mounts the controller only in Camera Roll mode and Settings owns one folder action', () => {
     const source = readFileSync(new URL('./Catalogue.tsx', import.meta.url), 'utf8')
-    expect(source).toContain('<LibraryModeToggle')
+    expect(source).toContain('<LibraryPlaces')
     expect(source).toContain('cameraRollOpen && !settingsOpen && !settingsClosing')
     expect(source.match(/<CameraRollFolderAction\s*\/>/g)).toHaveLength(1)
     expect(source).toContain('onViewerOpenChange={handleEventViewerOpenChange}')

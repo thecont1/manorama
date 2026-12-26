@@ -8,6 +8,16 @@ export type { AuthProvider }
 
 type NativeTokenResponse = { token?: string; ownerSlug?: string }
 const SESSION_TOKEN_KEY = 'manorama.session-token'
+const LIBRARY_VISIT_KEY = 'manorama.library-visit'
+// A public slug can change hands. Never open a previous sign-in's card
+// list on the strength of knowing that slug, or persist the bearer in it.
+export const libraryVisit = async (create = false) => {
+  const current = await SecureStorage.getItem(LIBRARY_VISIT_KEY)
+  if (current || !create) return current
+  const visit = crypto.randomUUID()
+  await SecureStorage.setItem(LIBRARY_VISIT_KEY, visit)
+  return visit
+}
 const OWNER_SLUG_KEY = 'manorama.owner-slug'
 const PENDING_QUICK_ADD_KEY = 'manorama.pending-quick-add'
 export const NATIVE_CALLBACK_URL = 'in.thecontrarian.manorama://auth/callback'
@@ -98,6 +108,7 @@ export const getSessionToken = async (): Promise<string | undefined> => {
 export const setSessionToken = async (token: string): Promise<void> => {
   const trimmed = token.trim()
   if (!trimmed) return
+  await SecureStorage.setItem(LIBRARY_VISIT_KEY, crypto.randomUUID())
   await SecureStorage.setItem(SESSION_TOKEN_KEY, trimmed)
 }
 
@@ -118,6 +129,7 @@ export const clearSessionToken = async (): Promise<void> => {
   // The owner slug only has meaning beside a live token; tearing the
   // session down clears both so a different account can never inherit it.
   await clearOwnerSlug()
+  await SecureStorage.removeItem(LIBRARY_VISIT_KEY).catch(() => {})
   await clearPendingQuickAdd()
 }
 

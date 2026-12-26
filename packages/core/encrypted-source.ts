@@ -146,6 +146,21 @@ export const encryptedSourceFromGalleryHash = (hash: string): string | null => {
   }
 }
 
+/** What an owner pastes to unlock: the full Manorama link (whose fragment
+ * carries the source) or the provider's own link with its key. Anything
+ * without a key answers null. */
+export const encryptedSourceFromUnlockInput = (value: string): string | null => {
+  try {
+    const trimmed = value.trim()
+    const url = new URL(trimmed)
+    const fromManorama = encryptedSourceFromGalleryHash(url.hash)
+    if (fromManorama) return fromManorama
+    return url.protocol === 'https:' && isEncryptedSourceUrl(trimmed) && url.hash ? trimmed : null
+  } catch {
+    return null
+  }
+}
+
 /** Build a next URL without silently dropping the capability fragment. */
 export const galleryUrlWithPreservedHash = (nextUrl: string, currentHash: string, explicitUrl?: string): string => {
   const target = explicitUrl ?? nextUrl

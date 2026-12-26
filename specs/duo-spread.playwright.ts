@@ -426,7 +426,16 @@ describeNative('Duo responsive Spread', () => {
     await expect(library.locator('.lib-rail')).toHaveCount(1)
     // Five unpinned covers plus the pinned gallery's own home card.
     await expect(library.locator('.native-library-cover')).toHaveCount(6)
-    const masonrySeen = { active: 0, inactive: 0 }
+    const waitForVisibleCovers = async () => {
+      await expect.poll(() => library.locator('.native-library-cover-slot').evaluateAll(slots =>
+        slots.every(slot => {
+          const rect = slot.getBoundingClientRect()
+          const pane = slot.closest('.native-list-card')!.getBoundingClientRect()
+          if (rect.bottom <= Math.max(0, pane.top) || rect.top >= Math.min(innerHeight, pane.bottom)) return true
+          return (slot.querySelector('img')?.naturalWidth ?? 0) > 0
+        })
+      )).toBe(true)
+    }
     for (const [state, width, height] of [
       ['flat', 951, 669], ['book', 951, 669], ['laptop', 951, 669],
       ['closed', 382, 580], ['closed', 320, 568], ['closed', 678, 466],
@@ -448,55 +457,73 @@ describeNative('Duo responsive Spread', () => {
       }
       const compactGrid = library.locator('#native-cloud-list')
       await expect(compactGrid).toHaveCount(1)
-      const gridWidth = await compactGrid.evaluate((node) => node.getBoundingClientRect().width)
-      const phoneGrid = gridWidth > 0 && gridWidth <= 560
       await expect(library.locator('[data-account-ad], [data-account-ad-repeat], [data-library-ad-break], .native-library-sponsor')).toHaveCount(0)
       expect(await compactGrid.evaluate(node => [...node.children].every(tile => tile.querySelector('[data-lib-card]')))).toBe(true)
       await expect(library.locator('.native-library-footer')).toContainText('© 2026 Mahesh Shantaram')
       const actionBoxes = await library.locator('.native-library-actions button').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))
       expect(Math.max(...actionBoxes.map((box) => box.y)) - Math.min(...actionBoxes.map((box) => box.y))).toBeLessThan(1)
       const galleryBox = (await library.locator('.native-list-card').boundingBox())!
-      if (phoneGrid) {
-        masonrySeen.active += 1
-        await expect.poll(() => compactGrid.getAttribute('data-masonry')).toBe('on')
+      {
+        // One wall at every pose: justified rows of covers at their own
+        // proportions, filling whichever pane the fold leaves.
+        await expect(compactGrid).not.toHaveAttribute('data-masonry', 'on')
+        await expect(compactGrid).toHaveAttribute('data-wall', /^\d+$/)
         const metrics = await compactGrid.evaluate((node) => {
-          const style = getComputedStyle(node)
           const tiles = [...node.children] as HTMLElement[]
           return {
-            columns: style.gridTemplateColumns.split(' ').filter(Boolean).length,
-            columnGap: style.columnGap,
+            pane: node.getBoundingClientRect().toJSON(),
             order: tiles.map((tile) => tile.querySelector('[data-lib-card]')?.getAttribute('data-lib-card')),
-            boxes: tiles.slice(0, 3).map((tile) => tile.getBoundingClientRect().toJSON()),
-            positions: tiles.slice(0, 3).map((tile) => tile.style.gridColumn),
+            boxes: tiles.map(tile => tile.getBoundingClientRect().toJSON()),
+            aspects: tiles.map(tile => {
+              const card = tile.querySelector<HTMLElement>('[data-cover-width]')!
+              return Number(card.dataset.coverWidth) / Number(card.dataset.coverHeight)
+            }),
           }
         })
-        expect(metrics.columns).toBe(3)
-        expect(metrics.columnGap).toBe('2px')
-        expect(metrics.positions).toEqual(['1 / span 1', '2 / span 1', '3 / span 1'])
-        expect(metrics.order.slice(0, 3)).toEqual(['library-0', 'library-1', 'library-2'])
-        expect(new Set(metrics.boxes.map((box) => Math.round(box.x))).size).toBe(3)
-        // The tile menu is sibling chrome overlaid inside its own tile, not a
-        // nested button and not a hit target bleeding into the next column.
+        expect(metrics.order).toEqual(galleries.map(gallery => gallery.slug))
+        // The lower half of a fold in laptop pose is wide and short: rows
+        // shrink so the pane still shows more than one of them.
+        if (state === 'laptop') expect(metrics.boxes[0]!.height).toBeLessThan(height * .54 * .62)
+        const rows: (typeof metrics.boxes)[] = []
+        for (const [index, box] of metrics.boxes.entries()) {
+          expect(Math.abs(box.width / box.height - metrics.aspects[index]!)).toBeLessThan(.03)
+          const row = rows.at(-1)
+          if (row && Math.abs(row[0]!.y - box.y) < 1) row.push(box)
+          else rows.push([box])
+        }
+        for (const [index, row] of rows.entries()) {
+          expect(Math.abs(row[0]!.x - metrics.pane.x)).toBeLessThan(1)
+          if (index < rows.length - 1) expect(Math.abs(row.at(-1)!.right - metrics.pane.right)).toBeLessThan(1)
+          else expect(row.at(-1)!.right).toBeLessThanOrEqual(metrics.pane.right + .5)
+          for (const [position, box] of row.entries()) {
+            expect(Math.abs(box.height - row[0]!.height)).toBeLessThan(1)
+            if (position) expect(Math.abs(box.x - row[position - 1]!.right - 2)).toBeLessThan(1)
+          }
+          if (index) expect(Math.abs(row[0]!.y - rows[index - 1]![0]!.bottom - 2)).toBeLessThan(1)
+        }
+        // Opening and managing stay separate sibling controls; the actions
+        // target keeps 44px inside the tile's top corner.
         const firstTile = compactGrid.locator(':scope > li').first()
         const tileBox = (await firstTile.boundingBox())!
         const menuBox = (await firstTile.locator('.lib-card-menu').boundingBox())!
+        await expect(firstTile.locator('button')).toHaveCount(2)
+        await expect(firstTile.locator('button button')).toHaveCount(0)
         expect(menuBox.width).toBeGreaterThanOrEqual(44)
         expect(menuBox.height).toBeGreaterThanOrEqual(44)
+        expect(Math.abs(menuBox.y - tileBox.y)).toBeLessThan(1)
+        expect(Math.abs(menuBox.x + menuBox.width - tileBox.x - tileBox.width)).toBeLessThan(1)
         expect(menuBox.x).toBeGreaterThanOrEqual(tileBox.x - .5)
-        expect(menuBox.y).toBeGreaterThanOrEqual(tileBox.y - .5)
-        expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(tileBox.x + tileBox.width + .5)
         expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(tileBox.y + tileBox.height + .5)
-        // Pixel honesty survives the denser grid: the 60px fixture cover
-        // floats at its bitmap width instead of stretching to its column.
+        // Pixel honesty survives the wall: the 60px fixture cover floats at
+        // its bitmap size inside its tile instead of filling it.
         const tiny = compactGrid.locator('[data-lib-card="library-tiny"] .native-library-cover')
         await tiny.scrollIntoViewIfNeeded()
         await expect.poll(() => tiny.locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(60)
         const tinyBox = (await tiny.boundingBox())!
         const tinyDpr = await tiny.evaluate(() => window.devicePixelRatio)
         expect(tinyBox.width).toBeLessThanOrEqual(60 / tinyDpr + .5)
-      } else {
-        masonrySeen.inactive += 1
-        await expect(compactGrid).not.toHaveAttribute('data-masonry', 'on')
+        expect(tinyBox.height).toBeLessThanOrEqual(40 / tinyDpr + .5)
+        await expect(tiny.locator('img')).toHaveCSS('object-fit', 'contain')
       }
       if (state === 'flat') {
         expect(galleryBox.y).toBeCloseTo(24, 0)
@@ -511,10 +538,12 @@ describeNative('Duo responsive Spread', () => {
       expect(firstBox.x).toBeGreaterThanOrEqual(galleryBox.x)
       expect(firstBox.x).toBeLessThan(galleryBox.x + galleryBox.width)
       expect(await library.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+      await waitForVisibleCovers()
       const screenshot = testInfo.outputPath(`library-browser-injected-${state}-${width}x${height}.png`)
       await page.screenshot({ path: screenshot })
       await testInfo.attach(`library-browser-injected-${state}-${width}x${height}`, { path: screenshot, contentType: 'image/png' })
       await library.locator('.native-library-footer').scrollIntoViewIfNeeded()
+      await waitForVisibleCovers()
       const footerScreenshot = testInfo.outputPath(`library-footer-browser-injected-${state}-${width}x${height}.png`)
       await page.screenshot({ path: footerScreenshot })
       await testInfo.attach(`library-footer-browser-injected-${state}-${width}x${height}`, { path: footerScreenshot, contentType: 'image/png' })
@@ -523,8 +552,6 @@ describeNative('Duo responsive Spread', () => {
         node.querySelector('.native-library-rail')!.scrollTop = 0
       })
     }
-    expect(masonrySeen.active).toBeGreaterThan(0)
-    expect(masonrySeen.inactive).toBeGreaterThan(0)
     await library.getByRole('button', { name: 'Settings', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Back to the library', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Back to the library', exact: true }).click()

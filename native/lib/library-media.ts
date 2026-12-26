@@ -1,3 +1,4 @@
+import { rewriteProxyRendition } from '../../packages/core/thumbnail-rendition'
 import { cacheFillRegistry, type CacheFillRegistry } from './cache-fill'
 import type { OfflineObjectUrlProvider } from './offline-gallery'
 import { coverSourceEntryId, isCoverEntryId } from './thumbs'
@@ -27,6 +28,8 @@ export type LibraryMediaCell = {
    *  matches — a replaced source under the same image id refills rather
    *  than paints last session's bytes. */
   identity?: string
+  libraryIdentity?: string
+  libraryOnly?: boolean
 }
 
 export type LibraryMediaLease = {
@@ -64,27 +67,6 @@ export const previewSrcFor = (item: {
   poster?: { src: string }
 }): string => item.variants?.[0]?.src ?? item.poster?.src ?? item.src
 
-/** Rewrites one proxy's rendition parameter without depending on the URL
- *  being relative — account summaries reach the native shell already
- *  absolutized against the API origin. `add` is for Dropbox, whose legacy
- *  manifests often carry no size parameter at all; the other providers keep
- *  the scanner's URL when the parameter was never present. */
-const rewriteProxyRendition = (src: string, path: string, parameter: string, value: string, add = false): string | undefined => {
-  let pathname: string
-  try { pathname = new URL(src, 'https://manorama.invalid').pathname } catch { return undefined }
-  if (pathname !== path) return undefined
-  const hashAt = src.indexOf('#')
-  const beforeHash = hashAt >= 0 ? src.slice(0, hashAt) : src
-  const hash = hashAt >= 0 ? src.slice(hashAt) : ''
-  const queryAt = beforeHash.indexOf('?')
-  const base = queryAt >= 0 ? beforeHash.slice(0, queryAt) : beforeHash
-  const query = queryAt >= 0 ? beforeHash.slice(queryAt + 1) : ''
-  const pattern = new RegExp(`(^|&)${parameter}=([^&]*)`)
-  if (pattern.test(query)) return `${base}?${query.replace(pattern, `$1${parameter}=${value}`)}${hash}`
-  if (!add) return undefined
-  return `${base}?${query ? `${query}&` : ''}${parameter}=${value}${hash}`
-}
-
 /** The rail's rendition upgrade: providers whose proxy carries a size
  *  parameter are asked for the bigger preview the taller rail needs —
  *  the same URL-rewrite trick the OG card already runs on Drive and
@@ -109,7 +91,9 @@ export const railPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): st
 export const gridPreviewSrcFor = (item: Parameters<typeof previewSrcFor>[0]): string => {
   const src = previewSrcFor(item)
   return rewriteProxyRendition(src, '/api/gphotos/image', 'r', 'h1024')
-    ?? rewriteProxyRendition(src, '/api/drive/thumbnail', 'size', 'w1024')
+    // Drive covers deliberately use w2048. The picker can request w1024,
+    // but older proxies silently serve w256 for that intermediate size.
+    ?? rewriteProxyRendition(src, '/api/drive/thumbnail', 'size', 'w2048', true)
     ?? rewriteProxyRendition(src, '/api/local/file', 'w', '768')
     ?? rewriteProxyRendition(src, '/api/dropbox/thumbnail', 'size', 'w1024h768', true)
     ?? src
@@ -177,6 +161,7 @@ export const mimeTypeForItem = (item: {
  * remote URL without consuming a URL or byte slot — the <img> owns that fetch.
  */
 export class LibraryMediaLoader {
+  private readonly readLibrary?: (id: string, identity: string) => Promise<Uint8Array | undefined>
   private readonly read: (galleryId: string, entryId: string) => Promise<Uint8Array | undefined>
   private readonly objectUrls: OfflineObjectUrlProvider
   private readonly onRemoteFallback?: (cell: LibraryMediaCell) => void
@@ -196,11 +181,13 @@ export class LibraryMediaLoader {
   private readonly idleWaiters: Array<() => void> = []
   private readonly budgetWaiters: Array<() => void> = []
   private readonly generations = new Map<string, number>()
+  private readonly coverRevisions = new Map<string, number>()
   private liveBytes = 0
   private active = 0
   private released = false
 
   constructor(options: {
+    readLibrary?: (id: string, identity: string) => Promise<Uint8Array | undefined>
     read: (galleryId: string, entryId: string) => Promise<Uint8Array | undefined>
     objectUrls: OfflineObjectUrlProvider
     /** Fires when a cell falls back to its remote preview — the seam a cover
@@ -214,6 +201,7 @@ export class LibraryMediaLoader {
     maxConcurrent?: number
   }) {
     this.read = options.read
+    this.readLibrary = options.readLibrary
     this.objectUrls = options.objectUrls
     this.onRemoteFallback = options.onRemoteFallback
     this.fillRegistry = options.fillRegistry ?? cacheFillRegistry
@@ -226,7 +214,7 @@ export class LibraryMediaLoader {
    *  share one job and each receive their own lease. */
   acquire(cell: LibraryMediaCell): Promise<LibraryMediaLease | undefined> {
     if (this.released) return Promise.resolve(undefined)
-    const key = keyOf(cell)
+    const key = keyOf(cell) + (cell.libraryIdentity ? CELL_KEY_SEPARATOR + (this.coverRevisions.get(cell.galleryId) ?? 0) : '')
     const hit = this.live.get(key)
     if (hit) {
       hit.pins += 1
@@ -256,6 +244,12 @@ export class LibraryMediaLoader {
       entry.pins += 1
       return this.leaseFor(key, entry)
     })
+  }
+
+  // A replacement should not revoke an on-screen lease, nor disturb a
+  // neighbouring strip. The old revision ages out under the same LRU.
+  refreshCover(galleryId: string): void {
+    this.coverRevisions.set(galleryId, (this.coverRevisions.get(galleryId) ?? 0) + 1)
   }
 
   /** Resolves once no resolve job is running or queued — the priority hint
@@ -327,7 +321,10 @@ export class LibraryMediaLoader {
         bytes.fill(0)
         return undefined
       }
-      const kept = await readFresh(cell.entryId)
+      const current = cell.libraryIdentity && cell.galleryId && this.readLibrary
+        ? await this.readLibrary(cell.galleryId, cell.libraryIdentity).catch(() => undefined) : undefined
+      if (!current && cell.libraryOnly) return undefined
+      const kept = current ?? await readFresh(cell.entryId)
       const bytes = kept ?? (cell.coverId !== undefined ? await readFresh(cell.coverId) : undefined)
       if (this.released || this.stale(cell, generation)) { bytes?.fill(0); return undefined }
       if (!bytes) return undefined
@@ -459,5 +456,5 @@ export class LibraryMediaLoader {
 // without ambiguity — ("a","bc") and ("ab","c") must not share a cell.
 const CELL_KEY_SEPARATOR = '\u0000'
 const keyOf = (cell: LibraryMediaCell): string =>
-  `${cell.galleryId}${CELL_KEY_SEPARATOR}${cell.entryId}${cell.coverId === undefined ? '' : `${CELL_KEY_SEPARATOR}${cell.coverId}`}`
+  [cell.galleryId, cell.entryId, cell.coverId, cell.identity, cell.libraryIdentity, cell.libraryOnly ? 'only' : ''].join(CELL_KEY_SEPARATOR)
 const noopRelease = (): void => {}

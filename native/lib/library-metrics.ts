@@ -122,6 +122,10 @@ export const createLibraryPaintMetrics = (options: {
  *  and it happens in the app entrypoint, not here. */
 export const libraryPaintMetrics = createLibraryPaintMetrics()
 
+// Aggregate only. Never retain a URL, gallery identifier or exception.
+let coverCounts: Record<string, number> = {}
+export const reportCoverCounts = (counts: Record<string, number>) => { coverCounts = { ...counts } }
+
 export const installLibraryMetricsHook = (target: { __manoramaLibraryMetrics?: unknown }): void => {
-  target.__manoramaLibraryMetrics = { snapshot: () => libraryPaintMetrics.snapshot() }
+  target.__manoramaLibraryMetrics = { snapshot: () => libraryPaintMetrics.snapshot(), covers: () => ({ ...coverCounts }) }
 }

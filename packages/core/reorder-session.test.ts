@@ -2,14 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import {
   createReorderSession,
   discardReorder,
-  layoutPhotoRows,
   moveHeldItem,
   pickUpItem,
   pointerTargetIndex,
   putDownItem,
   reorderIsDirty,
   rowStepIndex,
-  visibleRowRange,
 } from './reorder-session'
 
 const items = ['a', 'b', 'c', 'd'].map((id, index) => ({
@@ -40,20 +38,6 @@ describe('reorder session', () => {
     expect(restored.items.map((item) => item.orderKey)).toEqual(['ref-a', 'ref-b', 'ref-c', 'ref-d'])
     expect(restored.heldId).toBeNull()
     expect(reorderIsDirty(restored)).toBe(false)
-  })
-})
-
-describe('photo matrix layout', () => {
-  test('keeps every cell aspect-true and virtualises complete rows', () => {
-    const many = [...items, ...items.map((item) => ({ ...item, id: `${item.id}-2`, orderKey: `${item.orderKey}-2` }))]
-    const layout = layoutPhotoRows(many, 300, 100)
-    expect(layout.rows.length).toBeGreaterThan(1)
-    for (const row of layout.rows) {
-      for (const cell of row.cells) expect(cell.width).toBe(100 * cell.item.width / cell.item.height)
-    }
-    const range = visibleRowRange(layout.rows, 100, 0, 100)
-    expect(range.start).toBe(0)
-    expect(range.end).toBeLessThan(layout.rows.length - 1)
   })
 })
 

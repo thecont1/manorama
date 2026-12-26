@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'hono/jsx'
-import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
+import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, publishRefresh, shellPost } from '../lib/shell'
 import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
 import EncryptedGallery from '../../app/islands/EncryptedGallery'
@@ -78,7 +78,7 @@ import type { DeviceGallery } from '../../packages/core/device-gallery'
 import { DEVICE_KIND_NAME, UNKNOWN_DEVICE_LABEL, deviceShortName, findDevice, isDeviceKind, type Device, type DeviceKind } from '../../packages/core/devices'
 import { DeviceLegend } from '../../app/components/library/DeviceLegend'
 import { DevicePill } from '../../app/components/library/DevicePill'
-import { DeviceGalleriesGrid } from '../../app/components/library/DeviceGalleriesSection'
+import { DeviceIndex, ForgetDeviceSheet, OtherDevicesSection } from '../../app/components/library/OtherDevices'
 import type { StandaloneDeviceGallery } from '../lib/account'
 import { cancelProviderConnect, handleProviderDeepLink } from '../lib/providers/oauth'
 import { encryptedProviderForUrl, encryptedSourceFromGalleryHash, galleryHashForSource, isEncryptedSourceUrl, keylessSourceUrl } from '../../packages/core/encrypted-source'
@@ -87,11 +87,11 @@ import { SIGN_IN_PROVIDERS } from '../../app/lib/signin'
 import { desktopScreen, showPasteFallback } from '../lib/welcome'
 import ShareFlow from './ShareFlow'
 import LocalGalleryDetails from './LocalGalleryDetails'
-import CameraRoll, { CameraRollFolderAction, LibraryModeToggle, type EventViewerOpenChange } from './EventClusters'
+import CameraRoll, { CameraRollFolderAction, LibraryPlaces, type EventViewerOpenChange } from './EventClusters'
 import { DropFoldersSheet, DropVeil } from './DropFoldersSheet'
 import { Sheet } from '../../app/components/ui/Sheet'
 import { LinkIcon, SourceIcon, RefreshIcon, FolderIcon } from '../../app/components/admin-icons'
-import { LibraryActions, LibraryRail, LibrarySettingsButton, LibraryTitle, type LibraryRequest } from './LibraryRail'
+import { LibraryActions, LibraryRail, LibrarySettingsButton, type LibraryRequest } from './LibraryRail'
 import { AddGallerySheet } from '../../app/components/AddGallerySheet'
 import OwnerGalleryPanel from '../../app/components/viewer/OwnerGalleryPanel'
 import type { PickerEditItem } from '../../app/components/viewer/PickerEditor'
@@ -104,10 +104,18 @@ import { configureEncryptedDisplayKeyStore } from '../../app/lib/encrypted-displ
 import { desktopKeyStore } from '../lib/key-store'
 import { desktopOfflineStore, desktopVaultPersistence, openDesktopEncryptedSession, createDesktopVaultSettings } from '../lib/offline-gallery'
 import { desktopVault } from '../lib/vault'
+import { libraryScope } from '../../native/lib/vault'
+import { localCoverGalleryId, vaultLocalCover } from '../lib/local-covers'
+import { readLibraryRecord } from '../../native/lib/library-record'
+import { reconcileLibrary } from '../../native/lib/library-acquisition'
+import { gridPreviewSrcFor } from '../../native/lib/library-media'
 import { runVaultKeyMigration, vaultMigrationStatus } from '../lib/keychain-migration'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../../native/lib/encrypted-gallery'
+import { clearDesktopKeySync, installDesktopKeyVault } from '../lib/key-sync'
 import { openGalleryNetworkFirst, offlineGalleryId, OfflineGalleryUnavailableError, type OfflineGallerySummary, type OfflineGridGallery } from '../../native/lib/offline-gallery'
 import { applyVaultCap, galleryPolicyKey, loadGalleryStreamOnly, loadVaultCapPreference, loadVaultLoadPolicy, saveGalleryStreamOnly, type GalleryLoadOverride, type VaultLoadPolicy } from '../../native/lib/vault-settings'
+import UnlockGallerySheet from '../../native/islands/UnlockGallerySheet'
+import { configureKeyCustody, isKeySyncEnrolled, keySyncResetNotice, keyVaultStatus, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, type KeyVaultStatus } from '../../native/lib/key-sync'
 import VaultSettings, { formatBytes } from '../../native/islands/VaultSettings'
 import { Meter } from '../../app/components/ui/Meter'
 import { WebSettings, type AccountIdentityWeb } from '../../app/components/WebSettings'
@@ -118,7 +126,9 @@ import { Button } from '../../app/components/ui/Button'
 import { friendlySourceError } from '../../app/lib/source-errors'
 import type { EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import { applyTheme, readStoredTheme, storeTheme, type Theme } from '../lib/theme'
-import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
+import { onRefreshCommand } from '../../app/lib/refresh-command'
+import { RefreshRing, showRing } from '../../app/components/library/RefreshRing'
+import { deviceListingOutcome, sourceCheckDue, sourceCheckDueOnRequest } from '../../app/lib/source-freshness'
 import { refreshRequestInit } from '../../app/lib/encrypted-refresh'
 import { checkDesktopAppUpdate, updateStillPending, type AppUpdate } from '../lib/app-update'
 import {
@@ -349,6 +359,8 @@ const vaultCoverFromResolved = (vaultGalleryId: string, image: SummaryImage, url
 /** The cells mounted before the frame can be measured — enough to paint
  *  the first strip, then the aspect walk takes over. */
 const PREVIEW_FALLBACK_CELLS = 8
+/** Past this a refresh has failed, whatever the connection says. */
+const REFRESH_TIMEOUT_MS = 20_000
 
 const DetailsPreviewStrip = ({ gallery, galleryUrl, onOpen }: {
   /** The media-bearing shape the strip needs — a GallerySummary supplies
@@ -506,6 +518,7 @@ type AccountViewerState = { manifest: GalleryManifest; settings: GallerySettings
 // The shared display resolver reads the session-scoped web store by
 // default; this shell's custody is the durable local one.
 configureEncryptedDisplayKeyStore(desktopKeyStore)
+configureKeyCustody(desktopKeyStore)
 type SyncState = 'idle' | 'syncing' | 'synced' | 'partial' | 'failed'
 
 /** Dimensions learned from decoded thumbs — ephemeral by design, never
@@ -1020,6 +1033,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // the Library opens with every section showing.
   const [cloudOpen, setCloudOpen] = useState(true)
   const [localOpen, setLocalOpen] = useState(true)
+  // Other devices' galleries open nothing here, so they start folded, as on
+  // the phone.
+  const [elsewhereOpen, setElsewhereOpen] = useState(false)
+  // Only a device the account no longer lists asks from its own heading.
+  const [forgetDeviceId, setForgetDeviceId] = useState<string | null>(null)
   const [pinnedOpen, setPinnedOpen] = useState(true)
   // Quiet view: sinks the gallery list's words to a whisper so only the
   // photographs remain. Session-level — a launch always opens with the
@@ -1027,7 +1045,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // The card menu's own confirmations and sub-surfaces — the web keeps
   // the same range: pin, share, settings, reorder, source, rescan, remove.
   const [menuRemove, setMenuRemove] = useState(false)
-  const [menuForget, setMenuForget] = useState(false)
   const [galSettingsSlug, setGalSettingsSlug] = useState<string | null>(null)
   // "Post to X" — the picker's target. The decryption session for an
   // encrypted source is held in the ref so closing the picker can dispose
@@ -1095,6 +1112,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   const catalogueRef = useRef<LocalCatalogue | null>(null)
   const sessionRef = useRef<DesktopSession | null>(null)
   const sessionVerificationRun = useRef(0)
+  // The unlock form's sync passphrase reaches the account through this
+  // shell's session and keeps its key in the Keychain. Installed during
+  // render, not in an effect: effects wait for a frame the shell may not
+  // have, and the form must never fall back to the shell's own origin.
+  const keyVaultBase = useRef<string | null>(null)
+  if (keyVaultBase.current !== base) {
+    keyVaultBase.current = base
+    installDesktopKeyVault(base, () => sessionRef.current?.token)
+  }
   useEffect(() => {
     catalogueRef.current = catalogue
   }, [catalogue])
@@ -1152,6 +1178,10 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // reversible read-only flag onto each local catalogue record.
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
   const [accountRevision, setAccountRevision] = useState(0)
+  /** Answers the refresh the owner asked for, while one is running. */
+  const settleRefresh = useRef<((ok: boolean) => void) | null>(null)
+  const checkSourcesNow = useRef(false)
+  const refreshRingRef = useRef<HTMLElement | null>(null)
   const activationGeneration = useRef(0)
   const previousSyncState = useRef<SyncState>('idle')
   useEffect(() => {
@@ -1211,6 +1241,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // A cover miss is a one-time fetch: the vault keeps it so every later
   // Library render resolves locally instead of paying the network again.
   const libraryLoader = useMemo(() => new LibraryMediaLoader({
+    readLibrary: (id, identity) => readLibraryRecord(desktopVault, id, identity),
     read: (galleryId, entryId) => desktopOfflineStore.readThumbnail(galleryId, entryId),
     objectUrls: {
       create: (bytes, mimeType) => URL.createObjectURL(new Blob([bytes.slice().buffer], { type: mimeType })),
@@ -1244,6 +1275,29 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     })().catch(() => {})
     return () => { active = false }
   }, [session, ownerSlug, accountGalleries])
+
+  useEffect(() => {
+    if (!session || !accountGalleries?.length || viewerState || accountViewer || eventViewerOpen) return
+    const task = reconcileLibrary(desktopVault, libraryLoader, accountGalleries, galleryIds, {
+      metered: () => Boolean((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData),
+    })
+    return () => task.cancel()
+  }, [session, accountGalleries, galleryIds, galleryHashes, viewerState, accountViewer, eventViewerOpen, libraryLoader])
+  useEffect(() => {
+    if (!catalogue || viewerState || accountViewer || eventViewerOpen) return
+    let active = true
+    void (async () => {
+      for (const record of catalogue.galleries) {
+        if (!active) return
+        const item = coverItemFor(record)
+        if (!item || availability[record.id] === 'unavailable') continue
+        const path = isReferencedRecord(record) ? referencedLocalPath(record, item) : item.path
+        await vaultLocalCover({ store: desktopOfflineStore, recordId: record.id, item,
+          path, assetUrl: assetUrl(path), readBytes: readFileBytes }).catch(() => {})
+      }
+    })().catch(() => {})
+    return () => { active = false }
+  }, [catalogue, availability, viewerState, accountViewer, eventViewerOpen])
 
   // Every card the online Library paints also warms the offline grid's
   // detail line — the count and provenance the snapshot deliberately does
@@ -1903,6 +1957,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     }
     if (outcome === 'rejected') {
       onSessionVerification('rejected')
+      void clearDesktopKeySync()
       const clearing = clearSession({ beforeDelete: revokeOfflineAccess })
       if (!current()) return false
       setUnverifiedSession(null)
@@ -2162,8 +2217,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     const controller = new AbortController()
     const alive = () => !controller.signal.aborted
     void fetchAccountGalleries(base, session.token, fetch, controller.signal).then(
-      (rows) => { if (alive()) { setAccountGalleries(rows); setGalleriesFailed(false); setReconcileTick((tick) => tick + 1) } },
-      () => { if (alive()) setGalleriesFailed(true) },
+      (rows) => { if (alive()) { setAccountGalleries(rows); setGalleriesFailed(false); setReconcileTick((tick) => tick + 1); settleRefresh.current?.(true) } },
+      () => { if (alive()) { setGalleriesFailed(true); settleRefresh.current?.(false) } },
     )
     void fetchDeviceGalleries(base, session.token, fetch, controller.signal).then(
       (rows) => {
@@ -2808,6 +2863,35 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setAccountRevision((revision) => revision + 1)
   }
 
+  // The Refresh command: the lists again, then a look at every source. An
+  // open gallery has nothing to refresh, and is never closed to do it.
+  const refreshLibrary = () => {
+    if (settleRefresh.current || !session || viewerState || accountViewer || eventViewerOpen) return
+    if (navigator.onLine === false) { setNotice('You’re offline. Try again when you reconnect.'); return }
+    const finish = (ok: boolean) => {
+      clearTimeout(giveUp)
+      settleRefresh.current = null
+      if (!ok) checkSourcesNow.current = false
+      showRing(refreshRingRef.current, 'idle')
+    }
+    const giveUp = setTimeout(() => {
+      finish(false)
+      setNotice('Your Library could not be refreshed. Try again.')
+    }, REFRESH_TIMEOUT_MS)
+    settleRefresh.current = finish
+    checkSourcesNow.current = true
+    showRing(refreshRingRef.current, 'busy', 1)
+    setAccountRevision((revision) => revision + 1)
+  }
+  const refreshLibraryRef = useRef(refreshLibrary)
+  refreshLibraryRef.current = refreshLibrary
+  useEffect(() => {
+    const refresh = () => refreshLibraryRef.current()
+    const release = onRefreshCommand(refresh)
+    const retract = publishRefresh(refresh)
+    return () => { release(); retract() }
+  }, [])
+
   // Library-load source freshness (#208): probe each editable source
   // gallery whose check is older than a day and refresh the ones that
   // moved — the same contract the web Library runs. 'device' answers run
@@ -2817,8 +2901,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // server stamp keeps a refetch from re-probing.
   useEffect(() => {
     if (!session || !accountGalleries?.length) return
+    const force = checkSourcesNow.current
+    checkSourcesNow.current = false
+    const isDue = force ? sourceCheckDueOnRequest : sourceCheckDue
     const due = accountGalleries.filter((gallery) =>
-      gallery.sourceUrl && !gallery.readOnly && sourceCheckDue(gallery.lastSourceCheckAt))
+      gallery.sourceUrl && !gallery.readOnly && isDue(gallery.lastSourceCheckAt))
     if (!due.length) return
     let live = true
     const probeEncrypted = async (gallery: GallerySummary): Promise<boolean> => {
@@ -2845,7 +2932,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       }
     }
     const probeOne = async (gallery: GallerySummary): Promise<boolean> => {
-      const probe = await probeAccountGallery(base, session.token, gallery.slug)
+      const probe = await probeAccountGallery(base, session.token, gallery.slug, force ? { force } : {})
       if (!probe) return false
       if (probe.status === 'device') return probeEncrypted(gallery)
       if (probe.status !== 'changed') return false
@@ -2885,6 +2972,32 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     void persistPrefs({ ...prefs, dismissedUpdateVersion: appUpdate.version }).catch(() => {})
   }
 
+  // The sync passphrase, for the whole machine rather than one open gallery at
+  // a time. This Mac or PC is usually where the links were pasted, so it holds
+  // the keys the owner's phone is missing. Once the passphrase has been
+  // entered here, every key it holds is shared, and every key another device
+  // shared arrives, without asking again.
+  const [keySyncEnrolled, setKeySyncEnrolled] = useState(false)
+  const [keySyncSheet, setKeySyncSheet] = useState<KeyVaultStatus | null>(null)
+  const [keyEpoch, setKeyEpoch] = useState(0)
+  useEffect(() => subscribeGalleryKeys(() => setKeyEpoch((epoch) => epoch + 1)), [])
+  const hasEncryptedGalleries = accountGalleries?.some((gallery) => gallery.sourceUrl && isEncryptedSourceUrl(gallery.sourceUrl)) ?? false
+  useEffect(() => {
+    if (!session || !accountGalleries) { setKeySyncEnrolled(false); setKeySyncSheet(null); return }
+    let live = true
+    void syncGalleryKeysIfEnrolled(accountGalleries).catch(() => null)
+      .then(() => isKeySyncEnrolled())
+      .then((enrolled) => { if (live) setKeySyncEnrolled(enrolled) })
+      .catch(() => undefined)
+    return () => { live = false }
+  }, [session?.token, accountGalleries])
+  const openKeySync = async () => {
+    // An unreadable answer is not "none": it must never offer a second vault.
+    const status = await keyVaultStatus()
+    if (!status) { setNotice('Connect to the internet to set up your sync passphrase.'); return }
+    setKeySyncSheet(status)
+  }
+
   // Encrypted cards only produce a full link — the shareable form with the
   // fragment key — when this device holds it in custody. The map mirrors
   // the web dashboard's galleryHashes; a card without a hash shares its
@@ -2905,7 +3018,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       })
     }
     return () => { live = false }
-  }, [accountGalleries])
+  }, [accountGalleries, keyEpoch])
 
   // The card menu's account actions — the same calls the web dashboard
   // issues, against manorama.xyz with the desktop session's bearer. Every
@@ -2998,16 +3111,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
    *  the one path that still reaches a device whose row expired or was swept:
    *  the server deletes every mirror that device published, read-only rows
    *  included, because the device and its presence are one record. */
-  const forgetMirrorDeviceConfirmed = async (gallery: DeviceGallery) => {
+  const forgetUnlistedDevice = async (deviceId: string) => {
     if (!session) return
     setBusy(true)
     try {
-      await protectDeviceMirrorsBeforeForget(session.token, gallery.deviceId)
-      await forgetDevice(base, session.token, gallery.deviceId)
-      setDevices((current) => current.filter((row) => row.id !== gallery.deviceId))
-      setDeviceRows((current) => current.filter((row) => row.deviceId !== gallery.deviceId))
-      setCardMenu(null)
-      setMenuForget(false)
+      await protectDeviceMirrorsBeforeForget(session.token, deviceId)
+      await forgetDevice(base, session.token, deviceId)
+      setDevices((current) => current.filter((row) => row.id !== deviceId))
+      setDeviceRows((current) => current.filter((row) => row.deviceId !== deviceId))
+      setForgetDeviceId(null)
       setNotice('Forgot that device — its Local galleries are off the list')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'That device could not be forgotten')
@@ -3197,6 +3309,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     catalogueRef.current = next
     setCatalogue(next)
     if (viewerState?.galleryId === record.id) setViewerState(null)
+    await desktopVault.clearGallery(libraryScope(localCoverGalleryId(record.id))).catch(() => {})
     // The catalogue entry goes; nothing on disk is touched, ever.
 
     // The acknowledgement is what returns to the Library.
@@ -3468,6 +3581,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setSavedThumbs(savedThumbsRef.current)
     setCatalogue(null)
     catalogueRef.current = null
+    // The vault key unwraps one account's gallery keys; it leaves with it.
+    void clearDesktopKeySync()
     void clearSession({ beforeDelete: revokeOfflineAccess }).catch(() => setRepair(true))
     // Sign-out releases leases and stops fills, but the vault itself stays:
     // custody is the device's Keychain, not the account — same as iOS,
@@ -4174,6 +4289,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         if (summary) void openAccountGallery(summary, 0, false, accountViewer.manifest.images[accountViewer.index]?.id)
       },
       onGalleryRemoved: () => {
+        if (summary && galleryIds[summary.slug]) void desktopVault.clearGallery(libraryScope(galleryIds[summary.slug])).catch(() => {})
         if (summary?.id) void desktopKeyStore().remove(summary.id).catch(() => {})
         disposeOpenLease()
         setAccountViewer(null)
@@ -4614,14 +4730,18 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // kept on this device.
   const hiddenAccountGalleries = liveAccountGalleries.filter((g) => g.hiddenAt)
   const hiddenLocalGalleries = galleries.filter((r) => r.hiddenAt)
-  const hiddenDeviceGalleries = remoteDeviceGalleries.filter((entry) => entry.gallery.hidden)
+  const hiddenGhostGalleries = remoteDeviceGalleries.filter((entry) => entry.gallery.hidden && entry.ghost)
+  const hiddenForeignGalleries = remoteDeviceGalleries.filter((entry) => entry.gallery.hidden && !entry.ghost).map((entry) => entry.gallery)
   const visibleDeviceGalleries = remoteDeviceGalleries.filter((entry) => !entry.gallery.hidden)
   // A visible row splits by whose device it is: this Mac's own unlinked row
-  // keeps its "Link folder…" card, every other device's row collapses to a
-  // super-compact tile (it has no paths and no bytes to render a cover from).
+  // keeps its "Link folder…" card and its menu, every other device's row is a
+  // name in the index (it has no paths and no bytes to render a cover from).
   const ghostDeviceGalleries = visibleDeviceGalleries.filter((entry) => entry.ghost)
-  const foreignDeviceGalleries = visibleDeviceGalleries.filter((entry) => !entry.ghost)
-  const hiddenCount = hiddenAccountGalleries.length + hiddenLocalGalleries.length + hiddenDeviceGalleries.length
+  const foreignDeviceGalleries = visibleDeviceGalleries.filter((entry) => !entry.ghost).map((entry) => entry.gallery)
+  // Local names what this Mac holds; other devices have their own section.
+  const localShownCount = ghostDeviceGalleries.length + compactLocalGalleries.length
+  const localHiddenCount = hiddenGhostGalleries.length + hiddenLocalGalleries.length
+  const hiddenCount = hiddenAccountGalleries.length + localHiddenCount + hiddenForeignGalleries.length
 
   // Saved copies are a device fact, not an account fact — a gallery whose
   // account row is gone (removed upstream, or the list never landed) still
@@ -4728,18 +4848,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     </li>
   }
 
-  /** The tile's own control — the same ··· menu the full mirror card
-   *  carried, so a remote row stays removable from the device that lists
-   *  it. */
-  const deviceTileMenu = (gallery: DeviceGallery) => (
-    <button type="button" class="lib-card-menu lib-device-menu" aria-label={`${gallery.title} actions`} aria-haspopup="dialog" onClick={(event) => { cardMenuTrigger.current = event.currentTarget as HTMLButtonElement; setCardMenu({ kind: 'device', gallery }) }}>···</button>
-  )
-
   /** A synced row this Mac owns but no longer has a local record for — its
    *  catalogue reset, or an earlier install changed the deviceId. It gets a
    *  full card rather than a tile because it belongs to this device: the
    *  card offers to link the folder back. Rows from other devices carry no
-   *  paths and no thumbnails, so they collapse to super-compact tiles. */
+   *  paths and no thumbnails, so they are names in the index. */
   const deviceGhostCard = (entry: StandaloneDeviceGallery) => {
     const { gallery } = entry
     return <li key={`device-${gallery.id}`}><article class="lib-card" data-gallery-card={`device:${gallery.id}`}>
@@ -4768,9 +4881,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     const cover = gallery.images.find((image) => !image.hidden)
     return <li key={`account-${gallery.slug}`} class="lib-compact-card" data-gallery-card={gallery.slug} data-read-only={gallery.readOnly ? 'true' : undefined}>
       <a class="lib-compact-cover" href={galleryUrl} onClick={openCard} draggable={false} aria-label={`${title} cover`}>
-        {cover ? <AccountCellImg loader={libraryLoader} vaultGalleryId={galleryIds[gallery.slug]} image={cover} remote={carriesEncryptedRefs(cover) ? '' : previewSrcFor(cover)} render={(vaulted, isVaulted) => {
+        {cover ? <AccountCellImg compact loader={libraryLoader} vaultGalleryId={galleryIds[gallery.slug]} image={cover} remote={carriesEncryptedRefs(cover) ? '' : gridPreviewSrcFor(cover)} render={(vaulted, isVaulted) => {
           const useVault = isVaulted && RENDERABLE_VAULT_NAME.test(cover.filename ?? '')
-          return <CompactCoverImg src={useVault ? vaulted! : (cover.src || previewSrcFor(cover))} preview={useVault ? vaulted : previewSrcFor(cover)} media={useVault ? undefined : cover.media} previewMedia={useVault ? undefined : cover.variants?.[0]?.media} galleryId={gallery.id} filename={cover.filename} storedWidth={cover.width} storedHeight={cover.height} onError={stripImgRetry} onResolvedUrl={(url, isPreview) => {
+          return <CompactCoverImg src={useVault ? vaulted! : (cover.src || gridPreviewSrcFor(cover))} preview={useVault ? vaulted : gridPreviewSrcFor(cover)} media={useVault ? undefined : cover.media} previewMedia={useVault ? undefined : cover.variants?.[0]?.media} galleryId={gallery.id} filename={cover.filename} storedWidth={cover.width} storedHeight={cover.height} onError={stripImgRetry} onResolvedUrl={(url, isPreview) => {
             const vaultGalleryId = galleryIds[gallery.slug]
             if (isPreview && vaultGalleryId) vaultCoverFromResolved(vaultGalleryId, cover, url)
           }} />
@@ -4799,6 +4912,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     // island renders nothing above until the private files have been read, so
     // anything measuring the surface can wait for it instead of guessing.
     <main class="admin-page admin-page--selector desktop-catalogue" data-admin-ready="true">
+      <RefreshRing ringRef={refreshRingRef} />
       <div class="desktop-titlebar" data-tauri-drag-region />
 
       {exploring && session ? <ExploreVisionary key={session.ownerSlug} onClose={() => setExploring(false)}
@@ -4826,18 +4940,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
             system browser — the same interception the Settings surface uses. */}
         <LibraryRail quiet={quietActive} onClick={interceptSettingsLink}>
           <div class="admin-library-heading">
-            <LibraryTitle />
-            {/* The Library is one product with two mutually exclusive modes
-                — the toggle answers the title directly beneath it, a breath
-                of air, then the row carrying the active mode's actions. */}
-            <div class="admin-library-mode-row">
-              <LibraryModeToggle cameraRollAllowed={cameraRollAllowed || !!session} mode={cameraRollOpen ? 'camera-roll' : 'galleries'} onMode={(next, trigger) => {
-                cameraRollTriggerRef.current = trigger
-                if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
-                if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
-                else closeCameraRoll()
-              }} />
-            </div>
+            {/* Library and Camera Roll are two places, not two modes of one:
+                the current place's name is the title, and the row below
+                carries that place's own actions. */}
+            <LibraryPlaces cameraRollAllowed={cameraRollAllowed || !!session} place={cameraRollOpen ? 'camera-roll' : 'library'} onPlace={(next, trigger) => {
+              cameraRollTriggerRef.current = trigger
+              if (next === 'camera-roll' && !cameraRollAllowed) { setExploring(true); return }
+              if (next === 'camera-roll' && cameraRollAllowed) setCameraRollOpen(true)
+              else closeCameraRoll()
+            }} />
             <div class="admin-heading-actions">
               {/* Settings leads either mode's row — the one action both
                   modes share — and the mode's own actions follow it. */}
@@ -5028,7 +5139,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               ) : null}
             </section>
           ) : null}
-          {(visibleDeviceGalleries.length || compactLocalGalleries.length) ? (
+          {localShownCount ? (
             <section aria-labelledby="local-galleries-title">
               <button
                 type="button"
@@ -5038,18 +5149,17 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 onClick={() => setLocalOpen((open) => !open)}
               >
                 <SectionChevron open={localOpen} />
-                {/* The count reads the whole category — hidden rows
-                    included — so it reconciles with the rail's "hosting N"
-                    line instead of naming only what this grid shows. */}
-                Local galleries <span class="lib-hidden-count">({visibleDeviceGalleries.length + hiddenDeviceGalleries.length + compactLocalGalleries.length + hiddenLocalGalleries.length})</span>
+                {/* The count reads everything this Mac holds, hidden rows
+                    included, instead of naming only what this grid shows. */}
+                Local galleries <span class="lib-hidden-count">({localShownCount + localHiddenCount})</span>
               </button>
               {localOpen ? (
                 <>
                   <p class="lib-section-sub">
-                    {hiddenDeviceGalleries.length + hiddenLocalGalleries.length > 0
-                      ? `${visibleDeviceGalleries.length + compactLocalGalleries.length} shown here · ${hiddenDeviceGalleries.length + hiddenLocalGalleries.length} in Hidden galleries. `
+                    {localHiddenCount > 0
+                      ? `${localShownCount} shown here · ${localHiddenCount} in Hidden galleries. `
                       : null}
-                    Originals stay in their folders. Covers appear for folders on this Mac.
+                    Originals stay in their folders.
                   </p>
                   {ghostDeviceGalleries.length ? (
                     <ul class="lib-list">
@@ -5060,9 +5170,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                     <ul class="lib-compact-grid" ref={localGridRef} onPointerDown={beginCardDrag('local')}>
                       {compactLocalGalleries.map(localCompactCard)}
                     </ul>
-                  ) : null}
-                  {foreignDeviceGalleries.length ? (
-                    <DeviceGalleriesGrid galleries={foreignDeviceGalleries.map((entry) => entry.gallery)} devices={devices} action={deviceTileMenu} />
                   ) : null}
                 </>
               ) : null}
@@ -5092,6 +5199,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               ) : null}
             </section>
           ) : null}
+          <OtherDevicesSection idPrefix="lib-elsewhere" open={elsewhereOpen} onToggle={() => setElsewhereOpen((open) => !open)}
+            galleries={foreignDeviceGalleries} devices={devices} onForget={setForgetDeviceId} />
           {savedOnlyGalleries.length ? (
             <section aria-labelledby="lib-saved-title">
               <h2 id="lib-saved-title" class="lib-section-title lib-compact-title">Saved on this Mac <span class="lib-section-count">({savedOnlyGalleries.length})</span></h2>
@@ -5147,13 +5256,12 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               </button>
               {hiddenOpen ? (
                 <>
-                  <ul class="lib-compact-grid" ref={hiddenGridRef}>
+                  {hiddenAccountGalleries.length + hiddenLocalGalleries.length ? <ul class="lib-compact-grid" ref={hiddenGridRef}>
                     {hiddenAccountGalleries.map(accountCompactCard)}
                     {hiddenLocalGalleries.map(localCompactCard)}
-                  </ul>
-                  {hiddenDeviceGalleries.length ? (
-                    <DeviceGalleriesGrid galleries={hiddenDeviceGalleries.map((entry) => entry.gallery)} devices={devices} action={deviceTileMenu} />
-                  ) : null}
+                  </ul> : null}
+                  {hiddenGhostGalleries.length ? <ul class="lib-list">{hiddenGhostGalleries.map(deviceGhostCard)}</ul> : null}
+                  {hiddenForeignGalleries.length ? <DeviceIndex galleries={hiddenForeignGalleries} devices={devices} onForget={setForgetDeviceId} /> : null}
                 </>
               ) : null}
             </section>
@@ -5226,6 +5334,21 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                           Sends each local gallery's title and photograph count — never the photographs — so
                           your other devices can list this Mac's folders.
                         </p>
+                        {hasEncryptedGalleries || keySyncEnrolled ? (
+                          <>
+                            <ActionRow
+                              label="Sync passphrase"
+                              value={keySyncEnrolled ? 'On' : undefined}
+                              chevron={false}
+                              control={(
+                                <Button variant="quiet" onClick={() => void openKeySync()}>{keySyncEnrolled ? 'Change…' : 'Turn on…'}</Button>
+                              )}
+                            />
+                            <p class="m-note m-panel-note">
+                              Unlocks your encrypted galleries on your other devices, so they never need the gallery’s link.
+                            </p>
+                          </>
+                        ) : null}
                         <div ref={offlineRowFocusRef} tabIndex={-1} class="offline-settings-row-focus" role="group" aria-label="Offline viewing settings">
                           <ActionRow
                             label="Offline viewing"
@@ -5476,22 +5599,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         </Sheet>
       ) : null}
       {shareHost}
+      {forgetDeviceId ? (
+        <ForgetDeviceSheet deviceId={forgetDeviceId} galleries={deviceRows} devices={devices} busy={busy}
+          onForget={() => void forgetUnlistedDevice(forgetDeviceId)} onClose={() => setForgetDeviceId(null)} />
+      ) : null}
       {cardMenu ? (
-        <Sheet key="gallery-actions" open returnFocus={cardMenuTrigger.current} onClose={() => { setCardMenu(null); setMenuRemove(false); setMenuForget(false) }} title={cardMenu.kind === 'account' ? cardMenu.gallery.title || cardMenu.gallery.slug : cardMenu.kind === 'local' ? cardMenu.record.title : cardMenu.gallery.title}>
-          {/* Only synced-device cards still confirm removal inline —
+        <Sheet key="gallery-actions" open returnFocus={cardMenuTrigger.current} onClose={() => { setCardMenu(null); setMenuRemove(false) }} title={cardMenu.kind === 'account' ? cardMenu.gallery.title || cardMenu.gallery.slug : cardMenu.kind === 'local' ? cardMenu.record.title : cardMenu.gallery.title}>
+          {/* Only this Mac's own unlinked cards still confirm removal inline —
               account and local removes live inside Gallery settings. */}
-          {menuForget && cardMenu.kind === 'device' ? (() => {
-            const device = findDevice(devices, cardMenu.gallery.deviceId)
-            const name = device ? deviceShortName(device, devices) : 'that device'
-            const count = deviceRows.filter((row) => row.deviceId === cardMenu.gallery.deviceId).length
-            return (
-            <div class="lib-menu">
-              <p>Forget {name}? {count === 1 ? 'Its Local gallery' : `Its ${count} Local galleries`} — read-only or not — {count === 1 ? 'leaves' : 'leave'} this account. The originals on that device are untouched.</p>
-              <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => void forgetMirrorDeviceConfirmed(cardMenu.gallery)}>Forget device</button>
-              <button type="button" disabled={busy} onClick={() => setMenuForget(false)}>Cancel</button>
-            </div>
-            )
-          })() : menuRemove && cardMenu.kind === 'device' ? (
+          {menuRemove && cardMenu.kind === 'device' ? (
             <div class="lib-menu">
               <p>Remove “{cardMenu.gallery.title}” from manorama? The folder on that device is untouched.</p>
               <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => void removeDeviceGalleryConfirmed(cardMenu.gallery)}>Remove gallery</button>
@@ -5525,9 +5641,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               <button type="button" disabled={busy || accountReadOnly(cardMenu.gallery)} onClick={() => { void openPostToXAccount(cardMenu.gallery) }}>Post to X</button>
               <button type="button" disabled={busy} onClick={() => { setGalSettingsSlug(cardMenu.gallery.slug); setCardMenu(null) }}>More settings…</button>
             </>) : cardMenu.kind === 'device' ? (<>
-              {/* Read-only mirrors cannot be deleted one at a time — but the
-                  device-level forget is the documented exception, so the note
-                  names the way out instead of leaving a dead button. */}
               {cardMenu.gallery.readOnly ? (
                 <p>{GALLERY_READ_ONLY_MESSAGE}</p>
               ) : null}
@@ -5537,9 +5650,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 </button>
               ) : null}
               <button type="button" class="lib-menu-danger" disabled={busy || cardMenu.gallery.readOnly} onClick={() => setMenuRemove(true)}>Remove gallery</button>
-              {session && cardMenu.gallery.deviceId !== catalogue?.deviceId ? (
-                <button type="button" class="lib-menu-danger" disabled={busy} onClick={() => setMenuForget(true)}>Forget that device…</button>
-              ) : null}
             </>) : (<>
               <button type="button" disabled={busy} onClick={() => { void toggleLocalPin(cardMenu.record) }}>{cardMenu.record.pinnedAt ? 'Unpin gallery' : 'Pin gallery'}</button>
               {session ? (
@@ -5579,6 +5689,28 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
           mode={offlineEnrollmentMode}
           expectedSlot={offlineMaterial?.slot}
           migrationPending={hasMacosShell() ? migrationRemaining : null}
+        />
+      ) : null}
+      {keySyncSheet && session ? (
+        <UnlockGallerySheet
+          galleries={accountGalleries ?? []}
+          hints={{ ...keySyncSheet, synced: new Set() }}
+          enrolled={keySyncEnrolled}
+          onReset={(result) => {
+            setKeySyncSheet(null)
+            setKeySyncEnrolled(!result.notKept)
+            setNotice(keySyncResetNotice(result))
+          }}
+          onClose={() => setKeySyncSheet(null)}
+          onUnlocked={(count, kept) => {
+            setKeySyncSheet(null)
+            setKeySyncEnrolled(kept)
+            setNotice(!kept
+              ? 'This computer could not keep your sync passphrase. You will be asked for it again.'
+              : count > 0
+              ? `Sync passphrase is on. ${count} ${count === 1 ? 'gallery' : 'galleries'} unlocked here.`
+              : 'Sync passphrase is on.')
+          }}
         />
       ) : null}
       {offlineSecurityOpen && session && offlineMaterial ? (
@@ -5676,6 +5808,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 // The D1 row is gone; this device's custody copy of the key
                 // goes with it — same cleanup the retired card-menu Remove ran.
                 if (galSettingsGallery.id) void desktopKeyStore().remove(galSettingsGallery.id).catch(() => {})
+                if (galleryIds[galSettingsGallery.slug]) void desktopVault.clearGallery(libraryScope(galleryIds[galSettingsGallery.slug])).catch(() => {})
                 if (session) void refreshAccountGalleries(session.token)
                 setNotice('Gallery removed')
               }}

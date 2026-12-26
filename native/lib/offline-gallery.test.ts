@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { readLibraryRecord, writeLibraryRecord } from './library-record'
 import type { GalleryImage, GalleryManifest, VideoItem } from '../../app/lib/imagesource'
 import { isVideoItem } from '../../app/lib/imagesource'
 import { defaultGallerySettings } from '../../app/lib/gallery-settings'
@@ -1886,7 +1887,39 @@ describe('vault gallery covers', () => {
   })
 })
 
+describe('protected Library records', () => {
+  test('separate keys, atomic stamps, cap independence and verified erasure', async () => {
+    const { store, vault, storage } = makeHarness(undefined, 100)
+    await vault.write('a', 'thumb:1', firstBytes)
+    await writeLibraryRecord(vault, 'a', 'version one', secondBytes, vault.epoch())
+    expect(storageContains(storage, secondBytes)).toBe(false)
+    expect(await vault.read('a', 'thumb:1')).toEqual(firstBytes)
+    expect(await readLibraryRecord(vault, 'a', 'version two')).toBeUndefined()
+    const stale = vault.epoch()
+    await store.purgeGallery('a')
+    await expect(writeLibraryRecord(vault, 'a', 'version two', firstBytes, stale)).rejects.toThrow()
+    expect(await store.listGalleries()).toEqual([])
+    vault.setCap(1)
+    await vault.evictToCap()
+    expect(await readLibraryRecord(vault, 'a', 'version one')).toEqual(secondBytes)
+    await writeLibraryRecord(vault, 'a', 'version two', firstBytes, vault.epoch())
+    expect(await readLibraryRecord(vault, 'a', 'version one')).toBeUndefined()
+    expect(await readLibraryRecord(vault, 'a', 'version two')).toEqual(firstBytes)
+    expect((await vault.usage()).indexedBytes).toBe(0)
+    await store.purgeAll()
+    expect(await readLibraryRecord(vault, 'a', 'version two')).toBeUndefined()
+  })
+})
+
 describe('cover warm-up through the vault store', () => {
+  test('a successful placeholder response never replaces a remote paint with a mislabelled photograph', async () => {
+    for (const type of ['image/svg+xml; charset=utf-8', 'text/html']) {
+      const remote = 'https://provider.test/preview.jpg'
+      const { store } = makeHarness(new Map([[remote, { bytes: firstBytes, type }]]))
+      await store.ensureCover({ galleryId: 'album', entryId: 'cover:grid:first', remote, mimeType: 'image/jpeg' })
+      expect(await store.readThumbnail('album', 'cover:grid:first')).toBeUndefined()
+    }
+  })
   const warmupRun = (store: OfflineGalleryStore, cells: { galleryId: string; entryId: string; remote: string; mimeType: string; identity?: string }[]) =>
     startCoverWarmup(cells, {
       ensureCover: (cell) => store.ensureCover(cell),

@@ -5,12 +5,13 @@ import { OfflineUnlockError, type OfflineUnlockResult } from '../lib/offline-acc
 import type { OfflineCardDetail } from '../lib/offline-card-details'
 import { cardCountSource, formatMediaCount } from '../../packages/core/imagesource'
 import { CompactCoverImg } from '../../app/components/library/CompactCoverImg'
+import { onRefreshCommand } from '../../app/lib/refresh-command'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { useMasonry } from '../../app/components/library/useMasonry'
 import { LibraryActions, LibraryRail, LibrarySettingsButton, LibraryTitle, type LibraryRequest } from './LibraryRail'
 import type { LibraryTile } from '../lib/offline-library'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
-import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
+import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, publishRefresh, shellPost } from '../lib/shell'
 
 type OpenViewer = { rowId: string; lease: OfflineGalleryLease }
 
@@ -334,6 +335,14 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
     </section>
   }
   const busy = openingId !== null
+  const syncRef = useRef(() => {})
+  syncRef.current = () => { if (!busy && !viewerRef.current) onRequest('sync') }
+  useEffect(() => {
+    const sync = () => syncRef.current()
+    const release = onRefreshCommand(sync)
+    const retract = publishRefresh(sync)
+    return () => { release(); retract() }
+  }, [])
   return <main class="admin-page admin-page--selector desktop-catalogue offline-library-shell">
     <div class="desktop-titlebar" data-tauri-drag-region />
     <div class="admin-content">

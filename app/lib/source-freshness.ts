@@ -29,6 +29,13 @@ export const sourceCheckDue = (lastSourceCheckAt: string | null | undefined, now
   return !Number.isFinite(at) || now - at >= SOURCE_CHECK_INTERVAL_MS
 }
 
+/** A refresh the owner asked for looks at every source, not only the ones a
+ *  day old. The short floor keeps a second pull from listing them all again. */
+export const REQUESTED_CHECK_INTERVAL_MS = 60 * 1000
+
+export const sourceCheckDueOnRequest = (lastSourceCheckAt: string | null | undefined, now = Date.now()): boolean =>
+  sourceCheckDue(lastSourceCheckAt, now) || now - Date.parse(lastSourceCheckAt!) >= REQUESTED_CHECK_INTERVAL_MS
+
 /** The identity a provider listing and a manifest share: `ref` when the
  *  provider hands out a stable item id (Drive file id, iCloud photo guid,
  *  CloudKit record name, Google Photos uid, encrypted node id), else the

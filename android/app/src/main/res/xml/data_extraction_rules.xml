@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 12+ backup rules. Same exclusion as backup_rules.xml, covering
      both cloud backup and device-to-device transfer — a moved vault is
-     ciphertext without its Keystore keys. -->
+     ciphertext without its Keystore keys, and so is the secure store. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="manorama-vault-v1" />
         <exclude domain="file" path="EventClustering" />
+        <exclude domain="sharedpref" path="WSSecureStorageSharedPreferences.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="manorama-vault-v1" />
         <exclude domain="file" path="EventClustering" />
+        <exclude domain="sharedpref" path="WSSecureStorageSharedPreferences.xml" />
     </device-transfer>
 </data-extraction-rules>

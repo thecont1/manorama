@@ -12,6 +12,7 @@ import VideoSlide, { formatDuration } from './VideoSlide'
 import { connectionOf, videoMountsFor, type ConnectionLike } from '../lib/video-playback'
 import ViewerChrome from '../components/viewer/ViewerChrome'
 import SettingsSheet from '../components/viewer/SettingsSheet'
+import { PhotoWall, wallTile } from '../components/ui/PhotoWall'
 import PickerEditor, { BROWSE_HINT, loadGalleryItems, loadPickerItemH, PickerEditButton, PickerSizer, savePickerItemH, type PickerEditActions, type PickerEditItem } from '../components/viewer/PickerEditor'
 import { HeicImg } from '../components/ui/HeicImg'
 import OwnerGalleryPanel, { OwnerGalleryHead } from '../components/viewer/OwnerGalleryPanel'
@@ -119,6 +120,10 @@ type Props = {
   /** Reports the committed media item, never the end card:
    *  once after mount and whenever a glide settles on a new index. */
   onPositionChange?: (position: { imageId: string; index: number }) => void
+  /** The tone behind the top edge of the screen: the canvas once the gallery
+   *  is entered, dark under the curtain and the picker, `null` once the viewer
+   *  is no longer what the screen shows. For hosts drawing system text there. */
+  onStageGround?: (ground: BackgroundPreference | null) => void
   /** Owner-only Details, with the stable media identity at the time it opens. */
   onOpenDetails?: (position: { imageId: string; index: number }) => void
   /** Mounts the stage inert and aria-hidden for a session suspended under
@@ -341,7 +346,7 @@ const writeViewPrefs = (slug: string, patch: Partial<ViewPrefs>) => {
  *  preserve their aspect ratio, fit height-first in strip mode, width-first in
  *  vertical mode (portraits contain both axes instead, so they cannot run
  *  past the fold), and within both axes in single mode without upscaling. */
-export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, bookPreferenceScope, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
+export default function Viewer({ slug, galleryTitle, images: sourceImages, encryptedResolver = null, galleryId, settings: initialSettings, onOpenGlobalView, nativePickerOpen = false, onReturnToGalleries, allowFullscreen = true, initialIndex = 0, navigationRef, chromeRef, onChromeFocus, chromeTopAccessory, embedded = false, demoRef, demoDisplayScaleRef, suspended = false, onPositionChange, onStageGround, onOpenDetails, viewerRole, galleryOwner, onAddToLibrary, addToLibraryBusy, addToLibraryLabel, signInHref, libraryHref, apiBase = '', authToken, ownerGallery, initialEdit = false, editStore, foldLayout = null, demoVerticalBarEdge, demoVerticalStyle, bookPreferenceScope, foldRenderer, keyStore, shareHref, onEditSaved, onGalleryRenamed, onGalleryRefreshed, onGalleryRemoved, beforeGalleryMutation, readMetadata, persistPreferences = true }: Props) {
   const [settings, setSettings] = useState<GallerySettings>(initialSettings)
   // Never serialize the gallery (captions, alt text and all) for a display switch.
   const bookKey = bookPreferenceScope ? `manorama:book:${bookPreferenceScope}` : undefined
@@ -528,6 +533,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     !embedded && typeof document !== 'undefined' && document.body.classList.contains('gallery-entered'))
   const suspendedRef = useRef(suspended)
   suspendedRef.current = suspended
+  const onStageGroundRef = useRef(onStageGround)
+  onStageGroundRef.current = onStageGround
+  useEffect(() => {
+    onStageGroundRef.current?.(suspended ? null
+      : galleryEntered && !gridOpen && !nativePickerOpen && background === 'light' ? 'light' : 'dark')
+  }, [suspended, galleryEntered, gridOpen, nativePickerOpen, background])
+  useEffect(() => () => onStageGroundRef.current?.(null), [])
   const magnifierRef = useRef<MagnifierHandle | null>(null)
   const magnifierKeyRef = useRef<((event: KeyboardEvent) => void) | null>(null)
   const heicPendingRef = useRef(new Set<string>())
@@ -3933,7 +3945,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
               </div>
             </div>
             <div ref={filmstripFrameRef} class="viewer-filmstrip-frame" onPointerDown={startFilmstripPan} onPointerMove={moveFilmstripPan} onPointerUp={endFilmstripPan} onPointerCancel={endFilmstripPan} onWheel={wheelFilmstrip}>
-              <div class="viewer-filmstrip-track">
+              <PhotoWall class="viewer-filmstrip-track">
                 {images.map((image, imageIndex) => {
                   const video = isVideoItem(image)
                   // Items without rendition variants render their own
@@ -3949,6 +3961,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                     type="button"
                     class={`viewer-filmstrip-item ${imageIndex === gridSel ? 'is-active' : ''}`}
                     data-grid-item
+                    {...wallTile(image.width, image.height, image.media ? undefined : thumb, video ? undefined : image.src)}
                     data-grid-active={imageIndex === gridSel ? 'true' : undefined}
                     data-image-id={image.id}
                     aria-current={imageIndex === gridSel ? 'true' : undefined}
@@ -3960,12 +3973,12 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                     onClick={() => selectFilmstripImage(imageIndex)}
                   >
                     {!video && (image.media || heicNoRendition)
-                      ? <HeicImg src={image.src} preview={heicNoRendition ? null : thumb} media={image.media} previewMedia={image.variants?.[0]?.media} encryptedResolver={encryptedResolver} galleryId={galleryId} filename={image.filename} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />
-                      : <img src={thumb} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />}
+                      ? <HeicImg src={image.src} preview={heicNoRendition ? null : thumb} media={image.media} previewMedia={image.variants?.[0]?.media} encryptedResolver={encryptedResolver} galleryId={galleryId} filename={image.filename} loading="lazy" alt="" draggable={false} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />
+                      : <img src={thumb} loading="lazy" alt="" draggable={false} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />}
                     {video ? <span class="viewer-filmstrip-badge">▶{formatDuration(image.durationSeconds) ? ` ${formatDuration(image.durationSeconds)}` : ''}</span> : null}
                   </button>
                 })}
-              </div>
+              </PhotoWall>
             </div>
             </>
             )}

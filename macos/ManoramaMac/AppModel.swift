@@ -254,14 +254,17 @@ final class AppModel {
         bridge.rebuildGrantedRoots()
     }
 
-    /// Reload the Library.
+    /// Refresh the Library.
     ///
-    /// The Library owns its own refresh — the account feed, the local
-    /// catalogue and the vault meter each refresh themselves — so the
-    /// native Refresh command reloads the page and lets the Library do it
-    /// its own way.
-    func reloadLibrary() {
-        webViewRef?.reload()
+    /// The Library owns its own refresh, so the command asks it to. Reloading
+    /// the page would close the open gallery and lock the offline Library; it
+    /// is kept for a page with no Library mounted to answer.
+    func refreshLibrary() {
+        guard let webView = webViewRef else { return }
+        let ask = "typeof window.__manoramaRefresh === 'function' ? (window.__manoramaRefresh(), 'asked') : 'absent'"
+        webView.evaluateJavaScript(ask) { [weak webView] answer, _ in
+            if answer as? String != "asked" { webView?.reload() }
+        }
     }
 
     /// Leave the gallery and go back to the Library.

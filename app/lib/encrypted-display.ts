@@ -3,6 +3,7 @@ import { webGalleryKeyStore, type WebGalleryKeyStore } from './key-store'
 import { EncryptedMediaResolver } from './encrypted-resolver'
 
 const resolvers = new Map<string, Promise<EncryptedMediaResolver>>()
+export class MissingDisplayKey extends Error {}
 
 // Custody is shell-scoped: the web keeps keys in a session store, device
 // shells inject their durable store at startup. A single store per shell
@@ -21,7 +22,7 @@ const resolverFor = (galleryId: string): Promise<EncryptedMediaResolver> => {
   if (!pending) {
     pending = (async () => {
       const source = await keyStoreForDisplay().get(galleryId)
-      if (!source) throw new Error('This tab does not hold the encrypted gallery key')
+      if (!source) throw new MissingDisplayKey('This tab does not hold the encrypted gallery key')
       const { openEncryptedSource } = await import('./encrypted-client')
       return new EncryptedMediaResolver(await openEncryptedSource(source))
     })()

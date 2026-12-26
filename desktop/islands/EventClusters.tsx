@@ -30,6 +30,8 @@ import {
 } from '../lib/event-clustering'
 import { useEventClustering, type EventClusteringController } from '../lib/event-clustering-state'
 import { hasMacosShell } from '../lib/shell'
+import { LibraryPlacesNav, type LibraryPlace } from '../../app/components/library/LibraryPlaces'
+import { LibraryTitle } from './LibraryRail'
 import { isDesktopRuntime, pickGalleryFolder } from '../lib/tauri'
 import EventCurationViewer from '../../app/components/events/EventCurationViewer'
 import EventCreationSheet from '../../app/components/events/EventCreationSheet'
@@ -44,17 +46,15 @@ type SharedProps = {
   presentation?: EventPresentationOptions
 }
 
-export type LibraryMode = 'galleries' | 'camera-roll'
+export type { LibraryPlace }
 
-/** The Library's one-of-two-modes switch, seated next to the Library title.
- *  The Library IS the product and the two modes are peers — a segmented
- *  toggle reads as the mode switch it is, where a lone pill in the action
- *  row read as one more action. Unsupported shells render no toggle at all:
- *  with one mode there is nothing to switch. */
-export function LibraryModeToggle({ client, native, mode, onMode, cameraRollAllowed = false }: SharedProps & {
+/** Library and Camera Roll as the rail's two titled places: the current one
+ *  is the heading. Unsupported shells and the plain web have one place, so
+ *  they render the plain Library title and nothing to choose between. */
+export function LibraryPlaces({ client, native, place, onPlace, cameraRollAllowed = false }: SharedProps & {
   cameraRollAllowed?: boolean
-  mode: LibraryMode
-  onMode: (mode: LibraryMode, trigger: HTMLElement) => void
+  place: LibraryPlace
+  onPlace: (place: LibraryPlace, trigger: HTMLElement) => void
 }) {
   const bridge = client ?? eventClusteringClient()
   const [available, setAvailable] = useState(false)
@@ -64,12 +64,9 @@ export function LibraryModeToggle({ client, native, mode, onMode, cameraRollAllo
     void isEventClusteringAvailable(bridge).then((supported) => { if (live) setAvailable(supported) })
     return () => { live = false }
   }, [bridge, native])
-  if (!available) return null
-  return <div class="library-mode-toggle" role="group" aria-label="Library mode">
-    <button type="button" aria-pressed={mode === 'galleries' ? 'true' : 'false'}
-      onClick={(event) => onMode('galleries', event.currentTarget as HTMLElement)}>Galleries</button>
-    <button type="button" disabled={!cameraRollAllowed} title={!cameraRollAllowed ? 'Explore Camera Roll' : undefined} aria-pressed={mode === 'camera-roll' ? 'true' : 'false'}
-      onClick={(event) => onMode('camera-roll', event.currentTarget as HTMLElement)}>Camera Roll</button>
+  if (!available) return <LibraryTitle />
+  return <div class="admin-library-titlebar">
+    <LibraryPlacesNav place={place} onPlace={onPlace} cameraRollAllowed={cameraRollAllowed} libraryHeadingId="galleries-heading" />
   </div>
 }
 

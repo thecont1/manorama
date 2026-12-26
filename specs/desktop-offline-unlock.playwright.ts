@@ -164,7 +164,7 @@ for (const surface of terminalGrantSurfaces) {
     })
     await page.goto(base)
 
-    const heading = page.getByRole('heading', { name: 'Your Library', exact: true })
+    const heading = page.getByRole('heading', { name: 'manorama', exact: true })
     await expect(heading).toBeVisible()
     await expect(heading).toBeFocused()
     await expect(page.locator('.library-lock-panel')).toContainText(surface.copy)
@@ -219,7 +219,7 @@ for (const theme of ['dark', 'light'] as const) {
     const input = page.getByLabel('Library password')
     const unlock = page.getByRole('button', { name: 'Open Library', exact: true })
     const online = page.getByRole('button', { name: 'Open full Library online', exact: true })
-    await expect(page.getByRole('heading', { name: 'Your Library', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'manorama', exact: true })).toBeVisible()
     await expect(online).toBeHidden()
     await expect(page.locator('.library-lock-panel')).not.toContainText('Offline Library')
     await expect(input).toBeFocused()

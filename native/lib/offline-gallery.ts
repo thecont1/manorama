@@ -6,7 +6,7 @@ import type { VaultLoadPolicy } from './vault-settings'
 import { coverSourceEntryId, thumbnailEntryId, videoEntryId } from './thumbs'
 import { localComputeEntryId } from './local-compute'
 import type { EncryptedVault, VaultEpoch } from './vault'
-import { productionVault, VaultEntryTooLargeError, VaultStaleWriteError } from './vault'
+import { isLibraryScope, productionVault, VaultEntryTooLargeError, VaultStaleWriteError } from './vault'
 import { EncryptedMediaResolver, type EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError, persistEncryptedSourceForSelection } from './encrypted-gallery'
 import { nativeGalleryKeyStore } from './gallery-key-store'
@@ -415,6 +415,7 @@ const throwIfAborted = (signal?: AbortSignal): void => {
 }
 
 export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, OfflineCopyInspector {
+  get libraryVault() { return this.vault }
   private readonly vault: OfflineVault
   private readonly fetchImage: OfflineImageFetch
   private readonly openEncrypted?: (selection: GallerySelection) => Promise<EncryptedClientSession>
@@ -1122,6 +1123,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
   async listGalleries(): Promise<OfflineGallerySummary[]> {
     const summaries: OfflineGallerySummary[] = []
     for (const galleryId of await this.vault.listGalleryIds()) {
+      if (isLibraryScope(galleryId)) continue
       const metadata = await this.readMetadataById(galleryId)
       if (metadata.status !== 'ready') {
         // A scope of covers is a cache, not a damaged gallery — skip it
@@ -1167,6 +1169,7 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
   async listGridGalleries(): Promise<OfflineGridGallery[]> {
     const grids: OfflineGridGallery[] = []
     for (const galleryId of await this.vault.listGalleryIds()) {
+      if (isLibraryScope(galleryId)) continue
       const grid = await this.gridGallery(galleryId)
       if (grid) grids.push(grid)
     }
@@ -1183,6 +1186,14 @@ export class EncryptedOfflineGalleryStore implements OfflineGalleryStore, Offlin
     return this.runCoverFill(`${galleryId} ${entryId} ${identity ?? ''}`, options, async () => {
       const response = await this.fetchImage(remote, { signal })
       if (!response.ok) return null
+      // A proxy can return a vector placeholder or an HTML page with
+      // status 200. Replaying either as a photo blob with the manifest's
+      // JPEG mime type would displace a working remote paint with an error.
+      const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+      if (type === 'image/svg+xml' || type === 'text/html') {
+        await response.body?.cancel()
+        return null
+      }
       return this.readBoundedBody(response, signal)
     })
   }
@@ -1324,7 +1335,15 @@ type OpenOptions = {
 const prepareOnline = async (options: OpenOptions, gallery: NativeGalleryResponse): Promise<NetworkFirstGallery> => {
   const openSession = options.openEncryptedSession ?? openNativeEncryptedSession
   const encryptedSession = gallery.manifest.images.some((image) => !isVideoItem(image) && image.media?.kind === 'encrypted')
-    ? await openSession(options.selection, gallery.manifest.sourceUrl)
+    ? await openSession(options.selection, gallery.manifest.sourceUrl).catch((reason: unknown) => {
+      // A gallery this device cannot open says which gallery it is, so the
+      // app can ask for its key in place — whoever's gallery it is.
+      const { id, sourceUrl, title } = gallery.manifest
+      const identity = id && sourceUrl ? { id, sourceUrl, title } : undefined
+      if (reason instanceof EncryptedSourceLockedError) throw new EncryptedSourceLockedError(identity)
+      if (reason instanceof EncryptedSourceMismatchError) throw new EncryptedSourceMismatchError(identity)
+      throw reason
+    })
     : undefined
   const encryptedResolver = encryptedSession ? new EncryptedMediaResolver(encryptedSession) : undefined
   // A fill that actually downloaded owes the caller's meter an idle event
@@ -1432,7 +1451,7 @@ export const openGalleryNetworkFirst = async (options: OpenOptions): Promise<Net
   }
 }
 
-export const productionOfflineGalleryStore: OfflineGalleryStore = new EncryptedOfflineGalleryStore({
+export const productionOfflineGalleryStore: OfflineGalleryStore & OfflineCopyInspector = new EncryptedOfflineGalleryStore({
   vault: productionVault,
 })
 

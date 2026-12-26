@@ -815,6 +815,40 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
 
 .admin-page--selector { min-height: 100dvh; }
 
+/* Refreshing the Library. A pull brings the ring down with the finger and
+   closes it; letting go sets it turning. A key press goes straight to that. */
+.refresh-ring {
+  --pull: 0;
+  position: fixed;
+  z-index: 25;
+  top: max(env(safe-area-inset-top), var(--native-safe-top, 0px));
+  left: var(--ring-x, 50%);
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--m-raised, #1c1e1d);
+  color: rgb(var(--ink));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, calc(-44px + 60px * var(--pull)));
+  transition: transform 220ms ease, opacity 220ms ease, visibility 0s 220ms;
+}
+.refresh-ring circle { stroke-dasharray: calc(82 * var(--pull)) 100; transform-origin: center; transform: rotate(calc(-90deg + 180deg * var(--pull))); }
+.refresh-ring:is([data-state="pulling"], [data-state="armed"], [data-state="busy"]) { visibility: visible; }
+.refresh-ring[data-state="pulling"] { opacity: calc(.35 + .45 * var(--pull)); transition: none; }
+.refresh-ring[data-state="armed"] { opacity: 1; transition: opacity 120ms ease; }
+.refresh-ring[data-state="busy"] { opacity: 1; transition: transform 220ms ease, opacity 220ms ease; }
+.refresh-ring[data-state="busy"] svg { animation: refresh-ring-turn 900ms linear infinite; }
+@keyframes refresh-ring-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .refresh-ring, .refresh-ring[data-state] { transition: none; }
+  .refresh-ring[data-state="busy"] svg { animation: m-skeleton-pulse 1600ms ease-in-out infinite; }
+}
+
 /* Recency-first gallery list */
 .gallery-list { width: min(1040px, 100%); margin: 0 auto; padding: clamp(26px, 4vw, 48px) 0 72px; border-top: 1px solid rgba(var(--ink), .12); }
 
@@ -1322,6 +1356,48 @@ body.magnifier-paused * { cursor: auto !important; }
   gap: 0;
   justify-content: center;
 }
+/* The wall: PhotoWall hands each tile its box, as the Library does. Nothing
+   is cropped or enlarged; a bitmap short of its tile floats at its own size.
+   A gallery that does not fill the pane sits in the middle of it. */
+.photo-wall[data-wall] {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  height: var(--wall-height);
+  min-height: 0;
+  margin-block: auto;
+}
+.photo-wall[data-wall] > * {
+  position: absolute;
+  top: var(--wall-y);
+  left: var(--wall-x);
+  width: var(--wall-w);
+  height: var(--wall-h);
+  min-height: 0;
+  aspect-ratio: auto;
+  background: #161616;
+}
+.photo-wall[data-wall] img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: min(100%, var(--bitmap-w, 100%));
+  max-height: min(100%, var(--bitmap-h, 100%));
+  margin: auto;
+  object-fit: contain;
+}
+.photo-wall .native-global-cell img { opacity: 0; transition: opacity 240ms ease-out; }
+.photo-wall .native-global-cell img[data-arrived] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .photo-wall .native-global-cell img { transition: none; } }
+.photo-wall[data-wall] .viewer-edit-item { height: 100%; }
+/* The ring is drawn over the photograph; an inset shadow on the tile itself
+   would sit behind it. */
+.photo-wall[data-wall] .viewer-filmstrip-item::after { border: 0; }
+.photo-wall[data-wall] > .native-global-cell::after { position: absolute; inset: 0; content: ''; pointer-events: none; }
+.photo-wall[data-wall] :is(.viewer-filmstrip-item, .native-global-cell):is(.is-active, :focus-visible)::after { box-shadow: inset 0 0 0 3px #fc0fc0; }
+.photo-wall[data-wall] .viewer-filmstrip-item.is-held::after { box-shadow: inset 0 0 0 3px #4cc9f0; }
+.photo-wall[data-wall] > :focus-visible { z-index: 1; outline-offset: -2px; }
 .viewer-filmstrip-item {
   position: relative;
   z-index: 0;
@@ -1895,6 +1971,39 @@ html:has(.ops-page) { overflow-x: hidden; }
 .admin-page--selector input::placeholder { color: rgba(var(--ink), var(--admin-muted)); opacity: 1; }
 
 .admin-galleries-heading { margin: 0; color: rgb(var(--ink)); font-size: 32px; font-weight: 600; letter-spacing: -.03em; }
+/* The unlock sheet's quieter way on, shared by the phone and the desktop. */
+.native-unlock-other {
+  justify-self: start; min-height: 44px; margin: -6px 0 0; padding: 0;
+  border: 0; background: transparent; color: var(--m-secondary);
+  font: inherit; font-size: .875rem; text-decoration: underline; text-underline-offset: 3px;
+}
+.native-unlock-other:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 2px; border-radius: 4px; }
+.native-unlock-other:disabled { opacity: .4; }
+
+/* Two places, set as titles (Library and Camera Roll in the app shells).
+   The current one is the screen's heading in full ink; the other waits
+   beside it, lighter in weight and tone, at the same size, so the pair
+   reads as a choice of where to be rather than a switch on one screen. */
+.lib-places { display: flex; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; }
+.lib-place-title { display: block; margin: 0; }
+.lib-place {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--m-meta, rgba(var(--ink), .6));
+  font-family: inherit;
+  font-size: var(--lib-place-size, 32px);
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (any-pointer: coarse) { .lib-place { min-height: var(--m-touch); } }
+.lib-place:hover:not(:disabled):not([aria-current="page"]) { color: var(--m-secondary, rgba(var(--ink), .8)); }
+.lib-place[aria-current="page"] { color: var(--m-ink, rgb(var(--ink))); font-weight: 700; cursor: default; }
+.lib-place:disabled { color: rgba(var(--ink), .38); cursor: default; }
+.lib-place:focus-visible { outline: 2px solid var(--m-focus, rgb(var(--ink))); outline-offset: 4px; }
 /* The PNG carries transparent bearing, and the bold "m" starts a further
    ~4.6% in — the calligraphic overlay is what touches the canvas edge
    (9.17% total, col 199 of 2170). The -28px margin pulls that bearing
@@ -2594,6 +2703,7 @@ button.lib-card-title {
 .lib-section-count, .lib-hidden-count { color: rgba(var(--ink), .45); }
 .gallery-list section + section { margin-top: clamp(44px, 6vw, 72px); }
 /* The section's one-line contract: permanent, strips, downloaded whole. */
+.lib-section-heading { margin: 0; font: inherit; }
 .lib-section-sub { margin: -10px 0 18px; color: rgba(var(--ink), .55); font-size: 13px; }
 
 /* Hidden galleries — a collapsed section at the foot of the Library. The
@@ -2704,44 +2814,92 @@ button.lib-card-title {
 .lib-compact-body .lib-card-title { min-height: 0; font-size: 15px; }
 .lib-compact-card > .lib-remove-confirm { padding-bottom: 6px; }
 
-/* Local galleries — synced device rows carry no paths, so each tile is a
-   super-compact index entry: title, count and the device's pill. The
-   auto-fill track's 150px floor is ~2/3 of a cover card's 240px, so six
-   tiles land across wherever the thumbnail feed fits four. */
-.lib-device-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  column-gap: 14px;
-  row-gap: 18px;
+/* Other devices: an index, not a wall. A gallery that lives elsewhere has
+   no photograph on this device, only a name and a count, so the names run
+   across the full pane like the plate list at the back of a book: one
+   surface per device, no rule between entries, the count set small after
+   each name. Nothing here acts on that device. */
+.lib-elsewhere { display: grid; gap: 12px; margin: 0 0 40px; }
+.lib-elsewhere-device {
+  padding: 12px 14px 8px;
+  background-color: var(--app-translucent-surface);
 }
-/* Titles clamp to two lines; the count line is single-line ellipsized — a
-   long folder name never reflows the tile. */
-.lib-device-title {
-  margin: 0;
-  color: var(--m-ink);
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -.01em;
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
+.lib-elsewhere-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 2px;
+  font: inherit;
 }
-.lib-device-sub { margin: 2px 0 0; color: var(--m-secondary); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A published tile's title is the way in; an unpublished one is plain text. */
-.lib-device-open {
+.lib-elsewhere-count { color: var(--m-secondary); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.lib-elsewhere-forget {
+  min-height: 44px;
+  margin-inline-start: auto;
   padding: 0;
   border: 0;
   background: none;
-  text-align: left;
+  color: var(--m-secondary);
+  font: inherit;
+  font-size: .8125rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
   cursor: pointer;
 }
-.lib-device-open:focus-visible { outline: 2px solid var(--m-focus, #ff2d95); outline-offset: 2px; border-radius: 4px; }
+.lib-elsewhere-list {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 22px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.lib-elsewhere-row {
+  min-width: 0;
+  max-width: 100%;
+  padding-block: 7px;
+  line-height: 1.35;
+}
+/* Inline, so a name that wraps keeps its count after its last word. */
+.lib-elsewhere-row .lib-device-title {
+  display: inline;
+  margin: 0;
+  font-size: .9375rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: inherit;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+/* A published entry opens; the underline says so before it is touched, and
+   the target reaches 44px without loosening the lines around it. */
+.lib-elsewhere-row .lib-device-open {
+  position: relative;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-decoration-color: var(--m-meta);
+  text-underline-offset: 3px;
+}
+.lib-elsewhere-row .lib-device-open::after { content: ""; position: absolute; inset: -12px -6px; }
+.lib-elsewhere-meta,
+.lib-elsewhere-state {
+  margin-inline-start: 6px;
+  color: var(--m-secondary);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lib-elsewhere button:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 2px;
+}
 
 /* ───────── Device pills ─────────
    One pill colour per live device, and no two devices on an account share
@@ -2813,37 +2971,6 @@ html.light {
   --pill-ink: rgba(var(--ink), .68);
   --pill-fill: rgba(var(--ink), .1);
 }
-
-/* The super-compact tile: a gallery that lives on another device. Title,
-   count, pill — no cover, because the synced row carries no paths and no
-   bytes ever leave the source device. */
-.lib-device-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(var(--ink), .04);
-}
-.lib-device-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin: 0;
-  min-width: 0;
-  color: var(--m-secondary);
-  font-size: 12px;
-}
-.lib-device-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A tile's own ··· sits at its top-right, out of the count-and-pill row.
-   The action arrives as a lib-card-menu from every caller, so the
-   positioning scopes to the card rather than a class nothing applies. */
-.lib-device-card { position: relative; }
-.lib-device-card > .lib-card-menu,
-.lib-device-menu { position: absolute; top: 4px; right: 4px; }
 
 /* The legend under the vault meter: one row per device, the pill as the
    term and where it was last seen as the description. */

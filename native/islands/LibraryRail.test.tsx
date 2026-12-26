@@ -3,7 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { Window } from 'happy-dom'
 import { flushSync, render } from 'hono/jsx/dom'
 import { useState } from 'hono/jsx'
-import { LibraryCover, LibraryRail } from './LibraryRail'
+import { coverDrawing, coverPaper, LibraryCover, LibraryRail } from './LibraryRail'
 import { LibraryDeviceStatus } from './GalleryList'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import type { LibraryMediaCell, LibraryMediaLease } from '../lib/library-media'
@@ -107,6 +107,36 @@ const recordedLoader = (): RecordedLoader => {
   return recorded
 }
 
+test('paper and motif are stable independent draws', () => {
+  const a = 'offline-gallery:v1:0000000100000007'
+  const b = 'offline-gallery:v1:0000000200000007'
+  const c = 'offline-gallery:v1:0000000100000008'
+  expect(coverPaper(a)).not.toBe(coverPaper(b))
+  expect(coverPaper(a)).toBe(coverPaper(c))
+  expect(coverDrawing(a)).toBe(coverDrawing(b))
+  expect(coverDrawing(a)).not.toBe(coverDrawing(c))
+})
+
+test('unavailable encrypted covers draw a stable borderless motif without a visible error label', async () => {
+  const host = dom.document.createElement('div') as unknown as HTMLElement
+  dom.document.body.appendChild(host as never)
+  const recorded = recordedLoader()
+  const media = { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'folder', nodeId: 'photo' } as const
+  const id = 'offline-gallery:v1:00000007'
+  const image = { ...images(1)[0], src: '', media }
+  try {
+    render(<LibraryCover galleryId={id} images={[image]} loader={recorded.loader as never} title="Album" onOpen={() => {}} />, host)
+    await settle()
+    await settle()
+    expect(host.querySelector('.native-doodle-cover svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(host.querySelector('.native-doodle-cover path')?.getAttribute('d')).toBe(coverDrawing(id).paths[0])
+    expect(coverDrawing(id).id).not.toBe(coverDrawing('offline-gallery:v1:00000008').id)
+    expect(host.textContent).not.toContain('Preview unavailable')
+    expect(host.querySelector('.native-cover-note')).toBeNull()
+    expect(recorded.cells.every(cell => cell.remote === undefined)).toBe(true)
+  } finally { render(null, host); host.remove() }
+})
+
 const mount = async (options: {
   count?: number
   onOpen?: (index: number) => void
@@ -198,11 +228,9 @@ describe('LibraryRail', () => {
       const cover = container.querySelector<HTMLElement>('.native-library-cover')!
       expect(cover.style.maxWidth).toBe(`${170 / 3}px`)
       expect(cover.style.maxHeight).toBe('40px')
-      // Decode sets the honest-pixel ceiling, never the tile's aspect: the
-      // masonry slot is reserved from manifest dimensions so bytes landing
-      // cannot move the cover grid underneath the reader.
+      // Decoding changes the pixel ceiling, not the reserved outer slot.
       expect(cover.style.aspectRatio).toBe('1200 / 800')
-      container.querySelector<HTMLButtonElement>('.native-library-cover')!.click()
+      container.querySelector<HTMLButtonElement>('[data-lib-cover]')!.click()
       await settle()
       expect(opened).toEqual([0])
       intersect(false)

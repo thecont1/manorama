@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'hono/jsx'
 import { render } from 'hono/jsx/dom'
 import { SplashScreen } from '@capacitor/splash-screen'
-import { StatusBar, Style } from '@capacitor/status-bar'
+import { StatusBar } from '@capacitor/status-bar'
 import GalleryList from './islands/GalleryList'
 import { productionVault } from './lib/vault'
 import { applyVaultCap, loadVaultCapPreference } from './lib/vault-settings'
@@ -10,7 +10,9 @@ import { authErrorMessage, beginProviderSignIn, getSessionAppUserId, installNati
 import { applyTheme, readStoredTheme, storeTheme, type Theme } from '../app/lib/owner-theme'
 import { configureEncryptedDisplayKeyStore } from '../app/lib/encrypted-display'
 import { nativeGalleryKeyStore } from './lib/gallery-key-store'
+import { installNativeKeyVault } from './lib/key-sync'
 import { installLibraryMetricsHook } from './lib/library-metrics'
+import { statusBarGround } from './lib/status-bar'
 import { initGlassBend } from './lib/glass-bend'
 import './styles.css'
 import '../app/styles/canvas.css'
@@ -24,6 +26,9 @@ if (!root) throw new Error('Native app root is missing')
 // present before first paint, not after module evaluation.
 
 const apiBase = import.meta.env.VITE_API_BASE || 'https://manorama.xyz'
+// The owner's key vault reaches the account API with this device's session
+// and keeps its key in the secure store, beside the gallery keys.
+installNativeKeyVault(apiBase)
 
 // Tier-A bend is a no-op off Android — the module gates itself on UA,
 // feDisplacementMap support and a single-segment viewport before the
@@ -82,11 +87,9 @@ const configureNativeChrome = async (theme: Theme) => {
     // safe-area padding, so no native background band can show above a surface.
     // No setBackgroundColor call (A4): with overlay on it is never visible, and
     // Android 15+ enforces edge-to-edge and ignores it outright — a dead call
-    // that only pretended to theme the bar. Glyph colour is setStyle's job.
+    // that only pretended to theme the bar. Glyph colour is statusBarGround's job.
     await StatusBar.setOverlaysWebView({ overlay: true })
-    // Capacitor names the background, not the glyphs: Dark gives light content
-    // on our dark canvas; Light gives dark content on the light owner theme.
-    await StatusBar.setStyle({ style: theme === 'light' ? Style.Light : Style.Dark })
+    await statusBarGround.theme(theme)
   } catch {
     // Capacitor plugins are no-ops in the browser preview.
   }

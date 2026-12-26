@@ -80,6 +80,36 @@ enum VaultMigrationTestSuite {
             }
         }
 
+        // A key whose files are gone is never worth a password prompt.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("vault-scopes-\(UUID().uuidString)")
+            check("a vault that does not exist holds no scopes", VaultMigration.storedScopes(in: root) == [], "")
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for file in ["g.gallery-a.e.b25l.bin.r1-x", "g.gallery-a.e.dHdv.bin", "index.json", "vault-debug.log"] {
+                FileManager.default.createFile(atPath: root.appendingPathComponent(file).path, contents: Data([1]))
+            }
+            let stored = VaultMigration.storedScopes(in: root)
+            check("stored scopes are read from the vault's own file names", stored == ["gallery-a"], "got \(String(describing: stored))")
+            try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+            check("a vault that cannot be listed dismisses nothing", VaultMigration.storedScopes(in: root) == nil, "")
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            let inner = root.appendingPathComponent("vault")
+            try? FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+            check("a vault behind a folder that cannot be read is not taken for a missing one", VaultMigration.storedScopes(in: inner) == nil, "")
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+
+            let counters = Counters()
+            var store = SyntheticStore()
+            store.legacyValues = [vaultKey: "secret-a", galleryKey: "secret-b", "manorama-vault-key-v1:gone": "leftover"]
+            var ops = store.operations(into: counters)
+            ops.protects = { name in VaultMigration.vaultScope(name).map { stored?.contains($0) ?? true } ?? true }
+            let remaining = (try? VaultMigration.pending(ops: ops)) ?? []
+            check("inventory leaves out a key with nothing left to open, and keeps a gallery's link",
+                  remaining == [galleryKey, vaultKey].sorted(), "got \(remaining)")
+        }
+
         // Already-shared names are skipped — migrated items never re-pend.
         do {
             let counters = Counters()

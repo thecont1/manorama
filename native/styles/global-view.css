@@ -1,5 +1,5 @@
-/* Photo picker: a frosted contact matrix over the whole stage. Every photo is
-   the same height and keeps its source aspect ratio, with no crop or gaps. */
+/* Photo picker: a frosted wall of photographs over the whole stage. PhotoWall
+   places the cells; the wrapping rows below stand in until it has measured. */
 
 .native-global-view {
   position: fixed;

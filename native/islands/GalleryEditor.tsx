@@ -12,25 +12,24 @@ import { installReorderCloseGuard } from '../lib/reorder-close-guard'
 import {
   createReorderSession,
   discardReorder,
-  layoutPhotoRows,
   moveHeldItem,
   pickUpItem,
   putDownItem,
   reorderIsDirty,
-  visibleRowRange,
   type ReorderState,
 } from '../../packages/core/reorder-session'
+import { layoutWallRows, pickerWallOptions, visibleWallRows } from '../../packages/core/photo-wall'
+import { deviceImageDpr } from '../../packages/core/image-staging'
 
 /**
  * The gallery editor. Resequencing is the only edit it makes, and it makes it
- * on the same matrix the photo picker uses — same cells, same fixed height,
- * aspect-true widths, zero gaps, and the same shocking pink marking the
- * photograph in hand. A photograph is picked up with one tap and put down
+ * on the same wall the photo picker uses — same cells, same justified rows,
+ * and the same shocking pink marking the photograph in hand. A photograph is picked up with one tap and put down
  * with another; the ones between it and its new place shift along as they
  * would on a table.
  *
  * The order is held locally until it is saved, so a half-finished shuffle is
- * never written to the gallery. The matrix is virtualised with the core
+ * never written to the gallery. The wall is virtualised with the core
  * layout helpers: only the complete rows inside the visible window (plus one
  * row of overscan) are mounted, so a 1,000-photograph gallery stays cheap.
  *
@@ -85,9 +84,10 @@ const photosFrom = (manifest: GalleryManifest): EditorPhoto[] =>
 const sameKeys = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
   a.size === b.size && [...a].every((key) => b.has(key))
 
-/** The matrix row height follows the viewport, like the picker. The measured
- *  pixel value also drives complete-row virtualisation. */
+/** The row height the wall aims for follows the viewport, like the picker. */
 const editorRowHeight = () => Math.max(72, Math.min(160, Math.round((typeof window === 'undefined' ? 812 : window.innerHeight) * .12)))
+const hangRows = (items: readonly EditorPhoto[], width: number, rowHeight: number) =>
+  layoutWallRows(items, width, pickerWallOptions(width, rowHeight, deviceImageDpr(typeof window === 'undefined' ? 1 : window.devicePixelRatio)))
 /** Reset holds this beat before closing so the settle reads as deliberate. */
 const SETTLE_MS = 240
 
@@ -349,13 +349,13 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
 
   const layout = useMemo(() => {
     if (!session) return null
-    return layoutPhotoRows(session.items, viewport.width, rowHeight)
+    return hangRows(session.items, viewport.width, rowHeight)
   }, [session, viewport.width, rowHeight])
 
   const range = useMemo(() => {
     if (!layout || layout.rows.length === 0) return { start: 0, end: -1 }
-    return visibleRowRange(layout.rows, rowHeight, scrollTop, viewport.height)
-  }, [layout, scrollTop, viewport.height, rowHeight])
+    return visibleWallRows(layout.rows, scrollTop, viewport.height)
+  }, [layout, scrollTop, viewport.height])
 
   const indexOf = useMemo(() => {
     const map = new Map<string, number>()
@@ -396,7 +396,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
     if (moved) { announce(`Moved “${moved.label}” to position ${movedAt + 1} of ${next.items.length}.`); setNote(null) }
     // Keep the held photograph visible and focused: the destination row can
     // sit outside the mounted window, and a remounting row drops focus.
-    const nextLayout = layoutPhotoRows(next.items, viewport.width, rowHeight)
+    const nextLayout = hangRows(next.items, viewport.width, rowHeight)
     const targetRow = nextLayout.rows.find((row) => row.cells.some((cell) => cell.item.id === current.heldId))
     requestAnimationFrame(() => {
       if (targetRow && scrollRef.current) scrollRef.current.scrollTop = targetRow.top
@@ -470,11 +470,11 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
           onScroll={(event) => setScrollTop((event.currentTarget as HTMLDivElement).scrollTop)}
         >
           {layout ? (
-            <div class="native-global-grid native-editor-virtual" style={{ height: `${layout.totalHeight}px` }}>
+            <div class="native-global-grid native-editor-virtual" style={{ height: `${layout.height}px` }}>
               {layout.rows.slice(Math.max(0, range.start), range.end + 1).map((row, index) => {
                 const rowIndex = Math.max(0, range.start) + index
                 return (
-                  <div key={row.top} class="native-editor-row" data-editor-row={rowIndex} style={{ position: 'absolute', top: `${row.top}px`, left: 0, width: `${row.width}px`, height: `${rowHeight}px` }}>
+                  <div key={row.top} class="native-editor-row" data-editor-row={rowIndex} style={{ position: 'absolute', top: `${row.top}px`, left: 0, width: '100%', height: `${row.height}px` }}>
                     {row.cells.map((cell) => {
                       const photo = cell.item
                       const isHeld = heldId === photo.id
@@ -485,7 +485,7 @@ export default function GalleryEditor({ owner, slug, title, apiBase, onClose, on
                         <div
                           key={photo.id}
                           class={`native-editor-item${isHidden ? ' is-hidden' : ''}${revealedId === photo.id ? ' is-revealed' : ''}`}
-                          style={{ width: `${cell.width}px`, height: '100%' }}
+                          style={{ position: 'absolute', left: `${cell.x}px`, width: `${cell.width}px`, height: '100%' }}
                         >
                           <button
                             type="button"

@@ -8,7 +8,7 @@ import { closeTopOverlay, overlayDepth, releaseAllOverlays } from '../../app/lib
 import { createEventClustering, type EventClusteringBridge } from '../lib/event-clustering'
 import { canUseCameraRoll } from '../../packages/core/account'
 import type { EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
-import CameraRoll, { CameraRollFolderAction, LibraryModeToggle } from './CameraRoll'
+import CameraRoll, { CameraRollFolderAction, LibraryPlaces } from './CameraRoll'
 import GalleryList from './GalleryList'
 
 const first: EventCluster = {
@@ -123,7 +123,7 @@ describe('Camera Roll Library mode', () => {
       ['free', null, false],
       ['pro', null, true],
     ] as const) {
-      render(<LibraryModeToggle client={deps.client} mode="galleries" cameraRollAllowed={canUseCameraRoll(tier, trial, now)} onMode={() => { opened++ }} />, root)
+      render(<LibraryPlaces client={deps.client} place="library" cameraRollAllowed={canUseCameraRoll(tier, trial, now)} onPlace={() => { opened++ }} />, root)
       await settle()
       const camera = button('Camera Roll')
       expect(camera.disabled).toBe(!allowed)
@@ -149,7 +149,7 @@ describe('Camera Roll Library mode', () => {
       expect(root.querySelector('[data-screen="settings"]')!.textContent).not.toContain('Re-index')
       expect(root.textContent).not.toContain('Download iCloud photos')
       const source = readFileSync(new URL('./GalleryList.tsx', import.meta.url), 'utf8')
-      expect(source).toContain('<LibraryModeToggle')
+      expect(source).toContain('<LibraryPlaces')
       expect(source).toContain('<CameraRoll ')
       expect(source).toContain("navRef.current.screen.kind === 'library'")
       expect(source).not.toMatch(/useEventClustering|EventSection|EventViewer|enterEvent|eventOpen/)
@@ -207,21 +207,29 @@ describe('Camera Roll Library mode', () => {
     expect(deps.picks).toBe(1)
   })
 
-  test('the supported mode toggle activates Camera Roll without scanning', async () => {
+  test('Library and Camera Roll are two places, and the current one is the title', async () => {
     const deps = fake()
     let trigger: HTMLElement | null = null
-    function ModeFixture() {
-      const [mode, setMode] = useState<'galleries' | 'camera-roll'>('galleries')
-      return <LibraryModeToggle cameraRollAllowed={true} client={deps.client} mode={mode} onMode={(next: 'galleries' | 'camera-roll', from: HTMLElement) => { trigger = from; setMode(next) }} />
+    function PlacesFixture() {
+      const [place, setPlace] = useState<'library' | 'camera-roll'>('library')
+      return <LibraryPlaces cameraRollAllowed={true} client={deps.client} place={place} onPlace={(next: 'library' | 'camera-roll', from: HTMLElement) => { trigger = from; setPlace(next) }} />
     }
-    render(<ModeFixture />, root)
+    render(<PlacesFixture />, root)
     await until(() => !!button('Camera Roll'))
-    expect(button('Galleries').getAttribute('aria-pressed')).toBe('true')
-    expect(button('Camera Roll').getAttribute('aria-pressed')).toBe('false')
-    button('Camera Roll').click()
-    await until(() => button('Camera Roll').getAttribute('aria-pressed') === 'true')
-    expect(button('Galleries').getAttribute('aria-pressed')).toBe('false')
-    expect(trigger).toBe(button('Camera Roll'))
+    const title = () => root.querySelector('[role="heading"][aria-level="1"]')?.textContent
+    // No "Galleries": the Library is the galleries.
+    expect([...root.querySelectorAll('nav button')].map((node) => node.textContent)).toEqual(['Library', 'Camera Roll'])
+    expect(title()).toBe('Library')
+    expect(button('Library').getAttribute('aria-current')).toBe('page')
+    expect(button('Camera Roll').getAttribute('aria-current')).toBeNull()
+    const camera = button('Camera Roll')
+    camera.click()
+    await until(() => button('Camera Roll').getAttribute('aria-current') === 'page')
+    expect(title()).toBe('Camera Roll')
+    expect(button('Library').getAttribute('aria-current')).toBeNull()
+    // The same button survives the change, so focus can return to it.
+    expect(button('Camera Roll')).toBe(camera)
+    expect(trigger).toBe(camera)
     expect(deps.scans).toBe(0)
     expect(deps.requests).toHaveLength(0)
   })

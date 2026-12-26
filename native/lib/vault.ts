@@ -63,6 +63,15 @@ export type VaultEpoch = { clear: number; mutation: number }
 export type VaultWriteGuard = { since: VaultEpoch }
 
 type Entry = { galleryId: string; entryId: string; path: string; bytes: number; lastAccess: number }
+// A distinct scope gives the Library its own key. Erasing a downloaded
+// gallery must still destroy the download key, not just unlink the files.
+export const libraryScope = (id: string): string => 'library-cover:' + id
+export const libraryRecord = 'library:current:v1'
+export const isLibraryScope = (id: string): boolean => id.startsWith('library-cover:')
+const protectedEntry = (entry: Pick<Entry, 'galleryId' | 'entryId'>) =>
+  isLibraryScope(entry.galleryId) && entry.entryId === libraryRecord
+const budgetBytes = (index: Index) => Object.values(index.entries)
+  .reduce((sum, entry) => sum + (protectedEntry(entry) ? 0 : entry.bytes), 0)
 type Index = { version: typeof VAULT_VERSION; entries: Record<string, Entry> }
 
 export type VaultGalleryUsage = {
@@ -301,6 +310,8 @@ export class EncryptedVault {
   private replacementSequence = 0
   private clearEpoch = 0
   private mutationEpoch = 0
+  /** When each gallery was last cleared, by mutation epoch. */
+  private readonly clearedAt = new Map<string, number>()
   constructor(options: VaultOptions = {}) {
     this.storage = options.storage ?? nativeStorage; this.keys = options.keys ?? nativeKeys; this.crypto = options.crypto ?? webCryptoProvider
     this.capBytes = normalizeCap(options.maxBytes === undefined ? DEFAULT_VAULT_CAP_BYTES : options.maxBytes)
@@ -312,6 +323,12 @@ export class EncryptedVault {
   setCap(bytes: number | null): void { this.capBytes = normalizeCap(bytes) }
   epoch(): VaultEpoch {
     return { clear: this.clearEpoch, mutation: this.mutationEpoch }
+  }
+  /** Whether this one gallery was cleared after `since`. `isStale` refuses any
+   *  write that straddles a purge; this tells the gallery that is gone from
+   *  the ones that only need to try again. */
+  clearedSince(galleryId: string, since: VaultEpoch): boolean {
+    return since.clear !== this.clearEpoch || (this.clearedAt.get(galleryId) ?? 0) > since.mutation
   }
   private bumpMutationEpoch(): void {
     this.mutationEpoch += 1
@@ -364,9 +381,15 @@ export class EncryptedVault {
     if (!Object.values(index.entries).some((candidate) => candidate.galleryId === entry.galleryId)) await this.removeGalleryKey(entry.galleryId)
   }
   private async evict(index: Index): Promise<number> {
-    let total = Object.values(index.entries).reduce((sum, entry) => sum + entry.bytes, 0)
+    let total = budgetBytes(index)
     let removedBytes = 0
-    while (total > this.capBytes) { const oldest = Object.values(index.entries).sort((a, b) => a.lastAccess - b.lastAccess)[0]; if (!oldest) break; total -= oldest.bytes; removedBytes += oldest.bytes; await this.removeEntry(index, oldest) }
+    while (total > this.capBytes) {
+      const oldest = Object.values(index.entries).filter(entry => !protectedEntry(entry)).sort((a, b) => a.lastAccess - b.lastAccess)[0]
+      if (!oldest) break
+      total -= oldest.bytes
+      removedBytes += oldest.bytes
+      await this.removeEntry(index, oldest)
+    }
     return removedBytes
   }
   private replacementPath(galleryId: string, entryId: string): string {
@@ -400,18 +423,20 @@ export class EncryptedVault {
       // A previously saved cache can exceed the selected device size.
       // Never let a background write turn that into a bulk eviction.
       const existing = await this.loadIndex()
-      if (Object.values(existing.entries).reduce((sum, entry) => sum + entry.bytes, 0) > this.capBytes) {
+      const library = protectedEntry({ galleryId, entryId })
+      const limit = library ? 16 * 1024 * 1024 : this.capBytes
+      if (!library && budgetBytes(existing) > this.capBytes) {
         throw new VaultEntryTooLargeError()
       }
       // Size is known before encryption: reject before a key is minted, so a
       // rejected oversized write cannot strand an unreachable gallery key.
-      if (HEADER_BYTES + NONCE_BYTES + plaintext.length + TAG_BYTES > this.capBytes) { this.diagnose?.('write.too-large', `${galleryId}/${entryId} plain=${plaintext.length} cap=${this.capBytes}`); throw new VaultEntryTooLargeError() }
+      if (HEADER_BYTES + NONCE_BYTES + plaintext.length + TAG_BYTES > limit) throw new VaultEntryTooLargeError()
       const loaded = await this.loadKey(galleryId, true); if (!loaded) throw new Error('Missing vault key')
       this.diagnose?.('write.key', `${galleryId} ${loaded.created ? 'minted' : 'reused'}`)
       let index: Index | undefined
       let committed = false
       try {
-        const record = await pack(loaded.key, galleryId, entryId, plaintext, this.crypto); if (record.length > this.capBytes) throw new VaultEntryTooLargeError()
+        const record = await pack(loaded.key, galleryId, entryId, plaintext, this.crypto); if (record.length > limit) throw new VaultEntryTooLargeError()
         index = existing; const id = entryKey(galleryId, entryId); const old = index.entries[id]
         const path = old ? this.replacementPath(galleryId, entryId) : entryPath(galleryId, entryId)
         const temporary = `${path}.tmp`
@@ -425,7 +450,7 @@ export class EncryptedVault {
           throw error
         }
         const nextIndex = { ...index, entries: { ...index.entries, [id]: { galleryId, entryId, path, bytes: record.length, lastAccess: this.now() } } }
-        const evicted = await this.evict(nextIndex)
+        const evicted = library ? 0 : await this.evict(nextIndex)
         if (evicted > 0) this.diagnose?.('write.evict', `${galleryId}/${entryId} removedBytes=${evicted} cap=${this.capBytes}`)
         try {
           await this.saveIndex(nextIndex)
@@ -475,7 +500,7 @@ export class EncryptedVault {
       const index = await this.loadIndex()
       // Admit a refresh against the intact index in the same queue slot as
       // invalidation. An explicit removal must still work above the cap.
-      if (options?.forReplacement && Object.values(index.entries).reduce((sum, entry) => sum + entry.bytes, 0) > this.capBytes) {
+      if (options?.forReplacement && budgetBytes(index) > this.capBytes) {
         throw new VaultEntryTooLargeError()
       }
       const entry = index.entries[entryKey(galleryId, entryId)]
@@ -575,6 +600,7 @@ export class EncryptedVault {
   async clearGallery(galleryId: string): Promise<void> {
     return this.serial(async () => {
       this.bumpMutationEpoch()
+      this.clearedAt.set(galleryId, this.mutationEpoch)
       const failures: string[] = []
       const index = await this.loadIndex()
       const indexedPaths = new Set(Object.values(index.entries).filter((entry) => entry.galleryId === galleryId).map((entry) => entry.path))
@@ -665,10 +691,10 @@ export class EncryptedVault {
       let indexedBytes = 0
       for (const entry of Object.values(index.entries)) {
         byPath.set(entry.path, entry)
-        indexedBytes += entry.bytes
+        if (!protectedEntry(entry)) indexedBytes += entry.bytes
         const gallery = ensure(entry.galleryId)
         gallery.entries += 1
-        gallery.indexedBytes += entry.bytes
+        if (!protectedEntry(entry)) gallery.indexedBytes += entry.bytes
       }
       let measuredBytes = 0
       let entryBytes = 0

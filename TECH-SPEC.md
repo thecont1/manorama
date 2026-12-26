@@ -53,7 +53,7 @@ The compact grid is a masonry, not a table of boxes. `app/lib/masonry.ts` places
 
 The cover image owns its own slot. `app/components/library/CompactCoverImg.tsx` keeps the decoded natural size in state and sets `aspect-ratio` from it, falling back to the stored dimensions; `max-width` is the natural width, so a bitmap is never stretched to fill its box (invariant 13). The anchor reserves no ratio of its own, so the card hugs the image through EXIF-rotated frames and video posters alike.
 
-Local galleries are a different shape: `app/components/library/DeviceGalleriesSection.tsx` renders a `repeat(auto-fill, minmax(150px, 1fr))` grid of super-compact tiles with no masonry, no thumbnail and no cover — the title, the item count and the device's coloured pill (`DevicePill`, whose colour slot is unique per device on the account). The rows arrive from `GET /api/device-galleries` for every tier, and the web computes no ghost flag (that reconciliation is desktop-only, matched by `deviceId`). The device list itself is `GET /api/devices`; the web reads it and never writes it, because a browser is not a device.
+Galleries on other devices are a different shape: `app/components/library/OtherDevices.tsx`, shared by the web, desktop and phone, renders a folded index. Names run across the pane under the device that holds them (`DevicePill`), each followed by its count, with no cover and no per-gallery action. A gallery hidden on its own device is listed under Hidden galleries. The rows arrive from `GET /api/device-galleries` for every tier, and the web computes no ghost flag (that reconciliation is desktop-only, matched by `deviceId`). The device list itself is `GET /api/devices`; the web reads it and never writes it, because a browser is not a device.
 
 Encrypted sources that this browser cannot open render an `EncryptedCoverPlaceholder` instead of a cover: the provider mark, a label and a note. Proton refuses web transport outright and its card is a dead end — no cover link, no title link. MEGA and Ente are blocked only while the tab does not hold the gallery key; a keyed tab opens them normally.
 
@@ -80,6 +80,8 @@ The Library notices new photographs at the provider without the owner pressing a
 The compare rules live in `app/lib/source-freshness.ts` and are platform-free, shared by the server probe and the device-side compare. `manifestKeyOf` is the provider's stable item id when it has one (`ref`) and the filename otherwise — the same key the refresh merge and reorder use. `versionedListingDiffers` compares per-item change tokens: Dropbox `rev`, Drive `md5Checksum`/`modifiedTime`, an iCloud derivative set, a CloudKit `recordChangeTag`. `unchanged` requires a version on *both* sides for every item; a missing version yields `unknown`. Providers whose share items are immutable (Google Photos) use `keyListingDiffers` — only an add or a removal counts, and order is deliberately ignored everywhere, because the refresh merge preserves the owner's ordering and a source-side reorder is not a change a refresh would act on. `deviceListingOutcome` returns `unknown` for a truncated device listing, for the same reason.
 
 **Throttle.** `SOURCE_CHECK_INTERVAL_MS` is 24 hours. `sourceCheckDue` treats a missing or unparseable stamp as due. `{ force: true }` bypasses it for a manual check. The stamp (`last_source_check_at`, `migrations/0020_gallery_source_check.sql`) is written **before** the listing — a failed probe still spent the provider call, so the throttle must account for it.
+
+**Requested refresh.** Pulling the native Library down (`native/lib/pull-refresh.ts`) and the desktop Refresh command (`app/lib/refresh-command.ts`, and `window.__manoramaRefresh` for the macOS menu) reload the account lists, then run the same compare with `force`. `sourceCheckDueOnRequest` skips only sources checked in the last minute. A requested refresh that fails keeps the Library as it stood and says so. In the desktop's offline Library the command asks to sync. It does nothing while a gallery is open, and it replaces the webview's page reload, which would close the gallery and lock the offline Library. The web Library keeps the browser's own reload.
 
 **Device verdicts.** MEGA, Ente and Proton answer `device` *without* stamping the check, so an un-keyed device cannot suppress another device's listing. A shell that holds the key performs the compare locally and reports the verdict back with `{ reported: 'changed' | 'unchanged' | 'unknown' }`; that report is what stamps the check.
 
@@ -183,6 +185,10 @@ Migration 0032 adds a nullable Camera Roll activation timestamp. After opt-in an
 ### Dropbox
 
 The Dropbox app needs the scopes for OAuth sign-in plus public shared-link metadata and file content. End users only ever provide a public shared-folder URL with downloading enabled — ingestion uses the shared-link API path, and delivery routes proxy thumbnails and originals without persisting bytes.
+
+### Thumbnail sizes
+
+Manifests record each provider's small thumbnail. The picker wall measures the tile it is painting and, for tiles on screen that need more device pixels, asks the provider's proxy for a larger copy (`packages/core/thumbnail-rendition.ts`). The small picture stays until a larger one has arrived and been decoded; the larger one is then brought up over it, so a tile that has shown a photograph is never blank again. The small picture stays for good when the provider has none. The larger copy is only painted: it is not written to the Vault or the manifest. Encrypted sources have no URL to ask at and keep the preview they were scanned with.
 
 ### Google Drive
 

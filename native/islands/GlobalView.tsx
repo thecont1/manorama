@@ -14,6 +14,7 @@ import {
   GridThumbLoader,
 } from '../lib/global-view'
 import '../styles/global-view.css'
+import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
 import { galleryDisplayName } from '../lib/gallery-title'
 
 type Store = Pick<OfflineGalleryStore, 'gridGallery' | 'listGridGalleries' | 'readThumbnail'>
@@ -56,6 +57,7 @@ const FrameCell = ({
   frame,
   loader,
   remoteSrc,
+  largerFrom,
   observe,
   active,
   onOpen,
@@ -64,6 +66,7 @@ const FrameCell = ({
   frame: OfflineGridFrame
   loader: GridThumbLoader
   remoteSrc?: string
+  largerFrom?: { thumb: string; still?: string }
   observe: ((el: Element, cb: () => void) => () => void) | null
   active: boolean
   onOpen: (selection: GallerySelection, index: number) => void
@@ -99,7 +102,7 @@ const FrameCell = ({
       data-grid-frame
       data-index={frame.index}
       aria-current={active ? 'true' : undefined}
-      style={`aspect-ratio: ${Math.max(1, frame.width)} / ${Math.max(1, frame.height)}`}
+      {...wallTile(frame.width, frame.height, largerFrom?.thumb, largerFrom?.still)}
       onClick={() => onOpen({ owner: gallery.owner, slug: gallery.slug }, frame.index)}
       aria-label={`${gallery.title}, photo ${frame.index + 1} of ${gallery.frames.length}`}
     >
@@ -321,31 +324,38 @@ export default function GlobalView({
         <p class="native-global-note">{emptyNote(tier, current)}</p>
       ) : (
         <div class="native-global-scroll" ref={gridRef} data-global-scroll>
-          {galleries.map((gallery) => (
-            <section class="native-global-gallery" key={gallery.galleryId}>
-              <div class="native-global-grid" role="list">
-                {gallery.frames.map((frame) => (
-                  <FrameCell
+          {galleries.map((gallery) => {
+            // Matched by id: a saved copy can predate a reorder, and the same
+            // position online may now be another photograph.
+            const online = gallery.owner === onlineGallery?.selection.owner && gallery.slug === onlineGallery?.selection.slug
+              ? new Map(onlineGallery.manifest.images.map((item) => [item.id, item]))
+              : undefined
+            return <section class="native-global-gallery" key={gallery.galleryId}>
+              <PhotoWall class="native-global-grid" role="list">
+                {gallery.frames.map((frame) => {
+                  const image = online?.get(frame.id)
+                  const video = image ? isVideoItem(image) : false
+                  const thumb = image && (isVideoItem(image) ? image.poster.src : image.variants?.[0]?.src ?? image.src)
+                  return <FrameCell
                     key={frame.id}
                     gallery={gallery}
                     frame={frame}
                     loader={loader}
-                    // A frame with saved bytes belongs to the vault; the
-                    // remote URL is a preview for the ones with none, so an
-                    // online-looking grid never quietly replaces an offline
-                    // copy — and never pulls a full-size source for it.
-                    remoteSrc={gallery.owner === onlineGallery?.selection.owner && gallery.slug === onlineGallery?.selection.slug && !frame.entryId ? (() => {
-                      const image = onlineGallery.manifest.images[frame.index]
-                      return isVideoItem(image) ? image.poster.src : image.variants?.[0]?.src ?? image.src
-                    })() : undefined}
+                    // A frame with saved bytes paints from the vault first;
+                    // the remote URL is a preview for the ones with none.
+                    remoteSrc={frame.entryId ? undefined : thumb}
+                    // Saved thumbnails are small. While their gallery is open
+                    // online the wall may paint a sharper copy over one; the
+                    // vault keeps what it holds.
+                    largerFrom={image && !image.media && thumb ? { thumb, still: video ? undefined : image.src } : undefined}
                     observe={observe}
                     active={active?.selection.owner === gallery.owner && active.selection.slug === gallery.slug && active.index === frame.index}
                     onOpen={onOpenFrame}
                   />
-                ))}
-              </div>
+                })}
+              </PhotoWall>
             </section>
-          ))}
+          })}
         </div>
       )}
     </section>

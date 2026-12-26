@@ -72,6 +72,7 @@ test.beforeEach(() => {
 })
 
 test('shows the open gallery offline and lands the stage on the tapped frame', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
   await openFixture(page)
   await enableGlobalView(page)
 
@@ -79,6 +80,21 @@ test('shows the open gallery offline and lands the stage on the tapped frame', a
   await expect(page.locator('[data-grid-frame]')).toHaveCount(12, { timeout: 15000 })
   await page.route('**', (route) =>
     route.request().url().startsWith('http') ? route.abort() : route.continue())
+  // The ring sits over the photograph, not behind it.
+  expect(await page.locator('.native-global-cell.is-active').evaluate((node) => getComputedStyle(node, '::after').boxShadow)).toContain('rgb(252, 15, 192)')
+  // The photographs hang as the Library's wall: every row but the last runs
+  // edge to edge.
+  const rows = await page.locator('.native-global-grid[data-wall]').evaluate((grid) => {
+    const pane = grid.getBoundingClientRect()
+    const edges = new Map<number, number>()
+    for (const tile of grid.children) {
+      const box = tile.getBoundingClientRect()
+      edges.set(Math.round(box.top), Math.max(edges.get(Math.round(box.top)) ?? 0, box.right))
+    }
+    return [...edges.values()].map((right) => Math.abs(pane.right - right))
+  })
+  expect(rows.length).toBeGreaterThan(1)
+  for (const gap of rows.slice(0, -1)) expect(gap).toBeLessThan(1)
   const picker = page.locator('[data-global-scroll]')
   await picker.evaluate((element) => { element.scrollTop = element.scrollHeight })
   await expect(page.locator('[data-grid-frame] img')).toHaveCount(12, { timeout: 10000 })

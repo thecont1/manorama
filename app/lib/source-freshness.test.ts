@@ -5,6 +5,7 @@ import {
   manifestKeyOf,
   SOURCE_CHECK_INTERVAL_MS,
   sourceCheckDue,
+  sourceCheckDueOnRequest,
   versionedListingDiffers,
 } from './source-freshness'
 
@@ -109,4 +110,13 @@ describe('deviceListingOutcome', () => {
       { filename: 'b.jpg', ref: 'node-2', contentVersion: 'hash-2' },
     ] })).toBe('changed')
   })
+})
+
+test('a requested refresh checks every source that was not checked in the last minute', () => {
+  const now = Date.parse('2026-12-26T12:00:00Z')
+  const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString()
+  expect(sourceCheckDueOnRequest(null, now)).toBe(true)
+  expect(sourceCheckDueOnRequest(ago(3600), now)).toBe(true)
+  expect(sourceCheckDue(ago(3600), now)).toBe(false)
+  expect(sourceCheckDueOnRequest(ago(20), now)).toBe(false)
 })

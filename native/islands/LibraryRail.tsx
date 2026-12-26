@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import {
   gridPreviewSrcFor,
@@ -14,8 +14,50 @@ import { deviceImageDpr } from '../../packages/core/image-staging'
 import type { MediaReference } from '../../packages/core/encrypted-source'
 import { HeicImg } from '../../app/components/ui/HeicImg'
 import { libraryPaintMetrics } from '../lib/library-metrics'
+import { libraryIdentityFor } from '../lib/library-acquisition'
+import { motifs } from '../../scripts/doodle-lab/motifs'
+
+// Sample the same drawings as the wallpaper, at a much larger scale.
+// The Vault id already ends in a uniformly distributed digest. Using it
+// as the draw keeps a gallery recognisable across remounts and restarts.
+const drawings = motifs.filter(motif => motif.family !== 'marks')
+// Draw the paper colour from a different part of the digest so a motif
+// can appear on several colours without changing on scroll or relaunch.
+const papers = [
+  '#e99b80', '#a4c4e5', '#dbafce', '#9dcbb4', '#e6bf72', '#bcafe2',
+  '#e995a6', '#87c7cd', '#c2cd85', '#ebae79', '#a6b5d6', '#d7c3a2',
+]
+export function coverPaper(id: string) {
+  const seed = Number.parseInt(id.slice(-16, -8), 16)
+  return papers[(Number.isFinite(seed) ? seed : 0) % papers.length]
+}
+export function coverDrawing(id: string) {
+  const seed = Number.parseInt(id.slice(-8), 16)
+  return drawings[(Number.isFinite(seed) ? seed : 0) % drawings.length]
+}
+
+function DoodleCover({ id }: { id: string }) {
+  const motif = coverDrawing(id)
+  const svg = useRef<SVGSVGElement>(null)
+  useLayoutEffect(() => {
+    const node = svg.current
+    if (!node || typeof node.getBBox !== 'function') return
+    // getBBox excludes the stroke. Round joins and caps extend exactly
+    // half a stroke at the extrema; include that ink without extra padding.
+    const { x, y, width, height } = node.getBBox()
+    if (width && height) node.setAttribute('viewBox', [x - .75, y - .75, width + 1.5, height + 1.5].join(' '))
+  }, [motif])
+  return <svg ref={svg} class="native-cover-doodle" aria-hidden="true" focusable="false" preserveAspectRatio="xMidYMid meet"
+    viewBox={`-2 -2 ${motif.width + 4} ${motif.height + 4}`} fill="none" stroke="currentColor"
+    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    {motif.paths.map(d => <path key={d} d={d} />)}
+  </svg>
+}
 
 export type RailImage = {
+  savedFrame?: boolean
+  libraryOnly?: string
+  encryptedCover?: boolean
   id: string
   filename: string
   src: string
@@ -48,6 +90,10 @@ type Props = {
   onOpen(index: number): void
   encryptedGalleryId?: string
   onEncryptedCoverResolved?: (cover: ResolvedEncryptedCover) => void
+  /** This device holds no key for the gallery: the tile unlocks, not opens. */
+  needsKey?: boolean
+  /** Bumps when a gallery key arrives, so a cover that gave up tries again. */
+  keyEpoch?: number
   /** The details surface's preview strip — it never scrolls, so the mounted
    *  window is exactly the cells the visible width can hold (plus the small
    *  lookahead the collapse-cap grants cells still waiting on bytes). */
@@ -74,11 +120,12 @@ const RailCell = ({
   onOpen,
   compact = false,
   clipped = false,
-  activationLabel,
   encryptedGalleryId,
   onEncryptedCoverResolved,
+  onLocked,
 }: {
   compact?: boolean
+  onLocked?: (locked: boolean) => void
   galleryId: string
   image: RailImage
   index: number
@@ -90,9 +137,6 @@ const RailCell = ({
   /** Preview cells mounted past the clip paint nothing — keep them out of
    *  the Tab order so keyboard traversal never lands on an invisible thumb. */
   clipped?: boolean
-  /** Compact covers open their gallery, not the photograph whose bytes they
-   *  paint — the rail label would otherwise announce "Photograph 1". */
-  activationLabel?: string
   loader: LibraryMediaLoader
   encryptedGalleryId?: string
   onEncryptedCoverResolved?: (cover: ResolvedEncryptedCover) => void
@@ -101,6 +145,7 @@ const RailCell = ({
 }) => {
   const [src, setSrc] = useState<string | undefined>(undefined)
   const [leaseKind, setLeaseKind] = useState<LibraryMediaLease['kind'] | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
   const [encryptedPaint, setEncryptedPaint] = useState<{ ref: string; url: string } | undefined>(undefined)
   const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(null)
   const leaseRef = useRef<LibraryMediaLease | null>(null)
@@ -111,15 +156,17 @@ const RailCell = ({
   const cell: LibraryMediaCell = {
     galleryId,
     entryId: thumbnailEntryId(image.id),
-    coverId: coverEntryId(image.id, compact ? 'grid' : undefined),
+    coverId: image.savedFrame ? undefined : coverEntryId(image.id, compact ? 'grid' : undefined),
     mimeType: mimeTypeForItem(image),
     // An encrypted item's rendition is a dead URL — it cannot paint in an
     // <img> and a plain fetch of it can never succeed, so handing it to the
     // loader would only burn the per-session cover attempt the decrypted
     // byte write (ensureCoverBytes) shares. The identity keeps the rendition
     // stamp regardless: it is a version marker, not a fetchable address.
-    remote: encryptedCell ? undefined : rendition,
+    remote: encryptedCell || image.libraryOnly || image.savedFrame ? undefined : rendition,
     identity: railCoverIdentityFor(image, rendition),
+    libraryIdentity: image.libraryOnly ?? (compact ? libraryIdentityFor(image) : undefined),
+    libraryOnly: Boolean(image.libraryOnly),
   }
 
   useEffect(() => {
@@ -136,19 +183,26 @@ const RailCell = ({
       libraryPaintMetrics.tileSettled(kind)
     }
     paintSettleRef.current = settlePaint
+    let request = 0
+    setFailed(false)
+    onLocked?.(false)
     const acquire = async () => {
+      const current = ++request
       const lease = await loader.acquire(cell)
-      if (cancelled) {
+      if (cancelled || current !== request) {
         lease?.release()
         return
       }
       leaseRef.current?.release()
       leaseRef.current = lease ?? null
       setSrc(lease?.src)
-      setLeaseKind(lease?.kind)
+      setLeaseKind(lease?.kind ?? 'none')
       // No bytes anywhere and no encrypted session to paint through means no
       // <img> ever mounts — the paint cannot be waited on forever.
-      if (!encryptedCell && (lease === undefined || lease.kind === 'none')) settlePaint('failed')
+      if ((!encryptedCell || !encryptedGalleryId) && (!lease || lease.kind === 'none')) {
+        setFailed(true)
+        settlePaint('failed')
+      }
     }
     void acquire()
     const off = cacheFillRegistry.subscribe(galleryId, (item) => {
@@ -167,7 +221,7 @@ const RailCell = ({
     // The cell identity is stable for a mounted thumb; `cell` rebuilds per
     // render but describes the same frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, galleryId, image.id])
+  }, [visible, galleryId, image.id, cell.identity, cell.libraryIdentity, encryptedGalleryId, loader])
 
   const encryptedMedia = image.media?.kind === 'encrypted' ? image.media : undefined
   const encryptedPreviewMedia = image.variants?.[0]?.media?.kind === 'encrypted' ? image.variants[0].media : undefined
@@ -196,10 +250,13 @@ const RailCell = ({
       }
   if (placeholderPaint) cellStyle['--ph'] = placeholderPaint
   const markLoaded = (event: Event) => {
+    setFailed(false)
+    onLocked?.(false)
     const img = event.currentTarget as HTMLImageElement
     if (img.naturalWidth && img.naturalHeight) {
       const painted = img.currentSrc || img.src
-      setNatural({ src: painted, width: img.naturalWidth, height: img.naturalHeight })
+      // currentSrc is absolute even if the rendition URL was relative.
+      setNatural({ src: paintedSrc ?? painted, width: img.naturalWidth, height: img.naturalHeight })
       // The vault-share measurement cares about where the painted bytes came
       // from, not how the cell was asking when it started: a blob the vault
       // minted is a device paint, everything else cost the network.
@@ -208,28 +265,16 @@ const RailCell = ({
     }
   }
   const markError = () => {
+    setFailed(true)
     setSrc(undefined)
+    setLeaseKind('none')
     paintSettleRef.current?.('failed')
     // A failed thumb still resolves the cell at its manifest size —
     // the window calculation advances past it instead of pinning the
     // lookahead cluster on a zero-width gap.
     onLoaded?.(index, { width: Math.max(1, image.width), height: Math.max(1, image.height) })
   }
-  return (
-    <button
-      type="button"
-      class={compact ? 'lib-th native-library-cover' : 'lib-th'}
-      data-rail-cell
-      data-at={index}
-      tabIndex={clipped ? -1 : undefined}
-      inert={clipped || undefined}
-      style={cellStyle}
-      aria-label={activationLabel ?? (image.alt || `Photograph ${index + 1}`)}
-      data-lib-cover={compact ? 'true' : undefined}
-      aria-hidden={clipped || undefined}
-      onClick={() => onOpen(index)}
-    >
-      {encryptedMedia ? (
+  const media = encryptedCell && leaseKind === undefined ? null : encryptedCell ? (
         <HeicImg
           src={vaultSrc ?? ''}
           preview={vaultSrc}
@@ -244,6 +289,7 @@ const RailCell = ({
           decoding="async"
           class="on"
           onLoad={markLoaded}
+          onMissingKey={() => onLocked?.(true)}
           onError={markError}
           onResolvedUrl={(url: string, preview: boolean) => {
             setEncryptedPaint((previous) => previous?.ref === encryptedReferenceKey && previous.url === url ? previous : { ref: encryptedReferenceKey, url })
@@ -261,13 +307,27 @@ const RailCell = ({
       ) : src ? <img src={src} alt="" width={image.width} height={image.height} draggable={false} decoding="async" class="on"
         onLoad={markLoaded}
         onError={markError}
-      /> : null}
-    </button>
+      /> : null
+  const doodle = (encryptedCell || image.encryptedCover) && failed
+  if (compact) return (
+    <span class={doodle ? 'lib-th native-library-cover native-doodle-cover' : 'lib-th native-library-cover'}
+      style={doodle ? { '--cover-paper': coverPaper(galleryId) } : cellStyle} data-rail-cell data-at={index}>
+      {media}
+      {doodle ? <DoodleCover id={galleryId} /> : failed ? <span class="native-cover-note">{navigator.onLine === false ? 'Cover offline' : 'Preview unavailable'}</span> : null}
+    </span>
+  )
+  return (
+    <button type="button" class="lib-th" data-rail-cell data-at={index}
+      tabIndex={clipped ? -1 : undefined} inert={clipped || undefined} style={cellStyle}
+      aria-label={image.alt || `Photograph ${index + 1}`} aria-hidden={clipped || undefined}
+      onClick={() => onOpen(index)}
+    >{media}</button>
   )
 }
 
-export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encryptedGalleryId, onEncryptedCoverResolved }: Props) => {
-  const host = useRef<HTMLDivElement>(null)
+export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encryptedGalleryId, onEncryptedCoverResolved, needsKey = false, keyEpoch = 0 }: Props) => {
+  const [locked, setLocked] = useState(false)
+  const host = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
   const image = images[0]
   useEffect(() => {
@@ -276,9 +336,17 @@ export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encrypt
     observer.observe(host.current)
     return () => observer.disconnect()
   }, [])
-  return <div ref={host} class="native-library-cover-slot">
-    {image ? <RailCell compact galleryId={galleryId} image={image} index={0} left={0} width={0} visible={visible} loader={loader} onOpen={onOpen} activationLabel={`Open ${title}`} encryptedGalleryId={encryptedGalleryId} onEncryptedCoverResolved={onEncryptedCoverResolved} /> : null}
-  </div>
+  return (
+    <button type="button" class="lib-card-title native-tile-open" data-lib-cover="true" data-needs-key={needsKey ? 'true' : undefined}
+      aria-label={needsKey || locked ? `Unlock ${title}` : `Open ${title}`} title={title} onClick={() => onOpen(0)}>
+      <span ref={host} class="native-library-cover-slot">
+        {image ? <RailCell key={JSON.stringify([galleryId, image.id, image.libraryOnly ?? libraryIdentityFor(image), keyEpoch])} compact galleryId={galleryId} image={image} index={0} left={0} width={0}
+          visible={visible} loader={loader} onOpen={onOpen} encryptedGalleryId={encryptedGalleryId} onLocked={setLocked}
+          onEncryptedCoverResolved={onEncryptedCoverResolved} /> : <span class="native-cover-note">No preview</span>}
+      </span>
+      <span class="native-tile-label"><span class="lib-card-title-text">{title}</span></span>
+    </button>
+  )
 }
 
 const firstOffsetAt = (offsets: readonly number[], target: number) => {

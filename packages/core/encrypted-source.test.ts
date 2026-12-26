@@ -4,6 +4,7 @@ import {
   encryptedGalleryGate,
   encryptedProviderForUrl,
   encryptedSourceFromGalleryHash,
+  encryptedSourceFromUnlockInput,
   galleryHashForSource,
   galleryIdFromGalleryHash,
   galleryUrlWithPreservedHash,
@@ -149,5 +150,26 @@ describe('encrypted gallery gate', () => {
     expect(manifestIsEncryptedSource({ images: [{ media: { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'Ab', nodeId: 'n' } }] })).toBe(true)
     expect(manifestIsEncryptedSource({ images: [{ media: { kind: 'http', url: '/api/drive/file?id=x' } }] })).toBe(false)
     expect(manifestIsEncryptedSource({})).toBe(false)
+  })
+})
+
+describe('what an owner pastes to unlock a gallery', () => {
+  const keyed = 'https://mega.nz/folder/AbCdEf12#a2V5LXNlY3JldA'
+  const galleryId = '0123456789abcdef0123456789abcdef'
+
+  test('the provider link with its key, or the full Manorama link, yields the source', () => {
+    expect(encryptedSourceFromUnlockInput(keyed)).toBe(keyed)
+    expect(encryptedSourceFromUnlockInput(`  ${keyed}\n`)).toBe(keyed)
+    expect(encryptedSourceFromUnlockInput(`https://manorama.xyz/owner/coast${galleryHashForSource(keyed, galleryId)}`)).toBe(keyed)
+  })
+
+  test('a link without a key, an unsupported host or loose text yields nothing', () => {
+    expect(encryptedSourceFromUnlockInput('https://mega.nz/folder/AbCdEf12')).toBeNull()
+    expect(encryptedSourceFromUnlockInput('https://mega.nz/folder/AbCdEf12#')).toBeNull()
+    expect(encryptedSourceFromUnlockInput('http://mega.nz/folder/AbCdEf12#a2V5LXNlY3JldA')).toBeNull()
+    expect(encryptedSourceFromUnlockInput('https://www.dropbox.com/scl/fo/abc/def?rlkey=x#a2V5')).toBeNull()
+    expect(encryptedSourceFromUnlockInput('https://manorama.xyz/owner/coast')).toBeNull()
+    expect(encryptedSourceFromUnlockInput('a2V5LXNlY3JldA')).toBeNull()
+    expect(encryptedSourceFromUnlockInput('')).toBeNull()
   })
 })

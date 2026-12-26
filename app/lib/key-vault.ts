@@ -1,3 +1,5 @@
+import { validVaultIterations } from './key-vault-policy'
+
 /** Local base64url helpers — app/lib files must not import the client
  *  decryptor family (mega-crypto) per the architecture guard, and the vault
  *  needs nothing from it but these six lines. */
@@ -17,8 +19,8 @@ const b64uDecode = (input: string) => {
  * vault key (VK) wraps each gallery's complete source link, and the VK itself
  * is wrapped by a key derived from the owner's sync passphrase. The API moves
  * ciphertext only — the passphrase, the VK, and source links never leave the
- * client's own crypto context, so a server-side reader holds undecryptable
- * blobs gated by a memory-hard KDF. */
+ * client's own crypto context. PBKDF2-SHA256 adds computational cost, not
+ * memory hardness. Protection still depends on the chosen passphrase. */
 
 const PBKDF2_ITERATIONS = 600_000
 const KEY_LENGTH = 256
@@ -80,6 +82,7 @@ export const createVault = async (passphrase: string): Promise<{ vaultKey: Crypt
 /** Rejects with a WebCrypto error on a wrong passphrase — GCM's auth tag is
  *  the verification, no separate password hash is stored. */
 export const openVault = async (passphrase: string, record: OwnerVaultRecord): Promise<CryptoKey> => {
+  if (!validVaultIterations(record.kdfIterations)) throw new Error('Invalid key vault iteration count')
   const kek = await deriveKek(passphrase, b64uDecode(record.kdfSalt), record.kdfIterations)
   return subtle().unwrapKey(
     'raw', b64uDecode(record.wrappedVk) as BufferSource, kek,
@@ -132,26 +135,76 @@ export const unwrapSourceForVault = async (
   return new TextDecoder().decode(data)
 }
 
-/** The VK sits in sessionStorage like the gallery keys themselves — same
- *  tab-scoped custody, so a new tab asks for the passphrase once and then
- *  unlocks every synced gallery for the rest of that session. */
+/** Where the vault key rests between uses, and how the API is reached.
+ *  Both are shell-scoped, like the gallery key store itself: the web keeps
+ *  the VK in sessionStorage and calls same-origin routes; a device shell
+ *  injects its secure store and an authenticated request at startup. */
+export type VaultKeySlot = {
+  read(): Promise<string | null>
+  write(value: string): Promise<void>
+  clear(): Promise<void>
+}
+const sessionSlot: VaultKeySlot = {
+  async read() { return sessionStorage.getItem(VAULT_SESSION_SLOT) },
+  async write(value) { sessionStorage.setItem(VAULT_SESSION_SLOT, value) },
+  async clear() { sessionStorage.removeItem(VAULT_SESSION_SLOT) },
+}
+type VaultRequest = (path: string, init?: RequestInit) => Promise<Response>
+const sameOriginRequest: VaultRequest = (path, init) => fetch(path, init)
+let vaultKeySlot: VaultKeySlot = sessionSlot
+let request: VaultRequest = sameOriginRequest
+
+/** `null` restores the web's own slot or transport. */
+export const configureKeyVault = (options: { slot?: VaultKeySlot | null; request?: VaultRequest | null }): void => {
+  if (options.slot !== undefined) vaultKeySlot = options.slot ?? sessionSlot
+  if (options.request !== undefined) request = options.request ?? sameOriginRequest
+}
+
+/** The VK sits beside the gallery keys themselves — same custody. On the
+ *  web that is sessionStorage, so a new tab asks for the passphrase once and
+ *  then unlocks every synced gallery for the rest of that session. */
 export const cachedVaultKey = async (): Promise<CryptoKey | null> => {
   try {
-    const raw = sessionStorage.getItem(VAULT_SESSION_SLOT)
-    if (!raw) return null
-    return await subtle().importKey('raw', b64uDecode(raw) as BufferSource, { name: 'AES-GCM', length: KEY_LENGTH }, true, ['encrypt', 'decrypt'])
+    const held = await vaultKeySlot.read()
+    return held ? await vaultKeyFrom(held) : null
   } catch {
     return null
   }
 }
 
-export const cacheVaultKey = async (vaultKey: CryptoKey): Promise<void> => {
+/** A held VK and the vault it opened, as one value: `<key>.<updatedAt>`.
+ *  Base64url never contains a dot. A bare key is from before the stamp. */
+const vaultKeyFrom = (held: string): Promise<CryptoKey> => subtle().importKey(
+  'raw', b64uDecode(held.split('.', 1)[0]!) as BufferSource, { name: 'AES-GCM', length: KEY_LENGTH }, true, ['encrypt', 'decrypt'],
+)
+
+/** The held VK, only if it still belongs to the account's vault. A reset on
+ *  another device replaces the vault, and a key wrapped under the old one
+ *  would lock every other device out of that gallery: so anything that
+ *  WRITES an escrow asks here first. A key from a replaced vault is dropped,
+ *  and the passphrase asked for again. Throws when the vault cannot be read. */
+export const currentVaultKey = async (): Promise<CryptoKey | null> => {
+  const held = await vaultKeySlot.read()
+  if (!held) return null
+  const current = await fetchVaultRecord()
+  if (current && held.slice(held.indexOf('.') + 1) === current.updatedAt) return vaultKeyFrom(held)
+  if (await vaultKeySlot.read() === held) await vaultKeySlot.clear()
+  return null
+}
+
+/** `updatedAt` is the stamp of the vault record this key opened. */
+export const cacheVaultKey = async (vaultKey: CryptoKey, updatedAt = ''): Promise<void> => {
   try {
     const raw = await subtle().exportKey('raw', vaultKey)
-    sessionStorage.setItem(VAULT_SESSION_SLOT, b64uEncode(new Uint8Array(raw)))
+    await vaultKeySlot.write(`${b64uEncode(new Uint8Array(raw))}.${updatedAt}`)
   } catch {
     // Quota or private-mode failure only means the passphrase is asked again.
   }
+}
+
+/** Sign-out and account deletion drop the VK with the gallery keys. */
+export const clearCachedVaultKey = async (): Promise<void> => {
+  await vaultKeySlot.clear()
 }
 
 // --- API glue: ciphertext and KDF parameters only, never plaintext. ---
@@ -165,7 +218,7 @@ export type PutOutcome = 'stored' | 'conflict'
 
 const vaultReadFrom = (vault: (OwnerVaultRecord & { updatedAt?: unknown }) | null | undefined): VaultRecordRead => {
   if (!vault || vault.version !== 1
-    || typeof vault.kdfSalt !== 'string' || typeof vault.kdfIterations !== 'number'
+    || typeof vault.kdfSalt !== 'string' || !validVaultIterations(vault.kdfIterations)
     || typeof vault.wrappedVk !== 'string' || typeof vault.vkNonce !== 'string'
     || typeof vault.updatedAt !== 'string') {
     throw new Error('The key vault response was not valid')
@@ -175,7 +228,7 @@ const vaultReadFrom = (vault: (OwnerVaultRecord & { updatedAt?: unknown }) | nul
 }
 
 export const fetchVaultRecord = async (): Promise<VaultRecordRead | null> => {
-  const response = await fetch('/api/account/key-vault')
+  const response = await request('/api/account/key-vault')
   if (!response.ok) throw new Error('The key vault could not be read')
   const payload = await response.json() as { vault?: (OwnerVaultRecord & { updatedAt?: unknown }) | null }
   // An explicit null is "no vault" — anything else malformed is an error,
@@ -188,8 +241,8 @@ export const fetchVaultRecord = async (): Promise<VaultRecordRead | null> => {
 export const putVaultRecord = async (
   record: OwnerVaultRecord,
   expectedUpdatedAt: string | null,
-): Promise<'stored' | { conflict: VaultRecordRead | null }> => {
-  const response = await fetch('/api/account/key-vault', {
+): Promise<{ stored: VaultRecordRead } | { conflict: VaultRecordRead | null }> => {
+  const response = await request('/api/account/key-vault', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...record, expectedUpdatedAt }),
@@ -201,14 +254,17 @@ export const putVaultRecord = async (
     return { conflict: payload.vault ? vaultReadFrom(payload.vault) : null }
   }
   if (!response.ok) throw new Error('The key vault could not be saved')
-  return 'stored'
+  // The stamp has to be this write's own: read back later it could belong to
+  // another device's reset, and vouch for a key that no longer opens anything.
+  const payload = await response.json() as { vault?: (OwnerVaultRecord & { updatedAt?: unknown }) | null }
+  return { stored: vaultReadFrom(payload.vault) }
 }
 
 /** Read the escrowed key for a gallery. `null` means the read succeeded
  *  and nothing is stored — a non-OK response is a failed read and throws,
  *  so callers can never mistake 'unavailable' for 'not escrowed'. */
 export const fetchGalleryKey = async (slug: string): Promise<GalleryKeyRead | null> => {
-  const response = await fetch(`/api/galleries/${encodeURIComponent(slug)}/key`)
+  const response = await request(`/api/galleries/${encodeURIComponent(slug)}/key`)
   if (!response.ok) throw new Error('The gallery key could not be read')
   const payload = await response.json() as { key?: (WrappedGalleryKey & { updatedAt?: unknown }) | null }
   if (!payload.key) return null
@@ -220,7 +276,7 @@ export const fetchGalleryKey = async (slug: string): Promise<GalleryKeyRead | nu
 }
 
 export const putGalleryKey = async (slug: string, wrapped: WrappedGalleryKey, expectedUpdatedAt: string | null): Promise<PutOutcome> => {
-  const response = await fetch(`/api/galleries/${encodeURIComponent(slug)}/key`, {
+  const response = await request(`/api/galleries/${encodeURIComponent(slug)}/key`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...wrapped, expectedUpdatedAt }),
@@ -230,32 +286,46 @@ export const putGalleryKey = async (slug: string, wrapped: WrappedGalleryKey, ex
   return 'stored'
 }
 
-/** One passphrase entry unlocks or creates the vault and leaves the VK
- *  session-cached — the only call the gate and the sync card need. A
- *  create race resolves by adopting the surviving record: the winner's
+/** An open vault: its key, and the stamp of the record that key opens. */
+export type OpenedVault = { vaultKey: CryptoKey; updatedAt: string }
+
+/** One passphrase entry unlocks or creates the vault. Nothing is kept: a
+ *  caller with its own rule about when to keep the VK applies it. A create
+ *  race resolves by adopting the surviving record: the winner's
  *  wrapped keys then unwrap on every device. */
-export const ensureVaultKey = async (passphrase: string): Promise<CryptoKey> => {
+export const openOrCreateVault = async (passphrase: string): Promise<OpenedVault> => {
   const current = await fetchVaultRecord()
-  if (current) {
-    const vaultKey = await openVault(passphrase, current.record)
-    await cacheVaultKey(vaultKey)
-    return vaultKey
-  }
+  if (current) return { vaultKey: await openVault(passphrase, current.record), updatedAt: current.updatedAt }
   const created = await createVault(passphrase)
   const outcome = await putVaultRecord(created.record, null)
-  if (outcome !== 'stored') {
+  if ('conflict' in outcome) {
     // Another device minted a vault between our read and write — adopt
     // the survivor instead of overwriting it. The passphrase still has
     // to open it: a record that rejects this device surfaces the failure
     // rather than silently orphaning keys under a third vault.
     const winner = outcome.conflict ?? await fetchVaultRecord()
     if (!winner) throw new Error('The key vault could not be read')
-    const vaultKey = await openVault(passphrase, winner.record)
-    await cacheVaultKey(vaultKey)
-    return vaultKey
+    return { vaultKey: await openVault(passphrase, winner.record), updatedAt: winner.updatedAt }
   }
-  await cacheVaultKey(created.vaultKey)
-  return created.vaultKey
+  return { vaultKey: created.vaultKey, updatedAt: outcome.stored.updatedAt }
+}
+
+/** A forgotten passphrase: a new vault takes the old one's place. Nothing in
+ *  the old one is recovered, and every key escrowed under it is unreadable
+ *  from here on, so the caller must hold keys to share again. Null when
+ *  another device changed the vault since `expectedUpdatedAt` was read. */
+export const replaceVault = async (passphrase: string, expectedUpdatedAt: string): Promise<OpenedVault | null> => {
+  const created = await createVault(passphrase)
+  const outcome = await putVaultRecord(created.record, expectedUpdatedAt)
+  return 'stored' in outcome ? { vaultKey: created.vaultKey, updatedAt: outcome.stored.updatedAt } : null
+}
+
+/** The same, leaving the VK session-cached — the only call the gate and the
+ *  sync card need. */
+export const ensureVaultKey = async (passphrase: string): Promise<CryptoKey> => {
+  const { vaultKey, updatedAt } = await openOrCreateVault(passphrase)
+  await cacheVaultKey(vaultKey, updatedAt)
+  return vaultKey
 }
 
 /** Whether the passphrase card should surface for a gallery at all. The
