@@ -83,6 +83,7 @@ import { confirmIndex, ExploreVisionary, tryCameraRoll } from '../../app/compone
 import { isReferencedRecord } from '../../desktop/lib/referenced-gallery'
 import { coverItemFor } from '../../desktop/lib/catalogue'
 import { localCoverGalleryId, localCoverIdentity, vaultLocalCover } from '../../desktop/lib/local-covers'
+import { forgetLinkedCoverSize, readLinkedCoverSizes, vaultLinkedCover, type LinkedCoverSize } from '../lib/linked-cover'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
 import { addReferencedEventGallery } from '../lib/event-referenced'
 import { readEmbeddedMetadata } from '../../packages/core/embedded-metadata'
@@ -1220,6 +1221,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // paint-time decrypted-byte write: their rendition is a dead URL a plain
   // fetch can never satisfy, and the two fills share one attempt per session.
   const coverWarmupRef = useRef<Pick<CoverWarmup, 'pause' | 'resume' | 'cancel'> | null>(null)
+  // The shape of each linked Camera Roll gallery's cover, known from the
+  // last time its photograph was read: the wall needs it before any pixel.
+  const [linkedCoverSizes, setLinkedCoverSizes] = useState<Record<string, LinkedCoverSize>>(readLinkedCoverSizes)
   // Either viewer owning the stage owns bandwidth — a referenced gallery's
   // viewer is still the viewer, so the pause condition must be the same
   // union the immersive-mode effect already computes.
@@ -1227,25 +1231,36 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   useEffect(() => {
     if (!localCatalogue?.galleries.length || viewerOpen || !Capacitor.isNativePlatform() || offlineStore !== productionOfflineGalleryStore) return
     let active = true
+    const readBytes = async (url: string) => {
+      const response = await fetch(url)
+      if (!response.ok) throw Error('Local cover unavailable')
+      return new Uint8Array(await response.arrayBuffer())
+    }
     void (async () => {
       const root = await localGalleriesRootUri()
       for (const record of localCatalogue.galleries) {
         if (!active) return
         const item = coverItemFor(record)
-        if (!item || isReferencedRecord(record)) continue
+        if (!item) continue
+        const id = localCoverGalleryId(record.id)
+        if (isReferencedRecord(record)) {
+          // A linked Camera Roll gallery owns no bytes; its cover is the
+          // photo library's own rendition of the first photograph, stored
+          // once so the tile survives the library being out of reach.
+          await libraryLoader.whenIdle()
+          if (!active) return
+          const size = await vaultLinkedCover({ store: offlineStore, client: eventClusteringClient(), recordId: record.id, item, readBytes }).catch(() => null)
+          if (!active) return
+          if (size) setLinkedCoverSizes((sizes) => ({ ...sizes, [record.id]: size }))
+          libraryLoader.refreshCover(id)
+          cacheFillRegistry.publish({ galleryId: id, item: { id: item.id, entryId: coverEntryId(item.id, 'grid'), mimeType: 'image/jpeg', index: 0 } })
+          continue
+        }
         const path = localGalleryManifest(record, root).images[0]?.src
         if (!path) continue
         await libraryLoader.whenIdle()
         if (!active) return
-        const id = localCoverGalleryId(record.id)
-        await vaultLocalCover({
-          store: offlineStore, recordId: record.id, item, path, assetUrl: path,
-          readBytes: async url => {
-            const response = await fetch(url)
-            if (!response.ok) throw Error('Local cover unavailable')
-            return new Uint8Array(await response.arrayBuffer())
-          },
-        }).catch(() => {})
+        await vaultLocalCover({ store: offlineStore, recordId: record.id, item, path, assetUrl: path, readBytes }).catch(() => {})
         if (!active) return
         libraryLoader.refreshCover(id)
         cacheFillRegistry.publish({ galleryId: id, item: { id: item.id, entryId: coverEntryId(item.id, 'grid'), mimeType: 'image/jpeg', index: 0 } })
@@ -1583,6 +1598,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       if (offlineStore === productionOfflineGalleryStore) {
         await productionVault.clearGallery(libraryScope(localCoverGalleryId(record.id))).catch(() => {})
       }
+      forgetLinkedCoverSize(record.id)
       setLocalCatalogue(await loadLocalCatalogue())
       setRemoveLocalRecord(null)
       setAccountRevision((revision) => revision + 1)
@@ -3126,8 +3142,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
               <NativeLibraryGrid id="native-local-list" paneHeight={wallPaneHeight}>
                 {ownLocalGalleries.map((record) => {
                   const item = coverItemFor(record)
-                  // A linked Camera Roll record owns no bytes to draw from.
-                  const cover = item && !isReferencedRecord(record) && offlineStore === productionOfflineGalleryStore ? item : undefined
+                  // A linked Camera Roll record's item carries no shape of
+                  // its own; the stored cover's remembered one stands in.
+                  const linked = isReferencedRecord(record) ? linkedCoverSizes[record.id] : undefined
+                  const shaped = item && linked?.itemId === item.id ? { ...item, width: linked.width, height: linked.height } : item
+                  const cover = shaped && offlineStore === productionOfflineGalleryStore ? shaped : undefined
                   return <li key={record.id} class="native-folder-card" data-gallery-card={`device:${record.id}`} data-read-only={record.readOnly ? 'true' : undefined}>
                     <article class="lib-card native-library-compact-card" data-cover-width={cover ? cover.width ?? 1024 : undefined} data-cover-height={cover ? cover.height ?? 1024 : undefined}>
                       <CompactCoverLongPress onMenu={() => setLocalMenuRecord(record)}>
