@@ -11,6 +11,8 @@ const place = (element: HTMLElement, name: string, value: string) => {
 }
 
 const MAX_LARGER_READS = 4
+const LARGER_ATTEMPTS = 3
+const LARGER_RETRY_MS = 2000
 
 /** The proportions a tile hangs at, read back by the wall that holds it.
  *  `thumb` is the provider's own thumbnail URL, which the wall uses to ask
@@ -85,9 +87,14 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
     // Only tiles on screen ask for more, a few at a time, and the small
     // picture stays up until a larger one has arrived. Each answer is judged
     // by its own pixels and remembered, so a refused size is asked for once.
+    // A request that fails outright may only have been hurried, and is tried
+    // again after a pause before the small picture is left to stand.
     const onScreen = new Set<HTMLElement>()
     const reading = new Set<HTMLElement>()
     const widths = new Map<string, number>()
+    const failures = new Map<string, number>()
+    const retries = new Set<ReturnType<typeof setTimeout>>()
+    const sweep = () => { for (const tile of onScreen) sharpen(tile) }
     let live = true
     const sharpen = (tile: HTMLElement) => {
       const thumb = tile.dataset.wallThumb
@@ -101,16 +108,28 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
       if (!next) return
       reading.add(tile)
       const larger = new Image()
-      const done = () => {
+      const settled = (width: number) => {
         reading.delete(tile)
-        widths.set(next, larger.naturalWidth)
+        widths.set(next, width)
         if (!live) return
         const shown = tile.querySelector('img')
-        if (shown && tile.dataset.wallThumb === thumb && larger.naturalWidth > shown.naturalWidth) shown.src = next
-        for (const waiting of onScreen) sharpen(waiting)
+        if (shown && tile.dataset.wallThumb === thumb && width > shown.naturalWidth) shown.src = next
+        sweep()
       }
-      larger.onload = done
-      larger.onerror = done
+      larger.onload = () => settled(larger.naturalWidth)
+      larger.onerror = () => {
+        const failed = (failures.get(next) ?? 0) + 1
+        failures.set(next, failed)
+        if (failed < LARGER_ATTEMPTS && live) {
+          const retry = setTimeout(() => {
+            retries.delete(retry)
+            widths.delete(next)
+            sweep()
+          }, LARGER_RETRY_MS * failed)
+          retries.add(retry)
+        }
+        settled(0)
+      }
       larger.src = next
     }
     const sight = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
@@ -130,7 +149,7 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
       // The slider re-hangs the wall many times a second; the sizes it only
       // passes through are not worth asking for.
       clearTimeout(settling)
-      settling = setTimeout(() => { for (const tile of onScreen) sharpen(tile) }, 200)
+      settling = setTimeout(sweep, 200)
     }
     settledRef.current = settle
     settle()
@@ -159,6 +178,7 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
       live = false
       settledRef.current = null
       clearTimeout(settling)
+      for (const retry of retries) clearTimeout(retry)
       sight?.disconnect()
       track.removeEventListener('load', onLoad, true)
       resized?.disconnect()

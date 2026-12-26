@@ -190,7 +190,7 @@ test('a tile that outgrows its thumbnail gets a larger copy, and keeps the small
   const spawned = await response.json() as { results: { ok: boolean; reason?: string }[] }
   expect(spawned.results[0]?.ok, spawned.results[0]?.reason).toBe(true)
 
-  // Photograph 1 has nothing larger; photograph 2's middle size is refused
+  // Photograph 3's copy fails once and then arrives. Photograph 1 has nothing larger; photograph 2's middle size is refused
   // the way an older proxy refuses it, with the small picture and a 200.
   const asked: string[] = []
   const body = (width: number) => Buffer.from(png(width, Math.round(width * 2 / 3), 150).split(',')[1]!, 'base64')
@@ -199,6 +199,7 @@ test('a tile that outgrows its thumbnail gets a larger copy, and keeps the small
     const id = url.searchParams.get('id')
     const size = url.pathname.endsWith('/file') ? 'w2400' : url.searchParams.get('size')!
     if (size === 'w1024' || size === 'w2048') asked.push(`${id} ${size}`)
+    if (id === 'p3' && size === 'w1024' && asked.filter((entry) => entry === 'p3 w1024').length === 1) return route.abort()
     if (id === 'p1' && size.length > 4 && !url.pathname.endsWith('/file')) return route.fulfill({ status: 404 })
     const width = size === 'w256' || (id === 'p2' && size === 'w1024') ? 96 : Number(size.slice(1))
     return route.fulfill({ contentType: 'image/png', body: body(width) })
@@ -209,15 +210,17 @@ test('a tile that outgrows its thumbnail gets a larger copy, and keeps the small
     const width = (index: number) => page.locator('[data-grid-item] img').nth(index).evaluate((node) => (node as HTMLImageElement).naturalWidth)
     await expect.poll(() => width(0)).toBe(1024)
     await expect.poll(() => width(2)).toBe(2048)
-    await expect.poll(() => asked.filter((entry) => entry.startsWith('p1 ')).length).toBe(2)
+    // A failure is tried three times and then let be.
+    await expect.poll(() => asked.filter((entry) => entry.startsWith('p1 ')).length, { timeout: 15_000 }).toBe(6)
+    await expect.poll(() => width(3)).toBeGreaterThanOrEqual(1024)
     expect(await width(1)).toBe(96)
     expect(await page.locator('[data-grid-item] img').nth(1).evaluate((node) => node.getBoundingClientRect().width)).toBeLessThanOrEqual(97)
 
-    // Nothing below the fold is asked for until it is reached, and nothing twice.
+    // Nothing below the fold is asked for until it is reached, and a settled answer is final.
     expect(asked.some((entry) => entry.startsWith('p199 '))).toBe(false)
     await page.locator('[data-grid-item]').nth(199).scrollIntoViewIfNeeded()
     await expect.poll(() => width(199)).toBe(1024)
-    expect(asked.filter((entry) => entry.startsWith('p1 '))).toHaveLength(2)
+    expect(asked.filter((entry) => entry.startsWith('p1 '))).toHaveLength(6)
   } finally {
     await context.close()
   }
