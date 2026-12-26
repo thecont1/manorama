@@ -132,12 +132,37 @@ export const unwrapSourceForVault = async (
   return new TextDecoder().decode(data)
 }
 
-/** The VK sits in sessionStorage like the gallery keys themselves — same
- *  tab-scoped custody, so a new tab asks for the passphrase once and then
- *  unlocks every synced gallery for the rest of that session. */
+/** Where the vault key rests between uses, and how the API is reached.
+ *  Both are shell-scoped, like the gallery key store itself: the web keeps
+ *  the VK in sessionStorage and calls same-origin routes; a device shell
+ *  injects its secure store and an authenticated request at startup. */
+export type VaultKeySlot = {
+  read(): Promise<string | null>
+  write(value: string): Promise<void>
+  clear(): Promise<void>
+}
+const sessionSlot: VaultKeySlot = {
+  async read() { return sessionStorage.getItem(VAULT_SESSION_SLOT) },
+  async write(value) { sessionStorage.setItem(VAULT_SESSION_SLOT, value) },
+  async clear() { sessionStorage.removeItem(VAULT_SESSION_SLOT) },
+}
+type VaultRequest = (path: string, init?: RequestInit) => Promise<Response>
+const sameOriginRequest: VaultRequest = (path, init) => fetch(path, init)
+let vaultKeySlot: VaultKeySlot = sessionSlot
+let request: VaultRequest = sameOriginRequest
+
+/** `null` restores the web's own slot or transport. */
+export const configureKeyVault = (options: { slot?: VaultKeySlot | null; request?: VaultRequest | null }): void => {
+  if (options.slot !== undefined) vaultKeySlot = options.slot ?? sessionSlot
+  if (options.request !== undefined) request = options.request ?? sameOriginRequest
+}
+
+/** The VK sits beside the gallery keys themselves — same custody. On the
+ *  web that is sessionStorage, so a new tab asks for the passphrase once and
+ *  then unlocks every synced gallery for the rest of that session. */
 export const cachedVaultKey = async (): Promise<CryptoKey | null> => {
   try {
-    const raw = sessionStorage.getItem(VAULT_SESSION_SLOT)
+    const raw = await vaultKeySlot.read()
     if (!raw) return null
     return await subtle().importKey('raw', b64uDecode(raw) as BufferSource, { name: 'AES-GCM', length: KEY_LENGTH }, true, ['encrypt', 'decrypt'])
   } catch {
@@ -148,10 +173,15 @@ export const cachedVaultKey = async (): Promise<CryptoKey | null> => {
 export const cacheVaultKey = async (vaultKey: CryptoKey): Promise<void> => {
   try {
     const raw = await subtle().exportKey('raw', vaultKey)
-    sessionStorage.setItem(VAULT_SESSION_SLOT, b64uEncode(new Uint8Array(raw)))
+    await vaultKeySlot.write(b64uEncode(new Uint8Array(raw)))
   } catch {
     // Quota or private-mode failure only means the passphrase is asked again.
   }
+}
+
+/** Sign-out and account deletion drop the VK with the gallery keys. */
+export const clearCachedVaultKey = async (): Promise<void> => {
+  await vaultKeySlot.clear()
 }
 
 // --- API glue: ciphertext and KDF parameters only, never plaintext. ---
@@ -175,7 +205,7 @@ const vaultReadFrom = (vault: (OwnerVaultRecord & { updatedAt?: unknown }) | nul
 }
 
 export const fetchVaultRecord = async (): Promise<VaultRecordRead | null> => {
-  const response = await fetch('/api/account/key-vault')
+  const response = await request('/api/account/key-vault')
   if (!response.ok) throw new Error('The key vault could not be read')
   const payload = await response.json() as { vault?: (OwnerVaultRecord & { updatedAt?: unknown }) | null }
   // An explicit null is "no vault" — anything else malformed is an error,
@@ -189,7 +219,7 @@ export const putVaultRecord = async (
   record: OwnerVaultRecord,
   expectedUpdatedAt: string | null,
 ): Promise<'stored' | { conflict: VaultRecordRead | null }> => {
-  const response = await fetch('/api/account/key-vault', {
+  const response = await request('/api/account/key-vault', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...record, expectedUpdatedAt }),
@@ -208,7 +238,7 @@ export const putVaultRecord = async (
  *  and nothing is stored — a non-OK response is a failed read and throws,
  *  so callers can never mistake 'unavailable' for 'not escrowed'. */
 export const fetchGalleryKey = async (slug: string): Promise<GalleryKeyRead | null> => {
-  const response = await fetch(`/api/galleries/${encodeURIComponent(slug)}/key`)
+  const response = await request(`/api/galleries/${encodeURIComponent(slug)}/key`)
   if (!response.ok) throw new Error('The gallery key could not be read')
   const payload = await response.json() as { key?: (WrappedGalleryKey & { updatedAt?: unknown }) | null }
   if (!payload.key) return null
@@ -220,7 +250,7 @@ export const fetchGalleryKey = async (slug: string): Promise<GalleryKeyRead | nu
 }
 
 export const putGalleryKey = async (slug: string, wrapped: WrappedGalleryKey, expectedUpdatedAt: string | null): Promise<PutOutcome> => {
-  const response = await fetch(`/api/galleries/${encodeURIComponent(slug)}/key`, {
+  const response = await request(`/api/galleries/${encodeURIComponent(slug)}/key`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...wrapped, expectedUpdatedAt }),
