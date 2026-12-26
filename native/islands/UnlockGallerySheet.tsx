@@ -16,14 +16,20 @@ import {
  * on — or the gallery's own full link, which always works and needs no
  * account state at all. After a link unlock on a device that has not joined
  * sync, the sheet offers it once, so the next device never has to ask.
+ *
+ * Settings opens the same sheet with no gallery: it is then only the sync
+ * step, for a device that already holds every key or once declined.
  */
 type Props = {
-  gallery: KeySyncGallery & { title: string }
+  gallery?: KeySyncGallery & { title: string }
+  /** False for a gallery outside this account: its key is the visitor's to
+   *  hold on this device, never the owner's vault's to keep. */
+  offerSync?: boolean
   /** Every gallery in the account: a passphrase unlocks all of them. */
   galleries: readonly KeySyncGallery[]
   hints: UnlockHints
   onClose: () => void
-  /** `count` galleries are now unlocked here; the caller opens `gallery`. */
+  /** `count` galleries were unlocked here; the caller opens `gallery`. */
   onUnlocked: (count: number) => void
 }
 
@@ -31,12 +37,14 @@ type Step = 'passphrase' | 'link' | 'offer'
 
 const message = (reason: unknown, fallback: string) => reason instanceof Error && reason.message ? reason.message : fallback
 
-export default function UnlockGallerySheet({ gallery, galleries, hints, onClose, onUnlocked }: Props) {
-  const synced = Boolean(gallery.id && hints.synced.has(gallery.id))
+export default function UnlockGallerySheet({ gallery, offerSync = true, galleries, hints, onClose, onUnlocked }: Props) {
+  const synced = Boolean(gallery?.id && hints.synced.has(gallery.id))
   // Until the owner chooses, the sheet follows the hints — they can land a
   // moment after a fast tap, and the passphrase is the better first ask.
   const [choice, setStep] = useState<Step | null>(null)
-  const step: Step = choice ?? (synced ? 'passphrase' : 'link')
+  const step: Step = !gallery ? 'offer' : choice ?? (synced ? 'passphrase' : 'link')
+  // The gallery this sheet just unlocked by link counts with the rest.
+  const already = gallery ? 1 : 0
   const [passphrase, setPassphrase] = useState('')
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState(false)
@@ -57,7 +65,7 @@ export default function UnlockGallerySheet({ gallery, galleries, hints, onClose,
         ? await turnOnKeySync(passphrase, galleries)
         : await unlockWithPassphrase(passphrase, galleries)
       // The offer follows a link unlock, so this gallery already counts.
-      if (step === 'offer') { onUnlocked(result.unlocked + 1); return }
+      if (step === 'offer' || !gallery) { onUnlocked(result.unlocked + already); return }
       if ((await lockedGalleryIds([gallery])).size) {
         // The passphrase was right, but the vault's record for this gallery
         // was not its key. The link is the way in; the rest are unlocked.
@@ -75,7 +83,7 @@ export default function UnlockGallerySheet({ gallery, galleries, hints, onClose,
   }
 
   const submitLink = async () => {
-    if (busy || !link.trim()) return
+    if (busy || !gallery || !link.trim()) return
     setBusy(true)
     setProblem(null)
     try {
@@ -86,7 +94,7 @@ export default function UnlockGallerySheet({ gallery, galleries, hints, onClose,
         onUnlocked(1)
         return
       }
-      if (gallery.readOnly || keySyncOfferDismissed()) { onUnlocked(1); return }
+      if (!offerSync || gallery.readOnly || keySyncOfferDismissed()) { onUnlocked(1); return }
       const exists = await keyVaultExists()
       // Unreadable just now: open the gallery; the offer waits for next time.
       if (exists === null) { onUnlocked(1); return }
@@ -100,17 +108,17 @@ export default function UnlockGallerySheet({ gallery, galleries, hints, onClose,
     }
   }
 
-  const title = step === 'offer'
-    ? (vaultExists ? 'Unlock the rest?' : 'Unlock on every device?')
+  const title = !gallery ? 'Sync passphrase'
+    : step === 'offer' ? (vaultExists ? 'Unlock the rest?' : 'Unlock on every device?')
     : `Unlock “${gallery.title}”`
   const submitLabel = busy
     ? (step === 'offer' && creating ? 'Turning on…' : 'Unlocking…')
-    : step === 'offer' ? (creating ? 'Turn on sync' : 'Unlock all') : 'Unlock'
+    : step === 'offer' ? (creating ? 'Turn on sync' : gallery ? 'Unlock all' : 'Unlock galleries') : 'Unlock'
 
   return (
     <Sheet
       open
-      onClose={() => { if (busy) return; if (step === 'offer') onUnlocked(1); else onClose() }}
+      onClose={() => { if (busy) return; if (step === 'offer' && gallery) onUnlocked(1); else onClose() }}
       title={title}
       dismissible={!busy}
       footer={(
@@ -136,9 +144,13 @@ export default function UnlockGallerySheet({ gallery, galleries, hints, onClose,
           <p class="m-note" id="m-unlock-note">
             Choose a sync passphrase and your encrypted galleries unlock on every device you sign in to. Their keys are encrypted with it before they leave this device, so manorama cannot read them. It cannot be reset; a gallery’s own link always unlocks it.
           </p>
-        ) : (
+        ) : gallery ? (
           <p class="m-note" id="m-unlock-note">
             “{gallery.title}” is unlocked. Enter your sync passphrase to unlock your other encrypted galleries here and share this one with your other devices.
+          </p>
+        ) : (
+          <p class="m-note" id="m-unlock-note">
+            Enter your sync passphrase to unlock your encrypted galleries on this device. Galleries unlocked here are shared with your other devices.
           </p>
         )}
         {step === 'link' ? (
@@ -180,7 +192,7 @@ export default function UnlockGallerySheet({ gallery, galleries, hints, onClose,
           <button type="button" class="native-unlock-other" disabled={busy} onClick={() => go('link')}>Paste the gallery’s link instead</button>
         ) : step === 'link' && synced ? (
           <button type="button" class="native-unlock-other" disabled={busy} onClick={() => go('passphrase')}>Use your sync passphrase instead</button>
-        ) : step === 'offer' ? (
+        ) : step === 'offer' && gallery ? (
           <button type="button" class="native-unlock-other" disabled={busy} onClick={() => { dismissKeySyncOffer(); onUnlocked(1) }}>Not now</button>
         ) : null}
       </form>

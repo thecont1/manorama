@@ -320,7 +320,7 @@ describe('signed-in account area', () => {
     ...overrides,
   })
 
-  const mountAccount = (options: { billing?: BillingState; client?: RevenueCatBilling; store?: OfflineGalleryStore; linkConflict?: string; onClearLinkConflict?: () => void } = {}) => {
+  const mountAccount = (options: { billing?: BillingState; client?: RevenueCatBilling; store?: OfflineGalleryStore; linkConflict?: string; onClearLinkConflict?: () => void; deepLink?: { owner: string; slug: string } } = {}) => {
     const Harness = () => {
       const [billingState] = useState<BillingState | undefined>(options.billing)
       return (
@@ -332,6 +332,7 @@ describe('signed-in account area', () => {
           offlineStore={options.store}
           linkConflict={options.linkConflict}
           onClearLinkConflict={options.onClearLinkConflict}
+          deepLinkSelection={options.deepLink}
         />
       )
     }
@@ -885,6 +886,123 @@ describe('signed-in account area', () => {
       expect(vaultKeyStored()).toBe(false)
       // No vault was created and no key left the device.
       expect(calls.filter((call) => call.init?.method === 'PUT' && /key(-vault)?$/.test(call.url))).toEqual([])
+    })
+
+    test('Settings turns sync on for a device that already holds its keys', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      // Nothing is locked here, so no tile will ever ask.
+      storage.set(`capacitor-storage_manorama.gallery-key.v1.${COAST.id}`, keyed(COAST))
+      const server: { vault: Record<string, unknown> | null; keys: Record<string, unknown>; bodies: string[] } = { vault: null, keys: {}, bodies: [] }
+      stubFetch({
+        galleries: json({ galleries: [encryptedSummary(COAST)] }),
+        keyVault: (url, init) => {
+          const body = typeof init?.body === 'string' ? init.body : ''
+          if (body) server.bodies.push(body)
+          if (url.endsWith('/api/account/key-vault')) {
+            if (init?.method === 'PUT') {
+              const { expectedUpdatedAt: _expected, ...record } = JSON.parse(body)
+              server.vault = { ...record, updatedAt: '2026-12-02T00:00:00.000Z' }
+            }
+            return json({ vault: server.vault })
+          }
+          const slug = url.split('/').at(-2)!
+          if (init?.method === 'PUT') {
+            const { expectedUpdatedAt: _expected, ...wrapped } = JSON.parse(body)
+            server.keys[slug] = { ...wrapped, updatedAt: '2026-12-02T00:00:00.000Z' }
+            return json({ ok: true })
+          }
+          return json({ key: server.keys[slug] ?? null })
+        },
+      })
+      const { container } = mountAccount()
+      await settle()
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(tile(container, 'coast').getAttribute('data-needs-key')).toBeNull()
+
+      await openSettings(container)
+      const row = () => [...container.querySelectorAll('.m-actionrow')].find((item) => item.querySelector('.m-actionrow-label')?.textContent === 'Sync passphrase') as HTMLElement
+      expect(row().querySelector('.m-actionrow-value')?.textContent).toBe('Off')
+      row().click()
+      await until(() => step(container) === 'offer')
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Sync passphrase')
+      expect(container.querySelector('label[for="m-unlock-passphrase"] span')?.textContent).toBe('New sync passphrase, 6 characters or more')
+      // Settings asked; there is nothing to decline.
+      expect([...container.querySelectorAll('#m-unlock-gallery-form button')].some((button) => button.textContent === 'Not now')).toBe(false)
+
+      await enter(container, '#m-unlock-passphrase', 'short')
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('Use at least 6 characters.')
+      expect(server.vault).toBeNull()
+
+      await enter(container, '#m-unlock-passphrase', 'harbour lights')
+      await until(() => step(container) === null)
+      expect(server.vault).not.toBeNull()
+      expect(server.keys.coast).toBeDefined()
+      expect(vaultKeyStored()).toBe(true)
+      expect(row().querySelector('.m-actionrow-value')?.textContent).toBe('On')
+      expect(row().tagName).toBe('DIV')
+      // Ciphertext and derivation parameters only.
+      for (const body of server.bodies) {
+        for (const secret of ['harbour lights', 'c2VjcmV0LWtleS1mb3ItdGVzdHM', 'mega.nz']) expect(body.includes(secret)).toBe(false)
+      }
+    })
+
+    test('an account with no encrypted gallery has no sync row in Settings', async () => {
+      installLocalStorage()
+      signInStorage()
+      stubFetch({ galleries: json({ galleries: [accountSummary()] }) })
+      const { container } = mountAccount()
+      await settle()
+      await openSettings(container)
+      expect([...container.querySelectorAll('.m-actionrow-label')].some((label) => label.textContent === 'Sync passphrase')).toBe(false)
+    })
+
+    test('someone else’s locked gallery unlocks in the app from its link, and is never offered to this account’s vault', async () => {
+      installLocalStorage()
+      signInStorage()
+      installNativeKeyVault('https://manorama.xyz')
+      const opened: string[] = []
+      mock.module('../../app/lib/encrypted-client', () => ({
+        openEncryptedSource: async (source: string) => {
+          opened.push(source)
+          return { provider: 'mega', sourceUrl: source.split('#')[0], listing: Promise.resolve({ title: 'Coast', images: [] }), materialize: async () => null, dispose: () => {} }
+        },
+      }))
+      const summary = encryptedSummary(COAST)
+      stubFetch({
+        galleries: json({ galleries: [] }),
+        fallback: (url) => url.includes('/api/gallery/ana/coast')
+          ? json({
+              manifest: { id: COAST.id, manifestVersion: 2, sourceUrl: COAST.keyless, slug: 'coast', title: 'Ana’s coast', caption: '', date: '', images: summary.images.map((image: Record<string, unknown>) => ({ ...image, c2pa: false })) },
+              settings: { title: 'Ana’s coast', caption: '', date: '', curtainKicker: '', curtainPrompt: '', defaultMode: 'strip', defaultShowArrows: false, defaultShowCaptions: false, imageCaptions: {}, imageAlts: {} },
+            })
+          : new Response('{}', { status: 404 }),
+      })
+      // No saved copy of it on this device.
+      const store = {
+        listGalleries: async () => [], listGridGalleries: async () => [], readThumbnail: async () => undefined,
+        open: async () => null, invalidate: async () => {},
+      } as unknown as OfflineGalleryStore
+      const { container } = mountAccount({ store, deepLink: { owner: 'ana', slug: 'coast' } })
+      await until(() => step(container) === 'link')
+      expect(container.querySelector('.m-sheet h2')?.textContent).toBe('Unlock “Ana’s coast”')
+      expect(container.querySelector('.native-unlock-other')).toBeNull()
+
+      await enter(container, '#m-unlock-link', keyed(NIGHT))
+      await until(() => container.querySelector('#m-unlock-problem') !== null)
+      expect(container.querySelector('#m-unlock-problem')?.textContent).toBe('That link opens a different album than this gallery.')
+
+      const before = galleryCalls().length
+      await enter(container, '#m-unlock-link', keyed(COAST))
+      await until(() => step(container) === null && galleryCalls().length > before)
+      // The key is on this device under the gallery's own id; the sheet did
+      // not offer sync, and the gallery was asked for again, now unlockable.
+      expect(storedKey(COAST.id)).toBe(keyed(COAST))
+      expect(opened[0]).toBe(keyed(COAST))
+      expect(calls.filter((call) => /key(-vault)?$/.test(call.url))).toEqual([])
+      expect(storage.has('manorama.key-sync-offer-dismissed.v1')).toBe(false)
     })
   })
 

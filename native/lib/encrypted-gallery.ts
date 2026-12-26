@@ -13,15 +13,20 @@ import type { EncryptedClientSession } from '../../app/lib/encrypted-resolver'
  * gallery removes its key, so a reused slug can never inherit a previous key.
  */
 
+/** What a locked gallery is, as its published manifest states it: enough
+ *  for the app to ask for the key and check it against the right album.
+ *  Never a key. */
+export type LockedGalleryIdentity = { id: string; sourceUrl: string; title: string }
+
 export class EncryptedSourceLockedError extends Error {
-  constructor() {
+  constructor(readonly gallery?: LockedGalleryIdentity) {
     super('This gallery is encrypted and this device has no key for it. Open it from the shared link again.')
     this.name = 'EncryptedSourceLockedError'
   }
 }
 
 export class EncryptedSourceMismatchError extends Error {
-  constructor() {
+  constructor(readonly gallery?: LockedGalleryIdentity) {
     super('That link opens a different encrypted source than this gallery expects.')
     this.name = 'EncryptedSourceMismatchError'
   }

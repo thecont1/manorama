@@ -68,7 +68,7 @@ import { libraryVisit } from '../lib/session'
 import { libraryCards, restoreCards, saveCards, savedStrips, type LibraryCards } from '../lib/library-index'
 import { readLibraryRecord } from '../lib/library-record'
 import { reconcileLibrary } from '../lib/library-acquisition'
-import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, lockedGalleryIds, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type UnlockHints } from '../lib/key-sync'
+import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, keyVaultExists, lockedGalleryIds, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type UnlockHints } from '../lib/key-sync'
 import UnlockGallerySheet from './UnlockGallerySheet'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
 import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
@@ -567,6 +567,14 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [lockedIds, setLockedIds] = useState<ReadonlySet<string>>(new Set())
   const [unlockHintsState, setUnlockHintsState] = useState<UnlockHints>(NO_UNLOCK_HINTS)
   const [unlockSlug, setUnlockSlug] = useState<string | null>(null)
+  // A locked gallery from another account: its manifest says which gallery
+  // it is, and the visitor's link unlocks it here without leaving the app.
+  const [unlockForeign, setUnlockForeign] = useState<{ owner: string; slug: string; id: string; sourceUrl: string; title: string } | null>(null)
+  // Settings' way into key sync, for a device no locked tile will prompt.
+  const [keySyncSheet, setKeySyncSheet] = useState<{ vaultExists: boolean } | null>(null)
+  const [keySyncEnrolled, setKeySyncEnrolled] = useState(false)
+  const signedInRef = useRef(signedIn)
+  signedInRef.current = signedIn
   const [keyEpoch, setKeyEpoch] = useState(galleryKeyEpoch())
   useEffect(() => subscribeGalleryKeys(() => setKeyEpoch(galleryKeyEpoch())), [])
   const galleryIdsRef = useRef(galleryIds)
@@ -862,17 +870,19 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         .catch((reason: unknown) => {
           if (!active || controller.signal.aborted) return
           if (currentManifest && currentStatus === 'offline') return
-          // An encrypted gallery this device has no key for. The owner's
-          // own gallery unlocks in the app — the sheet takes the sync
-          // passphrase or the full link. A gallery outside the account has
-          // no custody record to unlock against, so it still hands off to
-          // the web's locked panel. A mismatched link lands the same way:
-          // the real gallery's locked state, never the wrong fragment.
+          // An encrypted gallery this device has no key for unlocks in the
+          // app. The owner's own gallery takes the sync passphrase or its
+          // full link; someone else's takes its link, checked against the
+          // album its manifest names. A mismatched link lands the same
+          // way: the real gallery's locked state, never the wrong fragment.
+          // Only a signed-out visitor, who has no Library to unlock from,
+          // or a manifest too old to name its album, hands off to the web.
           if (reason instanceof EncryptedSourceLockedError || reason instanceof EncryptedSourceMismatchError) {
             const own = selection.owner === ownerSlugRef.current
               ? accountGalleriesRef.current?.find((gallery) => gallery.slug === selection.slug && gallery.id)
               : undefined
             if (own) setUnlockSlug(own.slug)
+            else if (reason.gallery && signedInRef.current === true) setUnlockForeign({ owner: selection.owner, slug: selection.slug, ...reason.gallery })
             else openExternally()
             returnToGalleries()
             return
@@ -1130,9 +1140,10 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     let active = true
     void (async () => {
       await syncGalleryKeysIfEnrolled(accountGalleries).catch(() => null)
-      const locked = await lockedGalleryIds(accountGalleries)
+      const [locked, enrolled] = await Promise.all([lockedGalleryIds(accountGalleries), isKeySyncEnrolled()])
       if (!active) return
       setLockedIds(locked)
+      setKeySyncEnrolled(enrolled)
       if (!locked.size) return
       const hints = await unlockHints(accountGalleries.filter((gallery) => gallery.id && locked.has(gallery.id)))
       if (active) setUnlockHintsState(hints)
@@ -2558,6 +2569,15 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       setGalleryActionNote(reason instanceof Error ? reason.message : 'That gallery could not be pinned')
     } finally { setGalleryActionBusy(null) }
   }
+  const hasEncryptedGalleries = accountGalleries?.some((gallery) => gallery.manifestVersion === 2 && gallery.id) ?? false
+  /** Settings' sync row. Whether the account has a passphrase decides what
+   *  the sheet asks for, so it is read first; an unreadable answer opens
+   *  nothing rather than offering to create a second vault. */
+  const openKeySync = async () => {
+    const vaultExists = await keyVaultExists()
+    if (vaultExists === null) { setGalleryActionNote('Connect to the internet to set up your sync passphrase.'); return }
+    setKeySyncSheet({ vaultExists })
+  }
   const unlockGallery = unlockSlug ? accountGalleries?.find((gallery) => gallery.slug === unlockSlug && gallery.id) ?? null : null
   const mutateGallery = async (gallery: GallerySummary) => {
     if (accountGalleries?.find((item) => item.slug === gallery.slug)?.readOnly) { setGalleryActionNote(GALLERY_READ_ONLY_MESSAGE); return }
@@ -2842,6 +2862,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       onRequestDelete={() => { void openDeleteConfirm() }}
       onConfirmDelete={() => { void deleteAccountForever() }}
       onCancelDelete={() => { setDeleteConfirming(false); setDeleteError(null) }}
+      keySync={hasEncryptedGalleries || keySyncEnrolled ? { enrolled: keySyncEnrolled, onOpen: () => { void openKeySync() } } : undefined}
       onBack={() => dispatchNav({ type: 'back' })}
     />
   ) : null
@@ -3378,6 +3399,36 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           setUnlockSlug(null)
           if (count > 1) setGalleryActionNote(`${count} galleries unlocked on ${nativeDeviceLabel()}`)
           openSelectionAt(ownerSlug, slug, 0)
+        }}
+      />
+    ) : null}
+    {unlockForeign ? (
+      <UnlockGallerySheet
+        key={`${unlockForeign.owner}/${unlockForeign.slug}`}
+        gallery={{ id: unlockForeign.id, slug: unlockForeign.slug, sourceUrl: unlockForeign.sourceUrl, title: unlockForeign.title }}
+        offerSync={false}
+        galleries={[]}
+        hints={NO_UNLOCK_HINTS}
+        onClose={() => setUnlockForeign(null)}
+        onUnlocked={() => {
+          const { owner, slug, id } = unlockForeign
+          setUnlockForeign(null)
+          setFrameKick({ index: 0, nonce: 0 })
+          enterGallery({ owner, slug, galleryId: id })
+        }}
+      />
+    ) : null}
+    {keySyncSheet ? (
+      <UnlockGallerySheet
+        galleries={accountGalleries ?? []}
+        hints={{ vaultExists: keySyncSheet.vaultExists, synced: new Set() }}
+        onClose={() => setKeySyncSheet(null)}
+        onUnlocked={(count) => {
+          setKeySyncSheet(null)
+          setKeySyncEnrolled(true)
+          setGalleryActionNote(count > 0
+            ? `${count} ${count === 1 ? 'gallery' : 'galleries'} unlocked on ${nativeDeviceLabel()}`
+            : `Sync passphrase is on for ${nativeDeviceLabel()}`)
         }}
       />
     ) : null}

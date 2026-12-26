@@ -1335,7 +1335,15 @@ type OpenOptions = {
 const prepareOnline = async (options: OpenOptions, gallery: NativeGalleryResponse): Promise<NetworkFirstGallery> => {
   const openSession = options.openEncryptedSession ?? openNativeEncryptedSession
   const encryptedSession = gallery.manifest.images.some((image) => !isVideoItem(image) && image.media?.kind === 'encrypted')
-    ? await openSession(options.selection, gallery.manifest.sourceUrl)
+    ? await openSession(options.selection, gallery.manifest.sourceUrl).catch((reason: unknown) => {
+      // A gallery this device cannot open says which gallery it is, so the
+      // app can ask for its key in place — whoever's gallery it is.
+      const { id, sourceUrl, title } = gallery.manifest
+      const identity = id && sourceUrl ? { id, sourceUrl, title } : undefined
+      if (reason instanceof EncryptedSourceLockedError) throw new EncryptedSourceLockedError(identity)
+      if (reason instanceof EncryptedSourceMismatchError) throw new EncryptedSourceMismatchError(identity)
+      throw reason
+    })
     : undefined
   const encryptedResolver = encryptedSession ? new EncryptedMediaResolver(encryptedSession) : undefined
   // A fill that actually downloaded owes the caller's meter an idle event

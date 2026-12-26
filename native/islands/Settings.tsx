@@ -36,6 +36,9 @@ type Props = {
   /** The account's device list and this phone's own id. */
   devices: readonly Device[]
   deviceId: string | null
+  /** Present when the account has encrypted galleries: whether this device
+   *  has entered the sync passphrase, and the way to enter or choose it. */
+  keySync?: { enrolled: boolean; onOpen: () => void }
   onForgetDevice: (device: Device) => void
   forgetDeviceBusy: boolean
   theme: Theme
@@ -154,6 +157,9 @@ export default function Settings(props: Props) {
       </ActionGroup>
       <ActionGroup label="Vault" note="Everything stays encrypted and on the device.">
         <VaultSettings controller={props.controller} embedded />
+        {props.keySync ? (props.keySync.enrolled
+          ? <ActionRow label="Sync passphrase" value="On" chevron={false} />
+          : <ActionRow label="Sync passphrase" value="Off" onClick={props.keySync.onOpen} />) : null}
       </ActionGroup>
 
       {/* The account's device list. Local galleries now live in the
