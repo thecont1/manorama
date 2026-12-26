@@ -111,6 +111,7 @@ import { reconcileLibrary } from '../../native/lib/library-acquisition'
 import { gridPreviewSrcFor } from '../../native/lib/library-media'
 import { runVaultKeyMigration, vaultMigrationStatus } from '../lib/keychain-migration'
 import { EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../../native/lib/encrypted-gallery'
+import { clearDesktopKeySync, installDesktopKeyVault } from '../lib/key-sync'
 import { openGalleryNetworkFirst, offlineGalleryId, OfflineGalleryUnavailableError, type OfflineGallerySummary, type OfflineGridGallery } from '../../native/lib/offline-gallery'
 import { applyVaultCap, galleryPolicyKey, loadGalleryStreamOnly, loadVaultCapPreference, loadVaultLoadPolicy, saveGalleryStreamOnly, type GalleryLoadOverride, type VaultLoadPolicy } from '../../native/lib/vault-settings'
 import VaultSettings, { formatBytes } from '../../native/islands/VaultSettings'
@@ -1100,6 +1101,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   const catalogueRef = useRef<LocalCatalogue | null>(null)
   const sessionRef = useRef<DesktopSession | null>(null)
   const sessionVerificationRun = useRef(0)
+  // The unlock form's sync passphrase reaches the account through this
+  // shell's session and keeps its key in the Keychain. Installed during
+  // render, not in an effect: effects wait for a frame the shell may not
+  // have, and the form must never fall back to the shell's own origin.
+  const keyVaultBase = useRef<string | null>(null)
+  if (keyVaultBase.current !== base) {
+    keyVaultBase.current = base
+    installDesktopKeyVault(base, () => sessionRef.current?.token)
+  }
   useEffect(() => {
     catalogueRef.current = catalogue
   }, [catalogue])
@@ -1932,6 +1942,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     }
     if (outcome === 'rejected') {
       onSessionVerification('rejected')
+      void clearDesktopKeySync()
       const clearing = clearSession({ beforeDelete: revokeOfflineAccess })
       if (!current()) return false
       setUnverifiedSession(null)
@@ -3498,6 +3509,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setSavedThumbs(savedThumbsRef.current)
     setCatalogue(null)
     catalogueRef.current = null
+    // The vault key unwraps one account's gallery keys; it leaves with it.
+    void clearDesktopKeySync()
     void clearSession({ beforeDelete: revokeOfflineAccess }).catch(() => setRepair(true))
     // Sign-out releases leases and stops fills, but the vault itself stays:
     // custody is the device's Keychain, not the account — same as iOS,
