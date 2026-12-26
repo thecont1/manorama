@@ -458,6 +458,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const [singleSlide, setSingleSlide] = useState<{ from: number; to: number } | null>(null)
   const singleSlideBusyRef = useRef(false)
   const singleSlideSeqRef = useRef(0)
+  // True from the moment the slide's keyframes are on screen, as opposed to
+  // the decode wait before them. Only a running slide can be caught.
+  const singleSlideRunningRef = useRef(false)
   // Decoded pixel truth for frames whose stored dims were wrong (4:3
   // fallbacks, stale scans). Held in state because hono/jsx rewrites
   // style.cssText on every render — an imperative aspectRatio write gets
@@ -1639,10 +1642,24 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     target.scrollIntoView({ block: 'start', behavior })
   }
 
+  // The swipe writes its offset straight onto the track: a custom property
+  // the frames read, never a render per pointer event. The track carries no
+  // `style` prop, so a render cannot wipe it mid-gesture.
+  const clearSingleDrag = () => {
+    const track = trackRef.current
+    if (!track) return
+    track.removeAttribute('data-drag')
+    track.style.removeProperty('--single-drag')
+    track.style.removeProperty('--single-from')
+    track.style.removeProperty('--single-duration')
+  }
+
   const finishSlide = (seq: number) => {
     if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
     singleSlideSeqRef.current++
     singleSlideBusyRef.current = false
+    singleSlideRunningRef.current = false
+    clearSingleDrag()
     setSingleSlide(null)
   }
 
@@ -1669,7 +1686,8 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       const cap = new Promise<void>((resolve) => window.setTimeout(resolve, 800))
       void Promise.race([decoded, cap]).then(() => {
         if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
-        if (modeRef.current !== 'single') { singleSlideBusyRef.current = false; return }
+        if (modeRef.current !== 'single') { singleSlideBusyRef.current = false; clearSingleDrag(); return }
+        singleSlideRunningRef.current = true
         setSingleSlide({ from, to: next })
         setIndex(next)
         // The animation normally releases the lock. A hidden or detached
@@ -1681,8 +1699,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       if (singleSlideBusyRef.current) {
         singleSlideSeqRef.current += 1
         singleSlideBusyRef.current = false
+        singleSlideRunningRef.current = false
         setSingleSlide(null)
       }
+      if (effectiveMode === 'single') clearSingleDrag()
       setIndex(next)
     }
     if (effectiveMode === 'strip' && !spreadActiveRef.current) {
@@ -2756,37 +2776,144 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     return () => stage.removeEventListener('wheel', onWheel)
   }, [effectiveMode, index, spreadActive])
 
+  // One by one: the photograph is under the finger for the whole swipe, with
+  // its neighbour alongside, and the release only decides where the pair
+  // comes to rest. Arrows, keys and the wheel keep the plain slide.
+  const stepRef = useRef(step)
+  stepRef.current = step
   useEffect(() => {
     const stage = stageRef.current
     if (!stage || effectiveMode !== 'single') return
-    let startX = 0
-    let swiping = false
+    type Swipe = { id: number; startX: number; base: number; slop: number; moved: boolean; follow: boolean; samples: { x: number; time: number }[] }
+    let swipe: Swipe | null = null
+    let settleTimer = 0
+    const track = () => trackRef.current
+    // Past either end there is nothing to bring in, so the photograph
+    // gives a little and no more.
+    const resisted = (travel: number) => {
+      const atEdge = (travel > 0 && indexRef.current === 0) || (travel < 0 && indexRef.current === images.length - 1)
+      return atEdge ? travel * 0.28 : travel
+    }
+    const settle = () => {
+      const el = track()
+      if (!el || !el.hasAttribute('data-drag')) return
+      el.setAttribute('data-drag', 'settle')
+      // Flush, so the transition starts from where the finger left it.
+      void el.offsetWidth
+      el.style.setProperty('--single-drag', '0px')
+      window.clearTimeout(settleTimer)
+      settleTimer = window.setTimeout(() => { if (!swipe && !singleSlideBusyRef.current) clearSingleDrag() }, 280)
+    }
     const onPointerDown = (event: PointerEvent) => {
+      if (swipe || !event.isPrimary) return
+      if (event.pointerType === 'mouse' && event.button !== 0) return
       const target = event.target as HTMLElement
       if (target.closest('button, a[href]')) return
-      startX = event.clientX
-      swiping = true
+      // A photograph still sliding or springing back can be caught where it is.
+      let base = 0
+      const el = track()
+      const moving = singleSlideRunningRef.current || el?.getAttribute('data-drag') === 'settle'
+      if (el && moving) {
+        const current = el.querySelector<HTMLElement>('.viewer-frame[aria-current="true"]')
+        if (current) base = new DOMMatrixReadOnly(getComputedStyle(current).transform).m41
+        if (singleSlideRunningRef.current) finishSlide(singleSlideSeqRef.current)
+      }
+      window.clearTimeout(settleTimer)
+      const follow = !singleSlideBusyRef.current && !singleEndcapRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      swipe = { id: event.pointerId, startX: event.clientX, base: follow ? base : 0, slop: 0, moved: base !== 0, follow, samples: [{ x: event.clientX, time: performance.now() }] }
+      if (follow && el && base !== 0) {
+        el.style.setProperty('--single-drag', `${base}px`)
+        el.setAttribute('data-drag', 'active')
+      }
       stage.setPointerCapture(event.pointerId)
+    }
+    const onPointerMove = (event: PointerEvent) => {
+      if (!swipe || event.pointerId !== swipe.id) return
+      const now = performance.now()
+      swipe.samples.push({ x: event.clientX, time: now })
+      swipe.samples = swipe.samples.filter((sample) => now - sample.time < 100)
+      const dx = event.clientX - swipe.startX
+      if (!swipe.moved) {
+        // A tap wobbles; it is not a swipe until it has travelled.
+        if (Math.abs(dx) < 6) return
+        swipe.moved = true
+        swipe.slop = Math.sign(dx) * 6
+      }
+      const el = track()
+      if (!swipe.follow || !el) return
+      el.style.setProperty('--single-drag', `${resisted(swipe.base + dx - swipe.slop)}px`)
+      el.setAttribute('data-drag', 'active')
+      stage.classList.add('is-dragging')
     }
     const onPointerUp = (event: PointerEvent) => {
       // Only a pointerdown that armed a swipe may step — a pointerup that
       // bubbles up from a button click would otherwise read startX = 0
       // and fire a phantom back-step.
-      if (!swiping) return
-      swiping = false
+      if (!swipe || event.pointerId !== swipe.id) return
+      const ended = swipe
+      swipe = null
       stage.releasePointerCapture?.(event.pointerId)
-      const distance = event.clientX - startX
-      if (Math.abs(distance) > 42) step(distance < 0 ? 1 : -1)
+      stage.classList.remove('is-dragging')
+      const dx = event.clientX - ended.startX
+      // A cancelled gesture is an interruption, not a swipe.
+      if (event.type === 'pointercancel') { settle(); return }
+      if (!ended.follow) {
+        if (Math.abs(dx) > 42) stepRef.current(dx < 0 ? 1 : -1)
+        return
+      }
+      // Something else moved the gallery during the swipe; it owns the slide.
+      if (singleSlideBusyRef.current) return
+      if (!ended.moved) { settle(); return }
+      // Speed at the moment of release: a finger that paused before
+      // lifting has none, however fast it travelled to get there.
+      const now = performance.now()
+      const samples = [...ended.samples, { x: event.clientX, time: now }].filter((sample) => now - sample.time < 100)
+      const first = samples[0]
+      const last = samples[samples.length - 1]
+      const velocity = (last.x - first.x) / Math.max(16, last.time - first.time)
+      const travel = ended.base + dx - ended.slop
+      // Where the photograph would coast to: a short flick counts as much
+      // as a long slow drag.
+      const projected = travel + velocity * 180
+      const width = stage.clientWidth || 1
+      const commits = Math.abs(projected) > Math.min(width * 0.3, 160) && Math.sign(projected) === Math.sign(travel || projected)
+      if (!commits) { settle(); return }
+      const direction = projected < 0 ? 1 : -1
+      const target = indexRef.current + direction
+      if (target < 0 || target > images.length - 1) {
+        // Off the last photograph is the end card; off the first, nothing.
+        settle()
+        stepRef.current(direction)
+        return
+      }
+      const el = track()
+      if (el) {
+        const remaining = Math.max(0, width - Math.abs(travel))
+        const duration = clamp(remaining / Math.max(Math.abs(velocity), width / 320), 140, 320)
+        el.style.setProperty('--single-from', `${travel}px`)
+        el.style.setProperty('--single-duration', `${Math.round(duration)}ms`)
+        // Held where it was let go until the next photograph has decoded.
+        el.style.setProperty('--single-drag', `${travel}px`)
+        el.setAttribute('data-drag', 'held')
+      }
+      stepRef.current(direction)
+      // The step was refused: nothing will run the slide, so let go.
+      if (!singleSlideBusyRef.current) settle()
     }
     stage.addEventListener('pointerdown', onPointerDown)
+    stage.addEventListener('pointermove', onPointerMove)
     stage.addEventListener('pointerup', onPointerUp)
     stage.addEventListener('pointercancel', onPointerUp)
     return () => {
       stage.removeEventListener('pointerdown', onPointerDown)
+      stage.removeEventListener('pointermove', onPointerMove)
       stage.removeEventListener('pointerup', onPointerUp)
       stage.removeEventListener('pointercancel', onPointerUp)
+      window.clearTimeout(settleTimer)
+      stage.classList.remove('is-dragging')
+      clearSingleDrag()
     }
-  }, [effectiveMode, index])
+  }, [effectiveMode, images.length])
 
   useLayoutEffect(() => {
     const stage = stageRef.current
