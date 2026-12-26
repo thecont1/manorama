@@ -46,7 +46,7 @@ is their own collection, not a promise of future advertising.
 | Decision | Consequence |
 | --- | --- |
 | Keep mobile masonry for density. | Keep the multi-column wall, not a rail per home gallery. Use all available safe width. |
-| Cloud covers hang as a wall of photographs (owner direction, 26 December 2026). | Justified rows: every cover keeps its own proportions, every complete row runs the full pane, 2 CSS px seams. No square slots, no title band, no space around a cover that has the pixels. Supersedes the equal-tile decision of 25 December for Cloud sections on phone-width panes. Wider panes keep their cards. |
+| Cloud covers hang as a wall of photographs (owner direction, 26 December 2026). | Justified rows: every cover keeps its own proportions, every complete row runs the full pane, 2 CSS px seams. No square slots, no title band, no space around a cover that has the pixels. Supersedes the equal-tile decision of 25 December. Every pane width hangs the same wall, tablets and open folds included; only its scale changes. |
 | The title is written on the cover. | White ink with a soft halo, bottom edge, two lines at most, whatever the theme. Dark ink on a drawn cover. Geometry never depends on the title or the text scale. |
 | Never crop, stretch, upscale, round, re-encode or recompress. | The tile takes the photograph's shape, not the reverse. A cover the Vault holds too few pixels for floats centred at its honest size on the tile's dark mount. |
 | No advertising anywhere. | Remove placements, requests and insertion logic. Never replace them with a house promotion, subscription pitch or blank space. |
@@ -62,7 +62,7 @@ stretches a neighbour. Rows are planned within the pixels of the protected
 cover rendition (a 1024 × 768 box); on a 3× phone that caps a row near
 256 CSS px and a tile near 341. A short final row keeps the wall's scale
 and stops where it ends. The equal-slot grid survives only as the fallback
-before a pane can be measured, and in Local galleries (see below).
+before a pane can be measured.
 
 ### Boundaries and prior decisions
 
@@ -129,8 +129,8 @@ same section heading does not guarantee the same tile implementation.
 | Surface | Current path | Required outcome |
 | --- | --- | --- |
 | Cloud, unlocked Hidden, Saved on this device | `NativeLibraryGrid` with account or cached rows | Equal slots, shared title and actions; keep saved-only access during account failure. |
-| Local on this phone | `deviceTileCard` in `lib-device-grid` | Same geometry; open the device copy, not a network substitute. |
-| Other-device records | `DeviceGalleriesGrid` | Same geometry; identify the device and offer only valid actions, including a linked published gallery when available. |
+| Local on this phone | Wall tiles in `NativeLibraryGrid` | The same wall as Cloud covers. Open the device copy, not a network substitute. A linked Camera Roll record has no stored cover yet and shows "No preview". |
+| Other-device records | `deviceTileCard` rows in a folded register | "On other devices": one line each with title, count, device pill and valid actions. No tile, because no photograph of it exists on this device. Proposed 26 December 2026; awaiting the owner's confirmation. |
 | Pinned | Separate strip list | Retain strips and home tiles. Do not hang the strips as wall tiles. |
 
 - [ ] Confirm these paths on the baseline build, including which surfaces
@@ -217,12 +217,13 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   shortest-column packing. Keep newest-first data order, DOM order, visual
   order and focus order aligned within sections.
 - [x] 2 CSS px seams in the ground colour and zero outer gutters on phones.
-  Keep headings and touch controls inside safe insets. Measure the usable
-  pane, not `100vw`: the row height aims for 46% of the pane, never under
-  132 CSS px. The wall hangs in panes up to 560 CSS px and in the compact
-  folded landscape exception. Wider panes keep their cards and metadata:
-  two columns from 380 CSS px, then as many as 240px tiles with 16px gaps
-  allow from 760. Never count the hinge or an adjacent pane.
+  Wider panes keep their own inset beside the rail. Keep headings and
+  touch controls inside safe insets. Measure the usable pane, not `100vw`:
+  the row height aims for 46% of the pane, between 132 and 240 CSS px, so
+  a tablet or open fold hangs larger covers and more of them to a row. A
+  pane that scrolls inside its own fold region (laptop pose) also limits a
+  row to 55% of its visible height, so more than one row shows. Never count
+  the hinge or an adjacent pane.
 - [x] A pin adds a photostrip above the wall when online, or offline only
   for a complete matching Vault copy. A cover alone never creates a strip.
   Keep the wall tile, pin order and tapped frame position in either case.
@@ -237,9 +238,14 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
 - [x] Titles and the actions target live inside the tile, so text scale,
   long names, decode, retry and pinning never move a tile. Narrow tiles
   set the title one step smaller rather than clipping it early.
-- [ ] Local galleries keep equal slots and a title band for now. Records
-  from another device carry no cover, so a wall of them would be a wall of
-  blanks. Decide their form separately (owner decision pending).
+- [x] Large tiles (320 CSS px and wider) set the title one step larger.
+  The wall prints no count, status or caption at any width: the gallery's
+  actions sheet states the count, read-only state and saved copy instead.
+- [x] Local galleries on this device hang on the same wall. Galleries that
+  live on another device leave the wall for a folded "On other devices"
+  register (proposed; see the table in section 1).
+- [ ] Linked Camera Roll records still have no protected cover, which the
+  cover invariant requires. Left for the Camera Roll work.
 
 **Exit:** every complete row spans the pane to within one device pixel.
 Portrait, landscape, square, panoramic and tiny covers show every edge.
@@ -249,10 +255,10 @@ No tile moves as covers arrive. No horizontal scroll or hinge obstruction.
 
 - [ ] Refactor the compact cover button in `LibraryRail.tsx` so cover and
   title form one open action where available. Leave strip cells alone. Keep
-  a separate, visually quiet 44 x 44 minimum actions button. On the Cloud
-  wall it sits in the tile's top corner, drawn as three dots in the title's
-  ink (owner direction, 26 December 2026: the title band is gone); elsewhere
-  it stays in the title band, never over media. Use sibling controls, not
+  a separate, visually quiet 44 x 44 minimum actions button. On the wall
+  it sits in the tile's top corner, drawn as three dots in the title's
+  ink (owner direction, 26 December 2026: the title band is gone). In the
+  other-devices register it ends the line. Use sibling controls, not
   nested buttons. Label actions
   with the full gallery name. Keep the full name available in the menu or
   details even when the two-line preview truncates.
