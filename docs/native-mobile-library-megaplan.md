@@ -131,7 +131,7 @@ same section heading does not guarantee the same tile implementation.
 | Surface | Current path | Required outcome |
 | --- | --- | --- |
 | Cloud, unlocked Hidden, Saved on this device | `NativeLibraryGrid` with account or cached rows | Equal slots, shared title and actions; keep saved-only access during account failure. |
-| Local on this phone | Wall tiles in `NativeLibraryGrid` | The same wall as Cloud covers. Open the device copy, not a network substitute. A linked Camera Roll record has no stored cover yet and shows "No preview". |
+| Local on this phone | Wall tiles in `NativeLibraryGrid` | The same wall as Cloud covers. Open the device copy, not a network substitute. A linked Camera Roll record's cover is the photo library's own rendition of its first photograph, stored in the Vault once and shaped from its remembered proportions; a photograph still in the cloud has no cover until it is on the device. |
 | Other-device records | A folded index, grouped by device | "On other devices": each device's pill heads its galleries, set as an index (owner direction, 26 December 2026): names run across the full pane in alphabetical order, each followed by its count, so a device's galleries take lines rather than a row each. An entry opens only a gallery that is also published. No menus (owner decision, 26 December 2026): a gallery on another device is not removed from here, and forgetting a device is done once, in Settings. A device the account no longer lists carries "Forget this device…" on its own heading, since Settings cannot reach it. |
 | Pinned | Separate strip list | Retain strips and home tiles. Do not hang the strips as wall tiles. |
 
@@ -250,11 +250,13 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   sheet ("Unlock on this device"), by sync passphrase or by its full link.
   One passphrase entry unlocks every synced gallery; the covers and the
   cover reconcile restart when a key arrives.
-- [ ] Key sync has no entry in Settings yet. A device that holds every
-  key already is never offered it, and one that declined is not asked
-  again until it signs out. The desktop shells do not read the vault.
-- [ ] Linked Camera Roll records still have no protected cover, which the
-  cover invariant requires. Left for the Camera Roll work.
+- [x] Settings carries a sync passphrase row whenever the account has an
+  encrypted gallery. A locked gallery from another account unlocks in the
+  app from its link. The desktop unlock form reaches the same key vault and
+  keeps its key in the Keychain.
+- [x] Linked Camera Roll records store a protected cover from the photo
+  library's own rendition, without a network request or a prompt. Not yet
+  exercised on a device that holds a linked gallery.
 
 **Exit:** every complete row spans the pane to within one device pixel.
 Portrait, landscape, square, panoramic and tiny covers show every edge.
