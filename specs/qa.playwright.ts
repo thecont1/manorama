@@ -1126,7 +1126,7 @@ for (const vp of viewports) {
           const nextKey = ((window as any).__touchProbeKey ??= { value: 0 });
           const el = document
             .elementFromPoint(fx, 400)
-            ?.closest<HTMLElement>("[data-index], [data-ad-frame], [data-endcard]");
+            ?.closest<HTMLElement>("[data-index], [data-endcard]");
           if (!el) return null;
           if (!registry.has(el)) {
             registry.set(el, nextKey.value);
@@ -1756,7 +1756,7 @@ for (const vp of viewports) {
         ).e;
         const frames = [
           ...track.querySelectorAll<HTMLElement>(
-            "[data-index], [data-ad-frame], [data-endcard]",
+            "[data-index], [data-endcard]",
           ),
         ];
         let frame = frames[0] ?? null;

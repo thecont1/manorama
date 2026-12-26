@@ -75,7 +75,7 @@ const openFixture = async (page: Page, photoCount: number) => {
 test.describe('ad-free native viewing', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  for (const count of [3, 4, 5, 20, 22, 60, 200]) {
+  for (const count of [1, 3, 4, 5, 20, 21, 22, 25, 60, 100, 200]) {
     test('the shipped strip contains only the original ' + count + ' photographs and end card', async ({ page }) => {
       const requests: string[] = []
       page.on('request', request => {
@@ -86,6 +86,8 @@ test.describe('ad-free native viewing', () => {
       await expect(photos).toHaveCount(count)
       expect(await photos.evaluateAll(nodes => nodes.map(node => Number(node.getAttribute('data-index')))))
         .toEqual(Array.from({ length: count }, (_, index) => index + 1))
+      expect(await photos.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-image-id'))))
+        .toEqual(galleryPayload(count).manifest.images.map(item => item.id))
       await expect(page.locator('[data-ad-frame], [data-ad-position], [data-account-ad], .ad-plate-cta')).toHaveCount(0)
       await expect(page.locator('[data-track] [data-endcard]')).toHaveCount(1)
       expect(requests).toEqual([])

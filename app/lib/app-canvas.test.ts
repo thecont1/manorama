@@ -44,7 +44,7 @@ describe('approved app canvas', () => {
     expect(css).toContain('background-size: 512px 512px')
   })
 
-  test('canvas selectors cover app screens but never photograph boxes, buttons or ad plates', () => {
+  test('canvas selectors cover app screens but never photograph boxes, buttons or the end card', () => {
     const selector = css.slice(css.indexOf(':root:is('), css.indexOf(') {', css.indexOf(':root:is(')))
     for (const surface of ['.admin-page', '.m-screen', '.native-welcome', '.native-global-view', '.native-editor', '.desktop-welcome']) {
       expect(selector).toContain(surface)
@@ -52,7 +52,7 @@ describe('approved app canvas', () => {
     /* The curtain opens the gallery and stays a plain veil: the artwork is
        the first reveal, so it never wears the app wall either. Sheets and
        drawers float over content, so they keep their own flat surfaces. */
-    for (const excluded of ['.viewer-stage', '.viewer-frame', '.viewer-ad-frame', '.viewer-endcap', '.curtain', 'img', 'button', '.lib-card', '.m-sheet', '.admin-drawer-panel']) {
+    for (const excluded of ['.viewer-stage', '.viewer-frame', '.viewer-endcap', '.curtain', 'img', 'button', '.lib-card', '.m-sheet', '.admin-drawer-panel']) {
       expect(selector).not.toContain(excluded)
     }
     expect(css).not.toContain('backdrop-filter:')
@@ -70,7 +70,7 @@ describe('approved app canvas', () => {
     }
     expect(backing).toContain('background-color: var(--app-translucent-surface)')
     expect(backing).not.toMatch(/(?:^|\n)\s*(?:opacity|filter|transform|pointer-events|padding|width|height):/)
-    for (const photoSurface of ['.viewer-frame', '.viewer-ad-frame', '.viewer-endcap', '.viewer-filmstrip-item', '.lib-th']) {
+    for (const photoSurface of ['.viewer-frame', '.viewer-endcap', '.viewer-filmstrip-item', '.lib-th']) {
       expect(backing).not.toContain(photoSurface)
     }
   })

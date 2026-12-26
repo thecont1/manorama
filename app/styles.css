@@ -535,7 +535,7 @@ button { color: inherit; }
    honest size inside a frame that keeps the stage's full height. The space
    above and below is now simply the artwork ground — the owner retired the
    mount film — and the plate is defined by a hairline at the photograph's
-   own edge alone, the way ad plates are defined rather than dressed. */
+   own edge alone. */
 .viewer-frame--short .frame-img { outline: 1px solid rgba(var(--ink), .14); outline-offset: 0; }
 
 .viewer-track--vertical .viewer-frame { width: 100%; height: auto; overflow: visible; }
@@ -1085,7 +1085,7 @@ html.light .admin-button--solid:hover, html.light .admin-button--solid:focus-vis
 html.light :is(.admin-page, .m-owner) :is(.m-topbar-logo, .landing-brand-mark, .admin-brand-mark) { filter: brightness(0); }
 /* The gallery stays dark under html.light — the viewer never follows the
    owner theme. --ink flips globally on <html>, so re-pin it wherever a
-   stage is mounted: endcap "The End.", ad plate copy, arrows and the
+   stage is mounted: endcap "The End.", arrows and the
    sheet copy all read from the triplet. */
 html.light body:has(.viewer-stage) { --ink: 243, 240, 232; color-scheme: dark; }
 
@@ -1623,11 +1623,9 @@ body.magnifier-paused * { cursor: auto !important; }
    readable over both. The viewer manages its ink independently of html.light. */
 :is(.viewer-stage, .magnifier-world).bg-dark { --gallery-canvas: #101010; --doodle-ink: #484848; }
 :is(.viewer-stage, .magnifier-world).bg-light { --gallery-canvas: #e9e5dc; --doodle-ink: #aaa59b; }
-/* The endcap card and ad plate paint their copy in --ink over the canvas —
-   on the Light canvas that must be dark ink, or "The End." and the plate
-   copy go light-on-light. Scoped to the cards themselves: the arrow and
-   video chips carry their own dark surface and keep the light ink. */
-:is(.viewer-stage, .magnifier-world).bg-light :is(.viewer-endcap, .viewer-ad-frame) { --ink: 22, 24, 23; }
+/* The end card needs dark ink on a light canvas. Arrows and video chips
+   have their own dark surface and keep the light ink. */
+:is(.viewer-stage, .magnifier-world).bg-light .viewer-endcap { --ink: 22, 24, 23; }
 /* Light and Dark give every image a 10px margin — the default, since
    galleries always land on one of the two pairings; only the embedded
    home demo's 'bg-none' stage abuts. The
@@ -1716,45 +1714,6 @@ body.magnifier-paused * { cursor: auto !important; }
 .viewer-endcap--single.is-open { opacity: 1; visibility: visible; transition: opacity 450ms cubic-bezier(0.22, 1, 0.36, 1); }
 .viewer-stage:has(.viewer-endcap--single.is-open) .viewer-frame { opacity: 0; transition: opacity 450ms cubic-bezier(0.22, 1, 0.36, 1); }
 @media (prefers-reduced-motion: reduce) { .viewer-endcap--single { transition: none; } .viewer-stage:has(.viewer-endcap--single.is-open) .viewer-frame { transition: none; } }
-/* The in-strip plate wears the endcap's clothes — borderless faux frame,
-   wordmark display face — with the required disclosure set small above the
-   headline and the width capped so longer creative still reads as a card. */
-.viewer-ad-frame { max-width: 30rem; }
-.ad-plate-badge {
-  font-family: 'Manrope', ui-sans-serif, system-ui, sans-serif;
-  font-size: clamp(11px, 1.5svh, 14px);
-  font-weight: 500;
-  letter-spacing: .08em;
-  line-height: 1;
-  text-transform: uppercase;
-  opacity: .55;
-  margin-bottom: 14px;
-}
-/* The creative rides the plate as a vertical photograph: it takes whatever
-   height the badge/headline/CTA leave, keeps its own ratio — never upscaled,
-   stretched or cropped — and centres horizontally in the card. */
-.ad-plate-figure {
-  flex: 0 1 auto;
-  min-height: 0;
-  max-width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 14px;
-}
-/* The creative carries the same destination as the CTA — the anchor
-   contributes no box, so the image keeps the figure's centring and is
-   itself the whole hit target. */
-.ad-plate-figure > .ad-plate-link { display: contents; }
-.ad-plate-image {
-  display: block;
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-.ad-plate-headline { display: block; max-width: 100%; }
 /* The photo grid and content sit above the decorative doodle layer. */
 .viewer-track { position: relative; z-index: 1; }
 /* Vertical scroll mode: the stage itself is the scroll container, and an
