@@ -453,14 +453,14 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const [embeddedExif, setEmbeddedExif] = useState<Record<string, ExifData | null>>({})
   const embeddedExifPending = useRef(new Set<string>())
   const [heicSrc, setHeicSrc] = useState<Record<string, string>>({})
-  // One-at-a-time sequential fade: the incumbent fades out alone
-  // (120ms), the index commits at opacity 0, then the incoming frame
-  // fades in alone (160ms). `from` stays mounted through both beats so
-  // nothing re-fetches mid-sequence; the busy ref is the input lock —
-  // a press that lands mid-fade is dropped, never queued.
-  const [singleFade, setSingleFade] = useState<{ from: number; to: number; phase: 'out' | 'in' } | null>(null)
-  const singleFadeBusyRef = useRef(false)
-  const singleFadeSeqRef = useRef(0)
+  // A step moves two full-width frames together. Keep both mounted and
+  // reject overlapping steps until the destination lands.
+  const [singleSlide, setSingleSlide] = useState<{ from: number; to: number } | null>(null)
+  const singleSlideBusyRef = useRef(false)
+  const singleSlideSeqRef = useRef(0)
+  // True from the moment the slide's keyframes are on screen, as opposed to
+  // the decode wait before them. Only a running slide can be caught.
+  const singleSlideRunningRef = useRef(false)
   // Decoded pixel truth for frames whose stored dims were wrong (4:3
   // fallbacks, stale scans). Held in state because hono/jsx rewrites
   // style.cssText on every render — an imperative aspectRatio write gets
@@ -1555,7 +1555,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     // Ease-out, not ease-in-out: a symmetric curve's motionless first
     // third reads as the tap being ignored — the "isn't smooth" complaint.
     // cubic-bezier(0.22, 1, 0.36, 1) is the app's signature ease (curtain,
-    // single-mode fade): the glide launches on the frame the tap lands and
+    // single-mode slide): the glide launches on the frame the tap lands and
     // settles with a long, gentle deceleration. Duration scales with
     // travel distance — a full-gallery rewind still glides back
     // deliberately instead of covering tens of thousands of px in a blur.
@@ -1642,11 +1642,32 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     target.scrollIntoView({ block: 'start', behavior })
   }
 
+  // The swipe writes its offset straight onto the track: a custom property
+  // the frames read, never a render per pointer event. The track carries no
+  // `style` prop, so a render cannot wipe it mid-gesture.
+  const clearSingleDrag = () => {
+    const track = trackRef.current
+    if (!track) return
+    track.removeAttribute('data-drag')
+    track.style.removeProperty('--single-drag')
+    track.style.removeProperty('--single-from')
+    track.style.removeProperty('--single-duration')
+  }
+
+  const finishSlide = (seq: number) => {
+    if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
+    singleSlideSeqRef.current++
+    singleSlideBusyRef.current = false
+    singleSlideRunningRef.current = false
+    clearSingleDrag()
+    setSingleSlide(null)
+  }
+
   const goTo = (nextIndex: number, instant = false) => {
     const next = clamp(nextIndex, 0, images.length - 1)
-    // The sequential fade locks input for its whole run: a press that
-    // lands mid-fade is dropped, never queued or overlapped.
-    if (effectiveMode === 'single' && !instant && singleFadeBusyRef.current) return
+    // The slide locks input for its whole run: a press that
+    // lands mid-slide is dropped, never queued or overlapped.
+    if (effectiveMode === 'single' && !instant && singleSlideBusyRef.current) return
     // A later navigation retires the entry anchor. The entry call itself
     // passes the pending target and must keep it.
     if (pendingEntryRef.current !== null && pendingEntryRef.current !== next) pendingEntryRef.current = null
@@ -1655,39 +1676,33 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     explicitIndexRef.current = next
     singleEndcapRef.current = false
     setSingleEndcap(false)
-    if (effectiveMode === 'single' && next !== index && !instant) {
-      singleFadeBusyRef.current = true
-      const seq = ++singleFadeSeqRef.current
+    if (effectiveMode === 'single' && next !== index && !instant && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      singleSlideBusyRef.current = true
+      const seq = ++singleSlideSeqRef.current
       const from = indexRef.current
-      const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      const outMs = reduced ? 1 : 120
-      const inMs = reduced ? 1 : 160
-      const alive = () => seq === singleFadeSeqRef.current && !unmountedRef.current && modeRef.current === 'single'
-      const release = () => { singleFadeBusyRef.current = false; if (!unmountedRef.current) setSingleFade(null) }
-      // The incoming frame decodes while the incumbent holds (the wait
-      // is capped so a stalled fetch cannot freeze stepping); then the
-      // incumbent fades out, the index commits at opacity 0, and the
-      // incoming frame fades in. No overlap, no crossfade.
+      // Decode before moving, with a cap for a stalled request.
       const targetImg = trackRef.current?.querySelector<HTMLImageElement>(`[data-index="${next + 1}"] img`)
       const decoded = targetImg?.decode ? targetImg.decode().catch(() => {}) : Promise.resolve()
       const cap = new Promise<void>((resolve) => window.setTimeout(resolve, 800))
       void Promise.race([decoded, cap]).then(() => {
-        if (!alive()) { release(); return }
-        setSingleFade({ from, to: next, phase: 'out' })
-        window.setTimeout(() => {
-          if (!alive()) { release(); return }
-          setIndex(next)
-          setSingleFade({ from, to: next, phase: 'in' })
-          window.setTimeout(release, inMs)
-        }, outMs)
+        if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
+        if (modeRef.current !== 'single') { singleSlideBusyRef.current = false; clearSingleDrag(); return }
+        singleSlideRunningRef.current = true
+        setSingleSlide({ from, to: next })
+        setIndex(next)
+        // The animation normally releases the lock. A hidden or detached
+        // track may never dispatch animationend.
+        window.setTimeout(() => finishSlide(seq), 500)
       })
     } else {
-      // An instant landing retires any in-flight fade outright.
-      if (singleFadeBusyRef.current) {
-        singleFadeSeqRef.current += 1
-        singleFadeBusyRef.current = false
-        setSingleFade(null)
+      // An instant landing retires any in-flight slide outright.
+      if (singleSlideBusyRef.current) {
+        singleSlideSeqRef.current += 1
+        singleSlideBusyRef.current = false
+        singleSlideRunningRef.current = false
+        setSingleSlide(null)
       }
+      if (effectiveMode === 'single') clearSingleDrag()
       setIndex(next)
     }
     if (effectiveMode === 'strip' && !spreadActiveRef.current) {
@@ -1748,7 +1763,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       // One-by-one has no pan range: next on the last photograph fades
       // the end card in over it, prev while the card is open simply
       // closes it — Rewind inside the card handles the jump home.
-      if (singleFadeBusyRef.current) return
+      if (singleSlideBusyRef.current) return
       if (singleEndcapRef.current) {
         if (direction === -1) { singleEndcapRef.current = false; setSingleEndcap(false) }
         return
@@ -1804,7 +1819,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           completionPollRef.current = null
           if (unmountedRef.current) return
           if (singleEndcapRef.current) { onComplete('end'); return }
-          if (!singleFadeBusyRef.current && indexRef.current !== from) { onComplete('photo'); return }
+          if (!singleSlideBusyRef.current && indexRef.current !== from) { onComplete('photo'); return }
           completionPollRef.current = requestAnimationFrame(settled)
         }
         cancelCompletionPoll()
@@ -2168,7 +2183,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   //
   // The Viewer keeps sole ownership of the index: the handle asks it to
   // move, it never sets it. `instant` matches what Home and End already
-  // do, so a jump lands without the single-image mode's fade sequence.
+  // do, so a jump lands without the single-image mode's slide.
   //
   // The handle is refreshed on every render so it always holds the
   // current `goTo` — it closes over the mode and the index, and a stale
@@ -2761,37 +2776,144 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     return () => stage.removeEventListener('wheel', onWheel)
   }, [effectiveMode, index, spreadActive])
 
+  // One by one: the photograph is under the finger for the whole swipe, with
+  // its neighbour alongside, and the release only decides where the pair
+  // comes to rest. Arrows, keys and the wheel keep the plain slide.
+  const stepRef = useRef(step)
+  stepRef.current = step
   useEffect(() => {
     const stage = stageRef.current
     if (!stage || effectiveMode !== 'single') return
-    let startX = 0
-    let swiping = false
+    type Swipe = { id: number; startX: number; base: number; slop: number; moved: boolean; follow: boolean; samples: { x: number; time: number }[] }
+    let swipe: Swipe | null = null
+    let settleTimer = 0
+    const track = () => trackRef.current
+    // Past either end there is nothing to bring in, so the photograph
+    // gives a little and no more.
+    const resisted = (travel: number) => {
+      const atEdge = (travel > 0 && indexRef.current === 0) || (travel < 0 && indexRef.current === images.length - 1)
+      return atEdge ? travel * 0.28 : travel
+    }
+    const settle = () => {
+      const el = track()
+      if (!el || !el.hasAttribute('data-drag')) return
+      el.setAttribute('data-drag', 'settle')
+      // Flush, so the transition starts from where the finger left it.
+      void el.offsetWidth
+      el.style.setProperty('--single-drag', '0px')
+      window.clearTimeout(settleTimer)
+      settleTimer = window.setTimeout(() => { if (!swipe && !singleSlideBusyRef.current) clearSingleDrag() }, 280)
+    }
     const onPointerDown = (event: PointerEvent) => {
+      if (swipe || !event.isPrimary) return
+      if (event.pointerType === 'mouse' && event.button !== 0) return
       const target = event.target as HTMLElement
       if (target.closest('button, a[href]')) return
-      startX = event.clientX
-      swiping = true
+      // A photograph still sliding or springing back can be caught where it is.
+      let base = 0
+      const el = track()
+      const moving = singleSlideRunningRef.current || el?.getAttribute('data-drag') === 'settle'
+      if (el && moving) {
+        const current = el.querySelector<HTMLElement>('.viewer-frame[aria-current="true"]')
+        if (current) base = new DOMMatrixReadOnly(getComputedStyle(current).transform).m41
+        if (singleSlideRunningRef.current) finishSlide(singleSlideSeqRef.current)
+      }
+      window.clearTimeout(settleTimer)
+      const follow = !singleSlideBusyRef.current && !singleEndcapRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      swipe = { id: event.pointerId, startX: event.clientX, base: follow ? base : 0, slop: 0, moved: base !== 0, follow, samples: [{ x: event.clientX, time: performance.now() }] }
+      if (follow && el && base !== 0) {
+        el.style.setProperty('--single-drag', `${base}px`)
+        el.setAttribute('data-drag', 'active')
+      }
       stage.setPointerCapture(event.pointerId)
+    }
+    const onPointerMove = (event: PointerEvent) => {
+      if (!swipe || event.pointerId !== swipe.id) return
+      const now = performance.now()
+      swipe.samples.push({ x: event.clientX, time: now })
+      swipe.samples = swipe.samples.filter((sample) => now - sample.time < 100)
+      const dx = event.clientX - swipe.startX
+      if (!swipe.moved) {
+        // A tap wobbles; it is not a swipe until it has travelled.
+        if (Math.abs(dx) < 6) return
+        swipe.moved = true
+        swipe.slop = Math.sign(dx) * 6
+      }
+      const el = track()
+      if (!swipe.follow || !el) return
+      el.style.setProperty('--single-drag', `${resisted(swipe.base + dx - swipe.slop)}px`)
+      el.setAttribute('data-drag', 'active')
+      stage.classList.add('is-dragging')
     }
     const onPointerUp = (event: PointerEvent) => {
       // Only a pointerdown that armed a swipe may step — a pointerup that
       // bubbles up from a button click would otherwise read startX = 0
       // and fire a phantom back-step.
-      if (!swiping) return
-      swiping = false
+      if (!swipe || event.pointerId !== swipe.id) return
+      const ended = swipe
+      swipe = null
       stage.releasePointerCapture?.(event.pointerId)
-      const distance = event.clientX - startX
-      if (Math.abs(distance) > 42) step(distance < 0 ? 1 : -1)
+      stage.classList.remove('is-dragging')
+      const dx = event.clientX - ended.startX
+      // A cancelled gesture is an interruption, not a swipe.
+      if (event.type === 'pointercancel') { settle(); return }
+      if (!ended.follow) {
+        if (Math.abs(dx) > 42) stepRef.current(dx < 0 ? 1 : -1)
+        return
+      }
+      // Something else moved the gallery during the swipe; it owns the slide.
+      if (singleSlideBusyRef.current) return
+      if (!ended.moved) { settle(); return }
+      // Speed at the moment of release: a finger that paused before
+      // lifting has none, however fast it travelled to get there.
+      const now = performance.now()
+      const samples = [...ended.samples, { x: event.clientX, time: now }].filter((sample) => now - sample.time < 100)
+      const first = samples[0]
+      const last = samples[samples.length - 1]
+      const velocity = (last.x - first.x) / Math.max(16, last.time - first.time)
+      const travel = ended.base + dx - ended.slop
+      // Where the photograph would coast to: a short flick counts as much
+      // as a long slow drag.
+      const projected = travel + velocity * 180
+      const width = stage.clientWidth || 1
+      const commits = Math.abs(projected) > Math.min(width * 0.3, 160) && Math.sign(projected) === Math.sign(travel || projected)
+      if (!commits) { settle(); return }
+      const direction = projected < 0 ? 1 : -1
+      const target = indexRef.current + direction
+      if (target < 0 || target > images.length - 1) {
+        // Off the last photograph is the end card; off the first, nothing.
+        settle()
+        stepRef.current(direction)
+        return
+      }
+      const el = track()
+      if (el) {
+        const remaining = Math.max(0, width - Math.abs(travel))
+        const duration = clamp(remaining / Math.max(Math.abs(velocity), width / 320), 140, 320)
+        el.style.setProperty('--single-from', `${travel}px`)
+        el.style.setProperty('--single-duration', `${Math.round(duration)}ms`)
+        // Held where it was let go until the next photograph has decoded.
+        el.style.setProperty('--single-drag', `${travel}px`)
+        el.setAttribute('data-drag', 'held')
+      }
+      stepRef.current(direction)
+      // The step was refused: nothing will run the slide, so let go.
+      if (!singleSlideBusyRef.current) settle()
     }
     stage.addEventListener('pointerdown', onPointerDown)
+    stage.addEventListener('pointermove', onPointerMove)
     stage.addEventListener('pointerup', onPointerUp)
     stage.addEventListener('pointercancel', onPointerUp)
     return () => {
       stage.removeEventListener('pointerdown', onPointerDown)
+      stage.removeEventListener('pointermove', onPointerMove)
       stage.removeEventListener('pointerup', onPointerUp)
       stage.removeEventListener('pointercancel', onPointerUp)
+      window.clearTimeout(settleTimer)
+      stage.classList.remove('is-dragging')
+      clearSingleDrag()
     }
-  }, [effectiveMode, index])
+  }, [effectiveMode, images.length])
 
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -2959,52 +3081,147 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let frame = 0
     let detach: (() => void) | null = null
     void (async () => {
-      const { createHdrStageController, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
+      const { createHdrStageController, hdrFollow, hdrSheetClip, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
       const { bearerHeaders } = await import('../../native/lib/api')
       if (cancelled) return
       const controller = createHdrStageController()
       // No gain-map capability: never start the tick loop at all.
       if (!shouldUseNativeStage('android', await controller.capabilities())) return
       if (cancelled) return
+      type Box = { x: number; y: number; width: number; height: number }
+      const boxOf = (el: Element): Box => {
+        const r = el.getBoundingClientRect()
+        return { x: r.x, y: r.y, width: r.width, height: r.height }
+      }
       let lastKey = ''
       let stableRect = ''
-      let shownRect = ''
       let stableCount = 0
-      const hide = () => { stableCount = 0; stableRect = ''; shownRect = ''; document.documentElement.classList.remove('hdr-native-active'); setHdrNativeKey(null); void controller.hide() }
-      const onInput = () => hide()
-      stage.addEventListener('pointerdown', onInput)
-      stage.addEventListener('wheel', onInput, { passive: true })
+      let revision = 0
+      let pending = false
+      // The photograph on the native surface: its web twin, the box it was
+      // shown at, and the last position the native layer was sent.
+      let shown: { img: HTMLImageElement; box: Box; sent: Box } | null = null
+      let retiring = false
+      const shell = stage.closest<HTMLElement>('.gallery-shell')
+      let clip = ''
+      const setClip = (next: string) => {
+        if (next === clip || !shell) return
+        clip = next
+        shell.toggleAttribute('data-hdr-backdrop', !!clip)
+        if (clip) shell.style.setProperty('--hdr-sheet-clip', clip)
+        else shell.style.removeProperty('--hdr-sheet-clip')
+      }
+      // Fully opaque frames only: under the end card, or parked behind the
+      // current photograph in One by one, a frame is not on show.
+      const carried = (el: HTMLImageElement) => {
+        const figure = el.closest<HTMLElement>('.viewer-frame')
+        return !!figure && getComputedStyle(figure).opacity === '1'
+      }
+      // The photographs either side: their originals are fetched ahead, at
+      // the same time as the page fetches its own copies, so the next step
+      // brightens as it lands. Not over a connection that is metered or
+      // asked to save data.
+      const neighbours = (el: HTMLImageElement) => {
+        const connection = (navigator as Navigator & { connection?: { saveData?: boolean; type?: string } }).connection
+        if (connection?.saveData || connection?.type === 'cellular') return []
+        const figure = el.closest('.viewer-frame')
+        return [figure?.nextElementSibling, figure?.previousElementSibling]
+          .map((frame) => frame?.querySelector<HTMLImageElement>('img.frame-img'))
+          .map((twin) => twin?.currentSrc || twin?.src || '')
+          .filter(Boolean)
+          .map((src) => new URL(src, window.location.href).href)
+      }
+      const hide = () => {
+        setClip('')
+        stableCount = 0
+        stableRect = ''
+        retiring = false
+        if (!pending && !shown) return
+        revision++
+        pending = false
+        shown?.img.removeAttribute('id')
+        shown = null
+        document.documentElement.classList.remove('hdr-native-active')
+        setHdrNativeKey(null)
+        void controller.hide(true)
+      }
+      // Scroll moves the page on the compositor, ahead of script; the
+      // native layer would trail it, so there the photograph is given up.
+      const canFollow = effectiveMode !== 'vertical'
       const tick = () => {
         if (cancelled) return
         frame = requestAnimationFrame(tick)
-        if (draggingRef.current || momentumRef.current !== null || singleFadeBusyRef.current) { if (controller.isShowing()) hide(); return }
         const img = stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
-        if (!img || !img.complete || img.naturalWidth === 0) { if (controller.isShowing()) hide(); return }
-        const rect = img.getBoundingClientRect()
+        const moving = momentumRef.current !== null || singleSlideBusyRef.current || draggingRef.current
+        if (shown) {
+          // One renderer carries the photograph for its whole journey: it
+          // keeps its brightness while it moves, and is only swapped for
+          // web pixels once it is out of sight or the gallery has come to
+          // rest on another photograph.
+          // A frame that is fading or faded is no longer the native layer's to carry.
+          const now = shown.img.isConnected && carried(shown.img) ? boxOf(shown.img) : null
+          const action = hdrFollow(shown.box, shown.sent, now, { width: window.innerWidth, height: window.innerHeight }, canFollow)
+          if (action === 'drop' || !now) { hide(); return }
+          if (action === 'move') { shown.sent = now; controller.move(now.x, now.y) }
+          if (shell) {
+            const sheet = shell.querySelector('.m-sheet:not(.m-sheet--entering)')
+            setClip(sheet ? hdrSheetClip(now, sheet.getBoundingClientRect()) : '')
+          }
+          if (img === shown.img || retiring) { stableCount = 0; stableRect = ''; return }
+          // Another photograph is now the current one while this is still
+          // in view. Once the gallery rests on it, ease this one down to
+          // standard range first, so the swap happens where it cannot be seen.
+          const resting = img && img.complete && img.naturalWidth > 0 ? Object.values(boxOf(img)).map((n) => n.toFixed(1)).join() : ''
+          if (moving || !resting || resting !== stableRect) { stableRect = resting; stableCount = 0; return }
+          stableCount += 1
+          if (stableCount < 3) return
+          retiring = true
+          const request = revision
+          void controller.dim().then(() => { if (!cancelled && revision === request && retiring) hide() })
+          return
+        }
+        if (momentumRef.current !== null || singleSlideBusyRef.current) { hide(); return }
+        if (!img || !img.complete || img.naturalWidth === 0 || !carried(img)) { hide(); return }
+        const rect = boxOf(img)
         const key = `${img.currentSrc || img.src}`
-        const geometry = `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.width.toFixed(1)},${rect.height.toFixed(1)}`
-        if (key !== lastKey) { lastKey = key; stableCount = 0; stableRect = ''; if (controller.isShowing()) hide(); return }
-        // The surface is pinned to the geometry it was shown at; a settled
-        // move (a pan that stopped elsewhere) must re-show at the new box.
-        if (controller.isShowing() && geometry !== shownRect) { hide(); return }
+        const geometry = Object.values(rect).map((n) => n.toFixed(1)).join()
+        if (key !== lastKey) { lastKey = key; hide(); return }
+        // A decode in flight is for the box it was asked at.
+        if (pending && geometry !== stableRect) { hide(); return }
+        // The strip captures even a stationary tap; never promote a frame
+        // mid-gesture.
+        if (draggingRef.current) return
         if (geometry !== stableRect) { stableRect = geometry; stableCount = 0; return }
         stableCount += 1
-        if (stableCount === 3 && !controller.isShowing()) {
+        if (stableCount === 3 && !controller.isShowing() && !pending) {
           const url = new URL(img.currentSrc || img.src, window.location.href).href
           const ground = getComputedStyle(stage).getPropertyValue('--gallery-canvas').trim() || '#101010'
-          const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+          const request = ++revision
+          pending = true
           void bearerHeaders().then(async (headers) => {
-            const shown = await controller.show(key, url, box, headers, ground)
-            if (shown) shownRect = geometry
-            document.documentElement.classList.toggle('hdr-native-active', shown)
-            setHdrNativeKey(shown ? key : null)
-          })
+            if (cancelled || revision !== request) return
+            // Asked alongside the show, not after it: the current photograph
+            // takes the first download slot and a neighbour the second.
+            const showing = controller.show(key, url, rect, headers, ground)
+            controller.prepare(neighbours(img), headers)
+            const ok = await showing
+            if (cancelled || revision !== request) return
+            pending = false
+            if (ok) {
+              shown = { img, box: rect, sent: rect }
+              img.id = 'hdr-native-twin'
+            }
+            document.documentElement.classList.toggle('hdr-native-active', ok)
+            setHdrNativeKey(ok ? key : null)
+          }).catch(() => { if (!cancelled && revision === request) hide() })
         }
       }
       frame = requestAnimationFrame(tick)
       detach = () => {
-        stage.removeEventListener('pointerdown', onInput)
-        stage.removeEventListener('wheel', onInput)
+        setClip('')
+        shown?.img.removeAttribute('id')
+        shown = null
+        setHdrNativeKey(null)
         void controller.hide()
       }
     })()
@@ -3518,6 +3735,12 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             ),
           }) : <div
             ref={trackRef}
+            data-slide={effectiveMode === 'single' && singleSlide ? singleSlide.to > singleSlide.from ? 'forward' : 'back' : undefined}
+            onAnimationEnd={(event) => {
+              if (singleSlide && event.animationName === 'single-arrive' && (event.target as HTMLElement).classList.contains('viewer-frame--entering')) {
+                finishSlide(singleSlideSeqRef.current)
+              }
+            }}
             class={`viewer-track ${effectiveMode === 'vertical' ? 'viewer-track--vertical' : ''} ${effectiveMode === 'single' ? 'viewer-track--single' : ''}`}
             data-track
             data-demo-strip={embedded ? '' : undefined}
@@ -3525,9 +3748,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             {images.map((image, imageIndex) => {
               const isActive = isFrameActive(imageIndex)
               // Single mode also keeps the outgoing frame's media mounted
-              // through the whole fade, and pre-mounts the immediate
+              // through the whole slide, and pre-mounts the immediate
               // neighbours so a step starts from decoded pixels, not a fetch.
-              const mountsMedia = isActive || (effectiveMode === 'single' && (imageIndex === singleFade?.from || Math.abs(imageIndex - index) <= 1))
+              const mountsMedia = isActive || (effectiveMode === 'single' && (imageIndex === singleSlide?.from || Math.abs(imageIndex - index) <= 1))
               const healed = healedDims[image.id]
               const frameW = healed?.w ?? image.width
               const frameH = healed?.h ?? image.height
@@ -3595,7 +3818,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
               const cappedMediaStyle = cappedVideo ? { width: `${cappedVideo.width}px`, height: `${cappedVideo.height}px` } : undefined
               return (
                 <figure
-                  class={`viewer-frame ${isPortrait ? 'viewer-frame--portrait' : 'viewer-frame--landscape'} ${effectiveMode === 'single' ? (singleFade?.phase === 'out' && imageIndex === singleFade.from ? 'viewer-frame--leaving' : singleFade?.phase === 'in' && imageIndex === singleFade.to ? 'viewer-frame--entering' : imageIndex === index ? '' : 'viewer-frame--hidden') : ''} ${video ? 'viewer-frame--video' : ''} ${cappedVideo ? 'viewer-frame--video-capped' : ''} ${plateShort ? 'viewer-frame--short' : ''}`}
+                  class={`viewer-frame ${isPortrait ? 'viewer-frame--portrait' : 'viewer-frame--landscape'} ${effectiveMode === 'single' ? (imageIndex === singleSlide?.from ? 'viewer-frame--leaving' : imageIndex === singleSlide?.to ? 'viewer-frame--entering' : imageIndex === index ? '' : 'viewer-frame--hidden') : ''} ${video ? 'viewer-frame--video' : ''} ${cappedVideo ? 'viewer-frame--video-capped' : ''} ${plateShort ? 'viewer-frame--short' : ''}`}
                   data-image-id={image.id}
                   data-photo-id={embedded ? image.id : undefined}
                   data-index={imageIndex + 1}

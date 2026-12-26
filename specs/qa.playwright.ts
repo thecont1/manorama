@@ -1548,10 +1548,10 @@ for (const vp of viewports) {
       await expect(page.locator(".viewer-filmstrip")).toBeHidden();
     });
 
-    test("one-at-a-time steps swap through a sequential fade — out, blank, in", async ({
+    test("one-by-one slides both frames together and reverses on back", async ({
       page,
     }) => {
-      // The fade is motion — opt back out of the suite-wide
+      // The slide is motion — opt back out of the suite-wide
       // reduced-motion emulation so the transition actually runs. The
       // mode comes from persisted prefs, not the bobbing settings tab,
       // which is intentionally click-unstable under no-preference.
@@ -1566,37 +1566,154 @@ for (const vp of viewports) {
       );
       await dismissCurtain(page);
       await expect(page.locator("[data-stage]")).toHaveClass(/mode-single/);
-      // A mutation probe records the beat order — polling each phase
-      // separately races the 120ms out window.
-      await page.evaluate(() => {
-        window.__fade = [];
-        new MutationObserver(() => {
-          const signature = [
-            document.querySelectorAll(".viewer-frame--leaving").length,
-            document.querySelectorAll(".viewer-frame--entering").length,
-            document.querySelector("[aria-current='true']")?.getAttribute("data-index"),
-          ].join("");
-          if (window.__fade.at(-1) !== signature) window.__fade.push(signature);
-        }).observe(document.querySelector("[data-track]"), {
-          attributes: true,
-          subtree: true,
-          attributeFilter: ["class", "aria-current"],
+      // Sample both keyframes at exactly the same point, independent of
+      // the test runner's polling rate.
+      await page.addStyleTag({ content: ".viewer-track--single[data-slide] .viewer-frame { animation-play-state: paused; animation-delay: -100ms; }" });
+      for (const [key, direction, target] of [["ArrowRight", 1, "2"], ["ArrowLeft", -1, "1"]] as const) {
+        await page.keyboard.press(key);
+        const pair = await page.locator("[data-track][data-slide]").evaluate((track) => {
+          const frame = (name: string) => track.querySelector<HTMLElement>(".viewer-frame--" + name)!;
+          const left = (name: string) => frame(name).getBoundingClientRect().left - track.getBoundingClientRect().left;
+          const result = { from: left("leaving"), to: left("entering"), width: track.getBoundingClientRect().width,
+            opacity: ["leaving", "entering"].map(name => getComputedStyle(frame(name)).opacity) };
+          for (const animation of track.getAnimations({ subtree: true })) {
+            if (animation instanceof CSSAnimation && animation.animationName.startsWith("single-")) animation.finish();
+          }
+          return result;
         });
-      });
+        expect(pair.from * direction).toBeLessThan(0);
+        expect(pair.to * direction).toBeGreaterThan(0);
+        expect(Math.abs(pair.to - pair.from)).toBeCloseTo(pair.width, 0);
+        expect(pair.opacity).toEqual(["1", "1"]);
+        await expect(page.locator("[data-track][data-slide]")).toHaveCount(0);
+        await expect(page.locator(".viewer-frame[aria-current=true]")).toHaveAttribute("data-index", target);
+      }
+      await page.emulateMedia({ reducedMotion: "reduce" });
       await page.keyboard.press("ArrowRight");
-      // Settles back into one clean frame on the new index.
-      await expect(page.locator("[aria-current='true']")).toHaveAttribute("data-index", "2");
-      await expect(page.locator(".viewer-frame--leaving")).toHaveCount(0, { timeout: 3000 });
-      await expect(page.locator(".viewer-frame--entering")).toHaveCount(0);
-      const beats = await page.evaluate(() => window.__fade);
-      // Out beat first (leaver alone, index uncommitted), then the in
-      // beat (incoming alone, index committed) — the frames never share
-      // a fade and never wipe (clip-path stays 'none').
-      const outBeat = beats.findIndex((s) => s[0] === "1" && s[1] === "0");
-      const inBeat = beats.findIndex((s) => s[0] === "0" && s[1] === "1" && s[2] === "2");
-      expect(outBeat).toBeGreaterThanOrEqual(0);
-      expect(inBeat).toBeGreaterThan(outBeat);
-      expect(beats.some((s) => s[0] === "1" && s[1] === "1")).toBe(false);
+      await expect(page.locator(".viewer-frame[aria-current=true]")).toHaveAttribute("data-index", "2");
+      await expect(page.locator("[data-track][data-slide]")).toHaveCount(0);
+    });
+
+    test("extended range is reserved for the photograph on the stage", async ({
+      page,
+    }) => {
+      await dismissCurtain(page);
+      const ranges = await page.evaluate(() => {
+        if (!CSS.supports("dynamic-range-limit", "standard")) return null;
+        const limit = (el: Element) => getComputedStyle(el).getPropertyValue("dynamic-range-limit");
+        const images = [...document.querySelectorAll("img")];
+        return {
+          root: limit(document.documentElement),
+          stage: [...new Set(images.filter((img) => img.closest(".viewer-frame")).map(limit))],
+          elsewhere: [...new Set(images.filter((img) => !img.closest(".viewer-frame")).map(limit))],
+          stageCount: images.filter((img) => img.closest(".viewer-frame")).length,
+        };
+      });
+      // An engine without the property has nothing to limit.
+      test.skip(ranges === null, "dynamic-range-limit is not supported by this browser");
+      expect(ranges!.root).toBe("standard");
+      expect(ranges!.stageCount).toBeGreaterThan(0);
+      expect(ranges!.stage).toEqual(["no-limit"]);
+      expect(ranges!.elsewhere.filter((value) => value !== "standard")).toEqual([]);
+    });
+
+    test("one-by-one keeps the photograph under the finger for the whole swipe", async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.context().addInitScript(
+        (slug) =>
+          window.localStorage.setItem(
+            `manorama:view:${slug}`,
+            JSON.stringify({ mode: "single" }),
+          ),
+        SLUG,
+      );
+      await dismissCurtain(page);
+      const stage = page.locator("[data-stage]");
+      await expect(stage).toHaveClass(/mode-single/);
+      const box = (await stage.boundingBox())!;
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+      const current = page.locator(".viewer-frame[aria-current=true]");
+      const track = page.locator("[data-track]");
+      // Where the three frames sit, measured from the track's own left edge.
+      const lefts = () => track.evaluate((el) => {
+        const origin = el.getBoundingClientRect().left;
+        const active = el.querySelector<HTMLElement>('.viewer-frame[aria-current="true"]')!;
+        const left = (frame: Element | null) => frame ? Math.round(frame.getBoundingClientRect().left - origin) : null;
+        const next = active.nextElementSibling?.classList.contains("viewer-frame") ? active.nextElementSibling : null;
+        return {
+          drag: el.getAttribute("data-drag"),
+          current: left(active),
+          next: left(next),
+          nextOpacity: next ? getComputedStyle(next).opacity : null,
+          width: Math.round(el.getBoundingClientRect().width),
+        };
+      });
+      const drag = async (dx: number, steps: number, hold: number) => {
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        await page.mouse.move(cx + dx, cy, { steps });
+        if (hold) await page.waitForTimeout(hold);
+      };
+      const rested = async (index: string) => {
+        await expect(track).not.toHaveAttribute("data-drag", /.*/);
+        await expect(track).not.toHaveAttribute("data-slide", /.*/);
+        await expect(current).toHaveAttribute("data-index", index);
+        expect((await lefts()).current).toBe(0);
+      };
+
+      // Mid-swipe, before the finger lifts: the photograph has travelled
+      // with it and the next one is alongside, a stage width away.
+      const far = -Math.round(box.width * 0.45);
+      await drag(far, 8, 150);
+      const mid = await lefts();
+      expect(mid.drag).toBe("active");
+      expect(mid.current).toBe(far + 6);
+      expect(mid.next).toBe(far + 6 + mid.width);
+      expect(mid.nextOpacity).toBe("1");
+      await expect(current).toHaveAttribute("data-index", "1");
+      // The release finishes the journey from there; it does not restart it.
+      await page.addStyleTag({ content: ".viewer-track--single[data-slide] .viewer-frame { animation-play-state: paused; }" });
+      await page.mouse.up();
+      const leaving = await page.locator("[data-track][data-slide]").evaluate((el) => {
+        const frame = el.querySelector<HTMLElement>(".viewer-frame--leaving")!;
+        const left = Math.round(frame.getBoundingClientRect().left - el.getBoundingClientRect().left);
+        for (const animation of el.getAnimations({ subtree: true })) {
+          if (animation instanceof CSSAnimation && animation.animationName.startsWith("single-")) animation.finish();
+        }
+        return left;
+      });
+      expect(leaving).toBe(far + 6);
+      await rested("2");
+
+      // A short, slow drag is a change of mind: it springs back.
+      await drag(-30, 4, 150);
+      expect((await lefts()).current).toBe(-24);
+      await page.mouse.up();
+      await rested("2");
+
+      // A quick flick the same short distance carries through.
+      await page.addStyleTag({ content: ".viewer-track--single[data-slide] .viewer-frame { animation-play-state: running !important; }" });
+      await drag(60, 3, 0);
+      await page.mouse.up();
+      await rested("1");
+
+      // Past the first photograph there is nothing to bring in.
+      await drag(200, 6, 150);
+      const edge = await lefts();
+      expect(edge.current).toBeGreaterThan(0);
+      expect(edge.current).toBeLessThan(80);
+      await page.mouse.up();
+      await rested("1");
+
+      // Reduced motion: nothing rides the finger, the swipe still steps.
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await drag(-120, 4, 0);
+      expect((await lefts()).drag).toBeNull();
+      await page.mouse.up();
+      await rested("2");
     });
 
     test("vertical view complements Strip without pairing or altering source proportions", async ({

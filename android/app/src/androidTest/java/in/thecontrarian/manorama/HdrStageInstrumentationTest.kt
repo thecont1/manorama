@@ -147,6 +147,67 @@ class HdrStageInstrumentationTest {
         }
     }
 
+    private fun settled(method: String, data: JSObject, run: (com.getcapacitor.PluginCall) -> Unit): SettlingCall {
+        val outcome = SettlingCall()
+        run(object : com.getcapacitor.PluginCall(null, "HdrStage", method, method, data) {
+            override fun resolve(d: JSObject?) { outcome.resolve(d) }
+            override fun resolve() { outcome.resolve() }
+            override fun reject(m: String?) { outcome.reject(m) }
+        })
+        assertTrue("$method must settle", outcome.await())
+        assertEquals(null, outcome.rejected)
+        return outcome
+    }
+
+    @Test
+    fun the_photograph_follows_its_twin_and_brightness_only_ever_ramps() {
+        // Window.desiredHdrHeadroom is the ramp; it arrived with Android 15.
+        assumeTrue(Build.VERSION.SDK_INT >= 35)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val plugin = activityPlugin(scenario)
+            val box = JSObject()
+            box.put("url", "file://" + hdrFile.absolutePath)
+            box.put("x", 20.0); box.put("y", 40.0); box.put("width", 300.0); box.put("height", 200.0)
+            settled("show", box) { plugin.show(it) }
+            fun photograph(activity: android.app.Activity): ImageView {
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                val parent = (activity as BridgeActivity).bridge.webView.parent as ViewGroup
+                for (i in 0 until parent.childCount) (parent.getChildAt(i) as? ImageView)?.let { return it }
+                throw AssertionError("no native photograph among ${content.childCount} children")
+            }
+            // It arrives at standard range, where the swap cannot be seen.
+            var first = 0f
+            scenario.onActivity { first = it.window.desiredHdrHeadroom }
+            assertTrue("arrives at or just above standard range, was $first", first >= 1f && first < 1.5f)
+            Thread.sleep(1000)
+            var full = 0f
+            scenario.onActivity { full = it.window.desiredHdrHeadroom }
+            assertTrue("eases up to the photograph's own range, was $full", full > 1.5f)
+
+            val to = JSObject()
+            to.put("x", -100.0); to.put("y", 40.0)
+            settled("move", to) { plugin.move(it) }
+            scenario.onActivity { activity ->
+                val density = activity.resources.displayMetrics.density
+                assertEquals(-120f * density, photograph(activity).translationX, 0.5f)
+                assertEquals(0f, photograph(activity).translationY, 0.5f)
+                // Moving costs it nothing.
+                assertEquals(full, activity.window.desiredHdrHeadroom, 0.01f)
+                assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.window.colorMode)
+            }
+
+            settled("dim", JSObject()) { plugin.dim(it) }
+            scenario.onActivity { activity ->
+                assertEquals(1f, activity.window.desiredHdrHeadroom, 0.01f)
+                // Still on screen, still in HDR mode: only the range changed.
+                assertNotNull(photograph(activity))
+                assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.window.colorMode)
+            }
+            settled("hide", JSObject()) { plugin.hide(it) }
+            scenario.onActivity { assertEquals("the system chooses again", 0f, it.window.desiredHdrHeadroom, 0.01f) }
+        }
+    }
+
     @Test
     fun hiding_immediately_after_show_still_settles_the_show_call() {
         assumeTrue(Build.VERSION.SDK_INT >= 34)
