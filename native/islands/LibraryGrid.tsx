@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'hono/jsx'
 import type { Child } from 'hono/jsx/dom'
 import { deviceImageDpr } from '../../packages/core/image-staging'
-import { layoutWall, wallAspect, wallOptionsFor } from '../lib/library-wall'
+import { layoutWall, wallAspect, wallOptionsFor } from '../../packages/core/photo-wall'
 
 const place = (element: HTMLElement, name: string, value: string) => {
   if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value)

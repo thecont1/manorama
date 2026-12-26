@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { WALL_MAX_ASPECT, WALL_MIN_ASPECT, layoutWall, wallAspect, wallOptionsFor, type WallBox } from './library-wall'
+import { WALL_MAX_ASPECT, WALL_MIN_ASPECT, layoutWall, layoutWallRows, pickerWallOptions, visibleWallRows, wallAspect, wallOptionsFor, type WallBox } from './photo-wall'
 
 const hang = (aspects: number[], width: number, pixelRatio = 3) => {
   const options = wallOptionsFor(width, pixelRatio)
@@ -114,5 +114,44 @@ describe('layoutWall', () => {
     expect(layoutWall(mixed, 0, wallOptionsFor(0, 3))).toBeNull()
     expect(layoutWall([], 408, wallOptionsFor(408, 3))).toBeNull()
     expect(hang(Array.from({ length: 500 }, (_, index) => mixed[index % mixed.length]), 408).wall.boxes).toHaveLength(500)
+  })
+})
+
+describe('the photo picker wall', () => {
+  const gallery = Array.from({ length: 240 }, (_, index) => mixed[index % mixed.length])
+
+  test('fills every row but the last around the size the picker asks for', () => {
+    for (const [width, target, ratio] of [[375, 97, 3], [408, 109, 3], [1440, 108, 2], [1440, 216, 2], [2560, 115, 1]] as const) {
+      const wall = layoutWall(gallery, width, pickerWallOptions(width, target, ratio))!
+      expect(wall.boxes).toHaveLength(gallery.length)
+      for (let row = 0; row < wall.rows - 1; row++) {
+        const boxes = wall.boxes.filter((box) => box.row === row)
+        expect(Math.abs(boxes.at(-1)!.x + boxes.at(-1)!.width - width)).toBeLessThan(0.0005)
+        expect(boxes[0].height).toBeGreaterThan(target / 1.5)
+        expect(boxes[0].height).toBeLessThan(target * 1.4 + 1)
+      }
+    }
+  })
+
+  test('a gallery shorter than one row keeps the asked size', () => {
+    const wall = layoutWall([1.5, 1.5], 1440, pickerWallOptions(1440, 108, 1))!
+    expect(wall.boxes.map((box) => [box.width, box.height])).toEqual([[162, 108], [162, 108]])
+  })
+
+  test('mounts only the rows a scrolled pane shows, whatever their heights', () => {
+    const items = gallery.map((aspect, id) => ({ id, width: aspect * 1000, height: 1000 }))
+    const { rows, height } = layoutWallRows(items, 408, pickerWallOptions(408, 109, 3))
+    expect(rows.flatMap((row) => row.cells.map((cell) => cell.item.id))).toEqual(items.map((item) => item.id))
+    for (const top of [0, 500, height / 2, height - 700]) {
+      const { start, end } = visibleWallRows(rows, top, 700)
+      for (const [index, row] of rows.entries()) {
+        if (row.top < top + 700 && row.top + row.height > top) {
+          expect(index).toBeGreaterThanOrEqual(start)
+          expect(index).toBeLessThanOrEqual(end)
+        }
+      }
+      expect(end - start).toBeLessThan(16)
+    }
+    expect(visibleWallRows([], 0, 700)).toEqual({ start: 0, end: -1 })
   })
 })

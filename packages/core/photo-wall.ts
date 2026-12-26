@@ -1,6 +1,6 @@
-/** Justified rows for the Library wall.
+/** Justified rows: the wall the Library and every photo picker hang on.
  *
- *  Every cover keeps its own proportions and every complete row runs the full
+ *  Every photograph keeps its own proportions and every complete row runs the full
  *  width of the pane, so photographs hang against each other with only a
  *  seam between them. Nothing is cropped to make a row fit: the row's height
  *  is the one unknown, solved from the aspect ratios in it.
@@ -26,6 +26,11 @@ export type WallOptions = {
   maxTileWidth: number
   /** Device pixels per CSS px; edges snap to whole device pixels. */
   pixelRatio: number
+  /** The shortest edge a tile may have. Defaults to the 44px a Library tile
+   *  needs for its actions target. */
+  minTileEdge?: number
+  /** Most tiles one row may hold. Defaults to the Library's 12. */
+  maxTilesPerRow?: number
 }
 
 export type WallBox = { x: number; y: number; width: number; height: number; row: number }
@@ -70,6 +75,23 @@ export const wallOptionsFor = (width: number, pixelRatio: number, paneHeight?: n
   }
 }
 
+/** Rows for a photo picker. `targetRowHeight` is the viewport-relative size
+ *  the picker asks for. A contact sheet is denser than the Library and its
+ *  tiles carry no title, so rows may run shorter and hold more. */
+export const pickerWallOptions = (width: number, targetRowHeight: number, pixelRatio: number): WallOptions => {
+  const target = Math.max(48, Number.isFinite(targetRowHeight) ? targetRowHeight : 48)
+  return {
+    gap: 2,
+    targetRowHeight: target,
+    maxRowHeight: target * 1.4,
+    minTileWidth: 44,
+    maxTileWidth: Math.max(1, width),
+    pixelRatio: Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1,
+    minTileEdge: 32,
+    maxTilesPerRow: Math.max(12, Math.ceil(width / (target * WALL_MIN_ASPECT)) + 1),
+  }
+}
+
 type Row = { start: number; end: number; height: number; filled: boolean }
 
 export const layoutWall = (aspects: readonly number[], width: number, options: WallOptions): WallLayout | null => {
@@ -82,10 +104,12 @@ export const layoutWall = (aspects: readonly number[], width: number, options: W
   const sums = [0]
   for (const ratio of ratios) sums.push(sums[sums.length - 1] + ratio)
   const { gap, targetRowHeight: target, minTileWidth, maxTileWidth } = options
+  const minTileEdge = options.minTileEdge ?? MIN_TILE_EDGE
+  const maxTilesPerRow = options.maxTilesPerRow ?? MAX_TILES_PER_ROW
   const maxRowHeight = Math.max(options.maxRowHeight, target)
   // A shared row is never so short that its narrowest allowed cover drops
   // below the touch target.
-  const minRowHeight = Math.max(target * 0.5, MIN_TILE_EDGE / WALL_MIN_ASPECT)
+  const minRowHeight = Math.max(target * 0.5, minTileEdge / WALL_MIN_ASPECT)
 
   const rowFor = (start: number, end: number): { row: Row; cost: number } | null => {
     const available = paneWidth - (end - start - 1) * gap
@@ -116,14 +140,14 @@ export const layoutWall = (aspects: readonly number[], width: number, options: W
     }
     // A lone panorama in a very narrow pane keeps a usable tile and floats
     // inside it.
-    return { row: { start, end, height: Math.max(height, MIN_TILE_EDGE), filled }, cost }
+    return { row: { start, end, height: Math.max(height, minTileEdge), filled }, cost }
   }
 
   const best = new Array<number>(count + 1).fill(Infinity)
   const chosen = new Array<Row | null>(count + 1).fill(null)
   best[0] = 0
   for (let end = 1; end <= count; end++) {
-    for (let start = end - 1; start >= Math.max(0, end - MAX_TILES_PER_ROW); start--) {
+    for (let start = end - 1; start >= Math.max(0, end - maxTilesPerRow); start--) {
       const candidate = rowFor(start, end)
       if (!candidate) break
       // Adding covers only shortens the row further.
@@ -160,4 +184,38 @@ export const layoutWall = (aspects: readonly number[], width: number, options: W
     y += height + (rowIndex < rows.length - 1 ? gap : 0)
   })
   return { boxes, height: tidy(y), rows: rows.length }
+}
+
+export type WallRow<I> = { cells: { item: I; x: number; width: number }[]; top: number; height: number }
+
+/** The same wall as whole rows, for a list that mounts only what is on
+ *  screen. */
+export const layoutWallRows = <I extends { width: number; height: number }>(
+  items: readonly I[],
+  width: number,
+  options: WallOptions,
+): { rows: WallRow<I>[]; height: number } => {
+  const wall = layoutWall(items.map((item) => wallAspect(item.width, item.height)), width, options)
+  const rows: WallRow<I>[] = []
+  wall?.boxes.forEach((box, index) => {
+    const row = rows[box.row] ??= { cells: [], top: box.y, height: box.height }
+    row.cells.push({ item: items[index]!, x: box.x, width: box.width })
+  })
+  return { rows, height: wall?.height ?? 0 }
+}
+
+/** The rows a scrolled viewport shows, with `overscan` rows either side. */
+export const visibleWallRows = (
+  rows: readonly { top: number; height: number }[],
+  scrollTop: number,
+  viewportHeight: number,
+  overscan = 1,
+): { start: number; end: number } => {
+  if (!rows.length) return { start: 0, end: -1 }
+  const top = Math.max(0, scrollTop)
+  const found = rows.findIndex((row) => row.top + row.height > top)
+  const first = found < 0 ? rows.length - 1 : found
+  let last = first
+  while (last + 1 < rows.length && rows[last + 1]!.top <= top + viewportHeight) last += 1
+  return { start: Math.max(0, first - overscan), end: Math.min(rows.length - 1, last + overscan) }
 }
