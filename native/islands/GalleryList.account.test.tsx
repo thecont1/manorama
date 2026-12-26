@@ -43,6 +43,17 @@ const settle = async () => {
   }
 }
 
+/** Galleries that live on other devices sit in a register that starts
+ *  folded; open it the way an owner would. */
+const openOtherDevices = async (container: HTMLElement) => {
+  const toggle = container.querySelector<HTMLButtonElement>('#native-elsewhere-title')
+  if (toggle?.getAttribute('aria-expanded') === 'false') {
+    toggle.click()
+    await settle()
+  }
+  return container.querySelector('[data-other-devices]') as HTMLElement
+}
+
 let dom: Window
 let previousGetPlatform: typeof Capacitor.getPlatform
 beforeAll(() => {
@@ -1034,7 +1045,7 @@ describe('signed-in account area', () => {
     expect(container.innerHTML).toContain('Your address is now manorama.xyz/fieldnotes')
   })
 
-  test('Local galleries from other devices are pill tiles in the Library — no cover, no path', async () => {
+  test('galleries on other devices are a folded register below the wall — no cover, no path', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -1060,7 +1071,11 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
-    const section = container.querySelector('[data-local-galleries]') as HTMLElement | null
+    // Nothing on this phone: no Local section, and the register is folded.
+    expect(container.querySelector('[data-local-galleries]')).toBeNull()
+    expect(container.querySelector('[data-other-devices] .lib-device-card')).toBeNull()
+    expect(container.querySelector('#native-elsewhere-title')?.textContent).toContain('On other devices (2)')
+    const section = await openOtherDevices(container)
     expect(section).not.toBeNull()
     const tiles = [...section!.querySelectorAll<HTMLElement>('.lib-device-card')]
     expect(tiles).toHaveLength(2)
@@ -1096,7 +1111,7 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
-    const section = container.querySelector('[data-local-galleries]') as HTMLElement
+    const section = await openOtherDevices(container)
     expect(section.querySelectorAll('.lib-device-card')).toHaveLength(2)
     const menuButton = (label: string) =>
       [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
@@ -1130,7 +1145,7 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
-    const section = container.querySelector('[data-local-galleries]') as HTMLElement
+    const section = await openOtherDevices(container)
     const menuButton = (label: string) =>
       [...container.querySelectorAll<HTMLButtonElement>('.m-sheet button')].find((button) => button.textContent === label)
 
@@ -1157,7 +1172,7 @@ describe('signed-in account area', () => {
     expect(section.querySelectorAll('.lib-device-card')).toHaveLength(1)
   })
 
-  test('a Free account sees Local galleries in its shared allowance', async () => {
+  test('a Free account sees the galleries on its other devices', async () => {
     installLocalStorage()
     signInStorage()
     stubFetch({
@@ -1168,7 +1183,7 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
 
-    expect(container.querySelector('[data-local-galleries]')).not.toBeNull()
+    expect(await openOtherDevices(container)).not.toBeNull()
     expect(container.textContent).toContain('Living room folder')
   })
 
@@ -1192,6 +1207,7 @@ describe('signed-in account area', () => {
     const { container } = mountAccount({ billing: entitlement('pro') })
     await settle()
 
+    await openOtherDevices(container)
     const opener = [...container.querySelectorAll<HTMLButtonElement>('.lib-device-open')]
       .find((button) => button.textContent === 'Published selects')
     expect(opener).not.toBeUndefined()
@@ -1679,7 +1695,8 @@ describe('signed-in account area', () => {
     stubFetch({ galleries: json({ galleries: Array.from({ length: 5 }, (_, index) => accountSummary({ slug: `album-${index}`, title: `Album ${index}` })) }) })
     const { container } = mountAccount({ billing: entitlement('free') })
     await settle()
-    expect(container.querySelectorAll('.native-gallery-list > li')).toHaveLength(5)
+    // Cloud galleries only: this device's Local records hang on a wall of their own.
+    expect(container.querySelectorAll('#native-cloud-list > li')).toHaveLength(5)
     // The plan line at the foot is the warning now — every gallery still lists.
     const foot = container.querySelector('.native-lib-foot')
     expect(foot?.textContent).toContain('5 galleries')

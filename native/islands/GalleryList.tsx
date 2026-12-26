@@ -412,6 +412,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const [showAllPinned, setShowAllPinned] = useState(false)
   const [cloudOpen, setCloudOpen] = useState(true)
   const [localOpen, setLocalOpen] = useState(true)
+  const [elsewhereOpen, setElsewhereOpen] = useState(false)
   const [hiddenOpen, setHiddenOpen] = useState(false)
   const [loaded, setLoaded] = useState<ReturnType<typeof loadedGallery> | null>(null)
   const manifest = loaded?.manifest ?? null
@@ -3047,59 +3048,51 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
             ) : null}
           </div>
         ) : null}
-        {(ownLocalGalleries.length + standaloneDeviceGalleries.length) > 0 ? (
-          /* This phone's own records open the shared viewer over the copied
-             originals; mirror rows are title, count and the device pill.
-             Neither is a subscription entitlement. */
+        {localCatalogue && ownLocalGalleries.length > 0 ? (
+          /* Only what is on this device hangs here: its records open the
+             shared viewer over the copied originals, and their covers join
+             the same wall as Cloud galleries. Not a subscription entitlement. */
           <section aria-labelledby="native-local-title" class="native-account" data-local-galleries>
             <h2 class="lib-section-heading"><button type="button" id="native-local-title" class="lib-section-title lib-hidden-toggle" aria-expanded={localOpen ? 'true' : 'false'} aria-controls="native-local-list" onClick={() => setLocalOpen((open) => !open)}>
               <SectionChevron open={localOpen} />
-              Local galleries <span class="lib-hidden-count">({ownLocalGalleries.length + standaloneDeviceGalleries.length})</span>
+              Local galleries <span class="lib-hidden-count">({ownLocalGalleries.length})</span>
             </button></h2>
             {localOpen ? (
-              <ul id="native-local-list" class="lib-device-grid">
-                {localCatalogue ? ownLocalGalleries.map((record) => {
+              <NativeLibraryGrid id="native-local-list" paneHeight={wallPaneHeight}>
+                {ownLocalGalleries.map((record) => {
                   const item = coverItemFor(record)
-                  if (item && !isReferencedRecord(record) && offlineStore === productionOfflineGalleryStore) {
-                    return <li key={record.id} class="native-gallery-list native-folder-card" data-gallery-card={`device:${record.id}`}>
-                      <article class="lib-card native-library-compact-card">
-                      <span class="native-library-tile-frame">
-                      <LibraryCover galleryId={localCoverGalleryId(record.id)} title={record.title} loader={libraryLoader}
-                        images={[{ id: item.id, libraryOnly: localCoverIdentity(item.id), filename: 'cover.jpg',
-                          src: '', alt: '', width: item.width ?? 1024, height: item.height ?? 1024 }]}
-                        onOpen={() => void enterLocalGallery(record)} />
-                      </span>
+                  // A linked Camera Roll record owns no bytes to draw from.
+                  const cover = item && !isReferencedRecord(record) && offlineStore === productionOfflineGalleryStore ? item : undefined
+                  return <li key={record.id} class="native-folder-card" data-gallery-card={`device:${record.id}`} data-read-only={record.readOnly ? 'true' : undefined}>
+                    <article class="lib-card native-library-compact-card" data-cover-width={cover ? cover.width ?? 1024 : undefined} data-cover-height={cover ? cover.height ?? 1024 : undefined}>
+                      <CompactCoverLongPress onMenu={() => setLocalMenuRecord(record)}>
+                        <LibraryCover galleryId={localCoverGalleryId(record.id)} title={record.title} loader={libraryLoader}
+                          images={cover ? [{ id: cover.id, libraryOnly: localCoverIdentity(cover.id), filename: 'cover.jpg',
+                            src: '', alt: '', width: cover.width ?? 1024, height: cover.height ?? 1024 }] : []}
+                          onOpen={() => void enterLocalGallery(record)} />
+                      </CompactCoverLongPress>
                       <div class="lib-card-head"><button type="button" class="lib-card-menu" aria-label={`${record.title} actions`}
                         aria-haspopup="dialog" onClick={() => setLocalMenuRecord(record)}><span aria-hidden="true">···</span></button>
                       </div>
-                      </article>
-                    </li>
-                  }
-                  return deviceTileCard(
-                  {
-                    id: record.id,
-                    title: record.title,
-                    itemCount: record.itemCount,
-                    deviceId: localCatalogue.deviceId,
-                    sourceKind: record.sourceKind,
-                    readOnly: record.readOnly,
-                    updatedAt: record.lastSeenAt,
-                  },
-                  devices,
-                  {
-                    onOpen: () => void enterLocalGallery(record),
-                    action: (
-                      <button
-                        type="button"
-                        class="lib-card-menu"
-                        aria-label={`${record.title} actions`}
-                        aria-haspopup="dialog"
-                        onClick={() => setLocalMenuRecord(record)}
-                      ><span aria-hidden="true">···</span></button>
-                    ),
-                  },
-                  )
-                }) : null}
+                    </article>
+                  </li>
+                })}
+              </NativeLibraryGrid>
+            ) : null}
+          </section>
+        ) : null}
+        {standaloneDeviceGalleries.length > 0 ? (
+          /* A gallery that lives on another device has no photograph here:
+             the synced row is a title, a count and the device it is on. It
+             is a register of where the work is, not a wall, and stays folded
+             until asked for. */
+          <section aria-labelledby="native-elsewhere-title" class="native-account" data-other-devices>
+            <h2 class="lib-section-heading"><button type="button" id="native-elsewhere-title" class="lib-section-title lib-hidden-toggle" aria-expanded={elsewhereOpen ? 'true' : 'false'} aria-controls="native-elsewhere-list" onClick={() => setElsewhereOpen((open) => !open)}>
+              <SectionChevron open={elsewhereOpen} />
+              On other devices <span class="lib-hidden-count">({standaloneDeviceGalleries.length})</span>
+            </button></h2>
+            {elsewhereOpen ? (
+              <ul id="native-elsewhere-list" class="lib-elsewhere-list">
                 {standaloneDeviceGalleries.map((gallery) => {
                   const slug = gallery.publicGallerySlug
                   return deviceTileCard(gallery, devices, {

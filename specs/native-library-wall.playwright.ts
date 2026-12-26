@@ -222,9 +222,22 @@ test.describe('phone Library wall', () => {
       expect(Math.abs(ink.menu[3])).toBeLessThan(1)
       expect(ink.clear).toBe(true)
     }
-    const mirror = page.locator('#native-local-list .lib-device-card')
+    // A gallery that lives on the Mac is not a tile on this phone's wall.
+    // It waits in a folded register: one line, no cover, nowhere to open.
+    await expect(page.locator('#native-local-list')).toHaveCount(0)
+    const register = page.locator('#native-elsewhere-title')
+    await expect(register).toHaveAttribute('aria-expanded', 'false')
+    await expect(register).toContainText('On other devices (1)')
+    await register.click()
+    const mirror = page.locator('#native-elsewhere-list .lib-device-card')
     await expect(mirror).toHaveCount(1)
     await expect(mirror.locator('.lib-device-open')).toHaveCount(0)
+    await expect(mirror.locator('img')).toHaveCount(0)
+    const line = (await mirror.boundingBox())!
+    expect(line.height).toBeLessThan(80)
+    expect(line.height).toBeGreaterThanOrEqual(44)
+    await register.click()
+    await expect(mirror).toHaveCount(0)
     const trigger = tiles.first().getByRole('button', { name: 'Study 0 actions' })
     await trigger.focus()
     await page.keyboard.press('Enter')
