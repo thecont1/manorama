@@ -190,8 +190,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
   return <main class="desktop-shell library-lock-shell">
     <div class="desktop-titlebar" data-tauri-drag-region />
     <section class="library-lock-panel" aria-labelledby="library-lock-title">
-      <LockBrand />
-      <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}>Library</h1>
+      <h1 id="library-lock-title" ref={headingRef} tabIndex={-1}><LockBrand /></h1>
       {state === 'active' ? (
         <>
           <form class="library-lock-form" onSubmit={(event) => void submit(event)}>

@@ -1073,6 +1073,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   height: auto;
   margin: 0 0 20px -13px;
 }
+.library-lock-panel h1 > .library-lock-brand { margin-bottom: 0; }
 html.light .library-lock-brand { filter: brightness(0); }
 .library-lock-panel h1:focus { outline: none; }
 .library-lock-panel h1 {
