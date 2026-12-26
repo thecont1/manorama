@@ -81,6 +81,8 @@ The compare rules live in `app/lib/source-freshness.ts` and are platform-free, s
 
 **Throttle.** `SOURCE_CHECK_INTERVAL_MS` is 24 hours. `sourceCheckDue` treats a missing or unparseable stamp as due. `{ force: true }` bypasses it for a manual check. The stamp (`last_source_check_at`, `migrations/0020_gallery_source_check.sql`) is written **before** the listing — a failed probe still spent the provider call, so the throttle must account for it.
 
+**Requested refresh.** Pulling the native Library down (`native/lib/pull-refresh.ts`) and the desktop Refresh command (`app/lib/refresh-command.ts`, and `window.__manoramaRefresh` for the macOS menu) reload the account lists, then run the same compare with `force`. `sourceCheckDueOnRequest` skips only sources checked in the last minute. A requested refresh that fails keeps the Library as it stood and says so. In the desktop's offline Library the command asks to sync. It does nothing while a gallery is open, and it replaces the webview's page reload, which would close the gallery and lock the offline Library. The web Library keeps the browser's own reload.
+
 **Device verdicts.** MEGA, Ente and Proton answer `device` *without* stamping the check, so an un-keyed device cannot suppress another device's listing. A shell that holds the key performs the compare locally and reports the verdict back with `{ reported: 'changed' | 'unchanged' | 'unknown' }`; that report is what stamps the check.
 
 **Client trigger.** `app/islands/Admin.tsx` runs the probe on Library load for every editable, source-backed gallery whose check is due. The probes are strictly sequential, every failure is swallowed, and the only visible effect is a silent `refetchLibrary()` when something actually moved — a source check must never make the Library slower or louder. The native and desktop shells run the same effect against their own account endpoints.
@@ -186,7 +188,7 @@ The Dropbox app needs the scopes for OAuth sign-in plus public shared-link metad
 
 ### Thumbnail sizes
 
-Manifests record each provider's small thumbnail. The picker wall measures the tile it is painting and, for tiles on screen that need more device pixels, asks the provider's proxy for a larger copy (`packages/core/thumbnail-rendition.ts`). The small picture stays until a larger one arrives, and stays for good when the provider has none. The larger copy is only painted: it is not written to the Vault or the manifest. Encrypted sources have no URL to ask at and keep the preview they were scanned with.
+Manifests record each provider's small thumbnail. The picker wall measures the tile it is painting and, for tiles on screen that need more device pixels, asks the provider's proxy for a larger copy (`packages/core/thumbnail-rendition.ts`). The small picture stays until a larger one has arrived and been decoded; the larger one is then brought up over it, so a tile that has shown a photograph is never blank again. The small picture stays for good when the provider has none. The larger copy is only painted: it is not written to the Vault or the manifest. Encrypted sources have no URL to ask at and keep the preview they were scanned with.
 
 ### Google Drive
 
