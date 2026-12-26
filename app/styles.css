@@ -460,6 +460,14 @@ a.m-actionrow, button.m-actionrow { cursor: pointer; }
 
 * { box-sizing: border-box; }
 html, body { width: 100%; min-height: 100%; margin: 0; background: #0a0a0a; }
+/* Extended range belongs to the photograph being looked at. Walls,
+   pickers, covers, filmstrips and the curtain hold to standard range, so
+   a grid of thumbnails never out-shines the interface around it; the
+   stage then shows each photograph at everything its file carries. This
+   limits how bright pixels are displayed and touches no bytes. A web view
+   that cannot show extended range ignores both rules. */
+:root { dynamic-range-limit: standard; }
+.viewer-frame :is(img, video) { dynamic-range-limit: no-limit; }
 body { overflow: hidden; }
 body.gallery-entered { overflow: hidden; }
 button, input { font: inherit; }

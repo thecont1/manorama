@@ -1594,6 +1594,29 @@ for (const vp of viewports) {
       await expect(page.locator("[data-track][data-slide]")).toHaveCount(0);
     });
 
+    test("extended range is reserved for the photograph on the stage", async ({
+      page,
+    }) => {
+      await dismissCurtain(page);
+      const ranges = await page.evaluate(() => {
+        if (!CSS.supports("dynamic-range-limit", "standard")) return null;
+        const limit = (el: Element) => getComputedStyle(el).getPropertyValue("dynamic-range-limit");
+        const images = [...document.querySelectorAll("img")];
+        return {
+          root: limit(document.documentElement),
+          stage: [...new Set(images.filter((img) => img.closest(".viewer-frame")).map(limit))],
+          elsewhere: [...new Set(images.filter((img) => !img.closest(".viewer-frame")).map(limit))],
+          stageCount: images.filter((img) => img.closest(".viewer-frame")).length,
+        };
+      });
+      // An engine without the property has nothing to limit.
+      test.skip(ranges === null, "dynamic-range-limit is not supported by this browser");
+      expect(ranges!.root).toBe("standard");
+      expect(ranges!.stageCount).toBeGreaterThan(0);
+      expect(ranges!.stage).toEqual(["no-limit"]);
+      expect(ranges!.elsewhere.filter((value) => value !== "standard")).toEqual([]);
+    });
+
     test("one-by-one keeps the photograph under the finger for the whole swipe", async ({
       page,
     }) => {
