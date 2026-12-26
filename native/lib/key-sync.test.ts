@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
-import { cachedVaultKey, cacheVaultKey, configureKeyVault, createVault } from '../../app/lib/key-vault'
+import { cachedVaultKey, cacheVaultKey, configureKeyVault, createVault, unwrapSourceForVault, wrapSourceForVault } from '../../app/lib/key-vault'
 import { NativeGalleryKeyStore, type NativeKeyStorage } from './gallery-key-store'
 import {
   NoKeyVaultError, UnlockLinkError, WrongPassphraseError, clearKeySync, galleryKeyEpoch, installNativeKeyVault, isKeySyncEnrolled, retireKeySync,
@@ -170,9 +170,24 @@ describe('unlocking encrypted galleries across devices', () => {
 
   test('a synced record moved onto another gallery never enters custody', async () => {
     await seedFromMac()
-    // Pre-binding records carry no gallery in their tag; emulate the swap
-    // the album check exists for by serving one gallery's record for both.
+    // Current records authenticate the gallery id as well as the link.
     server.keys.set(NIGHT.slug, server.keys.get(COAST.slug)!)
+    const phone = device()
+    phone.use()
+    const result = await unlockWithPassphrase(PASSPHRASE, galleries, phone.store)
+    expect(result.unlocked).toBe(1)
+    expect(await phone.store.get(COAST.id)).toBe(COAST_KEY)
+    expect(await phone.store.get(NIGHT.id)).toBeNull()
+  })
+
+  test('a legacy record opens without a gallery binding but only enters custody for its own album', async () => {
+    await seedFromMac()
+    const key = (await cachedVaultKey())!
+    const legacy = await wrapSourceForVault(key, COAST_KEY)
+    expect(await unwrapSourceForVault(key, legacy, NIGHT.id)).toBe(COAST_KEY)
+    for (const { slug } of [COAST, NIGHT]) {
+      server.keys.set(slug, { ...legacy, updatedAt: server.keys.get(slug)!.updatedAt })
+    }
     const phone = device()
     phone.use()
     const result = await unlockWithPassphrase(PASSPHRASE, galleries, phone.store)
