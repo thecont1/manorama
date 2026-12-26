@@ -1,0 +1,253 @@
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { configureKeyVault } from '../../app/lib/key-vault'
+import { NativeGalleryKeyStore, type NativeKeyStorage } from './gallery-key-store'
+import {
+  NoKeyVaultError, UnlockLinkError, WrongPassphraseError, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled,
+  lockedGalleryIds, resetGalleryKeySubscribers, syncGalleryKeysIfEnrolled, turnOnKeySync, unlockHints, unlockWithLink, unlockWithPassphrase,
+  type KeySyncGallery,
+} from './key-sync'
+
+class MemoryStorage implements NativeKeyStorage {
+  readonly values = new Map<string, string>()
+  async getItem(key: string) { return this.values.get(key) ?? null }
+  async setItem(key: string, value: string) { this.values.set(key, value) }
+  async removeItem(key: string) { this.values.delete(key) }
+}
+
+const COAST = { id: '0123456789abcdef0123456789abcde1', slug: 'coast', sourceUrl: 'https://mega.nz/folder/AbCdEf12' }
+const NIGHT = { id: '0123456789abcdef0123456789abcde2', slug: 'night', sourceUrl: 'https://mega.nz/folder/ZyXwVu98' }
+const PLAIN = { id: '0123456789abcdef0123456789abcde3', slug: 'plain', sourceUrl: 'https://www.dropbox.com/scl/fo/abc/def?rlkey=x' }
+const COAST_KEY = `${COAST.sourceUrl}#Y29hc3Qtc2VjcmV0LWtleQ`
+const NIGHT_KEY = `${NIGHT.sourceUrl}#bmlnaHQtc2VjcmV0LWtleQ`
+const galleries: KeySyncGallery[] = [COAST, NIGHT, PLAIN]
+const PASSPHRASE = 'harbour lights'
+
+/** The server as the API sees it: ciphertext and KDF parameters only. */
+let server: { vault: Record<string, unknown> | null; keys: Map<string, Record<string, unknown>>; bodies: string[]; down: boolean }
+const globals = globalThis as Record<string, unknown>
+const previousLocalStorage = globals.localStorage
+
+/** One device: its own secure storage for gallery keys and the vault key. */
+const device = () => {
+  const storage = new MemoryStorage()
+  const store = new NativeGalleryKeyStore(storage)
+  const use = () => configureKeyVault({
+    slot: {
+      read: () => storage.getItem('vk'),
+      write: (value) => storage.setItem('vk', value),
+      clear: () => storage.removeItem('vk'),
+    },
+    request: async (path, init) => {
+      if (server.down) return new Response('{}', { status: 503 })
+      const body = typeof init?.body === 'string' ? init.body : ''
+      if (body) server.bodies.push(body)
+      const stamp = () => new Date(Date.now() + server.bodies.length).toISOString()
+      if (path === '/api/account/key-vault') {
+        if (init?.method === 'PUT') {
+          const { expectedUpdatedAt, ...record } = JSON.parse(body)
+          if ((server.vault?.updatedAt ?? null) !== expectedUpdatedAt) return new Response(JSON.stringify({ error: 'conflict', vault: server.vault }), { status: 409 })
+          server.vault = { ...record, updatedAt: stamp() }
+          return new Response(JSON.stringify({ vault: server.vault }))
+        }
+        return new Response(JSON.stringify({ vault: server.vault }))
+      }
+      const slug = decodeURIComponent(path.split('/')[3]!)
+      if (init?.method === 'PUT') {
+        const { expectedUpdatedAt, ...wrapped } = JSON.parse(body)
+        if ((server.keys.get(slug)?.updatedAt ?? null) !== expectedUpdatedAt) return new Response('{}', { status: 409 })
+        server.keys.set(slug, { ...wrapped, updatedAt: stamp() })
+        return new Response(JSON.stringify({ ok: true }))
+      }
+      return new Response(JSON.stringify({ key: server.keys.get(slug) ?? null }))
+    },
+  })
+  return { storage, store, use }
+}
+
+beforeEach(() => {
+  // An island mounted by an earlier file in this process may still be
+  // listening; its re-render has no document here.
+  resetGalleryKeySubscribers()
+  server = { vault: null, keys: new Map(), bodies: [], down: false }
+  const flags = new Map<string, string>()
+  globals.localStorage = {
+    getItem: (key: string) => flags.get(key) ?? null,
+    setItem: (key: string, value: string) => { flags.set(key, value) },
+    removeItem: (key: string) => { flags.delete(key) },
+  }
+})
+afterAll(() => {
+  if (previousLocalStorage === undefined) delete globals.localStorage
+  else globals.localStorage = previousLocalStorage
+  configureKeyVault({ slot: null, request: null })
+})
+
+/** A Mac that holds both keys turns sync on. */
+const seedFromMac = async () => {
+  const mac = device()
+  mac.use()
+  await mac.store.put(COAST.id, COAST_KEY)
+  await mac.store.put(NIGHT.id, NIGHT_KEY)
+  const result = await turnOnKeySync(PASSPHRASE, galleries, mac.store)
+  return { mac, result }
+}
+
+describe('unlocking encrypted galleries across devices', () => {
+  test('one passphrase entry on a new device unlocks every synced gallery', async () => {
+    const { result } = await seedFromMac()
+    expect(result).toEqual({ unlocked: 0, shared: 2 })
+
+    const phone = device()
+    phone.use()
+    expect(await lockedGalleryIds(galleries, phone.store)).toEqual(new Set([COAST.id, NIGHT.id]))
+    expect(await unlockHints(galleries)).toEqual({ vaultExists: true, synced: new Set([COAST.id, NIGHT.id]) })
+    const before = galleryKeyEpoch()
+    expect(await unlockWithPassphrase(PASSPHRASE, galleries, phone.store)).toEqual({ unlocked: 2, shared: 0 })
+    expect(await phone.store.get(COAST.id)).toBe(COAST_KEY)
+    expect(await phone.store.get(NIGHT.id)).toBe(NIGHT_KEY)
+    expect(await lockedGalleryIds(galleries, phone.store)).toEqual(new Set())
+    expect(galleryKeyEpoch()).toBeGreaterThan(before)
+    expect(await isKeySyncEnrolled()).toBe(true)
+  })
+
+  test('nothing the server receives contains a key, a link or the passphrase', async () => {
+    await seedFromMac()
+    const phone = device()
+    phone.use()
+    await unlockWithPassphrase(PASSPHRASE, galleries, phone.store)
+    expect(server.bodies.length).toBeGreaterThan(0)
+    for (const body of server.bodies) {
+      for (const secret of [PASSPHRASE, 'Y29hc3Qtc2VjcmV0LWtleQ', 'bmlnaHQtc2VjcmV0LWtleQ', 'mega.nz']) expect(body.includes(secret)).toBe(false)
+    }
+  })
+
+  test('a wrong passphrase unlocks nothing and enrols nothing', async () => {
+    await seedFromMac()
+    const phone = device()
+    phone.use()
+    await expect(unlockWithPassphrase('harbor lights', galleries, phone.store)).rejects.toBeInstanceOf(WrongPassphraseError)
+    expect(await phone.store.get(COAST.id)).toBeNull()
+    expect(await isKeySyncEnrolled()).toBe(false)
+  })
+
+  test('an account without a vault says so instead of creating one on unlock', async () => {
+    const phone = device()
+    phone.use()
+    expect(await unlockHints(galleries)).toEqual({ vaultExists: false, synced: new Set() })
+    await expect(unlockWithPassphrase(PASSPHRASE, galleries, phone.store)).rejects.toBeInstanceOf(NoKeyVaultError)
+    expect(server.vault).toBeNull()
+  })
+
+  test('an enrolled device unlocks a gallery added elsewhere without asking again', async () => {
+    const mac = device()
+    mac.use()
+    await mac.store.put(COAST.id, COAST_KEY)
+    await turnOnKeySync(PASSPHRASE, galleries, mac.store)
+    const phone = device()
+    phone.use()
+    expect(await unlockWithPassphrase(PASSPHRASE, galleries, phone.store)).toEqual({ unlocked: 1, shared: 0 })
+    // Later the Mac gains another encrypted gallery and shares it quietly.
+    mac.use()
+    await mac.store.put(NIGHT.id, NIGHT_KEY)
+    expect(await syncGalleryKeysIfEnrolled(galleries, mac.store)).toEqual({ unlocked: 0, shared: 1 })
+    // The phone's next Library load picks it up with no prompt.
+    phone.use()
+    expect(await syncGalleryKeysIfEnrolled(galleries, phone.store)).toEqual({ unlocked: 1, shared: 0 })
+    expect(await phone.store.get(NIGHT.id)).toBe(NIGHT_KEY)
+  })
+
+  test('a device that never entered the passphrase stays out of the quiet pass', async () => {
+    await seedFromMac()
+    const phone = device()
+    phone.use()
+    expect(await syncGalleryKeysIfEnrolled(galleries, phone.store)).toBeNull()
+    expect(await phone.store.get(COAST.id)).toBeNull()
+  })
+
+  test('a synced record moved onto another gallery never enters custody', async () => {
+    await seedFromMac()
+    // Pre-binding records carry no gallery in their tag; emulate the swap
+    // the album check exists for by serving one gallery's record for both.
+    server.keys.set(NIGHT.slug, server.keys.get(COAST.slug)!)
+    const phone = device()
+    phone.use()
+    const result = await unlockWithPassphrase(PASSPHRASE, galleries, phone.store)
+    expect(result.unlocked).toBe(1)
+    expect(await phone.store.get(COAST.id)).toBe(COAST_KEY)
+    expect(await phone.store.get(NIGHT.id)).toBeNull()
+  })
+
+  test('a read-only gallery is unlocked here but never written to the vault', async () => {
+    const mac = device()
+    mac.use()
+    await mac.store.put(COAST.id, COAST_KEY)
+    await turnOnKeySync(PASSPHRASE, [{ ...COAST, readOnly: true }], mac.store)
+    expect(server.keys.has(COAST.slug)).toBe(false)
+  })
+
+  test('an outage leaves custody untouched and retries on the next pass', async () => {
+    const { mac } = await seedFromMac()
+    const phone = device()
+    phone.use()
+    await unlockWithPassphrase(PASSPHRASE, [COAST], phone.store)
+    server.down = true
+    expect(await syncGalleryKeysIfEnrolled(galleries, phone.store)).toEqual({ unlocked: 0, shared: 0 })
+    expect(await unlockHints(galleries)).toEqual({ vaultExists: false, synced: new Set() })
+    server.down = false
+    expect(await syncGalleryKeysIfEnrolled(galleries, phone.store)).toEqual({ unlocked: 1, shared: 0 })
+    expect(await mac.store.get(NIGHT.id)).toBe(NIGHT_KEY)
+  })
+
+  test('a new sync passphrase needs six characters; an existing one is never second-guessed', async () => {
+    const mac = device()
+    mac.use()
+    await mac.store.put(COAST.id, COAST_KEY)
+    await expect(turnOnKeySync('short', galleries, mac.store)).rejects.toBeInstanceOf(UnlockLinkError)
+    expect(server.vault).toBeNull()
+    await turnOnKeySync('sixsix', galleries, mac.store)
+    expect(server.vault).not.toBeNull()
+    const phone = device()
+    phone.use()
+    await phone.store.put(NIGHT.id, NIGHT_KEY)
+    await expect(turnOnKeySync('wrong one', galleries, phone.store)).rejects.toBeInstanceOf(WrongPassphraseError)
+    expect(await turnOnKeySync('sixsix', galleries, phone.store)).toEqual({ unlocked: 1, shared: 1 })
+  })
+
+  test('sign-out forgets the vault key along with the sync notes', async () => {
+    const { mac } = await seedFromMac()
+    expect(await isKeySyncEnrolled()).toBe(true)
+    await clearKeySync()
+    expect(await isKeySyncEnrolled()).toBe(false)
+    expect(await mac.storage.getItem('vk')).toBeNull()
+  })
+})
+
+describe('unlocking one gallery from its link', () => {
+  const opener = (answer: string | Error) => async () => {
+    if (answer instanceof Error) throw answer
+    return { sourceUrl: answer, dispose() {} }
+  }
+
+  test('the provider link or the full Manorama link both unlock', async () => {
+    const phone = device()
+    phone.use()
+    const before = galleryKeyEpoch()
+    await unlockWithLink(COAST, `  ${COAST_KEY} `, phone.store, opener(COAST.sourceUrl))
+    expect(await phone.store.get(COAST.id)).toBe(COAST_KEY)
+    expect(galleryKeyEpoch()).toBe(before + 1)
+    const manorama = `https://manorama.xyz/owner/night#source=${encodeURIComponent(NIGHT_KEY)}&gallery=${NIGHT.id}`
+    await unlockWithLink(NIGHT, manorama, phone.store, opener(NIGHT.sourceUrl))
+    expect(await phone.store.get(NIGHT.id)).toBe(NIGHT_KEY)
+  })
+
+  test('a link without its key, for another album, or that does not open is refused before custody', async () => {
+    const phone = device()
+    phone.use()
+    await expect(unlockWithLink(COAST, COAST.sourceUrl, phone.store, opener(COAST.sourceUrl))).rejects.toThrow('needs the key')
+    await expect(unlockWithLink(COAST, 'not a link', phone.store, opener(COAST.sourceUrl))).rejects.toThrow('needs the key')
+    await expect(unlockWithLink(COAST, NIGHT_KEY, phone.store, opener(NIGHT.sourceUrl))).rejects.toThrow('different album')
+    await expect(unlockWithLink(COAST, COAST_KEY, phone.store, opener(new Error('decrypt failed')))).rejects.toThrow('did not open')
+    await expect(unlockWithLink(COAST, COAST_KEY, phone.store, opener(NIGHT.sourceUrl))).rejects.toThrow('different album')
+    expect(await phone.store.get(COAST.id)).toBeNull()
+  })
+})

@@ -10,6 +10,7 @@ import { authErrorMessage, beginProviderSignIn, getSessionAppUserId, installNati
 import { applyTheme, readStoredTheme, storeTheme, type Theme } from '../app/lib/owner-theme'
 import { configureEncryptedDisplayKeyStore } from '../app/lib/encrypted-display'
 import { nativeGalleryKeyStore } from './lib/gallery-key-store'
+import { installNativeKeyVault } from './lib/key-sync'
 import { installLibraryMetricsHook } from './lib/library-metrics'
 import { initGlassBend } from './lib/glass-bend'
 import './styles.css'
@@ -24,6 +25,9 @@ if (!root) throw new Error('Native app root is missing')
 // present before first paint, not after module evaluation.
 
 const apiBase = import.meta.env.VITE_API_BASE || 'https://manorama.xyz'
+// The owner's key vault reaches the account API with this device's session
+// and keeps its key in the secure store, beside the gallery keys.
+installNativeKeyVault(apiBase)
 
 // Tier-A bend is a no-op off Android — the module gates itself on UA,
 // feDisplacementMap support and a single-segment viewport before the
