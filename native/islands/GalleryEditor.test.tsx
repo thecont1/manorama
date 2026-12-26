@@ -636,33 +636,36 @@ describe('gallery editor', () => {
     const scroll = stubScrollMetrics(container, 375, 812)
     await settle()
 
-    // Every item is 1200×800, so at the 97px viewport-relative row height
-    // each cell is 145.5px wide: two per row, 500 rows, 48,500px tall.
+    // Every item is 1200×800 and the target row is 97px, so three to a row
+    // fill 375px best: 333 full rows at about 82px and one photograph over.
     const grid = container.querySelector('.native-editor-virtual') as HTMLElement
-    expect(grid.style.height).toBe('48500px')
-    const rows = [...container.querySelectorAll('[data-editor-row]')]
-    expect(rows.length).toBeGreaterThan(1)
-    expect(rows.length).toBeLessThan(500)
-    // Rows 0–9 are the visible window plus overscan: 10 rows × 2 cells.
-    expect(container.querySelectorAll('.native-global-cell')).toHaveLength(20)
+    const total = parseFloat(grid.style.height)
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-editor-row]')]
     expect(rows[0].getAttribute('data-editor-row')).toBe('0')
-    expect((rows[0] as HTMLElement).style.top).toBe('0px')
-    expect((rows[1] as HTMLElement).style.top).toBe('97px')
-    expect(rows[rows.length - 1].getAttribute('data-editor-row')).toBe('9')
-    // Early photographs are mounted; far-off ones are not.
+    expect(rows[0].style.top).toBe('0px')
+    const rowHeight = parseFloat(rows[0].style.height)
+    expect(rowHeight).toBeGreaterThan(97 / 1.4)
+    expect(rowHeight).toBeLessThan(97 * 1.4)
+    expect(Math.abs(parseFloat(rows[1].style.top) - (rowHeight + 2))).toBeLessThan(.01)
+    // A full row runs edge to edge, 2px apart.
+    const items = [...rows[0].querySelectorAll<HTMLElement>('.native-editor-item')]
+    expect(items).toHaveLength(3)
+    expect(Math.abs(parseFloat(items[2].style.left) + parseFloat(items[2].style.width) - (375))).toBeLessThan(.01)
+    expect(Math.abs(parseFloat(items[1].style.left) - parseFloat(items[0].style.width) - (2))).toBeLessThan(.01)
+    // Only the visible window plus a row of overscan is mounted.
+    expect(rows.length).toBe(Math.ceil(812 / (rowHeight + 2)) + 1)
     expect(container.querySelector('[data-photo="manifest-p0"]')).not.toBeNull()
-    expect(container.querySelector('[data-photo="manifest-p50"]')).toBeNull()
+    expect(container.querySelector('[data-photo="manifest-p100"]')).toBeNull()
 
-    scroll.scrollTo(24250)
+    scroll.scrollTo(total / 2)
     await settle()
-    const scrolledRows = [...container.querySelectorAll('[data-editor-row]')]
-    expect(scrolledRows[0].getAttribute('data-editor-row')).toBe('249')
-    expect(scrolledRows[scrolledRows.length - 1].getAttribute('data-editor-row')).toBe('259')
-    expect(container.querySelectorAll('.native-global-cell')).toHaveLength(22)
-    expect(container.querySelector('[data-photo="manifest-p498"]')).not.toBeNull()
+    const scrolledRows = [...container.querySelectorAll<HTMLElement>('[data-editor-row]')]
+    expect(parseFloat(scrolledRows[0].style.top)).toBeLessThan(total / 2)
+    expect(parseFloat(scrolledRows.at(-1)!.style.top)).toBeGreaterThan(total / 2 + 812 - rowHeight)
+    expect(container.querySelector('[data-photo="manifest-p500"]')).not.toBeNull()
     expect(container.querySelector('[data-photo="manifest-p0"]')).toBeNull()
     // The mount stays a fragment of the gallery, not the gallery.
-    expect(container.querySelectorAll('.native-global-cell')).toHaveLength(22)
+    expect(container.querySelectorAll('.native-global-cell').length).toBeLessThan(45)
   })
 
   test('mouse drag moves only under a fine pointer; otherwise cells are not draggable', async () => {

@@ -213,7 +213,7 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
 
 ### 2. P1 /arrange and /adapt - hang the wall
 
-- [x] `native/lib/library-wall.ts` solves justified rows from aspect ratios,
+- [x] `packages/core/photo-wall.ts` solves justified rows from aspect ratios,
   pane width and pixel ratio alone; `native/islands/LibraryGrid.tsx` measures
   the pane and hands each tile its box. No row spans, panorama breaks or
   shortest-column packing. Keep newest-first data order, DOM order, visual
@@ -226,6 +226,11 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   pane that scrolls inside its own fold region (laptop pose) also limits a
   row to 55% of its visible height, so more than one row shows. Never count
   the hinge or an adjacent pane.
+- [x] Hang the inside of a gallery the same way. `app/components/ui/PhotoWall.tsx`
+  carries the solver to the viewer's picker, Reorder, Global View, Post to X
+  and linked Local galleries; the native editor lays out the same rows and
+  mounts only those on screen. The size slider sets the row height the wall
+  aims for. Camera Roll keeps its fixed-height matrix until its own redesign.
 - [x] A pin adds a photostrip above the wall when online, or offline only
   for a complete matching Vault copy. A cover alone never creates a strip.
   Keep the wall tile, pin order and tapped frame position in either case.

@@ -148,8 +148,16 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1376, height: 1032
     await expect(cells.first()).toBeVisible()
     const cellCount = await cells.count()
     expect(cellCount).toBeGreaterThan(1)
-    const heights = await cells.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)))
-    expect(new Set(heights).size).toBe(1)
+    // Rows are justified: photographs that share a top edge share a height.
+    const heightsByRow = await cells.evaluateAll((nodes) => {
+      const rows = new Map<number, Set<number>>()
+      for (const node of nodes) {
+        const { top, height } = node.getBoundingClientRect()
+        rows.set(Math.round(top), (rows.get(Math.round(top)) ?? new Set()).add(Math.round(height)))
+      }
+      return [...rows.values()].map((heights) => heights.size)
+    })
+    expect(new Set(heightsByRow)).toEqual(new Set([1]))
     const overlaps = await cells.evaluateAll((nodes) => {
       const rects = nodes.map((node) => ({ key: node.getAttribute('data-order-key'), rect: node.getBoundingClientRect() }))
       const collisions: string[] = []

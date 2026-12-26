@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import type { EventAssetDimensions } from '../../../packages/core/event-clustering'
+import { wallTile } from '../ui/PhotoWall'
 import type { EventAssetClient, EventAssetPhoto } from './asset-window'
 
 const GUESSED_WIDTH = 1200
@@ -59,7 +60,8 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
     : scanDimensions[id] ?? { width: GUESSED_WIDTH, height: GUESSED_HEIGHT }
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
   return <span ref={ref} class={`viewer-filmstrip-item event-curation-cell${active ? ' is-active' : ''}`}
-    style={{ aspectRatio: `${dims.width} / ${dims.height}` }}>
+    {...wallTile(dims.width, dims.height)}
+    style={`aspect-ratio: ${dims.width} / ${dims.height}`}>
     <button type="button" class="event-curation-open" aria-label={active ? 'Current photograph' : 'Inspect photograph'}
       aria-current={active ? 'true' : 'false'} onClick={onOpen}>
       {photo?.src ? <img src={photo.src} alt="" loading="lazy" width={photo.width} height={photo.height}

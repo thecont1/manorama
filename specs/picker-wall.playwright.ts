@@ -1,0 +1,176 @@
+import { deflateSync, crc32 } from 'node:zlib'
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+
+const base = process.env.GALLERY_URL ?? 'http://localhost:5174'
+const owner = process.env.GALLERY_OWNER ?? 'thecontrarian'
+
+/** A real bitmap of the size asked for, so the never-enlarge rule is tested
+ *  against pixels rather than a declared width. */
+const png = (width: number, height: number, tone: number) => {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    const size = Buffer.alloc(4)
+    size.writeUInt32BE(data.length)
+    const sum = Buffer.alloc(4)
+    sum.writeUInt32BE(crc32(body))
+    return Buffer.concat([size, body, sum])
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 0, 0, 0, 0], 8)
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width, tone)])
+  return `data:image/png;base64,${Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.concat(Array(height).fill(row)))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')}`
+}
+
+const SHAPES = [[4, 3], [3, 2], [2, 3], [3, 4], [16, 9], [1, 1], [3, 1], [3, 2], [2, 3], [4, 3]] as const
+const COUNT = 47
+const TINY = 5
+
+const signIn = async (context: BrowserContext) => {
+  await expect.poll(async () => (await context.request.get(`${base}/.dev-seed/login`, { maxRedirects: 0, timeout: 15_000 })).status(),
+    { timeout: 35_000, intervals: [1000, 2000] }).toBe(302)
+}
+
+const spawn = async (context: BrowserContext) => {
+  const slug = `wall-qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const images = Array.from({ length: COUNT }, (_, index) => {
+    const [w, h] = SHAPES[index % SHAPES.length]!
+    const unit = index === TINY ? 40 : 480 / Math.max(w, h)
+    const src = png(Math.round(w * unit), Math.round(h * unit), 60 + (index * 37) % 170)
+    return { id: `${slug}-${index}`, filename: `${index}.png`, src, width: w * 600, height: h * 600, alt: `${index}`, c2pa: false, placeholder: src }
+  })
+  const response = await context.request.post(`${base}/.dev-seed/spawn`, {
+    data: { accountId: 'dbid:AAATESTowner1', galleries: [{ slug, durable: true, images }] },
+  })
+  const body = await response.json() as { results: { ok: boolean; reason?: string }[] }
+  expect(body.results[0]?.ok, body.results[0]?.reason).toBe(true)
+  return slug
+}
+
+const openPicker = async (page: Page, slug: string) => {
+  await page.goto(`${base}/${owner}/${slug}`, { waitUntil: 'domcontentloaded' })
+  await expect(page.locator('.gallery-shell')).toBeVisible({ timeout: 20_000 })
+  const curtain = page.locator('[data-curtain]')
+  if (await curtain.isVisible()) {
+    await curtain.click()
+    await expect(curtain).toBeHidden()
+  }
+  await page.locator('[data-chrome-position]').click()
+  await expect(page.locator('.photo-wall[data-wall]')).toBeVisible({ timeout: 10_000 })
+}
+
+const readWall = (page: Page) => page.locator('.photo-wall').evaluate((track) => {
+  const pane = track.getBoundingClientRect()
+  return {
+    width: pane.width,
+    tiles: [...track.children].map((tile) => {
+      const box = tile.getBoundingClientRect()
+      return { x: box.left - pane.left, y: box.top - pane.top, width: box.width, height: box.height, aspect: Number((tile as HTMLElement).dataset.wallAspect) }
+    }),
+  }
+})
+
+const expectWall = ({ width, tiles }: Awaited<ReturnType<typeof readWall>>) => {
+  expect(tiles).toHaveLength(COUNT)
+  const rows: (typeof tiles)[] = []
+  for (const tile of tiles) {
+    const row = rows.at(-1)
+    if (row && Math.abs(row[0]!.y - tile.y) < .5) row.push(tile)
+    else rows.push([tile])
+  }
+  expect(rows.length).toBeGreaterThan(2)
+  rows.forEach((row, index) => {
+    const last = row.at(-1)!
+    if (index < rows.length - 1) expect(Math.abs(last.x + last.width - width), `row ${index} reaches the edge`).toBeLessThan(1)
+    if (index) expect(Math.abs(row[0]!.y - rows[index - 1]![0]!.y - rows[index - 1]![0]!.height - 2)).toBeLessThan(.6)
+    row.forEach((tile, at) => {
+      expect(Math.abs(tile.height - row[0]!.height)).toBeLessThan(.6)
+      expect(Math.abs(tile.width / tile.height - tile.aspect), `row ${index} keeps its proportions`).toBeLessThan(.06)
+      expect(Math.abs(tile.x - (at ? row[at - 1]!.x + row[at - 1]!.width + 2 : 0))).toBeLessThan(.6)
+    })
+  })
+  return rows
+}
+
+for (const viewport of [{ width: 375, height: 812 }, { width: 1440, height: 900 }, { width: 2560, height: 1440 }]) {
+  test(`${viewport.width}: the picker and Reorder hang the gallery as one wall`, async ({ browser }) => {
+    test.setTimeout(90_000)
+    const context = await browser.newContext({ viewport })
+    await signIn(context)
+    const slug = await spawn(context)
+    const page = await context.newPage()
+    try {
+      await openPicker(page, slug)
+      const browse = await readWall(page)
+      expectWall(browse)
+      if (process.env.WALL_SHOTS) await page.waitForTimeout(500)
+      if (process.env.WALL_SHOTS) await page.screenshot({ path: `${process.env.WALL_SHOTS}/picker-${viewport.width}.png` })
+      expect(await page.locator('[data-grid-active]').evaluate((node) => getComputedStyle(node, '::after').boxShadow)).toMatch(/rgb\(252, 15, 192\).*inset/)
+
+      // No bitmap is drawn past its own pixels; the 40px one floats.
+      const tiny = page.locator('[data-grid-item]').nth(TINY).locator('img')
+      await tiny.scrollIntoViewIfNeeded()
+      await expect.poll(() => tiny.evaluate((node) => Math.round(node.getBoundingClientRect().width))).toBe(40)
+      for (const picture of await page.locator('[data-grid-item] img').evaluateAll((nodes) => (nodes as HTMLImageElement[])
+        .filter((node) => node.complete && node.naturalWidth).map((node) => ({ w: node.getBoundingClientRect().width, h: node.getBoundingClientRect().height, nw: node.naturalWidth, nh: node.naturalHeight })))) {
+        expect(picture.w).toBeLessThanOrEqual(picture.nw + 1)
+        expect(picture.h).toBeLessThanOrEqual(picture.nh + 1)
+      }
+
+      // Switching mode moves nothing.
+      await page.getByRole('button', { name: 'Switch to Reorder Photos' }).click()
+      await expect(page.locator('.viewer-edit-cell')).toHaveCount(COUNT, { timeout: 20_000 })
+      await expect.poll(async () => (await readWall(page)).tiles.map((tile) => Math.round(tile.width))).toEqual(browse.tiles.map((tile) => Math.round(tile.width)))
+
+      // Down carries the held photograph into the next row.
+      const rows = expectWall(await readWall(page))
+      const cells = page.locator('.viewer-edit-cell [data-grid-item]')
+      await page.locator('.viewer-filmstrip-frame').evaluate((frame) => { frame.scrollTop = 0 })
+      const first = await cells.first().getAttribute('data-image-id')
+      await cells.first().click()
+      await page.keyboard.press('ArrowDown')
+      await expect(cells.nth(rows[0]!.length)).toHaveAttribute('data-image-id', first!)
+      expectWall(await readWall(page))
+      await page.keyboard.press('Escape')
+
+      if (viewport.width > 720) {
+        // The slider re-hangs the wall while it is dragged, before release.
+        const slider = page.getByRole('slider', { name: 'Photograph size' })
+        const before = expectWall(await readWall(page)).length
+        await slider.evaluate((node) => {
+          (node as HTMLInputElement).value = '24'
+          node.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await expect.poll(async () => expectWall(await readWall(page)).length).toBeGreaterThan(before)
+
+        // A dragged photograph settles under the pointer and stays there.
+        await slider.evaluate((node) => {
+          (node as HTMLInputElement).value = '12'
+          node.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await page.locator('.viewer-filmstrip-frame').evaluate((frame) => { frame.scrollTop = 0 })
+        const from = (await cells.nth(1).boundingBox())!
+        const moving = await cells.nth(1).getAttribute('data-image-id')
+        const to = (await cells.nth(4).boundingBox())!
+        await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 })
+        const order = () => cells.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-image-id')))
+        const settled = await order()
+        expect(settled.indexOf(moving)).toBeGreaterThan(1)
+        for (let tremor = 0; tremor < 6; tremor++) await page.mouse.move(to.x + to.width / 2 + tremor % 2, to.y + to.height / 2)
+        expect(await order()).toEqual(settled)
+        await page.mouse.up()
+        expectWall(await readWall(page))
+      }
+    } finally {
+      await context.close()
+    }
+  })
+}

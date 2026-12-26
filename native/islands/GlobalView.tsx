@@ -14,6 +14,7 @@ import {
   GridThumbLoader,
 } from '../lib/global-view'
 import '../styles/global-view.css'
+import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
 import { galleryDisplayName } from '../lib/gallery-title'
 
 type Store = Pick<OfflineGalleryStore, 'gridGallery' | 'listGridGalleries' | 'readThumbnail'>
@@ -99,7 +100,7 @@ const FrameCell = ({
       data-grid-frame
       data-index={frame.index}
       aria-current={active ? 'true' : undefined}
-      style={`aspect-ratio: ${Math.max(1, frame.width)} / ${Math.max(1, frame.height)}`}
+      {...wallTile(frame.width, frame.height)}
       onClick={() => onOpen({ owner: gallery.owner, slug: gallery.slug }, frame.index)}
       aria-label={`${gallery.title}, photo ${frame.index + 1} of ${gallery.frames.length}`}
     >
@@ -323,7 +324,7 @@ export default function GlobalView({
         <div class="native-global-scroll" ref={gridRef} data-global-scroll>
           {galleries.map((gallery) => (
             <section class="native-global-gallery" key={gallery.galleryId}>
-              <div class="native-global-grid" role="list">
+              <PhotoWall class="native-global-grid" role="list">
                 {gallery.frames.map((frame) => (
                   <FrameCell
                     key={frame.id}
@@ -343,7 +344,7 @@ export default function GlobalView({
                     onOpen={onOpenFrame}
                   />
                 ))}
-              </div>
+              </PhotoWall>
             </section>
           ))}
         </div>

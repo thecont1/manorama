@@ -24,6 +24,7 @@ import { pushOverlay } from '../../app/lib/overlay-stack'
 import { GridThumbLoader } from '../lib/global-view'
 import type { OfflineObjectUrlProvider } from '../lib/offline-gallery'
 import '../styles/global-view.css'
+import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
 import '../styles/post-to-x.css'
 
 /**
@@ -156,6 +157,7 @@ const PostCell = ({
       ref={cellRef}
       type="button"
       class={`native-global-cell${selected ? ' is-active' : ''}`}
+      {...wallTile(photo.width, photo.height)}
       aria-pressed={selected ? 'true' : 'false'}
       aria-label={`${selected ? 'Take out' : 'Choose'} ${photo.alt || photo.filename}, photograph ${index + 1} of ${total}`}
       onClick={() => onPick(photo.id)}
@@ -336,7 +338,7 @@ export default function PostToX({
         ) : photos.length === 0 ? (
           <p class="native-global-note">This gallery has no photographs to post.</p>
         ) : (
-          <div class="native-global-grid" role="list">
+          <PhotoWall class="native-global-grid" role="list">
             {photos.map((photo, index) => (
               <PostCell
                 key={photo.id}
@@ -350,7 +352,7 @@ export default function PostToX({
                 loader={loader}
               />
             ))}
-          </div>
+          </PhotoWall>
         )}
       </div>
 

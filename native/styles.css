@@ -470,12 +470,6 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   -webkit-overflow-scrolling: touch;
 }
 .native-editor-virtual { position: relative; min-width: 100%; }
-.native-editor-row {
-  margin: 0 auto;
-  height: 12dvh;
-  display: flex;
-  align-items: stretch;
-}
 .native-editor .native-global-cell {
   position: relative;
   flex: 0 0 auto;

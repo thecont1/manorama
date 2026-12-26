@@ -12,6 +12,7 @@ import VideoSlide, { formatDuration } from './VideoSlide'
 import { connectionOf, videoMountsFor, type ConnectionLike } from '../lib/video-playback'
 import ViewerChrome from '../components/viewer/ViewerChrome'
 import SettingsSheet from '../components/viewer/SettingsSheet'
+import { PhotoWall, wallTile } from '../components/ui/PhotoWall'
 import PickerEditor, { BROWSE_HINT, loadGalleryItems, loadPickerItemH, PickerEditButton, PickerSizer, savePickerItemH, type PickerEditActions, type PickerEditItem } from '../components/viewer/PickerEditor'
 import { HeicImg } from '../components/ui/HeicImg'
 import OwnerGalleryPanel, { OwnerGalleryHead } from '../components/viewer/OwnerGalleryPanel'
@@ -4152,7 +4153,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
               </div>
             </div>
             <div ref={filmstripFrameRef} class="viewer-filmstrip-frame" onPointerDown={startFilmstripPan} onPointerMove={moveFilmstripPan} onPointerUp={endFilmstripPan} onPointerCancel={endFilmstripPan} onWheel={wheelFilmstrip}>
-              <div class="viewer-filmstrip-track">
+              <PhotoWall class="viewer-filmstrip-track">
                 {images.map((image, imageIndex) => {
                   const video = isVideoItem(image)
                   // Items without rendition variants render their own
@@ -4168,6 +4169,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                     type="button"
                     class={`viewer-filmstrip-item ${imageIndex === gridSel ? 'is-active' : ''}`}
                     data-grid-item
+                    {...wallTile(image.width, image.height)}
                     data-grid-active={imageIndex === gridSel ? 'true' : undefined}
                     data-image-id={image.id}
                     aria-current={imageIndex === gridSel ? 'true' : undefined}
@@ -4179,12 +4181,12 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                     onClick={() => selectFilmstripImage(imageIndex)}
                   >
                     {!video && (image.media || heicNoRendition)
-                      ? <HeicImg src={image.src} preview={heicNoRendition ? null : thumb} media={image.media} previewMedia={image.variants?.[0]?.media} encryptedResolver={encryptedResolver} galleryId={galleryId} filename={image.filename} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />
-                      : <img src={thumb} loading="lazy" alt="" draggable={false} style={{ aspectRatio: `${image.width} / ${image.height}` }} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />}
+                      ? <HeicImg src={image.src} preview={heicNoRendition ? null : thumb} media={image.media} previewMedia={image.variants?.[0]?.media} encryptedResolver={encryptedResolver} galleryId={galleryId} filename={image.filename} loading="lazy" alt="" draggable={false} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />
+                      : <img src={thumb} loading="lazy" alt="" draggable={false} onLoad={(event: Event) => (event.currentTarget as HTMLImageElement).classList.add('is-loaded')} />}
                     {video ? <span class="viewer-filmstrip-badge">▶{formatDuration(image.durationSeconds) ? ` ${formatDuration(image.durationSeconds)}` : ''}</span> : null}
                   </button>
                 })}
-              </div>
+              </PhotoWall>
             </div>
             </>
             )}

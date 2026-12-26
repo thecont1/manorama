@@ -18,9 +18,10 @@ import {
 } from '../../../packages/core/reorder-session'
 import type { MediaReference } from '../../../packages/core/encrypted-source'
 import { HeicImg } from '../ui/HeicImg'
+import { PhotoWall, wallTile } from '../ui/PhotoWall'
 
 /** The picker's owner Edit mode — the retired dashboard overlay's
- *  pick-then-place and hide draft, moved into the photograph matrix the
+ *  pick-then-place and hide draft, moved into the photograph wall the
  *  viewer already renders. The component owns the whole session: fetch
  *  the summary once (loadGalleryItems), render it here, and nothing is
  *  written until Save. */
@@ -282,9 +283,9 @@ export default function PickerEditor({
     announce(`Moved ${moved?.label ?? 'photograph'} to position ${to + 1} of ${next.items.length}.`)
   }
 
-  // A vertical arrow moves the held photograph by a whole matrix row — to
+  // A vertical arrow moves the held photograph by a whole row of the wall — to
   // the cell above or below at the nearest horizontal position, the same
-  // step the picker matrix's wrapped rows imply.
+  // step its rows imply.
   const nudgeRow = (direction: -1 | 1) => {
     const before = sessionRef.current
     if (!before.heldId || saving) return
@@ -333,6 +334,9 @@ export default function PickerEditor({
     lastY: number
     /** The index the drag picked the item up from — where cancel puts it. */
     fromIndex: number
+    /** Where the pointer stood at the last draft move. */
+    movedX: number
+    movedY: number
     /** The cell's pixel box at activation — the ghost's size. */
     width: number
     height: number
@@ -342,6 +346,10 @@ export default function PickerEditor({
   const DRAG_MOUSE_PX = 6
   const DRAG_TOUCH_CANCEL_PX = 10
   const DRAG_HOLD_MS = 350
+  // Each draft move re-hangs the rows, which can slide a different photograph
+  // under a still pointer. Asking for a little travel first stops two of them
+  // trading places on every tremor.
+  const DRAG_REHANG_PX = 8
   const dragRef = useRef<DragState | null>(null)
   const ghostEl = useRef<HTMLElement | null>(null)
   const [dragGhost, setDragGhost] = useState<{ src: string; preview?: string | null; filename: string; media?: MediaReference; previewMedia?: MediaReference; width: number; height: number } | null>(null)
@@ -415,6 +423,7 @@ export default function PickerEditor({
     const zone = 44
     if (drag.lastY < bounds.top + zone) frame.scrollTop -= Math.ceil((bounds.top + zone - drag.lastY) / 6)
     else if (drag.lastY > bounds.bottom - zone) frame.scrollTop += Math.ceil((drag.lastY - bounds.bottom + zone) / 6)
+    if (Math.hypot(event.clientX - drag.movedX, event.clientY - drag.movedY) < DRAG_REHANG_PX) return
     const to = pointerTargetIndex(
       [...frame.querySelectorAll<HTMLElement>('[data-grid-item]')].map((el) => {
         const cell = el.getBoundingClientRect()
@@ -424,7 +433,11 @@ export default function PickerEditor({
       event.clientY,
     )
     const from = sessionRef.current.items.findIndex((item) => item.id === drag.itemId)
-    if (to >= 0 && from >= 0 && to !== from) commitSession(moveHeldItem(sessionRef.current, to))
+    if (to >= 0 && from >= 0 && to !== from) {
+      drag.movedX = event.clientX
+      drag.movedY = event.clientY
+      commitSession(moveHeldItem(sessionRef.current, to))
+    }
   }
 
   const onFramePointerDown = (event: PointerEvent) => {
@@ -443,6 +456,8 @@ export default function PickerEditor({
         lastX: event.clientX,
         lastY: event.clientY,
         fromIndex: -1,
+        movedX: -Infinity,
+        movedY: -Infinity,
         width: 0,
         height: 0,
         active: false,
@@ -609,14 +624,14 @@ export default function PickerEditor({
         onPointerCancel={(event) => { endDrag(event, true); pan.onPointerCancel(event) }}
         onWheel={pan.onWheel}
       >
-        <div class="viewer-filmstrip-track">
+        <PhotoWall class="viewer-filmstrip-track">
           {session.items.map((item, index) => {
             const hidden = hiddenKeys.has(item.orderKey)
             return (
               <div
                 key={item.id}
                 class={`viewer-edit-cell${hidden ? ' is-hidden' : ''}${revealedId === item.id ? ' is-revealed' : ''}`}
-                style={{ aspectRatio: `${Math.max(1, item.width)} / ${Math.max(1, item.height)}`, height: 'var(--picker-item-h)' }}
+                {...wallTile(item.width, item.height)}
               >
                 <button
                   type="button"
@@ -652,7 +667,7 @@ export default function PickerEditor({
               </div>
             )
           })}
-        </div>
+        </PhotoWall>
       </div>
       {/* This mode's own bottom bar — the viewer skips its shared one
           while the editor is mounted. Same title and count as browse,

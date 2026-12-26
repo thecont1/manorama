@@ -1,3 +1,4 @@
+import { PhotoWall } from '../ui/PhotoWall'
 import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import GalleryShell from '../GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../islands/Viewer'
@@ -180,7 +181,7 @@ export default function ReferencedGalleryViewer({ record, client, initialIndex, 
         </div>
       </header>
       <div class="viewer-filmstrip-frame event-curation-picker-frame">
-        <div class="viewer-filmstrip-track">
+        <PhotoWall class="viewer-filmstrip-track">
           {itemIds.map((id) => {
             const index = indexById.get(id) ?? -1
             return <EventAssetPickerPhoto key={id} id={id} active={index === current} client={client}
@@ -193,7 +194,7 @@ export default function ReferencedGalleryViewer({ record, client, initialIndex, 
                 }
               }} />
           })}
-        </div>
+        </PhotoWall>
       </div>
     </section> : null}
   </div>
