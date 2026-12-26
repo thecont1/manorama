@@ -100,7 +100,7 @@ const expectWall = ({ width, tiles }: Awaited<ReturnType<typeof readWall>>) => {
 
 for (const viewport of [{ width: 375, height: 812 }, { width: 1440, height: 900 }, { width: 2560, height: 1440 }]) {
   test(`${viewport.width}: the picker and Reorder hang the gallery as one wall`, async ({ browser }) => {
-    test.setTimeout(90_000)
+    test.setTimeout(150_000)
     const context = await browser.newContext({ viewport })
     await signIn(context)
     const slug = await spawn(context)
@@ -168,6 +168,29 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1440, height: 900 
         expect(await order()).toEqual(settled)
         await page.mouse.up()
         expectWall(await readWall(page))
+
+        // Held at the bottom edge, the wall walks under the pointer and the
+        // photograph keeps finding its new place, however little the hand moves.
+        await slider.evaluate((node) => {
+          (node as HTMLInputElement).value = (node as HTMLInputElement).max
+          node.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await expect.poll(() => page.locator('.viewer-filmstrip-frame').evaluate((frame) => frame.scrollHeight - frame.clientHeight)).toBeGreaterThan(200)
+        await page.locator('.viewer-filmstrip-frame').evaluate((frame) => { frame.scrollTop = 0 })
+        const pane = (await page.locator('.viewer-filmstrip-frame').boundingBox())!
+        const start = (await cells.nth(1).boundingBox())!
+        const carried = await cells.nth(1).getAttribute('data-image-id')
+        const edge = pane.y + pane.height - 4
+        await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(pane.x + pane.width / 2, edge, { steps: 6 })
+        for (let nudge = 0; nudge < 160; nudge++) await page.mouse.move(pane.x + pane.width / 2 + nudge % 2, edge)
+        expect(await page.locator('.viewer-filmstrip-frame').evaluate((frame) => frame.scrollTop)).toBeGreaterThan(200)
+        const landed = (await page.locator(`.viewer-edit-cell [data-image-id="${carried}"]`).boundingBox())!
+        expect(landed.y, 'the held photograph was not left behind').toBeLessThan(edge)
+        expect(landed.y + landed.height).toBeGreaterThan(edge - 2 * landed.height)
+        expect(landed.y + landed.height).toBeGreaterThan(pane.y + pane.height / 2)
+        await page.mouse.up()
       }
     } finally {
       await context.close()

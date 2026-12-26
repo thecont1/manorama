@@ -324,13 +324,16 @@ export default function GlobalView({
         <p class="native-global-note">{emptyNote(tier, current)}</p>
       ) : (
         <div class="native-global-scroll" ref={gridRef} data-global-scroll>
-          {galleries.map((gallery) => (
-            <section class="native-global-gallery" key={gallery.galleryId}>
+          {galleries.map((gallery) => {
+            // Matched by id: a saved copy can predate a reorder, and the same
+            // position online may now be another photograph.
+            const online = gallery.owner === onlineGallery?.selection.owner && gallery.slug === onlineGallery?.selection.slug
+              ? new Map(onlineGallery.manifest.images.map((item) => [item.id, item]))
+              : undefined
+            return <section class="native-global-gallery" key={gallery.galleryId}>
               <PhotoWall class="native-global-grid" role="list">
                 {gallery.frames.map((frame) => {
-                  const image = gallery.owner === onlineGallery?.selection.owner && gallery.slug === onlineGallery?.selection.slug
-                    ? onlineGallery.manifest.images[frame.index]
-                    : undefined
+                  const image = online?.get(frame.id)
                   const video = image ? isVideoItem(image) : false
                   const thumb = image && (isVideoItem(image) ? image.poster.src : image.variants?.[0]?.src ?? image.src)
                   return <FrameCell
@@ -352,7 +355,7 @@ export default function GlobalView({
                 })}
               </PhotoWall>
             </section>
-          ))}
+          })}
         </div>
       )}
     </section>

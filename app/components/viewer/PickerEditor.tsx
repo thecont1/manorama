@@ -421,9 +421,12 @@ export default function PickerEditor({
     if (!frame) return
     const bounds = frame.getBoundingClientRect()
     const zone = 44
+    const scrolledFrom = frame.scrollTop
     if (drag.lastY < bounds.top + zone) frame.scrollTop -= Math.ceil((bounds.top + zone - drag.lastY) / 6)
     else if (drag.lastY > bounds.bottom - zone) frame.scrollTop += Math.ceil((drag.lastY - bounds.bottom + zone) / 6)
-    if (Math.hypot(event.clientX - drag.movedX, event.clientY - drag.movedY) < DRAG_REHANG_PX) return
+    // The wall moved under a still pointer, so what it points at changed too.
+    const scrolled = frame.scrollTop !== scrolledFrom
+    if (!scrolled && Math.hypot(event.clientX - drag.movedX, event.clientY - drag.movedY) < DRAG_REHANG_PX) return
     const to = pointerTargetIndex(
       [...frame.querySelectorAll<HTMLElement>('[data-grid-item]')].map((el) => {
         const cell = el.getBoundingClientRect()
