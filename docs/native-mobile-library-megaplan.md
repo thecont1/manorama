@@ -265,6 +265,9 @@ Account status and its actions remain available. Non-ad viewer behaviour is unch
   encrypted gallery. A locked gallery from another account unlocks in the
   app from its link. The desktop unlock form reaches the same key vault and
   keeps its key in the Keychain.
+- [x] A forgotten sync passphrase is replaced from Settings on any device that
+  holds gallery keys. The old one stops working everywhere; photographs and
+  galleries are untouched.
 - [x] No link is needed on the phone. The desktop's Settings turns sync on for
   every key the computer holds, and a locked gallery's sheet on the phone
   points there and moves on by itself when the key arrives.
