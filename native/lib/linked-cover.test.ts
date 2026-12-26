@@ -73,6 +73,30 @@ describe('linked Camera Roll covers', () => {
     expect(readLinkedCoverSizes()).toEqual({})
   })
 
+  test('a gallery removed while the photo library answers gets neither its cover nor its shape back', async () => {
+    let mutation = 0
+    const written: unknown[] = []
+    const libraryVault = {
+      epoch: () => ({ clear: 0, mutation }),
+      read: async () => undefined,
+      write: async (_scope: unknown, _entry: unknown, _bytes: unknown, guard: { since: { mutation: number } }) => {
+        if (guard.since.mutation !== mutation) throw new Error('stale')
+        written.push(1)
+      },
+    } as unknown as NonNullable<LocalCoverStore['libraryVault']>
+    await expect(vaultLinkedCover({
+      store: { libraryVault, ensureCoverBytes: async () => {}, readThumbnail: async () => undefined },
+      client: { images: async () => {
+        mutation += 1
+        return [{ id: ASSET_ID, url: '/a.jpg', src: RENDITION, width: 1024, height: 683, state: 'ready' }]
+      } },
+      recordId: RECORD_ID, item: { id: ASSET_ID }, readBytes: async () => new Uint8Array([9]),
+      derive: async () => ({ bytes: new Uint8Array([1]), width: 1024, height: 683 }),
+    })).rejects.toThrow('stale')
+    expect(written).toEqual([])
+    expect(readLinkedCoverSizes()).toEqual({})
+  })
+
   test('an undeclared or unreachable Camera Roll rejects without touching the Vault', async () => {
     const { writes, run } = harness(new Error('No reachable Camera Roll is declared'))
     await expect(run()).rejects.toThrow('No reachable Camera Roll')

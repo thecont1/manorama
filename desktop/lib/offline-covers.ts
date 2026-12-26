@@ -26,7 +26,8 @@ import { libraryIdentityFor } from '../../native/lib/library-acquisition'
  * is not a hole in the layout — the tile stays, honestly unpainted, and
  * the next online visit warms what was missing. Corrupt or unexpected
  * bytes are never fatal: a cover is recognition, not evidence, so every
- * failure mode degrades to the same quiet unpainted tile.
+ * failure mode degrades to the same quiet unpainted tile. An unreadable
+ * current record is a miss too, so the earlier cover still gets its turn.
  */
 
 export type OfflineCover = { bytes: Uint8Array; mimeType: string }
@@ -77,7 +78,7 @@ export const resolveOfflineCover = async (
     metadataBytes.fill(0)
     if (!image) return undefined
     const identity = store.libraryVault && typeof image.src === 'string' ? libraryIdentityFor(image) : undefined
-    const current = store.libraryVault && identity ? await readLibraryRecord(store.libraryVault, galleryId, identity) : undefined
+    const current = store.libraryVault && identity ? await readLibraryRecord(store.libraryVault, galleryId, identity).catch(() => undefined) : undefined
     const bytes = current ?? await store.readThumbnail(galleryId, coverEntryId(image.id), { readOnly: true })
     return bytes ? { bytes, mimeType: COVER_MIME_TYPE } : undefined
   }
@@ -93,7 +94,7 @@ export const resolveOfflineCover = async (
   if (store.libraryVault) {
     const detail = await readOfflineCardDetail(store, row).catch(() => undefined)
     if (detail?.coverItemId) {
-      const current = await readLibraryRecord(store.libraryVault, scope, localCoverIdentity(detail.coverItemId))
+      const current = await readLibraryRecord(store.libraryVault, scope, localCoverIdentity(detail.coverItemId)).catch(() => undefined)
       if (current) return { bytes: current, mimeType: COVER_MIME_TYPE }
     }
   }

@@ -218,15 +218,19 @@ export const vaultLocalCover = async (options: {
   assetUrl: string
   readBytes?: (path: string) => Promise<Uint8Array>
   derive?: LocalCoverDeriver
+  /** The Vault's epoch when the caller's own work began, for a caller that
+   *  waits on something else before it gets here. */
+  since?: ReturnType<LibraryVault['epoch']>
 }): Promise<void> => {
   const { store, recordId, item, path, assetUrl } = options
   if (!store.ensureCoverBytes || !recordId || !item.id) return
   const readBytes = options.readBytes
   const derive = options.derive ?? deriveLocalCoverCore
+  const started = options.since
   const ensure: NonNullable<LocalCoverStore['ensureCoverBytes']> = async options => {
     const vault = store.libraryVault
     if (!vault || !options.identity) return store.ensureCoverBytes!(options)
-    const since = vault.epoch()
+    const since = started ?? vault.epoch()
     const hit = await readLibraryRecord(vault, options.galleryId, options.identity)
     if (hit) { hit.fill(0); return }
     const bytes = await options.load()

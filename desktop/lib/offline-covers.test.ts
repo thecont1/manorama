@@ -5,6 +5,7 @@ import { METADATA_ENTRY_ID, offlineGalleryId } from '../../native/lib/offline-ga
 import { LOCAL_COVER_ENTRY_ID, localCoverGalleryId, localCoverIdentity } from './local-covers'
 import { CARD_DETAIL_ENTRY_ID } from './offline-card-details'
 import { coverSourceEntryId } from '../../native/lib/thumbs'
+import type { LibraryVault } from '../../native/lib/library-record'
 import type { SavedRow } from './offline-library'
 
 const cloudRow = (over: Partial<SavedRow & { kind: 'cloud' }> = {}): SavedRow => ({
@@ -160,4 +161,19 @@ test('a folder cover without a stamp or detail confirmation never paints', async
 test('a local row without a derived cover resolves to no cover', async () => {
   const { store } = storeFor({})
   expect(await resolveOfflineCover(store, localRow())).toBeUndefined()
+})
+
+test('an unreadable current record falls back to the earlier cover, cloud and local', async () => {
+  const libraryVault = { read: async () => { throw new Error('damaged') } } as unknown as LibraryVault
+  const galleryId = await offlineGalleryId({ owner: 'owner', slug: 'mist' })
+  const metadata = JSON.parse(new TextDecoder().decode(metadataFor([{ id: 'one' }])))
+  Object.assign(metadata.manifest.images[0], { src: '/api/drive/file?id=one', filename: 'one.jpg' })
+  const cloud = storeFor({
+    [`${galleryId}/${METADATA_ENTRY_ID}`]: new TextEncoder().encode(JSON.stringify(metadata)),
+    [`${galleryId}/${coverEntryId('one')}`]: new Uint8Array([4]),
+  })
+  expect([...(await resolveOfflineCover({ ...cloud.store, libraryVault }, cloudRow()))!.bytes]).toEqual([4])
+  const row = localRow()
+  const local = storeFor(folderCoverEntries(localCoverGalleryId(row.id), 'item-one', [5]))
+  expect([...(await resolveOfflineCover({ ...local.store, libraryVault }, row))!.bytes]).toEqual([5])
 })

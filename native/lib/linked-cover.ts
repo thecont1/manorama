@@ -65,13 +65,16 @@ export const vaultLinkedCover = async (options: {
   derive?: LocalCoverDeriver
 }): Promise<LinkedCoverSize | null> => {
   const { store, client, recordId, item } = options
+  // Taken before the photo library is asked: a gallery removed while it
+  // answers must not get its cover, or its shape, back.
+  const since = store.libraryVault?.epoch()
   const [photo] = await client.images({ ids: [item.id], purpose: 'thumbnail', maxPixelSize: LOCAL_COVER_MAX_EDGE_PX })
   if (!photo?.src || photo.state !== 'ready') return null
   // The platform rendition is a JPEG whatever the original was, so the
   // cover derives through the decodable path, never the HEIC one.
   await vaultLocalCover({
     store, recordId, item: { id: item.id, name: 'cover.jpg' }, path: photo.src, assetUrl: photo.src,
-    readBytes: options.readBytes, derive: options.derive,
+    readBytes: options.readBytes, derive: options.derive, since,
   })
   if (!(photo.width > 0 && photo.height > 0)) return null
   const size = { itemId: item.id, width: photo.width, height: photo.height }

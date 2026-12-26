@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GallerySummary } from '../../app/lib/gallery-repository'
-import { acquirePreview, iCloudCoverCandidates, libraryIdentityFor } from './library-acquisition'
+import { acquirePreview, coverUpgradeCandidates, iCloudCoverCandidates, libraryIdentityFor } from './library-acquisition'
 import { libraryCards, savedStrips } from './library-index'
 import { defaultGallerySettings } from '../../packages/core/gallery-settings'
 import { LibraryMediaLoader } from './library-media'
@@ -59,6 +59,18 @@ describe('Library discovery and acquisition', () => {
     expect(urls).toEqual(['/api/dropbox/thumbnail?size=w1024h768', '/api/dropbox/thumbnail?size=w2048h1536'])
     expect(await acquirePreview({ ...base, variants: [] }, 'g', signal, undefined, request)).toBeUndefined()
     expect(urls).toHaveLength(2)
+  })
+  test('a small Dropbox cover already held gets one larger attempt, unless the photograph is no bigger', async () => {
+    const urls: string[] = []
+    const answer = (width: number) => (async (url: string) => { urls.push(url); return new Response(png(width)) }) as typeof fetch
+    expect(await acquirePreview(image, 'g', signal, undefined, answer(1024), 256)).toEqual(png(1024))
+    expect(urls).toEqual(['/api/dropbox/thumbnail?size=w2048h1536'])
+    // Still small: the held cover stands, and nothing else is asked for.
+    expect(await acquirePreview(image, 'g', signal, undefined, answer(256), 256)).toBeUndefined()
+    expect(urls).toHaveLength(2)
+    expect(coverUpgradeCandidates(image, 1024)).toEqual([])
+    expect(coverUpgradeCandidates({ ...image, width: 256, height: 200 }, 256)).toEqual([])
+    expect(coverUpgradeCandidates({ ...image, variants: [{ src: '/api/drive/thumbnail?size=w256', width: 256, format: 'jpeg' }] }, 256)).toEqual([])
   })
   test('MEGA uses only a leased local preview and releases it even on a failed read', async () => {
     const media = { kind: 'encrypted', provider: 'mega', sourceKind: 'folder', sourceId: 'folder', nodeId: 'photo' } as const

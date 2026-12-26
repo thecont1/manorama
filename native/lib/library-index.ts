@@ -49,8 +49,17 @@ export async function savedStrips(cards: LibraryCards, owner: string, store: Off
   }
   return strips
 }
-export async function saveCards(vault: LibraryVault, owner: string, visit: string, cards: LibraryCards) {
+// One index, many list answers: each save compares against what the one before
+// it left, so a slow earlier list can never land on top of a later one. The
+// epoch is taken on asking, not on its turn, so a purge refuses the queue.
+let saving: Promise<void> = Promise.resolve()
+export function saveCards(vault: LibraryVault, owner: string, visit: string, cards: LibraryCards): Promise<void> {
   const since = vault.epoch()
+  const run = saving.then(() => writeCards(vault, owner, visit, cards, since))
+  saving = run.catch(() => undefined)
+  return run
+}
+async function writeCards(vault: LibraryVault, owner: string, visit: string, cards: LibraryCards, since: ReturnType<LibraryVault['epoch']>) {
   const identity = JSON.stringify([owner, visit])
   const json = JSON.stringify(cards)
   const prior = await readLibraryRecord(vault, 'mobile-index', identity)

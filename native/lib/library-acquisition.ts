@@ -50,6 +50,20 @@ export function iCloudCoverCandidates(image: Image): string[] {
 // Cover the long edge of a two-column phone tile, including high-DPR
 // displays. The smaller rendition remains usable offline during the fetch.
 const coverTarget = 768
+const smallCover = 384
+
+/** Larger copies worth one attempt over a cover already held. Dropbox can
+ *  answer a first request with its smallest thumbnail, so a small one is asked
+ *  for again, unless the photograph itself is no bigger. */
+export function coverUpgradeCandidates(image: Image, existingEdge: number): string[] {
+  if (existingEdge >= coverTarget) return []
+  const larger = iCloudCoverCandidates(image)
+  if (larger.length || !existingEdge || existingEdge > smallCover || image.media?.kind === 'encrypted' ||
+      image.variants?.[0]?.media?.kind === 'encrypted' ||
+      image.width && image.height && Math.max(image.width, image.height) <= existingEdge) return larger
+  const src = railPreviewSrcFor(image)
+  return src.includes('/api/dropbox/thumbnail?') ? [src] : []
+}
 
 // Never request an encrypted original in the background. In particular,
 // MEGA without a preview handle interprets even a preview call as original.
@@ -93,7 +107,7 @@ export async function acquirePreview(image: Image, galleryId: string | undefined
   }
   const remote = gridPreviewSrcFor(image)
   if (!remote || !variant && !('poster' in image) && !/\/api\/(dropbox|drive)\/thumbnail\?/.test(remote)) return
-  for (const candidate of iCloudCoverCandidates(image)) {
+  for (const candidate of coverUpgradeCandidates(image, existingEdge)) {
     if (signal.aborted) return
     const preview = await read(candidate).catch(() => undefined)
     if (!preview) continue
@@ -115,7 +129,7 @@ export async function acquirePreview(image: Image, galleryId: string | undefined
   const bytes = await read(remote)
   if (!bytes || !remote.includes('/api/dropbox/thumbnail?')) return bytes
   const dims = probeImageDimensions(bytes)
-  if (!dims || Math.max(dims.width, dims.height) > 384) return bytes
+  if (!dims || Math.max(dims.width, dims.height) > smallCover) return bytes
   const larger = await read(railPreviewSrcFor(image)).catch(() => undefined)
   const size = larger && probeImageDimensions(larger)
   if (larger && size && size.width * size.height > dims.width * dims.height) {
@@ -178,7 +192,7 @@ export function reconcileLibrary(vault: LibraryVault, loader: LibraryMediaLoader
           const dims = probeImageDimensions(hit)
           hit.fill(0)
           existingEdge = dims ? Math.max(dims.width, dims.height) : 0
-          if (existingEdge >= coverTarget || !iCloudCoverCandidates(work.image).length) {
+          if (!coverUpgradeCandidates(work.image, existingEdge).length) {
             pending.delete(cell)
             report(cell, provider + (existingEdge < 400 ? ':small' : ':ready'))
             return
@@ -192,7 +206,7 @@ export function reconcileLibrary(vault: LibraryVault, loader: LibraryMediaLoader
           return
         }
         if (!bytes) {
-          // Don't poll Apple for a missing rendition on a timer. Keep the
+          // Don't poll a provider for a missing rendition on a timer. Keep the
           // existing photograph and reconsider it at the next discovery.
           if (existingEdge) pending.delete(cell)
           report(cell, provider + (existingEdge ? ':small' : ':noPreview'))
