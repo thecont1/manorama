@@ -32,6 +32,9 @@ import type { GallerySummary } from '../../app/lib/gallery-repository'
 import type { DeviceGallery } from '../../packages/core/device-gallery'
 import type { Device } from '../../packages/core/devices'
 import { DeviceIndex, ForgetDeviceSheet, OtherDevicesSection } from '../../app/components/library/OtherDevices'
+import { RefreshRing, showRing } from '../../app/components/library/RefreshRing'
+import { onRefreshCommand } from '../../app/lib/refresh-command'
+import { attachPullToRefresh } from '../lib/pull-refresh'
 import { statusBarGround } from '../lib/status-bar'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { syncQuietFade } from '../../app/components/library/quiet'
@@ -72,7 +75,7 @@ import { reconcileLibrary } from '../lib/library-acquisition'
 import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, keyVaultExists, lockedGalleryIds, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type UnlockHints } from '../lib/key-sync'
 import UnlockGallerySheet from './UnlockGallerySheet'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
-import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
+import { deviceListingOutcome, sourceCheckDue, sourceCheckDueOnRequest } from '../../app/lib/source-freshness'
 import { checkAppUpdate, dismissAppUpdate, dismissedUpdateVersion, type AppUpdate } from '../lib/app-update'
 import { loadGlobalViewEnabled, saveGlobalViewEnabled } from '../lib/global-view'
 import { beginProviderSignIn, clearPendingQuickAdd, clearSessionToken, getOwnerSlug, getPendingQuickAdd, getSessionToken, setOwnerSlug as persistOwnerSlug, type AuthProvider, type NativeGallerySelection } from '../lib/session'
@@ -381,6 +384,9 @@ export const galleryStatusMessage = (status: GalleryStatus): string => {
   if (status === 'error') return 'That gallery could not be opened.'
   return 'Connect to manorama to view a public gallery.'
 }
+
+/** Long enough for a slow mobile connection, short enough to admit defeat. */
+const REFRESH_TIMEOUT_MS = 20_000
 
 /** Opens native galleries from the network or local vault and presents eligible
  *  photo pairs in the fold layout when the device has two usable segments. */
@@ -957,6 +963,34 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     return () => document.removeEventListener('visibilitychange', refresh)
   }, [])
 
+  // A refresh the owner asked for. It runs the same load a return to the app
+  // does, and keeps the ring turning until the lists have answered.
+  const refreshRingRef = useRef<HTMLElement | null>(null)
+  const requestedRefresh = useRef<{ running: Promise<void>; settle: (ok: boolean) => void } | null>(null)
+  const checkSourcesNow = useRef(false)
+  const refreshLibrary = (): Promise<void> => {
+    if (requestedRefresh.current) return requestedRefresh.current.running
+    if (navigator.onLine === false) {
+      setGalleryActionNote(`You’re offline. These are the galleries on ${nativeDeviceLabel()}.`)
+      return Promise.resolve()
+    }
+    let settle: (ok: boolean) => void = () => {}
+    const answered = new Promise<boolean>((resolve) => { settle = resolve })
+    const giveUp = setTimeout(() => settle(false), REFRESH_TIMEOUT_MS)
+    const running = answered.then((ok) => {
+      clearTimeout(giveUp)
+      requestedRefresh.current = null
+      checkSourcesNow.current = checkSourcesNow.current && ok
+      if (!ok) setGalleryActionNote('Your Library could not be refreshed. Try again.')
+    })
+    requestedRefresh.current = { running, settle }
+    checkSourcesNow.current = true
+    setAccountRevision((revision) => revision + 1)
+    return running
+  }
+  const refreshLibraryRef = useRef(refreshLibrary)
+  refreshLibraryRef.current = refreshLibrary
+
   // The account area resolves once per base from secure storage; a failed
   // list keeps its section quiet rather than blocking the manual form.
   useEffect(() => {
@@ -976,6 +1010,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         answeredTierRef.current = null
         setAccountProfile(null)
         setAccountTier(null)
+        requestedRefresh.current?.settle(true)
         return
       }
       if (slug && offlineStore === productionOfflineGalleryStore && navigator.onLine === false) {
@@ -985,6 +1020,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
         setOfflineCards(cards)
         setAccountGalleries(null)
         setAccountListFailed(true)
+        requestedRefresh.current?.settle(true)
         return
       }
       // Register this phone before reading the list, so the response already
@@ -1019,12 +1055,15 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
           if (active && reconciled) setLocalCatalogue(reconciled)
         }))
       })().catch(() => {})
-      setOfflineCards([])
-      setAccountGalleries(account.status === 'fulfilled' ? account.value : null)
-      setAccountListFailed(account.status === 'rejected')
-      setDeviceGalleries(device.status === 'fulfilled' ? device.value : null)
-      setDeviceListFailed(device.status === 'rejected')
-      setDevices(deviceList.status === 'fulfilled' ? deviceList.value : [])
+      // A requested refresh that fails leaves the Library as it stood.
+      const requested = requestedRefresh.current
+      if (!requested || account.status === 'fulfilled') setOfflineCards([])
+      setAccountGalleries((shown) => account.status === 'fulfilled' ? account.value : requested ? shown : null)
+      setAccountListFailed((failed) => account.status === 'rejected' && (requested ? failed : true))
+      setDeviceGalleries((shown) => device.status === 'fulfilled' ? device.value : requested ? shown : null)
+      setDeviceListFailed((failed) => device.status === 'rejected' && (requested ? failed : true))
+      setDevices((shown) => deviceList.status === 'fulfilled' ? deviceList.value : requested ? shown : [])
+      requested?.settle(account.status === 'fulfilled')
       // The greeting borrows the first name the providers handed over; when
       // none came back the URL name stands in.
       if (identities.status === 'fulfilled') {
@@ -1049,8 +1088,11 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // triggers from re-probing.
   useEffect(() => {
     if (!accountGalleries?.length) return
+    const force = checkSourcesNow.current
+    checkSourcesNow.current = false
+    const isDue = force ? sourceCheckDueOnRequest : sourceCheckDue
     const due = accountGalleries.filter((gallery) =>
-      gallery.sourceUrl && !gallery.readOnly && sourceCheckDue(gallery.lastSourceCheckAt))
+      gallery.sourceUrl && !gallery.readOnly && isDue(gallery.lastSourceCheckAt))
     if (!due.length) return
     let live = true
     const probeEncrypted = async (gallery: GallerySummary): Promise<boolean> => {
@@ -1074,7 +1116,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       }
     }
     const probeOne = async (gallery: GallerySummary): Promise<boolean> => {
-      const probe = await probeAccountGallery(base, gallery.slug)
+      const probe = await probeAccountGallery(base, gallery.slug, force ? { force } : {})
       if (!probe?.status) return false
       if (probe.status === 'device') return probeEncrypted(gallery)
       if (probe.status !== 'changed') return false
@@ -1360,6 +1402,21 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   const libraryLiveViewRef = useRef<LibraryViewMemory | null>(null)
   const librarySavedViewRef = useRef<LibraryViewMemory | null>(null)
   const libraryVisible = nav.screen.kind === 'library' && !galleryOpen
+  const canRefresh = libraryVisible && signedIn === true && !cameraRollOpen
+  useEffect(() => {
+    if (!canRefresh) return
+    const detach = attachPullToRefresh({
+      root: () => libraryLayoutElementRef.current,
+      ring: () => refreshRingRef.current,
+      enabled: () => overlayDepth() === 0,
+      refresh: () => refreshLibraryRef.current(),
+    })
+    const release = onRefreshCommand(() => {
+      showRing(refreshRingRef.current, 'busy', 1)
+      void refreshLibraryRef.current().then(() => showRing(refreshRingRef.current, 'idle'))
+    })
+    return () => { detach(); release() }
+  }, [canRefresh])
   // The peppiness epoch: each arrival at a visible Library re-measures the
   // time to every requested tile painted and the vault share behind those
   // paints. The probe read is window.__manoramaLibraryMetrics.snapshot().
@@ -2893,6 +2950,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   return (
     <>
     <main ref={libraryLayoutElementRef} class="m-owner native-list-shell native-account-shell native-library-layout" style={librarySafeStyle} data-compact-fold={foldLayout?.mode === 'single' && foldLayout.horizontalSizeClass === 'compact' || undefined} data-library-divided={dividedLibrary || undefined} data-library-settings={nav.screen.kind === 'settings' || undefined}>
+      <RefreshRing ringRef={refreshRingRef} />
       {exploring ? <ExploreVisionary key={ownerSlug ?? ''} onClose={() => setExploring(false)}
         start={accountProfile?.cameraRollTrialAvailable ? async current => {
           const token = answeredTierRef.current?.token

@@ -815,6 +815,40 @@ body:has(.admin-page)::-webkit-scrollbar { display: none; }
 
 .admin-page--selector { min-height: 100dvh; }
 
+/* Refreshing the Library. A pull brings the ring down with the finger and
+   closes it; letting go sets it turning. A key press goes straight to that. */
+.refresh-ring {
+  --pull: 0;
+  position: fixed;
+  z-index: 25;
+  top: max(env(safe-area-inset-top), var(--native-safe-top, 0px));
+  left: var(--ring-x, 50%);
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--m-raised, #1c1e1d);
+  color: rgb(var(--ink));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, calc(-44px + 60px * var(--pull)));
+  transition: transform 220ms ease, opacity 220ms ease, visibility 0s 220ms;
+}
+.refresh-ring circle { stroke-dasharray: calc(82 * var(--pull)) 100; transform-origin: center; transform: rotate(calc(-90deg + 180deg * var(--pull))); }
+.refresh-ring:is([data-state="pulling"], [data-state="armed"], [data-state="busy"]) { visibility: visible; }
+.refresh-ring[data-state="pulling"] { opacity: calc(.35 + .45 * var(--pull)); transition: none; }
+.refresh-ring[data-state="armed"] { opacity: 1; transition: opacity 120ms ease; }
+.refresh-ring[data-state="busy"] { opacity: 1; transition: transform 220ms ease, opacity 220ms ease; }
+.refresh-ring[data-state="busy"] svg { animation: refresh-ring-turn 900ms linear infinite; }
+@keyframes refresh-ring-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .refresh-ring, .refresh-ring[data-state] { transition: none; }
+  .refresh-ring[data-state="busy"] svg { animation: m-skeleton-pulse 1600ms ease-in-out infinite; }
+}
+
 /* Recency-first gallery list */
 .gallery-list { width: min(1040px, 100%); margin: 0 auto; padding: clamp(26px, 4vw, 48px) 0 72px; border-top: 1px solid rgba(var(--ink), .12); }
 
