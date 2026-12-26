@@ -32,6 +32,9 @@ enum VaultMigration {
         /// Insert-only: true when the value was written, false when a
         /// shared copy already exists. Never overwrites.
         var addShared: (String, String) throws -> Bool
+        /// Whether this Mac still has something for the key to open. A key
+        /// left behind by copies that are gone is not worth a prompt.
+        var protects: (String) -> Bool = { _ in true }
     }
 
     /// The strict filter: exactly the vault and gallery key namespaces.
@@ -41,12 +44,31 @@ enum VaultMigration {
         name.hasPrefix("manorama-vault-key-v1:") || name.hasPrefix("manorama.gallery-key.v1.")
     }
 
+    /// The part of a vault key's name its files carry, or nil for a name
+    /// that is not a vault key's: `<prefix>:<scope>` opens `g.<scope>.e.*`.
+    static func vaultScope(_ name: String) -> String? {
+        let prefix = "manorama-vault-key-v1:"
+        return name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : nil
+    }
+
+    /// The scopes with files under the vault root. A root that does not
+    /// exist holds none; one that cannot be listed answers nil, so nothing
+    /// is ever dismissed on a guess.
+    static func storedScopes(in root: URL) -> Set<String>? {
+        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return nil }
+        return Set(files.compactMap { file in
+            let parts = file.split(separator: ".", omittingEmptySubsequences: false)
+            return parts.count >= 5 && parts[0] == "g" && parts[2] == "e" ? String(parts[1]) : nil
+        })
+    }
+
     /// The pending inventory: eligible legacy names with no shared copy
-    /// yet, in canonical order. Any refusal propagates — uncertainty must
+    /// yet and something left to open, in canonical order. Any refusal propagates — uncertainty must
     /// never read as an empty inventory.
     static func pending(ops: Operations) throws -> [String] {
         var names: [String] = []
-        for name in try ops.legacyNames() where eligible(name) {
+        for name in try ops.legacyNames() where eligible(name) && ops.protects(name) {
             if try ops.sharedExists(name) { continue }
             names.append(name)
         }
@@ -216,7 +238,17 @@ final class NativeBridge {
     private let vaultRoot: URL
 
     /// The Keychain service the per-gallery keys live under.
-    private nonisolated static let keychainService = "in.thecontrarian.manorama.vault"
+    /// An isolated run keeps its own: its config directory is thrown away,
+    /// and its keys must not outlive it among the owner's, where every one
+    /// of them would later ask for the Mac password.
+    private nonisolated static let keychainService = isIsolatedConfig
+        ? "in.thecontrarian.manorama.vault.isolated"
+        : "in.thecontrarian.manorama.vault"
+
+    /// Legacy keys something asked for this launch and was refused. They are
+    /// wanted, whether or not a file here still names them, so the migration
+    /// offers them.
+    private var wantedLegacyKeys: Set<String> = []
 
     /// The shared access group profiled builds carry in their
     /// `keychain-access-groups` entitlement. Items in the data-protection
@@ -1178,6 +1210,7 @@ final class NativeBridge {
                 // strands the very bytes the key protects.
                 if VaultMigration.eligible(name),
                    try legacyExistsNoninteractive(name) {
+                    wantedLegacyKeys.insert(name)
                     throw BridgeError.failed("An older saved copy needs keychain migration first — open Settings to migrate it")
                 }
                 return nil
@@ -2825,6 +2858,7 @@ final class NativeBridge {
         // query is refused for want of the entitlement, keep it wholesale.
         if status == errSecItemNotFound, VaultMigration.eligible(name) {
             if try legacyExistsNoninteractive(name) {
+                wantedLegacyKeys.insert(name)
                 throw BridgeError.failed("An older saved copy needs keychain migration first — open Settings to migrate it")
             }
             return nil
@@ -2901,7 +2935,9 @@ final class NativeBridge {
     /// piece — the legacy value read — runs only inside `migrateNext`, which
     /// only ever runs at the owner's explicit request.
     private func migrationOperations() -> VaultMigration.Operations {
-        VaultMigration.Operations(
+        let stored = VaultMigration.storedScopes(in: vaultRoot)
+        let wanted = wantedLegacyKeys
+        return VaultMigration.Operations(
             legacyNames: {
                 var query: [String: Any] = [
                     kSecClass as String: kSecClassGenericPassword,
@@ -2983,6 +3019,10 @@ final class NativeBridge {
                     throw BridgeError.failed("the shared keychain refused the write")
                 }
                 return true
+            },
+            protects: { name in
+                guard let scope = VaultMigration.vaultScope(name), let stored else { return true }
+                return stored.contains(scope) || wanted.contains(name)
             }
         )
     }
