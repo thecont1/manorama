@@ -453,14 +453,11 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const [embeddedExif, setEmbeddedExif] = useState<Record<string, ExifData | null>>({})
   const embeddedExifPending = useRef(new Set<string>())
   const [heicSrc, setHeicSrc] = useState<Record<string, string>>({})
-  // One-at-a-time sequential fade: the incumbent fades out alone
-  // (120ms), the index commits at opacity 0, then the incoming frame
-  // fades in alone (160ms). `from` stays mounted through both beats so
-  // nothing re-fetches mid-sequence; the busy ref is the input lock —
-  // a press that lands mid-fade is dropped, never queued.
-  const [singleFade, setSingleFade] = useState<{ from: number; to: number; phase: 'out' | 'in' } | null>(null)
-  const singleFadeBusyRef = useRef(false)
-  const singleFadeSeqRef = useRef(0)
+  // A step moves two full-width frames together. Keep both mounted and
+  // reject overlapping steps until the destination lands.
+  const [singleSlide, setSingleSlide] = useState<{ from: number; to: number } | null>(null)
+  const singleSlideBusyRef = useRef(false)
+  const singleSlideSeqRef = useRef(0)
   // Decoded pixel truth for frames whose stored dims were wrong (4:3
   // fallbacks, stale scans). Held in state because hono/jsx rewrites
   // style.cssText on every render — an imperative aspectRatio write gets
@@ -1555,7 +1552,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     // Ease-out, not ease-in-out: a symmetric curve's motionless first
     // third reads as the tap being ignored — the "isn't smooth" complaint.
     // cubic-bezier(0.22, 1, 0.36, 1) is the app's signature ease (curtain,
-    // single-mode fade): the glide launches on the frame the tap lands and
+    // single-mode slide): the glide launches on the frame the tap lands and
     // settles with a long, gentle deceleration. Duration scales with
     // travel distance — a full-gallery rewind still glides back
     // deliberately instead of covering tens of thousands of px in a blur.
@@ -1642,11 +1639,18 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     target.scrollIntoView({ block: 'start', behavior })
   }
 
+  const finishSlide = (seq: number) => {
+    if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
+    singleSlideSeqRef.current++
+    singleSlideBusyRef.current = false
+    setSingleSlide(null)
+  }
+
   const goTo = (nextIndex: number, instant = false) => {
     const next = clamp(nextIndex, 0, images.length - 1)
-    // The sequential fade locks input for its whole run: a press that
-    // lands mid-fade is dropped, never queued or overlapped.
-    if (effectiveMode === 'single' && !instant && singleFadeBusyRef.current) return
+    // The slide locks input for its whole run: a press that
+    // lands mid-slide is dropped, never queued or overlapped.
+    if (effectiveMode === 'single' && !instant && singleSlideBusyRef.current) return
     // A later navigation retires the entry anchor. The entry call itself
     // passes the pending target and must keep it.
     if (pendingEntryRef.current !== null && pendingEntryRef.current !== next) pendingEntryRef.current = null
@@ -1655,38 +1659,29 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     explicitIndexRef.current = next
     singleEndcapRef.current = false
     setSingleEndcap(false)
-    if (effectiveMode === 'single' && next !== index && !instant) {
-      singleFadeBusyRef.current = true
-      const seq = ++singleFadeSeqRef.current
+    if (effectiveMode === 'single' && next !== index && !instant && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      singleSlideBusyRef.current = true
+      const seq = ++singleSlideSeqRef.current
       const from = indexRef.current
-      const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      const outMs = reduced ? 1 : 120
-      const inMs = reduced ? 1 : 160
-      const alive = () => seq === singleFadeSeqRef.current && !unmountedRef.current && modeRef.current === 'single'
-      const release = () => { singleFadeBusyRef.current = false; if (!unmountedRef.current) setSingleFade(null) }
-      // The incoming frame decodes while the incumbent holds (the wait
-      // is capped so a stalled fetch cannot freeze stepping); then the
-      // incumbent fades out, the index commits at opacity 0, and the
-      // incoming frame fades in. No overlap, no crossfade.
+      // Decode before moving, with a cap for a stalled request.
       const targetImg = trackRef.current?.querySelector<HTMLImageElement>(`[data-index="${next + 1}"] img`)
       const decoded = targetImg?.decode ? targetImg.decode().catch(() => {}) : Promise.resolve()
       const cap = new Promise<void>((resolve) => window.setTimeout(resolve, 800))
       void Promise.race([decoded, cap]).then(() => {
-        if (!alive()) { release(); return }
-        setSingleFade({ from, to: next, phase: 'out' })
-        window.setTimeout(() => {
-          if (!alive()) { release(); return }
-          setIndex(next)
-          setSingleFade({ from, to: next, phase: 'in' })
-          window.setTimeout(release, inMs)
-        }, outMs)
+        if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
+        if (modeRef.current !== 'single') { singleSlideBusyRef.current = false; return }
+        setSingleSlide({ from, to: next })
+        setIndex(next)
+        // The animation normally releases the lock. A hidden or detached
+        // track may never dispatch animationend.
+        window.setTimeout(() => finishSlide(seq), 500)
       })
     } else {
-      // An instant landing retires any in-flight fade outright.
-      if (singleFadeBusyRef.current) {
-        singleFadeSeqRef.current += 1
-        singleFadeBusyRef.current = false
-        setSingleFade(null)
+      // An instant landing retires any in-flight slide outright.
+      if (singleSlideBusyRef.current) {
+        singleSlideSeqRef.current += 1
+        singleSlideBusyRef.current = false
+        setSingleSlide(null)
       }
       setIndex(next)
     }
@@ -1748,7 +1743,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       // One-by-one has no pan range: next on the last photograph fades
       // the end card in over it, prev while the card is open simply
       // closes it — Rewind inside the card handles the jump home.
-      if (singleFadeBusyRef.current) return
+      if (singleSlideBusyRef.current) return
       if (singleEndcapRef.current) {
         if (direction === -1) { singleEndcapRef.current = false; setSingleEndcap(false) }
         return
@@ -1804,7 +1799,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           completionPollRef.current = null
           if (unmountedRef.current) return
           if (singleEndcapRef.current) { onComplete('end'); return }
-          if (!singleFadeBusyRef.current && indexRef.current !== from) { onComplete('photo'); return }
+          if (!singleSlideBusyRef.current && indexRef.current !== from) { onComplete('photo'); return }
           completionPollRef.current = requestAnimationFrame(settled)
         }
         cancelCompletionPoll()
@@ -2168,7 +2163,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   //
   // The Viewer keeps sole ownership of the index: the handle asks it to
   // move, it never sets it. `instant` matches what Home and End already
-  // do, so a jump lands without the single-image mode's fade sequence.
+  // do, so a jump lands without the single-image mode's slide.
   //
   // The handle is refreshed on every render so it always holds the
   // current `goTo` — it closes over the mode and the index, and a stale
@@ -2986,7 +2981,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       const tick = () => {
         if (cancelled) return
         frame = requestAnimationFrame(tick)
-        if (momentumRef.current !== null || singleFadeBusyRef.current) { hide(); return }
+        if (momentumRef.current !== null || singleSlideBusyRef.current) { hide(); return }
         const img = stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
         if (!img || !img.complete || img.naturalWidth === 0) { hide(); return }
         const rect = img.getBoundingClientRect()
@@ -3534,6 +3529,12 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             ),
           }) : <div
             ref={trackRef}
+            data-slide={effectiveMode === 'single' && singleSlide ? singleSlide.to > singleSlide.from ? 'forward' : 'back' : undefined}
+            onAnimationEnd={(event) => {
+              if (singleSlide && event.animationName === 'single-arrive' && (event.target as HTMLElement).classList.contains('viewer-frame--entering')) {
+                finishSlide(singleSlideSeqRef.current)
+              }
+            }}
             class={`viewer-track ${effectiveMode === 'vertical' ? 'viewer-track--vertical' : ''} ${effectiveMode === 'single' ? 'viewer-track--single' : ''}`}
             data-track
             data-demo-strip={embedded ? '' : undefined}
@@ -3541,9 +3542,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
             {images.map((image, imageIndex) => {
               const isActive = isFrameActive(imageIndex)
               // Single mode also keeps the outgoing frame's media mounted
-              // through the whole fade, and pre-mounts the immediate
+              // through the whole slide, and pre-mounts the immediate
               // neighbours so a step starts from decoded pixels, not a fetch.
-              const mountsMedia = isActive || (effectiveMode === 'single' && (imageIndex === singleFade?.from || Math.abs(imageIndex - index) <= 1))
+              const mountsMedia = isActive || (effectiveMode === 'single' && (imageIndex === singleSlide?.from || Math.abs(imageIndex - index) <= 1))
               const healed = healedDims[image.id]
               const frameW = healed?.w ?? image.width
               const frameH = healed?.h ?? image.height
@@ -3611,7 +3612,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
               const cappedMediaStyle = cappedVideo ? { width: `${cappedVideo.width}px`, height: `${cappedVideo.height}px` } : undefined
               return (
                 <figure
-                  class={`viewer-frame ${isPortrait ? 'viewer-frame--portrait' : 'viewer-frame--landscape'} ${effectiveMode === 'single' ? (singleFade?.phase === 'out' && imageIndex === singleFade.from ? 'viewer-frame--leaving' : singleFade?.phase === 'in' && imageIndex === singleFade.to ? 'viewer-frame--entering' : imageIndex === index ? '' : 'viewer-frame--hidden') : ''} ${video ? 'viewer-frame--video' : ''} ${cappedVideo ? 'viewer-frame--video-capped' : ''} ${plateShort ? 'viewer-frame--short' : ''}`}
+                  class={`viewer-frame ${isPortrait ? 'viewer-frame--portrait' : 'viewer-frame--landscape'} ${effectiveMode === 'single' ? (imageIndex === singleSlide?.from ? 'viewer-frame--leaving' : imageIndex === singleSlide?.to ? 'viewer-frame--entering' : imageIndex === index ? '' : 'viewer-frame--hidden') : ''} ${video ? 'viewer-frame--video' : ''} ${cappedVideo ? 'viewer-frame--video-capped' : ''} ${plateShort ? 'viewer-frame--short' : ''}`}
                   data-image-id={image.id}
                   data-photo-id={embedded ? image.id : undefined}
                   data-index={imageIndex + 1}

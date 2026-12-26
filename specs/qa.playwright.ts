@@ -1548,10 +1548,10 @@ for (const vp of viewports) {
       await expect(page.locator(".viewer-filmstrip")).toBeHidden();
     });
 
-    test("one-at-a-time steps swap through a sequential fade — out, blank, in", async ({
+    test("one-by-one slides both frames together and reverses on back", async ({
       page,
     }) => {
-      // The fade is motion — opt back out of the suite-wide
+      // The slide is motion — opt back out of the suite-wide
       // reduced-motion emulation so the transition actually runs. The
       // mode comes from persisted prefs, not the bobbing settings tab,
       // which is intentionally click-unstable under no-preference.
@@ -1566,37 +1566,32 @@ for (const vp of viewports) {
       );
       await dismissCurtain(page);
       await expect(page.locator("[data-stage]")).toHaveClass(/mode-single/);
-      // A mutation probe records the beat order — polling each phase
-      // separately races the 120ms out window.
-      await page.evaluate(() => {
-        window.__fade = [];
-        new MutationObserver(() => {
-          const signature = [
-            document.querySelectorAll(".viewer-frame--leaving").length,
-            document.querySelectorAll(".viewer-frame--entering").length,
-            document.querySelector("[aria-current='true']")?.getAttribute("data-index"),
-          ].join("");
-          if (window.__fade.at(-1) !== signature) window.__fade.push(signature);
-        }).observe(document.querySelector("[data-track]"), {
-          attributes: true,
-          subtree: true,
-          attributeFilter: ["class", "aria-current"],
+      // Sample both keyframes at exactly the same point, independent of
+      // the test runner's polling rate.
+      await page.addStyleTag({ content: ".viewer-track--single[data-slide] .viewer-frame { animation-play-state: paused; animation-delay: -100ms; }" });
+      for (const [key, direction, target] of [["ArrowRight", 1, "2"], ["ArrowLeft", -1, "1"]] as const) {
+        await page.keyboard.press(key);
+        const pair = await page.locator("[data-track][data-slide]").evaluate((track) => {
+          const frame = (name: string) => track.querySelector<HTMLElement>(".viewer-frame--" + name)!;
+          const left = (name: string) => frame(name).getBoundingClientRect().left - track.getBoundingClientRect().left;
+          const result = { from: left("leaving"), to: left("entering"), width: track.getBoundingClientRect().width,
+            opacity: ["leaving", "entering"].map(name => getComputedStyle(frame(name)).opacity) };
+          for (const animation of track.getAnimations({ subtree: true })) {
+            if (animation instanceof CSSAnimation && animation.animationName.startsWith("single-")) animation.finish();
+          }
+          return result;
         });
-      });
+        expect(pair.from * direction).toBeLessThan(0);
+        expect(pair.to * direction).toBeGreaterThan(0);
+        expect(Math.abs(pair.to - pair.from)).toBeCloseTo(pair.width, 0);
+        expect(pair.opacity).toEqual(["1", "1"]);
+        await expect(page.locator("[data-track][data-slide]")).toHaveCount(0);
+        await expect(page.locator(".viewer-frame[aria-current=true]")).toHaveAttribute("data-index", target);
+      }
+      await page.emulateMedia({ reducedMotion: "reduce" });
       await page.keyboard.press("ArrowRight");
-      // Settles back into one clean frame on the new index.
-      await expect(page.locator("[aria-current='true']")).toHaveAttribute("data-index", "2");
-      await expect(page.locator(".viewer-frame--leaving")).toHaveCount(0, { timeout: 3000 });
-      await expect(page.locator(".viewer-frame--entering")).toHaveCount(0);
-      const beats = await page.evaluate(() => window.__fade);
-      // Out beat first (leaver alone, index uncommitted), then the in
-      // beat (incoming alone, index committed) — the frames never share
-      // a fade and never wipe (clip-path stays 'none').
-      const outBeat = beats.findIndex((s) => s[0] === "1" && s[1] === "0");
-      const inBeat = beats.findIndex((s) => s[0] === "0" && s[1] === "1" && s[2] === "2");
-      expect(outBeat).toBeGreaterThanOrEqual(0);
-      expect(inBeat).toBeGreaterThan(outBeat);
-      expect(beats.some((s) => s[0] === "1" && s[1] === "1")).toBe(false);
+      await expect(page.locator(".viewer-frame[aria-current=true]")).toHaveAttribute("data-index", "2");
+      await expect(page.locator("[data-track][data-slide]")).toHaveCount(0);
     });
 
     test("vertical view complements Strip without pairing or altering source proportions", async ({

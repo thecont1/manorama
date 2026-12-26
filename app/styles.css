@@ -545,18 +545,23 @@ button { color: inherit; }
 .viewer-track--vertical .viewer-frame--video.viewer-frame--portrait { display: grid; place-items: center; height: calc(100vh - var(--viewer-arrows-bar, 0px)); height: calc(100svh - var(--viewer-arrows-bar, 0px)); overflow: hidden; }
 .viewer-track--vertical .viewer-frame--video.viewer-frame--portrait img { width: auto; height: auto; max-width: 100%; max-height: calc(100vh - var(--viewer-arrows-bar, 0px)); max-height: calc(100svh - var(--viewer-arrows-bar, 0px)); object-fit: contain; }
 .viewer-track--single .viewer-frame .frame-ph { width: 100%; height: 100%; }
-.viewer-track--single .viewer-frame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; place-items: center; opacity: 0; transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease; pointer-events: none; }
+.viewer-track--single .viewer-frame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; place-items: center; opacity: 0; pointer-events: none; }
 .viewer-track--single .viewer-frame:not(.viewer-frame--hidden) { opacity: 1; pointer-events: auto; }
 .viewer-track--single .viewer-frame img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
-/* The one-at-a-time change is a decode-guarded sequential fade, not a
-   wipe and never a crossfade: the incumbent holds until the incoming
-   photograph has decoded (the wait is capped, so a stalled fetch cannot
-   freeze stepping), fades out alone over 120ms, then the incoming frame
-   fades in alone over 160ms — a blank beat separates them. The keyframe
-   covers a fresh mount (picker jumps) where no transition can run. */
-.viewer-track--single .viewer-frame--leaving { opacity: 0; transition: opacity 120ms ease-out; }
-.viewer-track--single .viewer-frame.viewer-frame--entering { z-index: 2; opacity: 1; animation: single-enter 160ms ease-in both; }
-@keyframes single-enter { from { opacity: 0; } to { opacity: 1; } }
+/* Translate the two stage-sized frames by the same distance. Their
+   photographs keep their own centred, intrinsic-size-capped boxes. */
+.viewer-track--single[data-slide="forward"] { --single-offset: 100%; }
+.viewer-track--single[data-slide="back"] { --single-offset: -100%; }
+.viewer-track--single[data-slide] :is(.viewer-frame--leaving, .viewer-frame--entering) {
+  animation: single-depart 320ms cubic-bezier(.22, .68, .28, 1) both;
+  pointer-events: none;
+}
+.viewer-track--single[data-slide] .viewer-frame--entering { animation-name: single-arrive; }
+@keyframes single-depart { to { transform: translateX(calc(-1 * var(--single-offset))); } }
+@keyframes single-arrive { from { transform: translateX(var(--single-offset)); } }
+@media (prefers-reduced-motion: reduce) {
+  .viewer-track--single[data-slide] :is(.viewer-frame--leaving, .viewer-frame--entering) { animation-duration: 1ms; }
+}
 
 /* The quiet dot remains the sole stage control and opens provenance plus
    current-image information. */
