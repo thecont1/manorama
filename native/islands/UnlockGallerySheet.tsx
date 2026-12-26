@@ -112,8 +112,8 @@ export default function UnlockGallerySheet({ gallery, offerSync = true, gallerie
     : step === 'offer' ? (vaultExists ? 'Unlock the rest?' : 'Unlock on every device?')
     : `Unlock “${gallery.title}”`
   const submitLabel = busy
-    ? (step === 'offer' && creating ? 'Turning on…' : 'Unlocking…')
-    : step === 'offer' ? (creating ? 'Turn on sync' : gallery ? 'Unlock all' : 'Unlock galleries') : 'Unlock'
+    ? (step === 'offer' && (creating || !gallery) ? 'Turning on…' : 'Unlocking…')
+    : step === 'offer' ? (creating || !gallery ? 'Turn on sync' : 'Unlock all') : 'Unlock'
 
   return (
     <Sheet
