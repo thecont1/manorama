@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { clearKeySync } from '../../native/lib/key-sync'
+import { removeVaultKey, settleVaultKeyRemoval, vaultKeyRemovalOwed } from '../../native/lib/vault-key-removal'
 import { configureKeyVault } from '../../app/lib/key-vault'
 
 /**
@@ -15,25 +16,7 @@ import { configureKeyVault } from '../../app/lib/key-vault'
  */
 
 const VAULT_KEY_NAME = 'manorama.vault-key.v1'
-const REMOVAL_OWED = 'manorama.vault-key-removal-owed.v1'
-
-// A sign-out the Keychain refused still ends the key's use: the note outlives
-// the launch, the stored key is never read while it stands, and every read
-// tries the removal again. It holds no key material.
-const removalOwed = (): boolean => {
-  try { return localStorage.getItem(REMOVAL_OWED) === '1' } catch { return false }
-}
-const noteRemoval = (owed: boolean): void => {
-  try {
-    if (owed) localStorage.setItem(REMOVAL_OWED, '1')
-    else localStorage.removeItem(REMOVAL_OWED)
-  } catch { /* storage unavailable */ }
-}
-const removeStoredKey = async (): Promise<void> => {
-  noteRemoval(true)
-  await invoke('vault_key_remove', { name: VAULT_KEY_NAME })
-  noteRemoval(false)
-}
+const removeStoredKey = () => removeVaultKey(() => invoke('vault_key_remove', { name: VAULT_KEY_NAME }))
 
 export const installDesktopKeyVault = (apiBase: string, token: () => string | undefined): void => {
   const base = apiBase.replace(/\/+$/, '')
@@ -44,7 +27,7 @@ export const installDesktopKeyVault = (apiBase: string, token: () => string | un
       // custody, never to nothing.
       read: async () => {
         try {
-          if (removalOwed()) await removeStoredKey()
+          if (vaultKeyRemovalOwed()) await removeStoredKey()
           const stored = await invoke<string | null>('vault_key_get', { name: VAULT_KEY_NAME })
           if (stored) return stored
         } catch { /* the session copy, if there is one */ }
@@ -53,7 +36,7 @@ export const installDesktopKeyVault = (apiBase: string, token: () => string | un
       write: async (value) => {
         try {
           await invoke('vault_key_set', { name: VAULT_KEY_NAME, value })
-          noteRemoval(false)
+          settleVaultKeyRemoval()
           sessionStorage.removeItem(VAULT_KEY_NAME)
         } catch {
           sessionStorage.setItem(VAULT_KEY_NAME, value)

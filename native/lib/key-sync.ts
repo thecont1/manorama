@@ -1,8 +1,9 @@
 import { encryptedSourceFromUnlockInput, isEncryptedSourceUrl, keylessSourceUrl } from '../../packages/core/encrypted-source'
 import {
-  cachedVaultKey, cacheVaultKey, clearCachedVaultKey, configureKeyVault, ensureVaultKey, fetchGalleryKey,
-  fetchVaultRecord, openVault, putGalleryKey, unwrapSourceForVault, wrapSourceForVault,
+  cachedVaultKey, cacheVaultKey, clearCachedVaultKey, configureKeyVault, fetchGalleryKey,
+  fetchVaultRecord, openOrCreateVault, openVault, putGalleryKey, unwrapSourceForVault, wrapSourceForVault,
 } from '../../app/lib/key-vault'
+import { removeVaultKey, settleVaultKeyRemoval, vaultKeyRemovalOwed } from './vault-key-removal'
 import { bearerHeaders, normalizeApiBase } from './api'
 import { nativeGalleryKeyStore, secureNativeKeyStorage, type NativeGalleryKeyStore, type NativeKeyStorage } from './gallery-key-store'
 
@@ -60,9 +61,16 @@ export const installNativeKeyVault = (apiBase: string, storage: NativeKeyStorage
   const base = normalizeApiBase(apiBase)
   configureKeyVault({
     slot: {
-      read: () => storage.getItem(VAULT_KEY_SLOT),
-      write: (value) => storage.setItem(VAULT_KEY_SLOT, value),
-      clear: () => storage.removeItem(VAULT_KEY_SLOT),
+      read: async () => {
+        // While a removal is owed the key does not answer, only the retry.
+        if (vaultKeyRemovalOwed()) await removeVaultKey(() => storage.removeItem(VAULT_KEY_SLOT))
+        return storage.getItem(VAULT_KEY_SLOT)
+      },
+      write: async (value) => {
+        await storage.setItem(VAULT_KEY_SLOT, value)
+        settleVaultKeyRemoval()
+      },
+      clear: () => removeVaultKey(() => storage.removeItem(VAULT_KEY_SLOT)),
     },
     request: async (path, init) => fetch(`${base}${path}`, {
       ...init,
@@ -97,9 +105,17 @@ export const retireKeySync = (): void => { generation += 1 }
 class KeySyncRetiredError extends Error {
   constructor() { super('You signed out before this finished.'); this.name = 'KeySyncRetiredError' }
 }
+/** Keeping and erasing the vault key take turns. Otherwise the clean-up after
+ *  a retired attempt could erase the key of whoever signed in next. */
+let vaultKeyTurn: Promise<unknown> = Promise.resolve()
+const inVaultKeyTurn = <T,>(run: () => Promise<T>): Promise<T> => {
+  const turn = vaultKeyTurn.then(run)
+  vaultKeyTurn = turn.catch(() => undefined)
+  return turn
+}
 /** Keep the vault key, unless the owner signed out while it was being opened
  *  or written. Returns whether this device really holds it now. */
-const keepVaultKey = async (vaultKey: CryptoKey, started: number): Promise<boolean> => {
+const keepVaultKey = (vaultKey: CryptoKey, started: number): Promise<boolean> => inVaultKeyTurn(async () => {
   if (started !== generation) throw new KeySyncRetiredError()
   await cacheVaultKey(vaultKey)
   const kept = Boolean(await cachedVaultKey())
@@ -108,7 +124,7 @@ const keepVaultKey = async (vaultKey: CryptoKey, started: number): Promise<boole
     throw new KeySyncRetiredError()
   }
   return kept
-}
+})
 
 // --- Flags that are not key material: which ids this device already shared,
 // and whether the owner declined the sync offer. ---
@@ -272,7 +288,7 @@ export const turnOnKeySync = async (passphrase: string, galleries: readonly KeyS
       throw new WrongPassphraseError()
     }
   } else {
-    vaultKey = await ensureVaultKey(passphrase)
+    vaultKey = await openOrCreateVault(passphrase)
   }
   const kept = await keepVaultKey(vaultKey, started)
   const result = await syncGalleryKeys(galleries, vaultKey, store, started)
@@ -313,11 +329,12 @@ export const unlockWithLink = async (
 
 /** Sign-out and account deletion: the vault key and this device's sync
  *  notes go with the gallery keys. A store that refuses to give up the vault
- *  key still loses the rest, and the caller hears about it. */
+ *  key still loses the rest, and the caller hears about it; the key itself is
+ *  not read again, and its removal is retried (vault-key-removal). */
 export const clearKeySync = async (): Promise<void> => {
   retireKeySync()
   try {
-    await clearCachedVaultKey()
+    await inVaultKeyTurn(clearCachedVaultKey)
   } finally {
     try {
       localStorage.removeItem(SHARED_FLAGS)

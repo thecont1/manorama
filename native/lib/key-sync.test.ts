@@ -1,8 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
-import { configureKeyVault } from '../../app/lib/key-vault'
+import { cachedVaultKey, cacheVaultKey, configureKeyVault, createVault } from '../../app/lib/key-vault'
 import { NativeGalleryKeyStore, type NativeKeyStorage } from './gallery-key-store'
 import {
-  NoKeyVaultError, UnlockLinkError, WrongPassphraseError, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, retireKeySync,
+  NoKeyVaultError, UnlockLinkError, WrongPassphraseError, clearKeySync, galleryKeyEpoch, installNativeKeyVault, isKeySyncEnrolled, retireKeySync,
   lockedGalleryIds, resetGalleryKeySubscribers, syncGalleryKeysIfEnrolled, turnOnKeySync, unlockHints, unlockWithLink, unlockWithPassphrase,
   type KeySyncGallery,
 } from './key-sync'
@@ -296,6 +296,64 @@ describe('sign-out while a sync is running', () => {
     await expect(clearKeySync()).rejects.toThrow('refused')
     expect(localStorage.getItem('manorama.key-shared.v1')).toBeNull()
     expect(galleryKeyEpoch()).toBeGreaterThan(before)
+  })
+})
+
+describe('the vault key at sign-out', () => {
+  test('a device that refuses the removal never reads the key again, retries, and keeps the next one', async () => {
+    const storage = new MemoryStorage()
+    installNativeKeyVault('https://manorama.xyz', storage)
+    await cacheVaultKey((await createVault(PASSPHRASE)).vaultKey)
+    expect(storage.values.size).toBe(1)
+    const remove = storage.removeItem.bind(storage)
+    storage.removeItem = async () => { throw new Error('refused') }
+    await expect(clearKeySync()).rejects.toThrow('refused')
+    expect(storage.values.size).toBe(1)
+    expect(await cachedVaultKey()).toBeNull()
+    // A later launch over the same storage is no different.
+    installNativeKeyVault('https://manorama.xyz', storage)
+    expect(await isKeySyncEnrolled()).toBe(false)
+    storage.removeItem = remove
+    expect(await cachedVaultKey()).toBeNull()
+    expect(storage.values.size).toBe(0)
+    await cacheVaultKey((await createVault(PASSPHRASE)).vaultKey)
+    expect(await cachedVaultKey()).not.toBeNull()
+  })
+
+  test('an attempt retired mid-write cannot take the next account’s key with it', async () => {
+    await seedFromMac()
+    const phone = device()
+    phone.use()
+    const write = phone.storage.setItem.bind(phone.storage)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let writing = () => {}
+    const started = new Promise<void>((resolve) => { writing = resolve })
+    let first = true
+    phone.storage.setItem = async (key, value) => {
+      if (key === 'vk' && first) { first = false; writing(); await held }
+      return write(key, value)
+    }
+    const retired = unlockWithPassphrase(PASSPHRASE, [], phone.store).catch((error: Error) => error.message)
+    await started
+    const signedOut = clearKeySync()
+    const next = unlockWithPassphrase(PASSPHRASE, [], phone.store)
+    release()
+    expect(await retired).toContain('signed out')
+    await signedOut
+    await next
+    expect(await isKeySyncEnrolled()).toBe(true)
+  })
+
+  test('a new vault is not kept on this device when sign-out overtakes its creation', async () => {
+    const phone = device()
+    phone.use()
+    const kept: string[] = []
+    phone.storage.setItem = async (key) => { kept.push(key) }
+    const creating = turnOnKeySync(PASSPHRASE, [], phone.store).catch((error: Error) => error.message)
+    retireKeySync()
+    expect(await creating).toContain('signed out')
+    expect(kept).toEqual([])
   })
 })
 

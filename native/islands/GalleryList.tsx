@@ -2353,7 +2353,8 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
       // A failed verified purge must not trap sign-out — surviving keys
       // stay in the registry and are retried by the next purge.
     }
-    // The vault key leaves with the gallery keys it unwraps.
+    // The vault key leaves with the gallery keys it unwraps. One the device
+    // refuses to give up is not read again, and its removal is retried.
     await clearKeySync().catch(() => {})
     await clearSessionToken()
     try {

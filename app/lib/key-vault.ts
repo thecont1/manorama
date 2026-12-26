@@ -260,17 +260,13 @@ export const putGalleryKey = async (slug: string, wrapped: WrappedGalleryKey, ex
   return 'stored'
 }
 
-/** One passphrase entry unlocks or creates the vault and leaves the VK
- *  session-cached — the only call the gate and the sync card need. A
- *  create race resolves by adopting the surviving record: the winner's
+/** One passphrase entry unlocks or creates the vault. Nothing is kept: a
+ *  caller with its own rule about when to keep the VK applies it. A create
+ *  race resolves by adopting the surviving record: the winner's
  *  wrapped keys then unwrap on every device. */
-export const ensureVaultKey = async (passphrase: string): Promise<CryptoKey> => {
+export const openOrCreateVault = async (passphrase: string): Promise<CryptoKey> => {
   const current = await fetchVaultRecord()
-  if (current) {
-    const vaultKey = await openVault(passphrase, current.record)
-    await cacheVaultKey(vaultKey)
-    return vaultKey
-  }
+  if (current) return openVault(passphrase, current.record)
   const created = await createVault(passphrase)
   const outcome = await putVaultRecord(created.record, null)
   if (outcome !== 'stored') {
@@ -280,12 +276,17 @@ export const ensureVaultKey = async (passphrase: string): Promise<CryptoKey> => 
     // rather than silently orphaning keys under a third vault.
     const winner = outcome.conflict ?? await fetchVaultRecord()
     if (!winner) throw new Error('The key vault could not be read')
-    const vaultKey = await openVault(passphrase, winner.record)
-    await cacheVaultKey(vaultKey)
-    return vaultKey
+    return openVault(passphrase, winner.record)
   }
-  await cacheVaultKey(created.vaultKey)
   return created.vaultKey
+}
+
+/** The same, leaving the VK session-cached — the only call the gate and the
+ *  sync card need. */
+export const ensureVaultKey = async (passphrase: string): Promise<CryptoKey> => {
+  const vaultKey = await openOrCreateVault(passphrase)
+  await cacheVaultKey(vaultKey)
+  return vaultKey
 }
 
 /** Whether the passphrase card should surface for a gallery at all. The
