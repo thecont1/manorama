@@ -1,3 +1,4 @@
+import { rewriteProxyRendition } from '../../packages/core/thumbnail-rendition'
 import { cacheFillRegistry, type CacheFillRegistry } from './cache-fill'
 import type { OfflineObjectUrlProvider } from './offline-gallery'
 import { coverSourceEntryId, isCoverEntryId } from './thumbs'
@@ -65,27 +66,6 @@ export const previewSrcFor = (item: {
   variants?: readonly { src: string }[]
   poster?: { src: string }
 }): string => item.variants?.[0]?.src ?? item.poster?.src ?? item.src
-
-/** Rewrites one proxy's rendition parameter without depending on the URL
- *  being relative — account summaries reach the native shell already
- *  absolutized against the API origin. `add` is for Dropbox, whose legacy
- *  manifests often carry no size parameter at all; the other providers keep
- *  the scanner's URL when the parameter was never present. */
-const rewriteProxyRendition = (src: string, path: string, parameter: string, value: string, add = false): string | undefined => {
-  let pathname: string
-  try { pathname = new URL(src, 'https://manorama.invalid').pathname } catch { return undefined }
-  if (pathname !== path) return undefined
-  const hashAt = src.indexOf('#')
-  const beforeHash = hashAt >= 0 ? src.slice(0, hashAt) : src
-  const hash = hashAt >= 0 ? src.slice(hashAt) : ''
-  const queryAt = beforeHash.indexOf('?')
-  const base = queryAt >= 0 ? beforeHash.slice(0, queryAt) : beforeHash
-  const query = queryAt >= 0 ? beforeHash.slice(queryAt + 1) : ''
-  const pattern = new RegExp(`(^|&)${parameter}=([^&]*)`)
-  if (pattern.test(query)) return `${base}?${query.replace(pattern, `$1${parameter}=${value}`)}${hash}`
-  if (!add) return undefined
-  return `${base}?${query ? `${query}&` : ''}${parameter}=${value}${hash}`
-}
 
 /** The rail's rendition upgrade: providers whose proxy carries a size
  *  parameter are asked for the bigger preview the taller rail needs —

@@ -132,7 +132,7 @@ const PostCell = ({
       ref={cellRef}
       type="button"
       class={`native-global-cell${selected ? ' is-active' : ''}`}
-      {...wallTile(photo.width, photo.height)}
+      {...wallTile(photo.width, photo.height, photo.encrypted ? undefined : photo.preview, photo.src)}
       aria-pressed={selected ? 'true' : 'false'}
       aria-label={`${selected ? 'Take out' : 'Choose'} ${photo.alt || photo.filename}, photograph ${index + 1} of ${total}`}
       onClick={() => onPick(photo.id)}

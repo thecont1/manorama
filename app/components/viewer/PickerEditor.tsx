@@ -631,7 +631,7 @@ export default function PickerEditor({
               <div
                 key={item.id}
                 class={`viewer-edit-cell${hidden ? ' is-hidden' : ''}${revealedId === item.id ? ' is-revealed' : ''}`}
-                {...wallTile(item.width, item.height)}
+                {...wallTile(item.width, item.height, item.media ? undefined : item.preview ?? undefined, item.video ? undefined : item.src)}
               >
                 <button
                   type="button"

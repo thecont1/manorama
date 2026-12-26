@@ -4169,7 +4169,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
                     type="button"
                     class={`viewer-filmstrip-item ${imageIndex === gridSel ? 'is-active' : ''}`}
                     data-grid-item
-                    {...wallTile(image.width, image.height)}
+                    {...wallTile(image.width, image.height, image.media ? undefined : thumb, video ? undefined : image.src)}
                     data-grid-active={imageIndex === gridSel ? 'true' : undefined}
                     data-image-id={image.id}
                     aria-current={imageIndex === gridSel ? 'true' : undefined}

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'hono/jsx'
 import type { Child } from 'hono/jsx/dom'
 import { deviceImageDpr } from '../../../packages/core/image-staging'
+import { largerRenditions } from '../../../packages/core/thumbnail-rendition'
 import { layoutWall, pickerWallOptions, wallAspect } from '../../../packages/core/photo-wall'
 
 const DEFAULT_ROW_DVH = 12
@@ -9,8 +10,18 @@ const place = (element: HTMLElement, name: string, value: string) => {
   if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value)
 }
 
-/** The proportions a tile hangs at, read back by the wall that holds it. */
-export const wallTile = (width: number, height: number) => ({ 'data-wall-aspect': String(wallAspect(width, height)) })
+const MAX_LARGER_READS = 4
+
+/** The proportions a tile hangs at, read back by the wall that holds it.
+ *  `thumb` is the provider's own thumbnail URL, which the wall uses to ask
+ *  for a larger copy when the tile paints more pixels than it has; `still` is
+ *  the photograph's source, for the providers whose next size up is that. */
+export const wallTile = (width: number, height: number, thumb?: string, still?: string) => ({
+  'data-wall-aspect': String(wallAspect(width, height)),
+  'data-wall-height': String(height),
+  'data-wall-thumb': thumb && !/^(?:data|blob):/.test(thumb) ? thumb : undefined,
+  'data-wall-still': still || undefined,
+})
 
 /** Hangs a gallery's photographs as the Library's wall. Each direct child is
  *  one tile and spreads `wallTile(width, height)`; tiles stay in source order
@@ -21,6 +32,7 @@ export const wallTile = (width: number, height: number) => ({ 'data-wall-aspect'
 export const PhotoWall = ({ children, class: className = '', role }: { children?: Child; class?: string; role?: 'list' }) => {
   const ref = useRef<HTMLDivElement>(null)
   const watchPickerRef = useRef<((picker: Element) => void) | null>(null)
+  const settledRef = useRef<(() => void) | null>(null)
   const hang = () => {
     const track = ref.current
     if (!track) return
@@ -52,6 +64,7 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
     place(track, '--wall-height', `${wall.height}px`)
     const rows = String(wall.rows)
     if (track.dataset.wall !== rows) track.dataset.wall = rows
+    settledRef.current?.()
   }
   useLayoutEffect(hang, [children])
   useLayoutEffect(() => {
@@ -69,8 +82,63 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
       place(image, '--bitmap-w', `${image.naturalWidth}px`)
       place(image, '--bitmap-h', `${image.naturalHeight}px`)
     }
+    // Only tiles on screen ask for more, a few at a time, and the small
+    // picture stays up until a larger one has arrived. Each answer is judged
+    // by its own pixels and remembered, so a refused size is asked for once.
+    const onScreen = new Set<HTMLElement>()
+    const reading = new Set<HTMLElement>()
+    const widths = new Map<string, number>()
+    let live = true
+    const sharpen = (tile: HTMLElement) => {
+      const thumb = tile.dataset.wallThumb
+      const image = tile.querySelector('img')
+      if (!live || !thumb || !image?.complete || !image.naturalWidth || reading.has(tile) || reading.size >= MAX_LARGER_READS) return
+      const dpr = deviceImageDpr(window.devicePixelRatio)
+      const need = { width: tile.offsetWidth * dpr, height: tile.offsetHeight * dpr }
+      if (image.naturalWidth * 1.1 >= need.width || image.naturalHeight * 1.1 >= need.height) return
+      const next = largerRenditions(thumb, tile.dataset.wallStill, need, Number(tile.dataset.wallHeight) || Infinity)
+        .find((src) => (widths.get(src) ?? Infinity) > image.naturalWidth)
+      if (!next) return
+      reading.add(tile)
+      const larger = new Image()
+      const done = () => {
+        reading.delete(tile)
+        widths.set(next, larger.naturalWidth)
+        if (!live) return
+        const shown = tile.querySelector('img')
+        if (shown && tile.dataset.wallThumb === thumb && larger.naturalWidth > shown.naturalWidth) shown.src = next
+        for (const waiting of onScreen) sharpen(waiting)
+      }
+      larger.onload = done
+      larger.onerror = done
+      larger.src = next
+    }
+    const sight = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const tile = entry.target as HTMLElement
+        if (!entry.isIntersecting) onScreen.delete(tile)
+        else {
+          onScreen.add(tile)
+          sharpen(tile)
+        }
+      }
+    })
+    let settling: ReturnType<typeof setTimeout> | undefined
+    const settle = () => {
+      if (!sight) return
+      for (const tile of Array.from(track.children)) sight.observe(tile)
+      // The slider re-hangs the wall many times a second; the sizes it only
+      // passes through are not worth asking for.
+      clearTimeout(settling)
+      settling = setTimeout(() => { for (const tile of onScreen) sharpen(tile) }, 200)
+    }
+    settledRef.current = settle
+    settle()
     const onLoad = (event: Event) => {
-      if ((event.target as Element).tagName === 'IMG') measure(event.target as HTMLImageElement)
+      const image = event.target as HTMLImageElement
+      if (image.tagName !== 'IMG') return
+      measure(image)
+      for (const tile of onScreen) if (tile.contains(image)) sharpen(tile)
     }
     track.addEventListener('load', onLoad, true)
     for (const image of track.querySelectorAll('img')) if (image.complete) measure(image)
@@ -88,6 +156,10 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
     }
     window.addEventListener('resize', hang)
     return () => {
+      live = false
+      settledRef.current = null
+      clearTimeout(settling)
+      sight?.disconnect()
       track.removeEventListener('load', onLoad, true)
       resized?.disconnect()
       changed?.disconnect()

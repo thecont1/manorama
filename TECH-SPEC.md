@@ -184,6 +184,10 @@ Migration 0032 adds a nullable Camera Roll activation timestamp. After opt-in an
 
 The Dropbox app needs the scopes for OAuth sign-in plus public shared-link metadata and file content. End users only ever provide a public shared-folder URL with downloading enabled — ingestion uses the shared-link API path, and delivery routes proxy thumbnails and originals without persisting bytes.
 
+### Thumbnail sizes
+
+Manifests record each provider's small thumbnail. The picker wall measures the tile it is painting and, for tiles on screen that need more device pixels, asks the provider's proxy for a larger copy (`packages/core/thumbnail-rendition.ts`). The small picture stays until a larger one arrives, and stays for good when the provider has none. The larger copy is only painted: it is not written to the Vault or the manifest. Encrypted sources have no URL to ask at and keep the preview they were scanned with.
+
 ### Google Drive
 
 Google Drive ingestion reads folders shared with "Anyone with the link" using a server-side API key — no end-user OAuth. Listing uses `files.list` scoped to the folder; originals stream through `/api/drive/file` (`alt=media`) and thumbnails through `/api/drive/thumbnail`. HEIC files display via Drive's JPEG thumbnail rendition.

@@ -174,3 +174,51 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 1440, height: 900 
     }
   })
 }
+
+test('a tile that outgrows its thumbnail gets a larger copy, and keeps the small one when there is none', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  await signIn(context)
+  const slug = `wall-larger-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const images = Array.from({ length: 200 }, (_, index) => ({
+    id: `${slug}-${index}`, filename: `${index}.png`, src: `/api/drive/file?id=p${index}`, width: 2400, height: 1600, alt: `${index}`, c2pa: false,
+    placeholder: png(3, 2, 90), variants: [{ width: 96, src: `/api/drive/thumbnail?id=p${index}&size=w256`, format: 'png' }],
+  }))
+  const response = await context.request.post(`${base}/.dev-seed/spawn`, {
+    data: { accountId: 'dbid:AAATESTowner1', galleries: [{ slug, durable: true, images }] },
+  })
+  const spawned = await response.json() as { results: { ok: boolean; reason?: string }[] }
+  expect(spawned.results[0]?.ok, spawned.results[0]?.reason).toBe(true)
+
+  // Photograph 1 has nothing larger; photograph 2's middle size is refused
+  // the way an older proxy refuses it, with the small picture and a 200.
+  const asked: string[] = []
+  const body = (width: number) => Buffer.from(png(width, Math.round(width * 2 / 3), 150).split(',')[1]!, 'base64')
+  await context.route('**/api/drive/**', (route) => {
+    const url = new URL(route.request().url())
+    const id = url.searchParams.get('id')
+    const size = url.pathname.endsWith('/file') ? 'w2400' : url.searchParams.get('size')!
+    if (size === 'w1024' || size === 'w2048') asked.push(`${id} ${size}`)
+    if (id === 'p1' && size.length > 4 && !url.pathname.endsWith('/file')) return route.fulfill({ status: 404 })
+    const width = size === 'w256' || (id === 'p2' && size === 'w1024') ? 96 : Number(size.slice(1))
+    return route.fulfill({ contentType: 'image/png', body: body(width) })
+  })
+  const page = await context.newPage()
+  try {
+    await openPicker(page, slug)
+    const width = (index: number) => page.locator('[data-grid-item] img').nth(index).evaluate((node) => (node as HTMLImageElement).naturalWidth)
+    await expect.poll(() => width(0)).toBe(1024)
+    await expect.poll(() => width(2)).toBe(2048)
+    await expect.poll(() => asked.filter((entry) => entry.startsWith('p1 ')).length).toBe(2)
+    expect(await width(1)).toBe(96)
+    expect(await page.locator('[data-grid-item] img').nth(1).evaluate((node) => node.getBoundingClientRect().width)).toBeLessThanOrEqual(97)
+
+    // Nothing below the fold is asked for until it is reached, and nothing twice.
+    expect(asked.some((entry) => entry.startsWith('p199 '))).toBe(false)
+    await page.locator('[data-grid-item]').nth(199).scrollIntoViewIfNeeded()
+    await expect.poll(() => width(199)).toBe(1024)
+    expect(asked.filter((entry) => entry.startsWith('p1 '))).toHaveLength(2)
+  } finally {
+    await context.close()
+  }
+})
