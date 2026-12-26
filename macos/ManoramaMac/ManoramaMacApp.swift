@@ -288,7 +288,7 @@ struct NativeCommands: Commands {
                 model.webViewRef?.evaluateJavaScript("window.__manoramaAddGallery && window.__manoramaAddGallery();")
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("Refresh") { model.reloadLibrary() }
+            Button("Refresh") { model.refreshLibrary() }
                 .keyboardShortcut("r", modifiers: .command)
         }
     }

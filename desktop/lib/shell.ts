@@ -29,6 +29,7 @@ type ShellWindow = {
   __manoramaCloseGallery?: () => void
   __manoramaAddGallery?: () => void
   __manoramaAddFolder?: () => void
+  __manoramaRefresh?: () => void
 }
 
 /**
@@ -93,6 +94,20 @@ export const publishClose = (close: () => void) => {
   const w = shellWindow()
   if (!w) return
   w.__manoramaCloseGallery = close
+}
+
+/**
+ * Publish the Library's refresh for as long as one is on screen.
+ *
+ * The native Refresh command used to reload the page, which closed the open
+ * gallery and locked the offline Library. It still does when no Library is
+ * mounted to answer, so a page that failed to start can be recovered.
+ */
+export const publishRefresh = (refresh: () => void): (() => void) => {
+  const w = shellWindow()
+  if (!w) return () => {}
+  w.__manoramaRefresh = refresh
+  return () => { if (w.__manoramaRefresh === refresh) delete w.__manoramaRefresh }
 }
 
 /**

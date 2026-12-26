@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'hono/jsx'
-import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, shellPost } from '../lib/shell'
+import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, publishRefresh, shellPost } from '../lib/shell'
 import GalleryShell from '../../app/components/GalleryShell'
 import Viewer, { type ViewerChromeControl, type ViewerChromeHandle } from '../../app/islands/Viewer'
 import EncryptedGallery from '../../app/islands/EncryptedGallery'
@@ -124,7 +124,9 @@ import { Button } from '../../app/components/ui/Button'
 import { friendlySourceError } from '../../app/lib/source-errors'
 import type { EncryptedClientSession } from '../../app/lib/encrypted-resolver'
 import { applyTheme, readStoredTheme, storeTheme, type Theme } from '../lib/theme'
-import { deviceListingOutcome, sourceCheckDue } from '../../app/lib/source-freshness'
+import { onRefreshCommand } from '../../app/lib/refresh-command'
+import { RefreshRing, showRing } from '../../app/components/library/RefreshRing'
+import { deviceListingOutcome, sourceCheckDue, sourceCheckDueOnRequest } from '../../app/lib/source-freshness'
 import { refreshRequestInit } from '../../app/lib/encrypted-refresh'
 import { checkDesktopAppUpdate, updateStillPending, type AppUpdate } from '../lib/app-update'
 import {
@@ -355,6 +357,8 @@ const vaultCoverFromResolved = (vaultGalleryId: string, image: SummaryImage, url
 /** The cells mounted before the frame can be measured — enough to paint
  *  the first strip, then the aspect walk takes over. */
 const PREVIEW_FALLBACK_CELLS = 8
+/** Past this a refresh has failed, whatever the connection says. */
+const REFRESH_TIMEOUT_MS = 20_000
 
 const DetailsPreviewStrip = ({ gallery, galleryUrl, onOpen }: {
   /** The media-bearing shape the strip needs — a GallerySummary supplies
@@ -1171,6 +1175,10 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // reversible read-only flag onto each local catalogue record.
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
   const [accountRevision, setAccountRevision] = useState(0)
+  /** Answers the refresh the owner asked for, while one is running. */
+  const settleRefresh = useRef<((ok: boolean) => void) | null>(null)
+  const checkSourcesNow = useRef(false)
+  const refreshRingRef = useRef<HTMLElement | null>(null)
   const activationGeneration = useRef(0)
   const previousSyncState = useRef<SyncState>('idle')
   useEffect(() => {
@@ -2206,8 +2214,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     const controller = new AbortController()
     const alive = () => !controller.signal.aborted
     void fetchAccountGalleries(base, session.token, fetch, controller.signal).then(
-      (rows) => { if (alive()) { setAccountGalleries(rows); setGalleriesFailed(false); setReconcileTick((tick) => tick + 1) } },
-      () => { if (alive()) setGalleriesFailed(true) },
+      (rows) => { if (alive()) { setAccountGalleries(rows); setGalleriesFailed(false); setReconcileTick((tick) => tick + 1); settleRefresh.current?.(true) } },
+      () => { if (alive()) { setGalleriesFailed(true); settleRefresh.current?.(false) } },
     )
     void fetchDeviceGalleries(base, session.token, fetch, controller.signal).then(
       (rows) => {
@@ -2852,6 +2860,35 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setAccountRevision((revision) => revision + 1)
   }
 
+  // The Refresh command: the lists again, then a look at every source. An
+  // open gallery has nothing to refresh, and is never closed to do it.
+  const refreshLibrary = () => {
+    if (settleRefresh.current || !session || viewerState || accountViewer || eventViewerOpen) return
+    if (navigator.onLine === false) { setNotice('You’re offline. Try again when you reconnect.'); return }
+    const finish = (ok: boolean) => {
+      clearTimeout(giveUp)
+      settleRefresh.current = null
+      if (!ok) checkSourcesNow.current = false
+      showRing(refreshRingRef.current, 'idle')
+    }
+    const giveUp = setTimeout(() => {
+      finish(false)
+      setNotice('Your Library could not be refreshed. Try again.')
+    }, REFRESH_TIMEOUT_MS)
+    settleRefresh.current = finish
+    checkSourcesNow.current = true
+    showRing(refreshRingRef.current, 'busy', 1)
+    setAccountRevision((revision) => revision + 1)
+  }
+  const refreshLibraryRef = useRef(refreshLibrary)
+  refreshLibraryRef.current = refreshLibrary
+  useEffect(() => {
+    const refresh = () => refreshLibraryRef.current()
+    const release = onRefreshCommand(refresh)
+    const retract = publishRefresh(refresh)
+    return () => { release(); retract() }
+  }, [])
+
   // Library-load source freshness (#208): probe each editable source
   // gallery whose check is older than a day and refresh the ones that
   // moved — the same contract the web Library runs. 'device' answers run
@@ -2861,8 +2898,11 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // server stamp keeps a refetch from re-probing.
   useEffect(() => {
     if (!session || !accountGalleries?.length) return
+    const force = checkSourcesNow.current
+    checkSourcesNow.current = false
+    const isDue = force ? sourceCheckDueOnRequest : sourceCheckDue
     const due = accountGalleries.filter((gallery) =>
-      gallery.sourceUrl && !gallery.readOnly && sourceCheckDue(gallery.lastSourceCheckAt))
+      gallery.sourceUrl && !gallery.readOnly && isDue(gallery.lastSourceCheckAt))
     if (!due.length) return
     let live = true
     const probeEncrypted = async (gallery: GallerySummary): Promise<boolean> => {
@@ -2889,7 +2929,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       }
     }
     const probeOne = async (gallery: GallerySummary): Promise<boolean> => {
-      const probe = await probeAccountGallery(base, session.token, gallery.slug)
+      const probe = await probeAccountGallery(base, session.token, gallery.slug, force ? { force } : {})
       if (!probe) return false
       if (probe.status === 'device') return probeEncrypted(gallery)
       if (probe.status !== 'changed') return false
@@ -4843,6 +4883,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     // island renders nothing above until the private files have been read, so
     // anything measuring the surface can wait for it instead of guessing.
     <main class="admin-page admin-page--selector desktop-catalogue" data-admin-ready="true">
+      <RefreshRing ringRef={refreshRingRef} />
       <div class="desktop-titlebar" data-tauri-drag-region />
 
       {exploring && session ? <ExploreVisionary key={session.ownerSlug} onClose={() => setExploring(false)}
