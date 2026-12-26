@@ -46,9 +46,9 @@ let previousGoogleClientId: string | undefined
  *  intersecting once — mounted cells read as in-view. */
 class BenchIntersectionObserver {
   constructor(private callback: IntersectionObserverCallback) {}
-  observe(el: Element) {
+  observe(target: Element) {
     queueMicrotask(() => this.callback(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
+      [{ isIntersecting: true, target } as IntersectionObserverEntry],
       this as unknown as IntersectionObserver,
     ))
   }
