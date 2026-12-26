@@ -5,7 +5,7 @@ import { webGalleryKeyStore, type WebGalleryKeyStore } from '../lib/key-store'
 import { EncryptedMediaResolver, type EncryptedClientSession, type EncryptedListing } from '../lib/encrypted-resolver'
 import { rewriteGalleryHistory } from '../lib/gallery-url'
 import {
-  cachedVaultKey, cacheVaultKey, ensureVaultKey, fetchGalleryKey, fetchVaultRecord,
+  cachedVaultKey, cacheVaultKey, currentVaultKey, ensureVaultKey, fetchGalleryKey, fetchVaultRecord,
   keySyncShouldPrompt, openVault, putGalleryKey, unwrapSourceForVault, wrapSourceForVault,
   type WrappedGalleryKey,
 } from '../lib/key-vault'
@@ -104,7 +104,7 @@ export default function EncryptedGallery({ galleryId, sourceUrl, legacySourceUrl
   const syncHeldKey = async (source: string) => {
     if (viewerProps.viewerRole !== 'owner' || viewerProps.ownerGallery?.readOnly) return
     try {
-      const vaultKey = await cachedVaultKey()
+      const vaultKey = await currentVaultKey()
       if (vaultKey) {
         // CAS escrow: insert when nothing is stored, replace only the row
         // we just read — a sibling device's concurrent write wins instead
@@ -152,7 +152,7 @@ export default function EncryptedGallery({ galleryId, sourceUrl, legacySourceUrl
       const record = await fetchVaultRecord()
       if (!record) { setPendingWrapped(null); setProblem('No synced key vault exists on this account. Paste the full link instead.'); return }
       const vaultKey = await openVault(passphrase, record.record)
-      await cacheVaultKey(vaultKey)
+      await cacheVaultKey(vaultKey, record.updatedAt)
       const source = await unwrapSourceForVault(vaultKey, wrapped, galleryId)
       // Wrong-album ciphertext still unwraps to *something* — bind the result
       // to this gallery's identity before it enters custody.

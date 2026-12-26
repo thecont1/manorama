@@ -948,7 +948,9 @@ describe('signed-in account area', () => {
       expect(server.keys.coast).toBeDefined()
       expect(vaultKeyStored()).toBe(true)
       expect(row().querySelector('.m-actionrow-value')?.textContent).toBe('On')
-      expect(row().tagName).toBe('DIV')
+      // On, the row is where a forgotten passphrase is replaced.
+      row().click()
+      await until(() => step(container) === 'reset')
       // Ciphertext and derivation parameters only.
       for (const body of server.bodies) {
         for (const secret of ['harbour lights', 'c2VjcmV0LWtleS1mb3ItdGVzdHM', 'mega.nz']) expect(body.includes(secret)).toBe(false)

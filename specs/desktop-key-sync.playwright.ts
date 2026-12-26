@@ -26,7 +26,10 @@ test.describe('the sync passphrase on the desktop', () => {
       const answer = (json: unknown) => route.fulfill({ json, headers })
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
       if (pathname === '/api/account/key-vault') {
-        if (put) server.vault = { ...request.postDataJSON(), updatedAt: '2026-12-26T00:00:00.000Z' }
+        if (put) {
+          if ((server.vault?.updatedAt ?? null) !== request.postDataJSON().expectedUpdatedAt) return route.fulfill({ status: 409, json: { vault: server.vault }, headers })
+          server.vault = { ...request.postDataJSON(), updatedAt: `2026-12-26T00:00:0${server.bodies.length}.000Z` }
+        }
         return answer({ vault: server.vault })
       }
       const slug = /^\/api\/galleries\/([^/]+)\/key$/.exec(pathname)?.[1]
@@ -63,5 +66,21 @@ test.describe('the sync passphrase on the desktop', () => {
     for (const body of server.bodies) {
       for (const secret of [PASSPHRASE, 'c2VjcmV0LWtleS1mb3ItdGVzdHM', 'mega.nz']) expect(body).not.toContain(secret)
     }
+
+    // A forgotten passphrase: a new one takes its place from the same row.
+    const NEW = 'monsoon window'
+    await row.getByRole('button', { name: 'Change…' }).click()
+    const form = page.locator('#m-unlock-gallery-form')
+    await expect(form).toContainText('you set on 26 December 2026 will stop working on every device')
+    await expect(form).toContainText('2 of 3 gallery keys')
+    await page.locator('#m-unlock-passphrase').fill(NEW)
+    if (process.env.KEY_SYNC_SHOTS) await page.screenshot({ path: `${process.env.KEY_SYNC_SHOTS}/desktop-reset.png` })
+    await page.getByRole('button', { name: 'Set new passphrase' }).click()
+    await expect(form).toHaveCount(0)
+    const { expectedUpdatedAt: _e, updatedAt: _u, ...replaced } = server.vault
+    await expect(openVault(PASSPHRASE, replaced)).rejects.toThrow()
+    const newKey = await openVault(NEW, replaced)
+    for (const item of HELD) expect(await unwrapSourceForVault(newKey, server.keys[item.slug], item.id)).toBe(keyed(item))
+    expect(server.bodies.join()).not.toContain(NEW)
   })
 })

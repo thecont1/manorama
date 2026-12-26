@@ -72,7 +72,7 @@ import { libraryVisit } from '../lib/session'
 import { libraryCards, restoreCards, saveCards, savedStrips, type LibraryCards } from '../lib/library-index'
 import { readLibraryRecord } from '../lib/library-record'
 import { reconcileLibrary } from '../lib/library-acquisition'
-import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, keyVaultExists, lockedGalleryIds, retireKeySync, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type UnlockHints } from '../lib/key-sync'
+import { NO_UNLOCK_HINTS, clearKeySync, galleryKeyEpoch, isKeySyncEnrolled, keySyncResetNotice, keyVaultStatus, lockedGalleryIds, retireKeySync, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, unlockHints, type KeyVaultStatus, type UnlockHints } from '../lib/key-sync'
 import UnlockGallerySheet from './UnlockGallerySheet'
 import { createEncryptedGallery, clearAllEncryptedSources, refreshEncryptedGallery, removeEncryptedSourceForSelection, resolveEncryptedSourceForSelection, EncryptedSourceLockedError, EncryptedSourceMismatchError } from '../lib/encrypted-gallery'
 import { deviceListingOutcome, sourceCheckDue, sourceCheckDueOnRequest } from '../../app/lib/source-freshness'
@@ -579,7 +579,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
   // it is, and the visitor's link unlocks it here without leaving the app.
   const [unlockForeign, setUnlockForeign] = useState<{ owner: string; slug: string; id: string; sourceUrl: string; title: string } | null>(null)
   // Settings' way into key sync, for a device no locked tile will prompt.
-  const [keySyncSheet, setKeySyncSheet] = useState<{ vaultExists: boolean } | null>(null)
+  const [keySyncSheet, setKeySyncSheet] = useState<KeyVaultStatus | null>(null)
   const [keySyncEnrolled, setKeySyncEnrolled] = useState(false)
   const signedInRef = useRef(signedIn)
   signedInRef.current = signedIn
@@ -2647,9 +2647,9 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
    *  the sheet asks for, so it is read first; an unreadable answer opens
    *  nothing rather than offering to create a second vault. */
   const openKeySync = async () => {
-    const vaultExists = await keyVaultExists()
-    if (vaultExists === null) { setGalleryActionNote('Connect to the internet to set up your sync passphrase.'); return }
-    setKeySyncSheet({ vaultExists })
+    const status = await keyVaultStatus()
+    if (!status) { setGalleryActionNote('Connect to the internet to set up your sync passphrase.'); return }
+    setKeySyncSheet(status)
   }
   const unlockGallery = unlockSlug ? accountGalleries?.find((gallery) => gallery.slug === unlockSlug && gallery.id) ?? null : null
   const mutateGallery = async (gallery: GallerySummary) => {
@@ -3442,7 +3442,13 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     {keySyncSheet ? (
       <UnlockGallerySheet
         galleries={accountGalleries ?? []}
-        hints={{ vaultExists: keySyncSheet.vaultExists, synced: new Set() }}
+        hints={{ ...keySyncSheet, synced: new Set() }}
+        enrolled={keySyncEnrolled}
+        onReset={(result) => {
+          setKeySyncSheet(null)
+          setKeySyncEnrolled(!result.notKept)
+          setGalleryActionNote(keySyncResetNotice(result))
+        }}
         onClose={() => setKeySyncSheet(null)}
         onUnlocked={(count, kept) => {
           setKeySyncSheet(null)

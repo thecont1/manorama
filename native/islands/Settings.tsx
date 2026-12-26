@@ -157,9 +157,9 @@ export default function Settings(props: Props) {
       </ActionGroup>
       <ActionGroup label="Vault" note="Everything stays encrypted and on the device.">
         <VaultSettings controller={props.controller} embedded />
-        {props.keySync ? (props.keySync.enrolled
-          ? <ActionRow label="Sync passphrase" value="On" chevron={false} />
-          : <ActionRow label="Sync passphrase" value="Off" onClick={props.keySync.onOpen} />) : null}
+        {props.keySync ? (
+          <ActionRow label="Sync passphrase" value={props.keySync.enrolled ? 'On' : 'Off'} onClick={props.keySync.onOpen} />
+        ) : null}
       </ActionGroup>
 
       {/* The account's device list. Local galleries now live in the

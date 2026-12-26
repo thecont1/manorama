@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { createVault, wrapSourceForVault, type WrappedGalleryKey } from '../app/lib/key-vault'
+import { createVault, openVault, unwrapSourceForVault, wrapSourceForVault, type WrappedGalleryKey } from '../app/lib/key-vault'
 
 const origin = process.env.NATIVE_GALLERY_URL
 const STAMP = '2026-12-01T00:00:00.000Z'
@@ -29,6 +29,7 @@ async function openLockedLibrary(page: Page) {
     }],
   }))
   const writes: string[] = []
+  const vault = { current: { ...record, updatedAt: STAMP } }
   await page.addInitScript(() => {
     Object.assign(window, { __demoBilling: { tier: 'free', isPro: false } })
     localStorage.setItem('capacitor-storage_manorama.session-token', 'wall-fixture')
@@ -40,15 +41,19 @@ async function openLockedLibrary(page: Page) {
     if (request.method() !== 'GET' && /key(-vault)?$/.test(path)) writes.push(path)
     if (path === '/api/account') return route.fulfill({ json: { ownerSlug: 'fixture', tier: 'free', galleryCount: galleries.length } })
     if (path === '/api/galleries') return route.fulfill({ json: { galleries } })
-    if (path === '/api/account/key-vault') return route.fulfill({ json: { vault: { ...record, updatedAt: STAMP } } })
+    if (path === '/api/account/key-vault') {
+      if (request.method() === 'PUT') vault.current = { ...request.postDataJSON(), updatedAt: '2026-12-26T00:00:00.000Z' }
+      return route.fulfill({ json: { vault: vault.current } })
+    }
     const slug = /^\/api\/galleries\/([^/]+)\/key$/.exec(path)?.[1]
+    if (slug && request.method() === 'PUT') { wrapped[slug] = request.postDataJSON(); return route.fulfill({ json: { ok: true } }) }
     if (slug) return route.fulfill({ json: { key: wrapped[slug] ? { ...wrapped[slug], updatedAt: STAMP } : null } })
     return route.fulfill({ json: { galleries: [], devices: [], identities: [] } })
   })
   await page.goto(origin!, { waitUntil: 'domcontentloaded' })
   await expect(page.locator('#native-cloud-list [data-needs-key]')).toHaveCount(3)
   const share = async (gallery: typeof LOOSE) => { wrapped[gallery.slug] = await wrapSourceForVault(vaultKey, keyed(gallery), gallery.id) }
-  return { writes, share }
+  return { writes, share, vault, wrapped }
 }
 
 const storedKeys = (page: Page) => page.evaluate(() =>
@@ -73,7 +78,7 @@ test.describe('unlocking encrypted galleries in the phone app', () => {
       const box = await page.locator('.m-sheet').boundingBox()
       return box ? box.y >= 0 && box.y + box.height <= 844 : false
     }).toBe(true)
-    for (const control of ['#m-unlock-passphrase', '.m-password-eye', '.native-unlock-other', '.m-sheet .m-btn--primary']) {
+    for (const control of ['#m-unlock-passphrase', '.m-password-eye', '.native-unlock-other >> nth=0', '.native-unlock-other >> nth=1', '.m-sheet .m-btn--primary']) {
       expect((await page.locator(control).boundingBox())!.height, control).toBeGreaterThanOrEqual(44)
     }
 
@@ -136,5 +141,40 @@ test.describe('unlocking encrypted galleries in the phone app', () => {
     await expect(form).toHaveCount(0)
     await expect(page.locator('#native-cloud-list [data-needs-key]')).toHaveCount(3)
     expect(context.pages()).toHaveLength(1)
+  })
+
+  test('a forgotten passphrase is replaced from Settings on a phone that holds keys', async ({ page }) => {
+    const { vault, wrapped } = await openLockedLibrary(page)
+    const form = page.locator('#m-unlock-gallery-form')
+    const shot = async (name: string) => {
+      if (!process.env.KEY_SYNC_SHOTS) return
+      await page.waitForTimeout(500)
+      await page.screenshot({ path: `${process.env.KEY_SYNC_SHOTS}/${name}.png` })
+    }
+    // This phone cannot open the gallery, so it can only say where to go.
+    await tile(page, 'coast').click()
+    await shot('phone-passphrase')
+    await page.getByRole('button', { name: 'Forgot your passphrase?' }).click()
+    await expect(form).toHaveAttribute('data-unlock-step', 'forgot')
+    await expect(form).toContainText('choose a new one on a device that already opens your encrypted galleries')
+    await expect(form.locator('input')).toHaveCount(0)
+    await shot('phone-forgot')
+    await page.getByRole('button', { name: 'Enter your sync passphrase' }).click()
+    await page.locator('#m-unlock-passphrase').fill(PASSPHRASE)
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click()
+    await expect(form).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.locator('.m-actionrow', { hasText: 'Sync passphrase' }).click()
+    await expect(form).toHaveAttribute('data-unlock-step', 'reset')
+    await expect(form).toContainText('you set on 1 December 2026 will stop working on every device')
+    await expect(form).toContainText('2 of 3 gallery keys')
+    await page.locator('#m-unlock-passphrase').fill('monsoon window')
+    await shot('phone-reset')
+    await page.getByRole('button', { name: 'Set new passphrase' }).click()
+    await expect(form).toHaveCount(0)
+    const key = await openVault('monsoon window', vault.current)
+    for (const item of [COAST, NIGHT]) expect(await unwrapSourceForVault(key, wrapped[item.slug]!, item.id)).toBe(keyed(item))
+    expect(wrapped.loose).toBeUndefined()
   })
 })

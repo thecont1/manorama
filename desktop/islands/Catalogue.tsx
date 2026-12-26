@@ -115,7 +115,7 @@ import { clearDesktopKeySync, installDesktopKeyVault } from '../lib/key-sync'
 import { openGalleryNetworkFirst, offlineGalleryId, OfflineGalleryUnavailableError, type OfflineGallerySummary, type OfflineGridGallery } from '../../native/lib/offline-gallery'
 import { applyVaultCap, galleryPolicyKey, loadGalleryStreamOnly, loadVaultCapPreference, loadVaultLoadPolicy, saveGalleryStreamOnly, type GalleryLoadOverride, type VaultLoadPolicy } from '../../native/lib/vault-settings'
 import UnlockGallerySheet from '../../native/islands/UnlockGallerySheet'
-import { configureKeyCustody, isKeySyncEnrolled, keyVaultExists, subscribeGalleryKeys, syncGalleryKeysIfEnrolled } from '../../native/lib/key-sync'
+import { configureKeyCustody, isKeySyncEnrolled, keySyncResetNotice, keyVaultStatus, subscribeGalleryKeys, syncGalleryKeysIfEnrolled, type KeyVaultStatus } from '../../native/lib/key-sync'
 import VaultSettings, { formatBytes } from '../../native/islands/VaultSettings'
 import { Meter } from '../../app/components/ui/Meter'
 import { WebSettings, type AccountIdentityWeb } from '../../app/components/WebSettings'
@@ -2978,7 +2978,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // entered here, every key it holds is shared, and every key another device
   // shared arrives, without asking again.
   const [keySyncEnrolled, setKeySyncEnrolled] = useState(false)
-  const [keySyncSheet, setKeySyncSheet] = useState<{ vaultExists: boolean } | null>(null)
+  const [keySyncSheet, setKeySyncSheet] = useState<KeyVaultStatus | null>(null)
   const [keyEpoch, setKeyEpoch] = useState(0)
   useEffect(() => subscribeGalleryKeys(() => setKeyEpoch((epoch) => epoch + 1)), [])
   const hasEncryptedGalleries = accountGalleries?.some((gallery) => gallery.sourceUrl && isEncryptedSourceUrl(gallery.sourceUrl)) ?? false
@@ -2993,9 +2993,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   }, [session?.token, accountGalleries])
   const openKeySync = async () => {
     // An unreadable answer is not "none": it must never offer a second vault.
-    const vaultExists = await keyVaultExists()
-    if (vaultExists === null) { setNotice('Connect to the internet to set up your sync passphrase.'); return }
-    setKeySyncSheet({ vaultExists })
+    const status = await keyVaultStatus()
+    if (!status) { setNotice('Connect to the internet to set up your sync passphrase.'); return }
+    setKeySyncSheet(status)
   }
 
   // Encrypted cards only produce a full link — the shareable form with the
@@ -5340,8 +5340,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                               label="Sync passphrase"
                               value={keySyncEnrolled ? 'On' : undefined}
                               chevron={false}
-                              control={keySyncEnrolled ? undefined : (
-                                <Button variant="quiet" onClick={() => void openKeySync()}>Turn on…</Button>
+                              control={(
+                                <Button variant="quiet" onClick={() => void openKeySync()}>{keySyncEnrolled ? 'Change…' : 'Turn on…'}</Button>
                               )}
                             />
                             <p class="m-note m-panel-note">
@@ -5694,7 +5694,13 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       {keySyncSheet && session ? (
         <UnlockGallerySheet
           galleries={accountGalleries ?? []}
-          hints={{ vaultExists: keySyncSheet.vaultExists, synced: new Set() }}
+          hints={{ ...keySyncSheet, synced: new Set() }}
+          enrolled={keySyncEnrolled}
+          onReset={(result) => {
+            setKeySyncSheet(null)
+            setKeySyncEnrolled(!result.notKept)
+            setNotice(keySyncResetNotice(result))
+          }}
           onClose={() => setKeySyncSheet(null)}
           onUnlocked={(count, kept) => {
             setKeySyncSheet(null)

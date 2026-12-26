@@ -162,18 +162,38 @@ export const configureKeyVault = (options: { slot?: VaultKeySlot | null; request
  *  then unlocks every synced gallery for the rest of that session. */
 export const cachedVaultKey = async (): Promise<CryptoKey | null> => {
   try {
-    const raw = await vaultKeySlot.read()
-    if (!raw) return null
-    return await subtle().importKey('raw', b64uDecode(raw) as BufferSource, { name: 'AES-GCM', length: KEY_LENGTH }, true, ['encrypt', 'decrypt'])
+    const held = await vaultKeySlot.read()
+    return held ? await vaultKeyFrom(held) : null
   } catch {
     return null
   }
 }
 
-export const cacheVaultKey = async (vaultKey: CryptoKey): Promise<void> => {
+/** A held VK and the vault it opened, as one value: `<key>.<updatedAt>`.
+ *  Base64url never contains a dot. A bare key is from before the stamp. */
+const vaultKeyFrom = (held: string): Promise<CryptoKey> => subtle().importKey(
+  'raw', b64uDecode(held.split('.', 1)[0]!) as BufferSource, { name: 'AES-GCM', length: KEY_LENGTH }, true, ['encrypt', 'decrypt'],
+)
+
+/** The held VK, only if it still belongs to the account's vault. A reset on
+ *  another device replaces the vault, and a key wrapped under the old one
+ *  would lock every other device out of that gallery: so anything that
+ *  WRITES an escrow asks here first. A key from a replaced vault is dropped,
+ *  and the passphrase asked for again. Throws when the vault cannot be read. */
+export const currentVaultKey = async (): Promise<CryptoKey | null> => {
+  const held = await vaultKeySlot.read()
+  if (!held) return null
+  const current = await fetchVaultRecord()
+  if (current && held.slice(held.indexOf('.') + 1) === current.updatedAt) return vaultKeyFrom(held)
+  if (await vaultKeySlot.read() === held) await vaultKeySlot.clear()
+  return null
+}
+
+/** `updatedAt` is the stamp of the vault record this key opened. */
+export const cacheVaultKey = async (vaultKey: CryptoKey, updatedAt = ''): Promise<void> => {
   try {
     const raw = await subtle().exportKey('raw', vaultKey)
-    await vaultKeySlot.write(b64uEncode(new Uint8Array(raw)))
+    await vaultKeySlot.write(`${b64uEncode(new Uint8Array(raw))}.${updatedAt}`)
   } catch {
     // Quota or private-mode failure only means the passphrase is asked again.
   }
@@ -218,7 +238,7 @@ export const fetchVaultRecord = async (): Promise<VaultRecordRead | null> => {
 export const putVaultRecord = async (
   record: OwnerVaultRecord,
   expectedUpdatedAt: string | null,
-): Promise<'stored' | { conflict: VaultRecordRead | null }> => {
+): Promise<{ stored: VaultRecordRead } | { conflict: VaultRecordRead | null }> => {
   const response = await request('/api/account/key-vault', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -231,7 +251,10 @@ export const putVaultRecord = async (
     return { conflict: payload.vault ? vaultReadFrom(payload.vault) : null }
   }
   if (!response.ok) throw new Error('The key vault could not be saved')
-  return 'stored'
+  // The stamp has to be this write's own: read back later it could belong to
+  // another device's reset, and vouch for a key that no longer opens anything.
+  const payload = await response.json() as { vault?: (OwnerVaultRecord & { updatedAt?: unknown }) | null }
+  return { stored: vaultReadFrom(payload.vault) }
 }
 
 /** Read the escrowed key for a gallery. `null` means the read succeeded
@@ -260,32 +283,45 @@ export const putGalleryKey = async (slug: string, wrapped: WrappedGalleryKey, ex
   return 'stored'
 }
 
+/** An open vault: its key, and the stamp of the record that key opens. */
+export type OpenedVault = { vaultKey: CryptoKey; updatedAt: string }
+
 /** One passphrase entry unlocks or creates the vault. Nothing is kept: a
  *  caller with its own rule about when to keep the VK applies it. A create
  *  race resolves by adopting the surviving record: the winner's
  *  wrapped keys then unwrap on every device. */
-export const openOrCreateVault = async (passphrase: string): Promise<CryptoKey> => {
+export const openOrCreateVault = async (passphrase: string): Promise<OpenedVault> => {
   const current = await fetchVaultRecord()
-  if (current) return openVault(passphrase, current.record)
+  if (current) return { vaultKey: await openVault(passphrase, current.record), updatedAt: current.updatedAt }
   const created = await createVault(passphrase)
   const outcome = await putVaultRecord(created.record, null)
-  if (outcome !== 'stored') {
+  if ('conflict' in outcome) {
     // Another device minted a vault between our read and write — adopt
     // the survivor instead of overwriting it. The passphrase still has
     // to open it: a record that rejects this device surfaces the failure
     // rather than silently orphaning keys under a third vault.
     const winner = outcome.conflict ?? await fetchVaultRecord()
     if (!winner) throw new Error('The key vault could not be read')
-    return openVault(passphrase, winner.record)
+    return { vaultKey: await openVault(passphrase, winner.record), updatedAt: winner.updatedAt }
   }
-  return created.vaultKey
+  return { vaultKey: created.vaultKey, updatedAt: outcome.stored.updatedAt }
+}
+
+/** A forgotten passphrase: a new vault takes the old one's place. Nothing in
+ *  the old one is recovered, and every key escrowed under it is unreadable
+ *  from here on, so the caller must hold keys to share again. Null when
+ *  another device changed the vault since `expectedUpdatedAt` was read. */
+export const replaceVault = async (passphrase: string, expectedUpdatedAt: string): Promise<OpenedVault | null> => {
+  const created = await createVault(passphrase)
+  const outcome = await putVaultRecord(created.record, expectedUpdatedAt)
+  return 'stored' in outcome ? { vaultKey: created.vaultKey, updatedAt: outcome.stored.updatedAt } : null
 }
 
 /** The same, leaving the VK session-cached — the only call the gate and the
  *  sync card need. */
 export const ensureVaultKey = async (passphrase: string): Promise<CryptoKey> => {
-  const vaultKey = await openOrCreateVault(passphrase)
-  await cacheVaultKey(vaultKey)
+  const { vaultKey, updatedAt } = await openOrCreateVault(passphrase)
+  await cacheVaultKey(vaultKey, updatedAt)
   return vaultKey
 }
 

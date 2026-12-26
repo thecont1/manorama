@@ -1971,6 +1971,15 @@ html:has(.ops-page) { overflow-x: hidden; }
 .admin-page--selector input::placeholder { color: rgba(var(--ink), var(--admin-muted)); opacity: 1; }
 
 .admin-galleries-heading { margin: 0; color: rgb(var(--ink)); font-size: 32px; font-weight: 600; letter-spacing: -.03em; }
+/* The unlock sheet's quieter way on, shared by the phone and the desktop. */
+.native-unlock-other {
+  justify-self: start; min-height: 44px; margin: -6px 0 0; padding: 0;
+  border: 0; background: transparent; color: var(--m-secondary);
+  font: inherit; font-size: .875rem; text-decoration: underline; text-underline-offset: 3px;
+}
+.native-unlock-other:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 2px; border-radius: 4px; }
+.native-unlock-other:disabled { opacity: .4; }
+
 /* Two places, set as titles (Library and Camera Roll in the app shells).
    The current one is the screen's heading in full ink; the other waits
    beside it, lighter in weight and tone, at the same size, so the pair

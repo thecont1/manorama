@@ -3,6 +3,7 @@ import { cachedVaultKey, cacheVaultKey, configureKeyVault, createVault } from '.
 import { NativeGalleryKeyStore, type NativeKeyStorage } from './gallery-key-store'
 import {
   NoKeyVaultError, UnlockLinkError, WrongPassphraseError, clearKeySync, galleryKeyEpoch, installNativeKeyVault, isKeySyncEnrolled, retireKeySync,
+  keySyncResetNotice, keyVaultStatus, resetKeySync, shareableKeys,
   lockedGalleryIds, resetGalleryKeySubscribers, syncGalleryKeysIfEnrolled, turnOnKeySync, unlockHints, unlockWithLink, unlockWithPassphrase,
   type KeySyncGallery,
 } from './key-sync'
@@ -23,7 +24,7 @@ const galleries: KeySyncGallery[] = [COAST, NIGHT, PLAIN]
 const PASSPHRASE = 'harbour lights'
 
 /** The server as the API sees it: ciphertext and KDF parameters only. */
-let server: { vault: Record<string, unknown> | null; keys: Map<string, Record<string, unknown>>; bodies: string[]; down: boolean; vaultReads?: number }
+let server: { vault: Record<string, unknown> | null; keys: Map<string, Record<string, unknown>>; bodies: string[]; down: boolean; refuse?: string; vaultReads?: number }
 const globals = globalThis as Record<string, unknown>
 const previousLocalStorage = globals.localStorage
 
@@ -55,6 +56,7 @@ const device = () => {
       }
       const slug = decodeURIComponent(path.split('/')[3]!)
       if (init?.method === 'PUT') {
+        if (server.refuse === slug) return new Response('{}', { status: 503 })
         const { expectedUpdatedAt, ...wrapped } = JSON.parse(body)
         if ((server.keys.get(slug)?.updatedAt ?? null) !== expectedUpdatedAt) return new Response('{}', { status: 409 })
         server.keys.set(slug, { ...wrapped, updatedAt: stamp() })
@@ -395,5 +397,132 @@ describe('what the passphrase form is told', () => {
     phone.use()
     server.vaultReads = 1
     expect(await turnOnKeySync(PASSPHRASE, galleries, phone.store)).toEqual({ unlocked: 2, shared: 0 })
+  })
+})
+
+describe('choosing a new sync passphrase', () => {
+  const NEW = 'monsoon window'
+
+  test('the new passphrase unlocks everything elsewhere, and the old one nothing', async () => {
+    const { mac } = await seedFromMac()
+    // The Mac never kept the old key: it only holds the galleries' own.
+    mac.storage.values.delete('vk')
+    expect(await resetKeySync(NEW, galleries, mac.store)).toEqual({ unlocked: 0, shared: 2, waiting: 0 })
+    expect(await isKeySyncEnrolled()).toBe(true)
+
+    const phone = device()
+    phone.use()
+    await expect(unlockWithPassphrase(PASSPHRASE, galleries, phone.store)).rejects.toBeInstanceOf(WrongPassphraseError)
+    expect(await unlockWithPassphrase(NEW, galleries, phone.store)).toEqual({ unlocked: 2, shared: 0 })
+    expect(await phone.store.get(COAST.id)).toBe(COAST_KEY)
+    for (const body of server.bodies) for (const secret of [PASSPHRASE, NEW, 'mega.nz']) expect(body.includes(secret)).toBe(false)
+  })
+
+  test('a device still on the old passphrase asks again and never writes under it', async () => {
+    const { mac } = await seedFromMac()
+    const phone = device()
+    phone.use()
+    await phone.store.put(COAST.id, COAST_KEY)
+    await resetKeySync(NEW, [COAST], phone.store)
+
+    mac.use()
+    localStorage.removeItem('manorama.key-shared.v1')
+    const before = JSON.stringify([...server.keys])
+    expect(await syncGalleryKeysIfEnrolled(galleries, mac.store)).toBeNull()
+    expect(JSON.stringify([...server.keys])).toBe(before)
+    expect(await isKeySyncEnrolled()).toBe(false)
+    // Its own gallery keys stay, and the one only it held is shared again.
+    expect(await mac.store.get(NIGHT.id)).toBe(NIGHT_KEY)
+    expect(await turnOnKeySync(NEW, galleries, mac.store)).toEqual({ unlocked: 0, shared: 1 })
+  })
+
+  test('a key held before the vault was stamped is asked for again', async () => {
+    const { mac } = await seedFromMac()
+    mac.storage.values.set('vk', mac.storage.values.get('vk')!.split('.')[0]!)
+    expect(await isKeySyncEnrolled()).toBe(true)
+    expect(await syncGalleryKeysIfEnrolled(galleries, mac.store)).toBeNull()
+    expect(await isKeySyncEnrolled()).toBe(false)
+  })
+
+  test('an unreadable account is not taken for a changed passphrase', async () => {
+    const { mac } = await seedFromMac()
+    server.down = true
+    expect(await syncGalleryKeysIfEnrolled(galleries, mac.store)).toEqual({ unlocked: 0, shared: 0 })
+    expect(await isKeySyncEnrolled()).toBe(true)
+  })
+
+  test('two devices resetting at once: the second is told, and changes nothing', async () => {
+    const { mac } = await seedFromMac()
+    mac.storage.values.delete('vk')
+    const vault = server.vault!
+    const get = mac.store.get.bind(mac.store)
+    const outcome = resetKeySync(NEW, galleries, { get, put: mac.store.put.bind(mac.store) })
+    // Lands between this device's read of the vault and its write.
+    const put = globalThis.crypto.subtle.deriveKey
+    globalThis.crypto.subtle.deriveKey = (async (...args: Parameters<typeof put>) => {
+      server.vault = { ...vault, updatedAt: '2030-01-01T00:00:00.000Z' }
+      return put.apply(globalThis.crypto.subtle, args)
+    }) as typeof put
+    try { await expect(outcome).rejects.toThrow('changed on another device') } finally { globalThis.crypto.subtle.deriveKey = put }
+    expect(server.vault!.updatedAt).toBe('2030-01-01T00:00:00.000Z')
+    expect(await isKeySyncEnrolled()).toBe(false)
+  })
+
+  test('a key that did not reach the new vault is reported and shared by the next pass', async () => {
+    const { mac } = await seedFromMac()
+    server.refuse = NIGHT.slug
+    const result = await resetKeySync(NEW, galleries, mac.store)
+    expect(result).toEqual({ unlocked: 0, shared: 1, waiting: 1 })
+    expect(keySyncResetNotice(result)).toContain('1 gallery key has not been shared yet')
+    server.refuse = undefined
+    expect(await syncGalleryKeysIfEnrolled(galleries, mac.store)).toEqual({ unlocked: 0, shared: 1 })
+    const phone = device()
+    phone.use()
+    expect(await unlockWithPassphrase(NEW, galleries, phone.store)).toEqual({ unlocked: 2, shared: 0 })
+  })
+
+  test('a device with no gallery keys, or too short a passphrase, replaces nothing', async () => {
+    const { mac } = await seedFromMac()
+    const before = server.vault
+    await expect(resetKeySync('short', galleries, mac.store)).rejects.toBeInstanceOf(UnlockLinkError)
+    const phone = device()
+    phone.use()
+    await expect(resetKeySync(NEW, galleries, phone.store)).rejects.toBeInstanceOf(UnlockLinkError)
+    expect(server.vault).toBe(before)
+    expect(await shareableKeys(galleries, phone.store)).toEqual({ held: 0, missing: 2 })
+  })
+
+  test('an enrolled device first takes in what the old vault still holds', async () => {
+    const { mac } = await seedFromMac()
+    mac.storage.values.delete(NIGHT.id)
+    for (const key of [...mac.storage.values.keys()]) if (key.includes(NIGHT.id)) mac.storage.values.delete(key)
+    expect(await mac.store.get(NIGHT.id)).toBeNull()
+    expect(await resetKeySync(NEW, galleries, mac.store)).toMatchObject({ shared: 2, waiting: 0 })
+    expect(await mac.store.get(NIGHT.id)).toBe(NIGHT_KEY)
+  })
+
+  test('a read-only gallery is neither counted nor written', async () => {
+    const { mac } = await seedFromMac()
+    const readOnly = [COAST, { ...NIGHT, readOnly: true }]
+    const before = server.keys.get(NIGHT.slug)
+    expect(await shareableKeys(readOnly, mac.store)).toEqual({ held: 1, missing: 0 })
+    expect(await resetKeySync(NEW, readOnly, mac.store)).toMatchObject({ shared: 1, waiting: 0 })
+    expect(server.keys.get(NIGHT.slug)).toBe(before)
+  })
+
+  test('signing out part-way keeps no key on this device', async () => {
+    const { mac } = await seedFromMac()
+    const resetting = resetKeySync(NEW, galleries, mac.store).catch((error: Error) => error.message)
+    await clearKeySync()
+    expect(await resetting).toContain('signed out')
+    expect(await isKeySyncEnrolled()).toBe(false)
+  })
+
+  test('the form is told when the passphrase was set', async () => {
+    expect(await keyVaultStatus()).toEqual({ vaultExists: false })
+    await seedFromMac()
+    expect(await keyVaultStatus()).toEqual({ vaultExists: true, setAt: server.vault!.updatedAt as string })
+    server.down = true
+    expect(await keyVaultStatus()).toBeNull()
   })
 })
