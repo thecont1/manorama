@@ -1353,6 +1353,9 @@ body.magnifier-paused * { cursor: auto !important; }
   margin: auto;
   object-fit: contain;
 }
+.photo-wall .native-global-cell img { opacity: 0; transition: opacity 240ms ease-out; }
+.photo-wall .native-global-cell img[data-arrived] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .photo-wall .native-global-cell img { transition: none; } }
 .photo-wall[data-wall] .viewer-edit-item { height: 100%; }
 /* The ring is drawn over the photograph; an inset shadow on the tile itself
    would sit behind it. */

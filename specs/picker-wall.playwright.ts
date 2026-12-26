@@ -206,15 +206,36 @@ test('a tile that outgrows its thumbnail gets a larger copy, and keeps the small
   })
   const page = await context.newPage()
   try {
+    // A tile with a picture is never seen without one while it sharpens.
+    await page.addInitScript(() => {
+      const seen = new Set<Element>()
+      const w = window as unknown as { blankTiles: number; revealed: number }
+      w.blankTiles = 0
+      w.revealed = 0
+      const look = () => {
+        for (const tile of document.querySelectorAll('[data-grid-item]')) {
+          const images = [...tile.querySelectorAll('img')]
+          if (images.length > 1) w.revealed += 1
+          const full = images.some((image) => image.complete && image.naturalWidth > 0)
+          if (full) seen.add(tile)
+          else if (seen.has(tile)) w.blankTiles += 1
+        }
+        requestAnimationFrame(look)
+      }
+      look()
+    })
     await openPicker(page, slug)
-    const width = (index: number) => page.locator('[data-grid-item] img').nth(index).evaluate((node) => (node as HTMLImageElement).naturalWidth)
+    const width = (index: number) => page.locator('[data-grid-item]').nth(index).locator('img').first().evaluate((node) => (node as HTMLImageElement).naturalWidth)
     await expect.poll(() => width(0)).toBe(1024)
     await expect.poll(() => width(2)).toBe(2048)
     // A failure is tried three times and then let be.
     await expect.poll(() => asked.filter((entry) => entry.startsWith('p1 ')).length, { timeout: 15_000 }).toBe(6)
     await expect.poll(() => width(3)).toBeGreaterThanOrEqual(1024)
     expect(await width(1)).toBe(96)
-    expect(await page.locator('[data-grid-item] img').nth(1).evaluate((node) => node.getBoundingClientRect().width)).toBeLessThanOrEqual(97)
+    expect(await page.evaluate(() => (window as unknown as { revealed: number }).revealed)).toBeGreaterThan(0)
+    expect(await page.evaluate(() => (window as unknown as { blankTiles: number }).blankTiles)).toBe(0)
+    await expect(page.locator('[data-grid-item]').first().locator('img')).toHaveCount(1)
+    expect(await page.locator('[data-grid-item]').nth(1).locator('img').first().evaluate((node) => node.getBoundingClientRect().width)).toBeLessThanOrEqual(97)
 
     // Nothing below the fold is asked for until it is reached, and a settled answer is final.
     expect(asked.some((entry) => entry.startsWith('p199 '))).toBe(false)

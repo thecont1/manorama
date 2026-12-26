@@ -14,6 +14,42 @@ const MAX_LARGER_READS = 4
 const LARGER_ATTEMPTS = 3
 const LARGER_RETRY_MS = 2000
 
+const SHARPEN_MS = 280
+
+const stillMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+
+/** Replaces a small picture with its larger copy without the tile ever going
+ *  blank. An image given a new address drops what it was showing until the new
+ *  bytes are decoded, so the decoded copy is laid over it first, comes up in
+ *  place, and leaves once the picture underneath has caught up. */
+const revealLarger = async (shown: HTMLImageElement, larger: HTMLImageElement, next: string) => {
+  const small = shown.src
+  // It may still be fading in from its own arrival.
+  await Promise.all((shown.getAnimations?.() ?? []).map((animation) => animation.finished.catch(() => undefined)))
+  // A dimmed photograph would show through its own copy.
+  const covered = getComputedStyle(shown).opacity === '1'
+  if (covered) {
+    larger.className = shown.className
+    larger.dataset.arrived = ''
+    larger.alt = ''
+    larger.draggable = false
+    larger.setAttribute('aria-hidden', 'true')
+    larger.style.setProperty('--bitmap-w', `${larger.naturalWidth}px`)
+    larger.style.setProperty('--bitmap-h', `${larger.naturalHeight}px`)
+    larger.style.pointerEvents = 'none'
+    shown.parentNode?.insertBefore(larger, shown.nextSibling)
+    if (!stillMotion()) await larger.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SHARPEN_MS, easing: 'ease-out' }).finished.catch(() => undefined)
+  }
+  // The renderer may have given the tile another photograph meanwhile.
+  if (shown.isConnected && shown.src === small) {
+    shown.src = next
+    await shown.decode?.().catch(() => { if (!shown.naturalWidth) shown.src = small })
+    // One frame for the decoded picture to paint before it is uncovered.
+    await new Promise((resolve) => setTimeout(resolve, 34))
+  }
+  larger.remove()
+}
+
 /** The proportions a tile hangs at, read back by the wall that holds it.
  *  `thumb` is the provider's own thumbnail URL, which the wall uses to ask
  *  for a larger copy when the tile paints more pixels than it has; `still` is
@@ -91,6 +127,7 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
     // again after a pause before the small picture is left to stand.
     const onScreen = new Set<HTMLElement>()
     const reading = new Set<HTMLElement>()
+    const revealing = new Set<HTMLElement>()
     const widths = new Map<string, number>()
     const failures = new Map<string, number>()
     const retries = new Set<ReturnType<typeof setTimeout>>()
@@ -99,7 +136,7 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
     const sharpen = (tile: HTMLElement) => {
       const thumb = tile.dataset.wallThumb
       const image = tile.querySelector('img')
-      if (!live || !thumb || !image?.complete || !image.naturalWidth || reading.has(tile) || reading.size >= MAX_LARGER_READS) return
+      if (!live || !thumb || !image?.complete || !image.naturalWidth || reading.has(tile) || revealing.has(tile) || reading.size >= MAX_LARGER_READS) return
       const dpr = deviceImageDpr(window.devicePixelRatio)
       const need = { width: tile.offsetWidth * dpr, height: tile.offsetHeight * dpr }
       if (image.naturalWidth * 1.1 >= need.width || image.naturalHeight * 1.1 >= need.height) return
@@ -113,10 +150,19 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
         widths.set(next, width)
         if (!live) return
         const shown = tile.querySelector('img')
-        if (shown && tile.dataset.wallThumb === thumb && width > shown.naturalWidth) shown.src = next
+        if (shown && tile.dataset.wallThumb === thumb && width > shown.naturalWidth) {
+          revealing.add(tile)
+          void revealLarger(shown, larger, next).then(() => {
+            revealing.delete(tile)
+            sharpen(tile)
+          })
+        }
         sweep()
       }
-      larger.onload = () => settled(larger.naturalWidth)
+      larger.onload = () => {
+        const { naturalWidth } = larger
+        void (larger.decode?.() ?? Promise.resolve()).catch(() => undefined).then(() => settled(naturalWidth))
+      }
       larger.onerror = () => {
         const failed = (failures.get(next) ?? 0) + 1
         failures.set(next, failed)
@@ -157,10 +203,17 @@ export const PhotoWall = ({ children, class: className = '', role }: { children?
       const image = event.target as HTMLImageElement
       if (image.tagName !== 'IMG') return
       measure(image)
+      // The stylesheet holds a photograph back until this, then brings it up
+      // out of its tile. A fade started here instead would come after the
+      // first painted frame, and read as a flash.
+      image.dataset.arrived = ''
       for (const tile of onScreen) if (tile.contains(image)) sharpen(tile)
     }
     track.addEventListener('load', onLoad, true)
-    for (const image of track.querySelectorAll('img')) if (image.complete) measure(image)
+    for (const image of track.querySelectorAll('img')) if (image.complete) {
+      measure(image)
+      if (image.naturalWidth) image.dataset.arrived = ''
+    }
     const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(hang)
     resized?.observe(track)
     // A tile may learn its true proportions only when its bytes arrive, and
