@@ -1051,7 +1051,9 @@ html.light body.manorama-native :is(.native-welcome, .native-list-shell, .native
   font-family: inherit;
 }
 .native-library-layout .lib-section-heading { margin: 0; font: inherit; }
-.native-library-layout .lib-hidden-chevron { flex-shrink: 0; display: inline-flex; font-size: 30px; line-height: 1; color: rgba(var(--ink), .5); }
+/* The web hangs this glyph in its wide page margin. The pane here scrolls
+   and clips at its own edge, so the glyph stays in the heading. */
+.native-library-layout .lib-hidden-chevron { position: static; flex-shrink: 0; display: inline-flex; font-size: 30px; line-height: 1; color: rgba(var(--ink), .5); }
 .native-library-layout .lib-hidden-chevron svg { display: block; }
 /* A section break needs more air than the 28px card gap, or the heading
    reads as just another card line. */

@@ -125,6 +125,9 @@ test.describe('phone Library wall', () => {
         // A wider pane hangs larger covers, and more of them to a row.
         expect(hung[0].height).toBeGreaterThan(phoneHeight)
         // The wall stays inside the pane's own inset beside the rail.
+        // Its section arrows too: the pane clips whatever hangs outside it.
+        expect(await page.locator('.native-list-card .lib-hidden-chevron').evaluateAll(nodes => nodes.every(node =>
+          node.getBoundingClientRect().left >= node.closest('.native-list-card')!.getBoundingClientRect().left))).toBe(true)
         const inset = await grid.evaluate(node => node.getBoundingClientRect().left - node.closest('.native-list-card')!.getBoundingClientRect().left)
         expect(inset).toBeGreaterThanOrEqual(16)
       }
