@@ -16,9 +16,37 @@ export const hdrSheetClip = (photo: HdrStageRect, sheet: HdrStageRect): string =
       x + sheet.width <= 0 || y + sheet.height <= 0) return ''
   return `inset(${y}px ${photo.width - x - sheet.width}px ${photo.height - y - sheet.height}px ${x}px round var(--m-radius-sheet))`
 }
+
+/** What the native photograph does this frame, given where its web twin
+ *  now sits. One renderer carries a photograph through its whole journey:
+ *  it rides along while only its position changes and is still in view,
+ *  and is given up the moment it is resized, gone, or out of sight (where
+ *  the swap back to web pixels cannot be seen). `canFollow` is false where
+ *  the page moves without script, and the native layer would trail it. */
+export type HdrFollow = 'hold' | 'move' | 'drop'
+export const hdrFollow = (
+  shown: HdrStageRect,
+  sent: HdrStageRect,
+  now: HdrStageRect | null,
+  viewport: { width: number; height: number },
+  canFollow: boolean,
+): HdrFollow => {
+  if (!now) return 'drop'
+  if (Math.abs(now.width - shown.width) > 0.5 || Math.abs(now.height - shown.height) > 0.5) return 'drop'
+  if (now.x + now.width <= 0 || now.x >= viewport.width || now.y + now.height <= 0 || now.y >= viewport.height) return 'drop'
+  if (Math.abs(now.x - sent.x) < 0.05 && Math.abs(now.y - sent.y) < 0.05) return 'hold'
+  return canFollow ? 'move' : 'drop'
+}
+
 export type HdrStageBridge = {
   capabilities(): Promise<HdrStageCapabilities>
   show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string }): Promise<{ gainMap: boolean; width: number; height: number }>
+  /** Fetch these originals ahead of the step that will show them. */
+  prepare(options: { urls: string[]; headers?: Record<string, string> }): Promise<void>
+  /** Slide the shown photograph to where its web twin now is. */
+  move(options: { x: number; y: number }): Promise<void>
+  /** Ease the brightness back to standard range; resolves once it is there. */
+  dim(): Promise<void>
   hide(options?: { moving: boolean }): Promise<void>
 }
 
@@ -77,5 +105,27 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
     if (!hdrStageAvailable(platform)) return
     await bridge.hide({ moving }).catch(() => {})
   }
-  return { capabilities, show, hide, isShowing: () => shownKey !== null }
+  /** Warm the neighbours, so the next photograph reaches its full range as
+   *  it settles instead of after a second download. Asked once per URL. */
+  const prepared = new Set<string>()
+  const prepare = (urls: string[], headers?: Record<string, string>) => {
+    if (!hdrStageAvailable(platform) || !shouldUseNativeStage(platform, caps)) return
+    const fresh = urls.filter((url) => url && !prepared.has(url)).slice(0, 2)
+    if (!fresh.length) return
+    fresh.forEach((url) => prepared.add(url))
+    void bridge.prepare({ urls: fresh, headers }).catch(() => {})
+  }
+  /** Fire and forget: a position that arrives late is simply replaced by
+   *  the next one, and a photograph that is no longer shown ignores it. */
+  const move = (x: number, y: number) => {
+    if (shownKey === null) return
+    void bridge.move({ x, y }).catch(() => {})
+  }
+  /** Brightness eases down before a planned return to web pixels, so the
+   *  swap itself happens at standard range and cannot be seen. */
+  const dim = async () => {
+    if (shownKey === null) return
+    await bridge.dim().catch(() => {})
+  }
+  return { capabilities, show, prepare, move, dim, hide, isShowing: () => shownKey !== null }
 }

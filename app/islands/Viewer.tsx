@@ -3081,19 +3081,27 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let frame = 0
     let detach: (() => void) | null = null
     void (async () => {
-      const { createHdrStageController, hdrSheetClip, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
+      const { createHdrStageController, hdrFollow, hdrSheetClip, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
       const { bearerHeaders } = await import('../../native/lib/api')
       if (cancelled) return
       const controller = createHdrStageController()
       // No gain-map capability: never start the tick loop at all.
       if (!shouldUseNativeStage('android', await controller.capabilities())) return
       if (cancelled) return
+      type Box = { x: number; y: number; width: number; height: number }
+      const boxOf = (el: Element): Box => {
+        const r = el.getBoundingClientRect()
+        return { x: r.x, y: r.y, width: r.width, height: r.height }
+      }
       let lastKey = ''
       let stableRect = ''
-      let shownRect = ''
       let stableCount = 0
       let revision = 0
       let pending = false
+      // The photograph on the native surface: its web twin, the box it was
+      // shown at, and the last position the native layer was sent.
+      let shown: { img: HTMLImageElement; box: Box; sent: Box } | null = null
+      let retiring = false
       const shell = stage.closest<HTMLElement>('.gallery-shell')
       let clip = ''
       const setClip = (next: string) => {
@@ -3103,60 +3111,116 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         if (clip) shell.style.setProperty('--hdr-sheet-clip', clip)
         else shell.style.removeProperty('--hdr-sheet-clip')
       }
+      // Fully opaque frames only: under the end card, or parked behind the
+      // current photograph in One by one, a frame is not on show.
+      const carried = (el: HTMLImageElement) => {
+        const figure = el.closest<HTMLElement>('.viewer-frame')
+        return !!figure && getComputedStyle(figure).opacity === '1'
+      }
+      // The photographs either side: their originals are fetched ahead, at
+      // the same time as the page fetches its own copies, so the next step
+      // brightens as it lands. Not over a connection that is metered or
+      // asked to save data.
+      const neighbours = (el: HTMLImageElement) => {
+        const connection = (navigator as Navigator & { connection?: { saveData?: boolean; type?: string } }).connection
+        if (connection?.saveData || connection?.type === 'cellular') return []
+        const figure = el.closest('.viewer-frame')
+        return [figure?.nextElementSibling, figure?.previousElementSibling]
+          .map((frame) => frame?.querySelector<HTMLImageElement>('img.frame-img'))
+          .map((twin) => twin?.currentSrc || twin?.src || '')
+          .filter(Boolean)
+          .map((src) => new URL(src, window.location.href).href)
+      }
       const hide = () => {
         setClip('')
         stableCount = 0
         stableRect = ''
-        if (!pending && !shownRect) return
+        retiring = false
+        if (!pending && !shown) return
         revision++
         pending = false
-        shownRect = ''
+        shown?.img.removeAttribute('id')
+        shown = null
         document.documentElement.classList.remove('hdr-native-active')
         setHdrNativeKey(null)
         void controller.hide(true)
       }
+      // Scroll moves the page on the compositor, ahead of script; the
+      // native layer would trail it, so there the photograph is given up.
+      const canFollow = effectiveMode !== 'vertical'
       const tick = () => {
         if (cancelled) return
         frame = requestAnimationFrame(tick)
-        if (momentumRef.current !== null || singleSlideBusyRef.current) { hide(); return }
         const img = stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
-        if (!img || !img.complete || img.naturalWidth === 0) { hide(); return }
-        const rect = img.getBoundingClientRect()
-        const key = `${img.currentSrc || img.src}`
-        const geometry = `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.width.toFixed(1)},${rect.height.toFixed(1)}`
-        if (key !== lastKey) { lastKey = key; hide(); return }
-        // The surface is pinned to the geometry it was shown at; a settled
-        // move (a pan that stopped elsewhere) must re-show at the new box.
-        if ((pending || shownRect) && geometry !== stableRect) { hide(); return }
-        if (shownRect && shell) {
-          const sheet = shell.querySelector('.m-sheet:not(.m-sheet--entering)')
-          setClip(sheet ? hdrSheetClip(rect, sheet.getBoundingClientRect()) : '')
+        const moving = momentumRef.current !== null || singleSlideBusyRef.current || draggingRef.current
+        if (shown) {
+          // One renderer carries the photograph for its whole journey: it
+          // keeps its brightness while it moves, and is only swapped for
+          // web pixels once it is out of sight or the gallery has come to
+          // rest on another photograph.
+          // A frame that is fading or faded is no longer the native layer's to carry.
+          const now = shown.img.isConnected && carried(shown.img) ? boxOf(shown.img) : null
+          const action = hdrFollow(shown.box, shown.sent, now, { width: window.innerWidth, height: window.innerHeight }, canFollow)
+          if (action === 'drop' || !now) { hide(); return }
+          if (action === 'move') { shown.sent = now; controller.move(now.x, now.y) }
+          if (shell) {
+            const sheet = shell.querySelector('.m-sheet:not(.m-sheet--entering)')
+            setClip(sheet ? hdrSheetClip(now, sheet.getBoundingClientRect()) : '')
+          }
+          if (img === shown.img || retiring) { stableCount = 0; stableRect = ''; return }
+          // Another photograph is now the current one while this is still
+          // in view. Once the gallery rests on it, ease this one down to
+          // standard range first, so the swap happens where it cannot be seen.
+          const resting = img && img.complete && img.naturalWidth > 0 ? Object.values(boxOf(img)).map((n) => n.toFixed(1)).join() : ''
+          if (moving || !resting || resting !== stableRect) { stableRect = resting; stableCount = 0; return }
+          stableCount += 1
+          if (stableCount < 3) return
+          retiring = true
+          const request = revision
+          void controller.dim().then(() => { if (!cancelled && revision === request && retiring) hide() })
+          return
         }
-        // The strip captures even a stationary tap. Wait for actual movement
-        // before replacing HDR, and never promote a frame mid-gesture.
+        if (momentumRef.current !== null || singleSlideBusyRef.current) { hide(); return }
+        if (!img || !img.complete || img.naturalWidth === 0 || !carried(img)) { hide(); return }
+        const rect = boxOf(img)
+        const key = `${img.currentSrc || img.src}`
+        const geometry = Object.values(rect).map((n) => n.toFixed(1)).join()
+        if (key !== lastKey) { lastKey = key; hide(); return }
+        // A decode in flight is for the box it was asked at.
+        if (pending && geometry !== stableRect) { hide(); return }
+        // The strip captures even a stationary tap; never promote a frame
+        // mid-gesture.
         if (draggingRef.current) return
         if (geometry !== stableRect) { stableRect = geometry; stableCount = 0; return }
         stableCount += 1
-        if (stableCount === 3 && !controller.isShowing()) {
+        if (stableCount === 3 && !controller.isShowing() && !pending) {
           const url = new URL(img.currentSrc || img.src, window.location.href).href
           const ground = getComputedStyle(stage).getPropertyValue('--gallery-canvas').trim() || '#101010'
-          const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
           const request = ++revision
           pending = true
           void bearerHeaders().then(async (headers) => {
             if (cancelled || revision !== request) return
-            const shown = await controller.show(key, url, box, headers, ground)
+            // Asked alongside the show, not after it: the current photograph
+            // takes the first download slot and a neighbour the second.
+            const showing = controller.show(key, url, rect, headers, ground)
+            controller.prepare(neighbours(img), headers)
+            const ok = await showing
             if (cancelled || revision !== request) return
             pending = false
-            if (shown) shownRect = geometry
-            document.documentElement.classList.toggle('hdr-native-active', shown)
-            setHdrNativeKey(shown ? key : null)
+            if (ok) {
+              shown = { img, box: rect, sent: rect }
+              img.id = 'hdr-native-twin'
+            }
+            document.documentElement.classList.toggle('hdr-native-active', ok)
+            setHdrNativeKey(ok ? key : null)
           }).catch(() => { if (!cancelled && revision === request) hide() })
         }
       }
       frame = requestAnimationFrame(tick)
       detach = () => {
         setClip('')
+        shown?.img.removeAttribute('id')
+        shown = null
         setHdrNativeKey(null)
         void controller.hide()
       }

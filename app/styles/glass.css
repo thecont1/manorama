@@ -269,7 +269,7 @@ html.light {
 }
 
 @supports (backdrop-filter: blur(1px)) and (clip-path: inset(1px)) {
-  :root[data-android-shell].hdr-native-active .gallery-shell[data-hdr-backdrop] .viewer-frame[aria-current="true"] img.frame-img {
+  :root[data-android-shell].hdr-native-active .gallery-shell[data-hdr-backdrop] #hdr-native-twin {
     visibility: visible !important;
     clip-path: var(--hdr-sheet-clip, inset(100%));
   }

@@ -3432,11 +3432,15 @@ html.light {
 .ops-master-list { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; }
 .ops-master-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(var(--ink), .08); }
 
-/* Spike B (P2-3): while the native HDR surface carries the settled active
-   photograph, the web layers above it go transparent so it shows through
-   the transparent WebView. Only the active frame's pixels and the ground
-   beneath them; the chrome and every other frame stay as they were. */
+/* Spike B (P2-3): while the native HDR surface carries a photograph, the
+   web layers above it go transparent so it shows through the transparent
+   WebView. Only that photograph's pixels and the ground beneath them; the
+   chrome and every other frame stay as they were. */
 html.hdr-native-active, html.hdr-native-active body { background: transparent !important; background-image: none !important; }
 html.hdr-native-active .viewer-stage { background: transparent !important; }
 html.hdr-native-active .doodle-bg { visibility: hidden !important; }
-html.hdr-native-active .viewer-frame[aria-current="true"] img { visibility: hidden !important; }
+/* The photograph the native surface is carrying, wherever it has moved
+   to — not "the current frame", which changes the moment a slide starts.
+   The stage names it by id: there is only ever one, and a render never
+   rewrites an id it did not set. */
+html.hdr-native-active #hdr-native-twin { visibility: hidden !important; }
