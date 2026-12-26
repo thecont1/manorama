@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.ImageView
 import com.getcapacitor.JSObject
@@ -45,7 +46,7 @@ class HdrStagePlugin : Plugin() {
     private var bitmap: Bitmap? = null
     private var savedColorMode = ActivityInfo.COLOR_MODE_DEFAULT
     private var colorModeChanged = false
-    private var generation = 0
+    @Volatile private var generation = 0
     // The WebView already fetched these bytes; keep the last two so a
     // re-engage after a pan decodes instead of downloading again.
     private val byteCache = object : LinkedHashMap<String, ByteArray>(4, 0.75f, true) {
@@ -98,12 +99,14 @@ class HdrStagePlugin : Plugin() {
                 val gainMap = Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()
                 main.post {
                     if (token != generation) { bitmap.recycle(); call.reject("superseded"); return@post }
-                    val shown = try { present(bitmap, gainMap, x, y, width, height, ground) } catch (t: Throwable) { bitmap.recycle(); call.reject("hdr stage failed: ${t.message}"); return@post }
-                    if (!shown) { bitmap.recycle(); call.reject("hdr stage unavailable"); return@post }
                     val out = JSObject()
                     out.put("gainMap", gainMap)
                     out.put("width", bitmap.width)
                     out.put("height", bitmap.height)
+                    // An SDR decode never needs a native layer, even for one frame.
+                    if (!gainMap) { bitmap.recycle(); clear(); call.resolve(out); return@post }
+                    val shown = try { present(bitmap, x, y, width, height, ground) } catch (t: Throwable) { bitmap.recycle(); call.reject("hdr stage failed: ${t.message}"); return@post }
+                    if (!shown) { bitmap.recycle(); call.reject("hdr stage unavailable"); return@post }
                     call.resolve(out)
                 }
             } catch (t: Throwable) {
@@ -115,8 +118,29 @@ class HdrStagePlugin : Plugin() {
 
     @PluginMethod
     fun hide(call: PluginCall) {
-        generation++
-        main.post { clear(); call.resolve() }
+        val token = ++generation
+        val moving = call.getBoolean("moving", false) == true
+        main.post {
+            val web = bridge?.webView
+            val old = image
+            if (!moving || old == null || web == null || !web.isAttachedToWindow) {
+                clear()
+            } else {
+                // A JS class change is not a painted frame. Keep the native
+                // image behind the WebView until its replacement can draw.
+                web.postVisualStateCallback(token.toLong(), object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        web.postOnAnimation {
+                            if (image === old) clear(keepMode = true)
+                        }
+                    }
+                })
+                // Also retire the mode if scrolling ends on a video, the end
+                // card or a suspended WebView with no next decode.
+                main.postDelayed({ if (token == generation) clear() }, 1500L)
+            }
+            call.resolve()
+        }
     }
 
     private fun fetch(url: String, headers: JSObject): ByteArray {
@@ -133,11 +157,11 @@ class HdrStagePlugin : Plugin() {
         } finally { connection.disconnect() }
     }
 
-    private fun present(decoded: Bitmap, gainMap: Boolean, x: Double, y: Double, width: Double, height: Double, ground: String?): Boolean {
+    private fun present(decoded: Bitmap, x: Double, y: Double, width: Double, height: Double, ground: String?): Boolean {
         val act: Activity = host() ?: return false
         val webView = bridge.webView ?: return false
         val parent = webView.parent as? ViewGroup ?: return false
-        clear()
+        clear(keepMode = true)
         bitmap = decoded
         val density = act.resources.displayMetrics.density
         // Fit whole inside the rect, never enlarged past real resolution.
@@ -162,7 +186,7 @@ class HdrStagePlugin : Plugin() {
         parent.addView(view, 1, params)
         image = view
         webView.setBackgroundColor(Color.TRANSPARENT)
-        if (gainMap && Build.VERSION.SDK_INT >= 26) {
+        if (!colorModeChanged && Build.VERSION.SDK_INT >= 26) {
             savedColorMode = act.window.colorMode
             act.window.colorMode = ActivityInfo.COLOR_MODE_HDR
             colorModeChanged = true
@@ -170,7 +194,7 @@ class HdrStagePlugin : Plugin() {
         return true
     }
 
-    private fun clear() {
+    private fun clear(keepMode: Boolean = false) {
         val act = host()
         val webView = if (act != null && bridge != null) bridge.webView else null
         image?.let { (it.parent as? ViewGroup)?.removeView(it) }
@@ -180,12 +204,14 @@ class HdrStagePlugin : Plugin() {
         bitmap?.recycle()
         bitmap = null
         if (act != null) {
-            if (colorModeChanged && Build.VERSION.SDK_INT >= 26) {
+            if (!keepMode && colorModeChanged && Build.VERSION.SDK_INT >= 26) {
                 act.window.colorMode = savedColorMode
                 colorModeChanged = false
             }
-            val configured = if (bridge != null) bridge.config.backgroundColor else null
-            webView?.setBackgroundColor(if (configured != null) Color.parseColor(configured) else Color.WHITE)
+            if (!keepMode) {
+                val configured = if (bridge != null) bridge.config.backgroundColor else null
+                webView?.setBackgroundColor(if (configured != null) Color.parseColor(configured) else Color.WHITE)
+            }
         }
     }
 

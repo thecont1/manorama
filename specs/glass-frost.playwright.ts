@@ -214,6 +214,20 @@ const assertMacosSheetContrast = async (sheet: import("@playwright/test").Locato
   }
 };
 
+test("Android controls stay legible over native HDR and regain frost on return to web pixels", async ({ page }) => {
+  await enterWithShell(page, { "data-android-shell": "" });
+  await page.addStyleTag({ path: fileURLToPath(new URL("../native/styles/glass.css", import.meta.url)) });
+  await page.evaluate(() => document.documentElement.classList.add("hdr-native-active"));
+  await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();
+  const sheet = page.locator(".gallery-shell .m-sheet");
+  await expect(sheet).toBeVisible();
+  for (const control of [sheet, page.locator(".gallery-shell .m-chrome-pill").first()]) {
+    expect(await control.evaluate(paint)).toEqual({ backdrop: "none", background: "rgba(16, 16, 18, 0.94)" });
+  }
+  await page.evaluate(() => document.documentElement.classList.remove("hdr-native-active"));
+  await expect(sheet).toHaveCSS("backdrop-filter", "blur(24px) saturate(1.4)");
+});
+
 test("macOS Settings and Info retain readable frost over a bright photograph", async ({ page }) => {
   await enterWithMacosShell(page);
   await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();

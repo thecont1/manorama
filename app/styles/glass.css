@@ -251,6 +251,9 @@ html.light {
 /* Same contract as the .glass-* arm above — a shell-stamped
    data-reduced-transparency drops the repainted m-* surfaces to solid,
    scrim included. */
+/* A native HDR photograph is behind the WebView, outside the backdrop
+   filter's input. Use the existing high-contrast material until it returns. */
+:root[data-android-shell].hdr-native-active .gallery-shell :is(.m-chrome-pill, .m-sheet, .stage-arrows > button),
 :root:is([data-ios-shell], [data-android-shell], [data-macos-shell])[data-reduced-transparency]
   .gallery-shell :is(.m-chrome-pill, .m-sheet) {
   background: var(--glass-solid);

@@ -8,7 +8,7 @@ export type HdrStageRect = { x: number; y: number; width: number; height: number
 export type HdrStageBridge = {
   capabilities(): Promise<HdrStageCapabilities>
   show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string }): Promise<{ gainMap: boolean; width: number; height: number }>
-  hide(): Promise<void>
+  hide(options?: { moving: boolean }): Promise<void>
 }
 
 const productionBridge = (): HdrStageBridge => registerPlugin<HdrStageBridge>('HdrStage')
@@ -59,12 +59,12 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
       return false
     } finally { if (token === generation) busy = false }
   }
-  const hide = async () => {
+  const hide = async (moving = false) => {
     generation++
     shownKey = null
     busy = false
     if (!hdrStageAvailable(platform)) return
-    await bridge.hide().catch(() => {})
+    await bridge.hide({ moving }).catch(() => {})
   }
   return { capabilities, show, hide, isShowing: () => shownKey !== null }
 }

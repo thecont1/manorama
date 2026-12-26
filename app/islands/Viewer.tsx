@@ -2970,41 +2970,57 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       let stableRect = ''
       let shownRect = ''
       let stableCount = 0
-      const hide = () => { stableCount = 0; stableRect = ''; shownRect = ''; document.documentElement.classList.remove('hdr-native-active'); setHdrNativeKey(null); void controller.hide() }
-      const onInput = () => hide()
-      stage.addEventListener('pointerdown', onInput)
-      stage.addEventListener('wheel', onInput, { passive: true })
+      let revision = 0
+      let pending = false
+      const hide = () => {
+        stableCount = 0
+        stableRect = ''
+        if (!pending && !shownRect) return
+        revision++
+        pending = false
+        shownRect = ''
+        document.documentElement.classList.remove('hdr-native-active')
+        setHdrNativeKey(null)
+        void controller.hide(true)
+      }
       const tick = () => {
         if (cancelled) return
         frame = requestAnimationFrame(tick)
-        if (draggingRef.current || momentumRef.current !== null || singleFadeBusyRef.current) { if (controller.isShowing()) hide(); return }
+        if (momentumRef.current !== null || singleFadeBusyRef.current) { hide(); return }
         const img = stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
-        if (!img || !img.complete || img.naturalWidth === 0) { if (controller.isShowing()) hide(); return }
+        if (!img || !img.complete || img.naturalWidth === 0) { hide(); return }
         const rect = img.getBoundingClientRect()
         const key = `${img.currentSrc || img.src}`
         const geometry = `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.width.toFixed(1)},${rect.height.toFixed(1)}`
-        if (key !== lastKey) { lastKey = key; stableCount = 0; stableRect = ''; if (controller.isShowing()) hide(); return }
+        if (key !== lastKey) { lastKey = key; hide(); return }
         // The surface is pinned to the geometry it was shown at; a settled
         // move (a pan that stopped elsewhere) must re-show at the new box.
-        if (controller.isShowing() && geometry !== shownRect) { hide(); return }
+        if ((pending || shownRect) && geometry !== stableRect) { hide(); return }
+        // The strip captures even a stationary tap. Wait for actual movement
+        // before replacing HDR, and never promote a frame mid-gesture.
+        if (draggingRef.current) return
         if (geometry !== stableRect) { stableRect = geometry; stableCount = 0; return }
         stableCount += 1
         if (stableCount === 3 && !controller.isShowing()) {
           const url = new URL(img.currentSrc || img.src, window.location.href).href
           const ground = getComputedStyle(stage).getPropertyValue('--gallery-canvas').trim() || '#101010'
           const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+          const request = ++revision
+          pending = true
           void bearerHeaders().then(async (headers) => {
+            if (cancelled || revision !== request) return
             const shown = await controller.show(key, url, box, headers, ground)
+            if (cancelled || revision !== request) return
+            pending = false
             if (shown) shownRect = geometry
             document.documentElement.classList.toggle('hdr-native-active', shown)
             setHdrNativeKey(shown ? key : null)
-          })
+          }).catch(() => { if (!cancelled && revision === request) hide() })
         }
       }
       frame = requestAnimationFrame(tick)
       detach = () => {
-        stage.removeEventListener('pointerdown', onInput)
-        stage.removeEventListener('wheel', onInput)
+        setHdrNativeKey(null)
         void controller.hide()
       }
     })()

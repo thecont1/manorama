@@ -61,6 +61,17 @@ describe('hdr stage controller', () => {
   })
 })
 describe('hdr stage cancellation', () => {
+  test('motion requests a painted handoff; leaving the viewer tears down immediately', async () => {
+    const moving: boolean[] = []
+    const { bridge } = stub({ hide: async (options) => { moving.push(!!options?.moving) } })
+    const c = createHdrStageController({ bridge, platform: 'android' })
+    await c.show('first', 'u', rect)
+    await c.hide(true)
+    expect(c.isShowing()).toBe(false)
+    await c.show('next', 'v', rect)
+    await c.hide()
+    expect(moving).toEqual([true, false])
+  })
   test('a hide during the capabilities wait never reaches the plugin', async () => {
     let resolveCaps: (c: typeof caps) => void = () => {}
     const calls: string[] = []
