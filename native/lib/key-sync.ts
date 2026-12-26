@@ -3,7 +3,7 @@ import {
   cachedVaultKey, cacheVaultKey, clearCachedVaultKey, configureKeyVault, fetchGalleryKey,
   fetchVaultRecord, openOrCreateVault, openVault, putGalleryKey, unwrapSourceForVault, wrapSourceForVault,
 } from '../../app/lib/key-vault'
-import { removeVaultKey, settleVaultKeyRemoval, vaultKeyRemovalOwed } from './vault-key-removal'
+import { vaultKeyStore } from './vault-key-removal'
 import { bearerHeaders, normalizeApiBase } from './api'
 import { nativeGalleryKeyStore, secureNativeKeyStorage, type NativeGalleryKeyStore, type NativeKeyStorage } from './gallery-key-store'
 
@@ -60,18 +60,11 @@ export class UnlockLinkError extends Error {
 export const installNativeKeyVault = (apiBase: string, storage: NativeKeyStorage = secureNativeKeyStorage): void => {
   const base = normalizeApiBase(apiBase)
   configureKeyVault({
-    slot: {
-      read: async () => {
-        // While a removal is owed the key does not answer, only the retry.
-        if (vaultKeyRemovalOwed()) await removeVaultKey(() => storage.removeItem(VAULT_KEY_SLOT))
-        return storage.getItem(VAULT_KEY_SLOT)
-      },
-      write: async (value) => {
-        await storage.setItem(VAULT_KEY_SLOT, value)
-        settleVaultKeyRemoval()
-      },
-      clear: () => removeVaultKey(() => storage.removeItem(VAULT_KEY_SLOT)),
-    },
+    slot: vaultKeyStore({
+      read: () => storage.getItem(VAULT_KEY_SLOT),
+      write: (value) => storage.setItem(VAULT_KEY_SLOT, value),
+      remove: () => storage.removeItem(VAULT_KEY_SLOT),
+    }),
     request: async (path, init) => fetch(`${base}${path}`, {
       ...init,
       headers: { ...(init?.headers as Record<string, string> | undefined), ...(await bearerHeaders()) },

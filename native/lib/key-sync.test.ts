@@ -320,6 +320,27 @@ describe('the vault key at sign-out', () => {
     expect(await cachedVaultKey()).not.toBeNull()
   })
 
+  test('a removal being retried cannot take a key written meanwhile', async () => {
+    const storage = new MemoryStorage()
+    installNativeKeyVault('https://manorama.xyz', storage)
+    await cacheVaultKey((await createVault(PASSPHRASE)).vaultKey)
+    const remove = storage.removeItem.bind(storage)
+    storage.removeItem = async () => { throw new Error('refused') }
+    await expect(clearKeySync()).rejects.toThrow('refused')
+    // The retry starts, and the next owner's key arrives before it lands.
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let removing = () => {}
+    const begun = new Promise<void>((resolve) => { removing = resolve })
+    storage.removeItem = async (key) => { removing(); await held; return remove(key) }
+    const reading = cachedVaultKey()
+    await begun
+    const writing = cacheVaultKey((await createVault('monsoon window')).vaultKey)
+    release()
+    await Promise.all([reading, writing])
+    expect(await cachedVaultKey()).not.toBeNull()
+  })
+
   test('an attempt retired mid-write cannot take the next account’s key with it', async () => {
     await seedFromMac()
     const phone = device()

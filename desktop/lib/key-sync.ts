@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { clearKeySync } from '../../native/lib/key-sync'
-import { removeVaultKey, settleVaultKeyRemoval, vaultKeyRemovalOwed } from '../../native/lib/vault-key-removal'
+import { vaultKeyStore } from '../../native/lib/vault-key-removal'
 import { configureKeyVault } from '../../app/lib/key-vault'
 
 /**
@@ -16,7 +16,11 @@ import { configureKeyVault } from '../../app/lib/key-vault'
  */
 
 const VAULT_KEY_NAME = 'manorama.vault-key.v1'
-const removeStoredKey = () => removeVaultKey(() => invoke('vault_key_remove', { name: VAULT_KEY_NAME }))
+const keychain = vaultKeyStore({
+  read: () => invoke<string | null>('vault_key_get', { name: VAULT_KEY_NAME }),
+  write: (value) => invoke('vault_key_set', { name: VAULT_KEY_NAME, value }),
+  remove: () => invoke('vault_key_remove', { name: VAULT_KEY_NAME }),
+})
 
 export const installDesktopKeyVault = (apiBase: string, token: () => string | undefined): void => {
   const base = apiBase.replace(/\/+$/, '')
@@ -27,16 +31,14 @@ export const installDesktopKeyVault = (apiBase: string, token: () => string | un
       // custody, never to nothing.
       read: async () => {
         try {
-          if (vaultKeyRemovalOwed()) await removeStoredKey()
-          const stored = await invoke<string | null>('vault_key_get', { name: VAULT_KEY_NAME })
+          const stored = await keychain.read()
           if (stored) return stored
         } catch { /* the session copy, if there is one */ }
         return sessionStorage.getItem(VAULT_KEY_NAME)
       },
       write: async (value) => {
         try {
-          await invoke('vault_key_set', { name: VAULT_KEY_NAME, value })
-          settleVaultKeyRemoval()
+          await keychain.write(value)
           sessionStorage.removeItem(VAULT_KEY_NAME)
         } catch {
           sessionStorage.setItem(VAULT_KEY_NAME, value)
@@ -44,7 +46,7 @@ export const installDesktopKeyVault = (apiBase: string, token: () => string | un
       },
       clear: async () => {
         sessionStorage.removeItem(VAULT_KEY_NAME)
-        await removeStoredKey()
+        await keychain.clear()
       },
     },
     request: (path, init) => {

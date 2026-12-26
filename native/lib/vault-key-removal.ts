@@ -12,20 +12,46 @@ const REMOVAL_OWED = 'manorama.vault-key-removal-owed.v1'
 // Beside the stored note, in case this device refuses that too.
 let owedHere = false
 
-export const vaultKeyRemovalOwed = (): boolean => {
+const removalOwed = (): boolean => {
   if (owedHere) return true
   try { return localStorage.getItem(REMOVAL_OWED) === '1' } catch { return false }
 }
 
 /** A new key has replaced the refused one, or the refused one is gone. */
-export const settleVaultKeyRemoval = (): void => {
+const settleRemoval = (): void => {
   owedHere = false
   try { localStorage.removeItem(REMOVAL_OWED) } catch { /* storage unavailable */ }
 }
 
-export const removeVaultKey = async (remove: () => Promise<unknown>): Promise<void> => {
+const noteRemoval = (): void => {
   owedHere = true
   try { localStorage.setItem(REMOVAL_OWED, '1') } catch { /* storage unavailable */ }
-  await remove()
-  settleVaultKeyRemoval()
+}
+
+/** The store's operations take turns, whoever asks. A removal retried by a
+ *  read would otherwise land after a newer key was written, and take it. */
+let turn: Promise<unknown> = Promise.resolve()
+const inTurn = <T,>(run: () => Promise<T>): Promise<T> => {
+  const next = turn.then(run)
+  turn = next.catch(() => undefined)
+  return next
+}
+
+type KeyStore = { read(): Promise<string | null>; write(value: string): Promise<unknown>; remove(): Promise<unknown> }
+
+/** A secure store's vault-key slot, under the rule above. */
+export const vaultKeyStore = (store: KeyStore) => {
+  const remove = async () => { noteRemoval(); await store.remove(); settleRemoval() }
+  return {
+    read: () => inTurn(async () => {
+      if (removalOwed()) await remove()
+      return store.read()
+    }),
+    write: (value: string) => inTurn(async () => { await store.write(value); settleRemoval() }),
+    clear: (): Promise<void> => {
+      // Noted now, not when its turn comes: the app may close before then.
+      noteRemoval()
+      return inTurn(remove)
+    },
+  }
 }
