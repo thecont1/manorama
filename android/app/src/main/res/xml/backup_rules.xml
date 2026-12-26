@@ -2,8 +2,10 @@
 <!-- Auto Backup (pre-Android 12). The vault's ciphertext is excluded: its
      keys live in the device-bound Keystore, so a restored copy is
      undecryptable dead weight — and the privacy policy promises the vault
-     stays off cloud backup. -->
+     stays off cloud backup. The secure store is excluded for the same reason:
+     its entries are sealed by that Keystore and cannot be read back. -->
 <full-backup-content>
     <exclude domain="file" path="manorama-vault-v1" />
     <exclude domain="file" path="EventClustering" />
+    <exclude domain="sharedpref" path="WSSecureStorageSharedPreferences.xml" />
 </full-backup-content>
