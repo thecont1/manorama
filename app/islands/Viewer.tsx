@@ -3121,20 +3121,6 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         const figure = el.closest<HTMLElement>('.viewer-frame')
         return !!figure && getComputedStyle(figure).opacity === '1'
       }
-      // The photographs either side: their originals are fetched ahead, at
-      // the same time as the page fetches its own copies, so the next step
-      // brightens as it lands. Not over a connection that is metered or
-      // asked to save data.
-      const neighbours = (el: HTMLImageElement) => {
-        const connection = (navigator as Navigator & { connection?: { saveData?: boolean; type?: string } }).connection
-        if (connection?.saveData || connection?.type === 'cellular') return []
-        const figure = el.closest('.viewer-frame')
-        return [figure?.nextElementSibling, figure?.previousElementSibling]
-          .map((frame) => frame?.querySelector<HTMLImageElement>('img.frame-img'))
-          .map((twin) => twin?.currentSrc || twin?.src || '')
-          .filter(Boolean)
-          .map((src) => new URL(src, window.location.href).href)
-      }
       const hide = () => {
         setClip('')
         stableCount = 0
@@ -3204,11 +3190,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           pending = true
           void bearerHeaders().then(async (headers) => {
             if (cancelled || revision !== request) return
-            // Asked alongside the show, not after it: the current photograph
-            // takes the first download slot and a neighbour the second.
-            const showing = controller.show(key, url, rect, headers, ground)
-            controller.prepare(neighbours(img), headers)
-            const ok = await showing
+            const ok = await controller.show(key, url, rect, headers, ground)
             if (cancelled || revision !== request) return
             pending = false
             if (ok) {

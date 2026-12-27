@@ -218,32 +218,42 @@ class HdrStageInstrumentationTest {
     }
 
     @Test
-    fun a_photograph_on_screen_does_not_wait_behind_fetching_ahead() {
+    fun what_the_page_downloads_is_what_the_stage_decodes() {
         assumeTrue(Build.VERSION.SDK_INT >= 34)
-        // A pipe nobody writes to: a download that never finishes on its own.
-        val stalled = File(hdrFile.parentFile, "hdr-stalled").also { it.delete() }
-        android.system.Os.mkfifo(stalled.absolutePath, 384)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val plugin = activityPlugin(scenario)
-            fun ahead(file: File) {
-                val data = JSObject()
-                data.put("urls", com.getcapacitor.JSArray().put("file://" + file.absolutePath))
-                settled("prepare", data) { plugin.prepare(it) }
-                Thread.sleep(300)
-            }
-            try {
-                ahead(stalled)
-                ahead(hdrFile)
+            // Unreachable on purpose: a second download could only fail.
+            fun url(name: String) = "https://photographs.invalid/$name"
+            fun show(name: String): SettlingCall {
                 val box = JSObject()
-                box.put("url", "file://" + hdrFile.absolutePath)
+                box.put("url", url(name))
                 box.put("x", 0.0); box.put("y", 0.0); box.put("width", 300.0); box.put("height", 200.0)
-                assertTrue(settled("show", box) { plugin.show(it) }.resolved!!.getBoolean("gainMap"))
-                settled("hide", JSObject()) { plugin.hide(it) }
-            } finally {
-                // Opening both ends lets the stalled read finish.
-                java.io.RandomAccessFile(stalled, "rw").close()
-                stalled.delete()
+                val outcome = SettlingCall()
+                plugin.show(object : com.getcapacitor.PluginCall(null, "HdrStage", "show", "show", box) {
+                    override fun resolve(d: JSObject?) { outcome.resolve(d) }
+                    override fun reject(m: String?) { outcome.reject(m) }
+                })
+                assertTrue("show must settle", outcome.await())
+                return outcome
             }
+            // The page receives every byte unchanged.
+            val hdr = plugin.tee(url("hdr"), hdrFile.inputStream(), -1).use { it.readBytes() }
+            assertTrue(hdr.contentEquals(hdrFile.readBytes()))
+            assertTrue(show("hdr").resolved!!.getBoolean("gainMap"))
+            val sdr = plugin.tee(url("sdr"), sdrFile.inputStream(), -1).use { it.readBytes() }
+            assertTrue(sdr.contentEquals(sdrFile.readBytes()))
+            assertFalse(show("sdr").resolved!!.getBoolean("gainMap"))
+            // A reader that stops at the announced length never sees the end.
+            plugin.tee(url("sized"), hdrFile.inputStream(), hdrFile.length()).use { stream ->
+                var left = hdrFile.length().toInt()
+                val chunk = ByteArray(32768)
+                while (left > 0) left -= stream.read(chunk, 0, minOf(chunk.size, left))
+            }
+            assertTrue(show("sized").resolved!!.getBoolean("gainMap"))
+            // Half a file is not a photograph.
+            plugin.tee(url("half"), hdrFile.inputStream(), hdrFile.length()).use { it.read(ByteArray(300_000)) }
+            assertNotNull(show("half").rejected)
+            settled("hide", JSObject()) { plugin.hide(it) }
         }
     }
 

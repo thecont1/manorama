@@ -9,7 +9,6 @@ const stub = (over: Partial<HdrStageBridge> = {}) => {
   const bridge: HdrStageBridge = {
     capabilities: async () => { calls.push('caps'); return caps },
     show: async () => { calls.push('show'); return { gainMap: true, width: 4000, height: 3000 } },
-    prepare: async ({ urls }) => { calls.push(`prepare ${urls.join()}`) },
     move: async ({ x, y }) => { calls.push(`move ${x},${y}`) },
     dim: async () => { calls.push('dim') },
     hide: async () => { calls.push('hide') },
@@ -132,7 +131,6 @@ describe('hdr stage cancellation', () => {
     const bridge: HdrStageBridge = {
       capabilities: () => new Promise((r) => { resolveCaps = r }),
       show: async () => { calls.push('show'); return { gainMap: true, width: 1, height: 1 } },
-      prepare: async () => {},
       move: async () => {},
       dim: async () => {},
       hide: async () => { calls.push('hide') },
@@ -150,7 +148,6 @@ describe('hdr stage cancellation', () => {
     const bridge: HdrStageBridge = {
       capabilities: async () => caps,
       show: () => { calls.push('show'); return new Promise((r) => { resolvers.push(r) }) },
-      prepare: async () => {},
       move: async () => {},
       dim: async () => {},
       hide: async () => { calls.push('hide') },
@@ -172,7 +169,6 @@ describe('hdr stage cancellation', () => {
     const bridge: HdrStageBridge = {
       capabilities: async () => caps,
       show: () => new Promise((r) => { resolvers.push(r) }),
-      prepare: async () => {},
       move: async () => {},
       dim: async () => {},
       hide: async () => {},

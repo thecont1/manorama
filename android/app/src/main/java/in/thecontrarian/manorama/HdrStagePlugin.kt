@@ -29,17 +29,17 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
-import java.util.concurrent.FutureTask
 
 /**
  * Spike B (P2-3): the WebView on this device clamps Ultra HDR to SDR, so the
  * settled active photograph is shown in a native ImageView placed behind a
- * transparent WebView. The original bytes are fetched exactly as the viewer
- * fetches them (Worker proxy URL + bearer), decoded once, never re-encoded,
- * never persisted. With a gain map (Android 14+) the window goes HDR.
+ * transparent WebView. The original bytes are the very ones the page loaded,
+ * shared as they arrive (OriginalTee), decoded once, never re-encoded, never
+ * persisted. With a gain map (Android 14+) the window goes HDR.
  *
  * Brightness never jumps. The photograph arrives at standard range, where
  * it is indistinguishable from the web copy it replaces, and eases up to
@@ -50,13 +50,7 @@ import java.util.concurrent.FutureTask
  */
 @CapacitorPlugin(name = "HdrStage")
 class HdrStagePlugin : Plugin() {
-    // A show waits here for its bytes, then decodes. Downloads run apart,
-    // so a photograph already fetched is never queued behind one that is not.
     private val worker = Executors.newCachedThreadPool()
-    private val downloads = Executors.newFixedThreadPool(2)
-    // Fetching ahead has its own single lane, so it can never take a slot
-    // from the photograph actually on screen.
-    private val ahead = Executors.newSingleThreadExecutor()
     private val decodeLock = Any()
     private val main = Handler(Looper.getMainLooper())
     private var image: ImageView? = null
@@ -70,45 +64,42 @@ class HdrStagePlugin : Plugin() {
     private var headroom = 1f
     private var headroomAnimator: ValueAnimator? = null
     @Volatile private var generation = 0
-    // The WebView already fetched these bytes and cannot share them. Keep
-    // the photograph in view and its neighbours, so stepping to the next one
-    // decodes at once instead of downloading again. Memory only, never disk.
+    // Originals the page has loaded that carry a gain map, handed over as
+    // they passed through (see OriginalTee). Memory only, never disk.
     private val byteCache = LinkedHashMap<String, ByteArray>(8, 0.75f, true)
-    private val fetching = HashMap<String, FutureTask<ByteArray>>()
-    // Files already seen to carry no gain map: never fetched a second time.
+    private val cacheBudget = minOf(CACHE_BYTES, Runtime.getRuntime().maxMemory() / 3)
+    // Files already seen to carry no gain map: never decoded or fetched here.
     private val plain = object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 512
     }
 
-    /** The original bytes: from memory, from a download already under way,
-     *  or from a new one. Blocks the calling thread until they are here.
-     *  A photograph on screen never waits its turn behind fetching ahead:
-     *  its task is offered to the foreground lane as well. A task runs once,
-     *  so whichever lane reaches it second finds nothing to do. */
-    private fun bytesFor(url: String, headers: JSObject, early: Boolean = false): ByteArray {
-        val download = synchronized(byteCache) {
-            byteCache[url]?.let { return it }
-            fetching.getOrPut(url) {
-                FutureTask<ByteArray> {
-                    try {
-                        fetch(url, headers).also { bytes ->
-                            synchronized(byteCache) {
-                                byteCache[url] = bytes
-                                // Least recently used first, down to the budget; the newest always stays.
-                                val eldest = byteCache.entries.iterator()
-                                var held = byteCache.values.sumOf { it.size.toLong() }
-                                while ((held > CACHE_BYTES || byteCache.size > CACHE_FILES) && byteCache.size > 1 && eldest.hasNext()) {
-                                    held -= eldest.next().value.size
-                                    eldest.remove()
-                                }
-                            }
-                        }
-                    } finally { synchronized(byteCache) { fetching.remove(url) } }
-                }.also { if (early) ahead.execute(it) }
-            }.also { if (!early) downloads.execute(it) }
-        }
-        return download.get()
+    override fun load() {
+        if (Build.VERSION.SDK_INT >= 34) bridge.webViewClient = OriginalTeeClient(bridge, this)
     }
+
+    /** One download, two readers: what the page reads from this stream is
+     *  also what the native stage will decode. */
+    internal fun tee(url: String, source: InputStream, length: Long): InputStream =
+        OriginalTee(source, length) { bytes ->
+            synchronized(byteCache) { if (bytes == null) plain[url] = true else remember(url, bytes) }
+        }
+
+    /** Least recently used first, down to the budget; the newest always stays. */
+    private fun remember(url: String, bytes: ByteArray) {
+        byteCache[url] = bytes
+        val eldest = byteCache.entries.iterator()
+        var held = byteCache.values.sumOf { it.size.toLong() }
+        while (held > cacheBudget && byteCache.size > 1 && eldest.hasNext()) {
+            held -= eldest.next().value.size
+            eldest.remove()
+        }
+    }
+
+    /** The original bytes. A second download happens only for a photograph
+     *  that has since been dropped from memory. */
+    private fun bytesFor(url: String, headers: JSObject): ByteArray =
+        synchronized(byteCache) { byteCache[url] }
+            ?: fetch(url, headers).also { synchronized(byteCache) { remember(url, it) } }
 
     private fun host(): Activity? = if (bridge != null) activity else null
 
@@ -134,6 +125,7 @@ class HdrStagePlugin : Plugin() {
         if (width <= 0 || height <= 0) { call.reject("rect required"); return }
         val headers = call.getObject("headers") ?: JSObject()
         val ground = call.getString("ground")
+        val limit = (call.getDouble("maxHeadroom") ?: Double.MAX_VALUE).toFloat()
         val token = ++generation
         val density = host()?.resources?.displayMetrics?.density ?: 1f
         if (synchronized(byteCache) { plain.containsKey(url) }) {
@@ -178,7 +170,7 @@ class HdrStagePlugin : Plugin() {
                     out.put("height", bitmap.height)
                     // An SDR decode never needs a native layer, even for one frame.
                     if (!gainMap) { bitmap.recycle(); clear(); call.resolve(out); return@post }
-                    val shown = try { present(bitmap, x, y, width, height, ground) } catch (t: Throwable) { bitmap.recycle(); call.reject("hdr stage failed: ${t.message}"); return@post }
+                    val shown = try { present(bitmap, x, y, width, height, ground, limit) } catch (t: Throwable) { bitmap.recycle(); call.reject("hdr stage failed: ${t.message}"); return@post }
                     if (!shown) { bitmap.recycle(); call.reject("hdr stage unavailable"); return@post }
                     call.resolve(out)
                 }
@@ -187,23 +179,6 @@ class HdrStagePlugin : Plugin() {
                 main.post { call.reject("hdr stage failed: ${t.message}") }
             }
         }
-    }
-
-    /** Fetch the neighbours' bytes ahead of the step that will want them, so
-     *  a photograph reaches its full range as it settles rather than seconds
-     *  later. The caller decides whether the connection can afford it. */
-    @PluginMethod
-    fun prepare(call: PluginCall) {
-        val urls = call.getArray("urls")
-        val headers = call.getObject("headers") ?: JSObject()
-        if (urls != null && Build.VERSION.SDK_INT >= 34) {
-            for (i in 0 until minOf(urls.length(), 2)) {
-                val url = urls.optString(i)
-                if (url.isNullOrEmpty() || synchronized(byteCache) { plain.containsKey(url) || byteCache.containsKey(url) || fetching.containsKey(url) }) continue
-                worker.execute { try { bytesFor(url, headers, early = true) } catch (_: Throwable) { /* the show will ask again */ } }
-            }
-        }
-        call.resolve()
     }
 
     /** Slide the shown photograph to where its web twin now is. */
@@ -273,7 +248,7 @@ class HdrStagePlugin : Plugin() {
         } finally { connection.disconnect() }
     }
 
-    private fun present(decoded: Bitmap, x: Double, y: Double, width: Double, height: Double, ground: String?): Boolean {
+    private fun present(decoded: Bitmap, x: Double, y: Double, width: Double, height: Double, ground: String?, limit: Float): Boolean {
         val act: Activity = host() ?: return false
         val webView = bridge.webView ?: return false
         val parent = webView.parent as? ViewGroup ?: return false
@@ -312,7 +287,7 @@ class HdrStagePlugin : Plugin() {
             act.window.colorMode = ActivityInfo.COLOR_MODE_HDR
             colorModeChanged = true
         }
-        rampHeadroom(fullHeadroom(decoded), BRIGHTEN_MILLIS)
+        rampHeadroom(minOf(fullHeadroom(decoded), maxOf(1f, limit)), BRIGHTEN_MILLIS)
         return true
     }
 
@@ -409,15 +384,12 @@ class HdrStagePlugin : Plugin() {
     private companion object {
         const val BRIGHTEN_MILLIS = 700L
         const val DIM_MILLIS = 180L
-        const val CACHE_FILES = 4
-        const val CACHE_BYTES = 72L * 1024 * 1024
+        const val CACHE_BYTES = 160L * 1024 * 1024
     }
 
     override fun handleOnDestroy() {
         generation++
         main.post { clear() }
         worker.shutdownNow()
-        downloads.shutdownNow()
-        ahead.shutdownNow()
     }
 }

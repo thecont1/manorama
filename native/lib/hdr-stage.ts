@@ -40,9 +40,7 @@ export const hdrFollow = (
 
 export type HdrStageBridge = {
   capabilities(): Promise<HdrStageCapabilities>
-  show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string }): Promise<{ gainMap: boolean; width: number; height: number }>
-  /** Fetch these originals ahead of the step that will show them. */
-  prepare(options: { urls: string[]; headers?: Record<string, string> }): Promise<void>
+  show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string; maxHeadroom?: number }): Promise<{ gainMap: boolean; width: number; height: number }>
   /** Slide the shown photograph to where its web twin now is. */
   move(options: { x: number; y: number }): Promise<void>
   /** Ease the brightness back to standard range; resolves once it is there. */
@@ -75,7 +73,7 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
   }
   /** Show the settled frame natively; returns true when the native surface
    *  is carrying it (gain map present). Any error hides and returns false. */
-  const show = async (key: string, url: string, rect: HdrStageRect, headers?: Record<string, string>, ground?: string): Promise<boolean> => {
+  const show = async (key: string, url: string, rect: HdrStageRect, headers?: Record<string, string>, ground?: string, maxHeadroom?: number): Promise<boolean> => {
     if (!hdrStageAvailable(platform)) return false
     // Capture the generation before the capabilities await so a hide during
     // that wait cancels this show before it ever reaches the plugin.
@@ -86,7 +84,7 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
     if (busy || shownKey === key) return shownKey === key
     busy = true
     try {
-      const result = await bridge.show({ url, ...rect, headers, ground })
+      const result = await bridge.show({ url, ...rect, headers, ground, maxHeadroom })
       // A superseded show owns nothing: never hide or mutate the state a
       // newer generation now owns.
       if (token !== generation) return false
@@ -105,16 +103,6 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
     if (!hdrStageAvailable(platform)) return
     await bridge.hide({ moving }).catch(() => {})
   }
-  /** Warm the neighbours, so the next photograph reaches its full range as
-   *  it settles instead of after a second download. Asked once per URL. */
-  const prepared = new Set<string>()
-  const prepare = (urls: string[], headers?: Record<string, string>) => {
-    if (!hdrStageAvailable(platform) || !shouldUseNativeStage(platform, caps)) return
-    const fresh = urls.filter((url) => url && !prepared.has(url)).slice(0, 2)
-    if (!fresh.length) return
-    fresh.forEach((url) => prepared.add(url))
-    void bridge.prepare({ urls: fresh, headers }).catch(() => {})
-  }
   /** Fire and forget: a position that arrives late is simply replaced by
    *  the next one, and a photograph that is no longer shown ignores it. */
   const move = (x: number, y: number) => {
@@ -127,5 +115,5 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
     if (shownKey === null) return
     await bridge.dim().catch(() => {})
   }
-  return { capabilities, show, prepare, move, dim, hide, isShowing: () => shownKey !== null }
+  return { capabilities, show, move, dim, hide, isShowing: () => shownKey !== null }
 }
