@@ -250,6 +250,16 @@ class HdrStageInstrumentationTest {
                 while (left > 0) left -= stream.read(chunk, 0, minOf(chunk.size, left))
             }
             assertTrue(show("sized").resolved!!.getBoolean("gainMap"))
+            // Replaced under the same name, in either direction.
+            plugin.tee(url("sdr"), hdrFile.inputStream(), -1).use { it.readBytes() }
+            assertTrue(show("sdr").resolved!!.getBoolean("gainMap"))
+            plugin.tee(url("hdr"), sdrFile.inputStream(), -1).use { it.readBytes() }
+            assertFalse(show("hdr").resolved!!.getBoolean("gainMap"))
+            // The gain-map namespace counts under any prefix.
+            val xmp = "http://ns.adobe.com/xap/1.0/\u0000<x xmlns:g=\"http://ns.adobe.com/hdr-gain-map/1.0/\" g:Version=\"1.0\"/>".toByteArray(Charsets.ISO_8859_1)
+            val size = xmp.size + 2
+            val head = byteArrayOf(-1, 0xd8.toByte(), -1, 0xe1.toByte(), (size shr 8).toByte(), size.toByte()) + xmp + byteArrayOf(-1, 0xda.toByte(), 0, 2)
+            assertEquals(true, OriginalTee.gainMapIn(head))
             // Half a file is not a photograph.
             plugin.tee(url("half"), hdrFile.inputStream(), hdrFile.length()).use { it.read(ByteArray(300_000)) }
             assertNotNull(show("half").rejected)

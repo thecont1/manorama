@@ -81,7 +81,11 @@ class HdrStagePlugin : Plugin() {
      *  also what the native stage will decode. */
     internal fun tee(url: String, source: InputStream, length: Long): InputStream =
         OriginalTee(source, length) { bytes ->
-            synchronized(byteCache) { if (bytes == null) plain[url] = true else remember(url, bytes) }
+            // The latest download is the truth: a photograph can be replaced
+            // under the same name.
+            synchronized(byteCache) {
+                if (bytes == null) { plain[url] = true; byteCache.remove(url) } else { plain.remove(url); remember(url, bytes) }
+            }
         }
 
     /** Least recently used first, down to the budget; the newest always stays. */

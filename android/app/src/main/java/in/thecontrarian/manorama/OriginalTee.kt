@@ -117,7 +117,8 @@ internal class OriginalTee(
         private const val HEADER_BYTES = 128 * 1024
         private const val HEADER_LIMIT = 4 * 1024 * 1024
         private const val FILE_LIMIT = 64 * 1024 * 1024
-        private val MARKERS = listOf("hdrgm:", "urn:iso:std:iso:ts:21496:-1").map { it.toByteArray(Charsets.ISO_8859_1) }
+        // The XMP namespace itself: a file may bind any prefix to it.
+        private val MARKERS = listOf("http://ns.adobe.com/hdr-gain-map/", "urn:iso:std:iso:ts:21496:-1").map { it.toByteArray(Charsets.ISO_8859_1) }
 
         /** Whether a JPEG announces a gain map in its metadata, or null while
          *  there is not enough of it to say. Other formats are left for the

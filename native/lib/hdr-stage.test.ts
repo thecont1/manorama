@@ -35,6 +35,15 @@ describe('hdr stage controller', () => {
     expect(hdrFollow(rect, rect, { ...rect, width: 120 }, view)).toBe('drop')
     expect(hdrFollow(rect, rect, null, view)).toBe('drop')
   })
+  test('a capped photograph stays standard where the cap cannot be applied', async () => {
+    const shown = async (apiLevel: number, cap?: number) => {
+      const { bridge } = stub()
+      return createHdrStageController({ platform: 'android', bridge: { ...bridge, capabilities: async () => ({ ...caps, apiLevel }) } }).show('a', 'a', rect, undefined, undefined, cap)
+    }
+    expect(await shown(34, 2)).toBe(false)
+    expect(await shown(34)).toBe(true)
+    expect(await shown(35, 2)).toBe(true)
+  })
   test('in Scroll the photograph across the middle is the one on the stage', () => {
     const column = [{ y: -500, height: 400 }, { y: -80, height: 400 }, { y: 340, height: 400 }]
     expect(frameAcross(column, 300)).toBe(1)

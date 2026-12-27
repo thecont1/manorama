@@ -85,6 +85,9 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
     const caps = await capabilities()
     if (token !== generation) return false
     if (!shouldUseNativeStage(platform, caps)) return false
+    // Brightness can only be capped from Android 15; before that a capped
+    // photograph stays in standard range rather than ignore the cap.
+    if (maxHeadroom !== undefined && caps!.apiLevel < 35) return false
     if (busy || shownKey === key) return shownKey === key
     busy = true
     try {
