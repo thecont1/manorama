@@ -85,8 +85,9 @@ These are Mac conversions, not measurements of phone speed or quality. The
 prototype runs Vision revision 2 and ONNX on the same local pool. It checks
 Vision distances, reuses a versioned SQLite cache of binary rows, and tests
 int8 by dequantising in memory. RSS is the Python process only. Burst lists are
-manual, not inferred. The Swift ranker is a standalone reference, not an app
-dependency; port and parity-test in Rust only if the shared model is selected.
+manual, not inferred. The Swift ranker is shared with the headless C2 package
+under `native/CollectionSearch`, not a release dependency. Port and parity-test
+in Rust only if the shared model is selected.
 
 Later acceptance: save only chosen members, reopen after restart in the same
 order, offer new matches separately, retain rejections and never change a gallery

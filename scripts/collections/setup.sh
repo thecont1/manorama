@@ -14,6 +14,6 @@ for f in config.json model.safetensors; do
   fi
 done
 swiftc -O -parse-as-library Vision.swift -o "$D/vision"
-swiftc -O Rank.swift Retrieval.swift -o "$D/rank"
+swiftc -O Rank.swift ../../native/CollectionSearch/Sources/CollectionSearch/Retrieval.swift -o "$D/rank"
 "$D/env/bin/python" -B encoder.py
 "$D/env/bin/python" -B test_review.py
