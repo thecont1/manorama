@@ -162,7 +162,7 @@ than assumed. Each one that is not yet true on the public page is a launch block
 Arch: the desktop release workflow (`.github/workflows/desktop-release.yml`) builds
 macOS as **arm64 and x86_64 Tauri legs**, but those legs are deprecated — the shipped
 macOS asset is the arm64-only SwiftUI DMG served from `downloads.manorama.xyz`. Windows
-ships as both an `.msi` and an `.exe`. There is no single universal Mac binary, so the
+ships as a single `.exe` (NSIS; the MSI was dropped as redundant after 0.8.1). There is no single universal Mac binary, so the
 tile must not claim one.
 
 A surface with no published URL is **hidden in production** and shown in development
