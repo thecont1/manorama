@@ -885,6 +885,9 @@ final class BoundaryTests {
             older.events = []
             try? EventIndex.encode(older).write(to: dumpStore.indexURL)
         }
+        let stale = dumpStore.readIndex()
+        check("the older index is in place",
+              stale != nil && stale?.groupingVersion == nil && stale?.events.isEmpty == true)
         let regrouped = try? RawDumpEventStore(configDir: dumpConfig).scan(
             root: dumpRoot, deviceId: "boundary-device",
             sourceId: "boundary-source", label: "Boundary Dump", force: false)

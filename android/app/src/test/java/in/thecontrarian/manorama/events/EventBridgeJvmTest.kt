@@ -71,10 +71,15 @@ class EventBridgeJvmTest {
 
     @Test
     fun aFolderHoldsEverythingBeneathItAndNothingBeside() {
-        assertTrue(isWithin("/storage/DCIM/Trips", "/storage/DCIM/Trips"))
-        assertTrue(isWithin("/storage/DCIM/trips/2026/March", "/storage/DCIM/Trips"))
-        assertFalse(isWithin("/storage/DCIM/Trips2", "/storage/DCIM/Trips"))
-        assertFalse(isWithin("/storage/DCIM", "/storage/DCIM/Trips"))
+        val totals = countsBeneath(listOf(
+            "/storage/DCIM/Trips" to 1,
+            "/storage/DCIM/trips/2026/March" to 2,
+            "/storage/DCIM/Trips2" to 4,
+        ))
+        assertEquals(3, totals["/storage/dcim/trips"])
+        assertEquals(2, totals["/storage/dcim/trips/2026"])
+        assertEquals(4, totals["/storage/dcim/trips2"])
+        assertEquals(7, totals["/storage/dcim"])
         assertEquals("/storage/DCIM", directoryOf("/storage/DCIM/a.jpg"))
         assertEquals(null, directoryOf("a.jpg"))
     }

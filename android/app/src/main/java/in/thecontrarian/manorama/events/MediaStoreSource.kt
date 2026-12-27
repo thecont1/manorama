@@ -66,9 +66,19 @@ internal data class MediaFolder(val bucketId: String, val path: String?)
 internal fun directoryOf(file: String?): String? =
     file?.substringBeforeLast('/', "")?.takeIf { it.isNotBlank() }
 
-/** Whether [directory] is [root] or lies beneath it, as MediaStore compares paths. */
-internal fun isWithin(directory: String, root: String): Boolean =
-    directory.equals(root, ignoreCase = true) || directory.startsWith("$root/", ignoreCase = true)
+/** Photographs in and beneath every directory, keyed in lower case because
+ *  MediaStore compares paths without regard to it. */
+internal fun countsBeneath(own: List<Pair<String, Int>>): Map<String, Int> {
+    val totals = mutableMapOf<String, Int>()
+    for ((path, count) in own) {
+        var directory: String? = path.lowercase()
+        while (directory != null) {
+            totals[directory] = (totals[directory] ?: 0) + count
+            directory = directoryOf(directory)
+        }
+    }
+    return totals
+}
 
 internal class MediaStoreSource(private val context: Context) {
     private val resolver get() = context.contentResolver
@@ -99,12 +109,10 @@ internal class MediaStoreSource(private val context: Context) {
                 if (key !in paths) directoryOf(cursor.stringOrNull(DATA))?.let { paths[key] = it }
             }
         }
+        val totals = countsBeneath(counts.mapNotNull { (key, own) -> paths[key]?.let { it to own } })
         return counts.map { (key, own) ->
             val path = paths[key]
-            val total = if (path == null) own else counts.entries.sumOf { (other, count) ->
-                if (other == key || paths[other]?.let { isWithin(it, path) } == true) count else 0
-            }
-            MediaBucket(key.first, key.second, path, total)
+            MediaBucket(key.first, key.second, path, path?.let { totals[it.lowercase()] } ?: own)
         }
     }
 
