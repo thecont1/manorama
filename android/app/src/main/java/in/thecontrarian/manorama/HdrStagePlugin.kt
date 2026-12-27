@@ -32,7 +32,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 
 /**
  * Spike B (P2-3): the WebView on this device clamps Ultra HDR to SDR, so the
@@ -74,19 +74,22 @@ class HdrStagePlugin : Plugin() {
     // the photograph in view and its neighbours, so stepping to the next one
     // decodes at once instead of downloading again. Memory only, never disk.
     private val byteCache = LinkedHashMap<String, ByteArray>(8, 0.75f, true)
-    private val fetching = HashMap<String, Future<ByteArray>>()
+    private val fetching = HashMap<String, FutureTask<ByteArray>>()
     // Files already seen to carry no gain map: never fetched a second time.
     private val plain = object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 512
     }
 
     /** The original bytes: from memory, from a download already under way,
-     *  or from a new one. Blocks the calling thread until they are here. */
+     *  or from a new one. Blocks the calling thread until they are here.
+     *  A photograph on screen never waits its turn behind fetching ahead:
+     *  its task is offered to the foreground lane as well. A task runs once,
+     *  so whichever lane reaches it second finds nothing to do. */
     private fun bytesFor(url: String, headers: JSObject, early: Boolean = false): ByteArray {
         val download = synchronized(byteCache) {
             byteCache[url]?.let { return it }
             fetching.getOrPut(url) {
-                (if (early) ahead else downloads).submit<ByteArray> {
+                FutureTask<ByteArray> {
                     try {
                         fetch(url, headers).also { bytes ->
                             synchronized(byteCache) {
@@ -101,8 +104,8 @@ class HdrStagePlugin : Plugin() {
                             }
                         }
                     } finally { synchronized(byteCache) { fetching.remove(url) } }
-                }
-            }
+                }.also { if (early) ahead.execute(it) }
+            }.also { if (!early) downloads.execute(it) }
         }
         return download.get()
     }

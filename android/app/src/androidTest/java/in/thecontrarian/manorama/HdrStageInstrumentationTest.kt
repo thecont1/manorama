@@ -182,7 +182,16 @@ class HdrStageInstrumentationTest {
             Thread.sleep(1000)
             var full = 0f
             scenario.onActivity { full = it.window.desiredHdrHeadroom }
-            assertTrue("eases up to the photograph's own range, was $full", full > 1.5f)
+            // The photograph's own range, within what this panel offers: on a
+            // standard-range panel that is 1, and the ramp has nowhere to go.
+            var expected = 0f
+            scenario.onActivity { activity ->
+                val file = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(hdrFile))
+                val panel = if (Build.VERSION.SDK_INT >= 36) activity.display!!.highestHdrSdrRatio else Float.MAX_VALUE
+                expected = minOf(file.gainmap!!.displayRatioForFullHdr, panel).coerceAtLeast(1f)
+                file.recycle()
+            }
+            assertEquals("eases up to the photograph's range within the panel's", expected, full, 0.01f)
 
             val to = JSObject()
             to.put("x", -100.0); to.put("y", 40.0)
@@ -205,6 +214,36 @@ class HdrStageInstrumentationTest {
             }
             settled("hide", JSObject()) { plugin.hide(it) }
             scenario.onActivity { assertEquals("the system chooses again", 0f, it.window.desiredHdrHeadroom, 0.01f) }
+        }
+    }
+
+    @Test
+    fun a_photograph_on_screen_does_not_wait_behind_fetching_ahead() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        // A pipe nobody writes to: a download that never finishes on its own.
+        val stalled = File(hdrFile.parentFile, "hdr-stalled").also { it.delete() }
+        android.system.Os.mkfifo(stalled.absolutePath, 384)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val plugin = activityPlugin(scenario)
+            fun ahead(file: File) {
+                val data = JSObject()
+                data.put("urls", com.getcapacitor.JSArray().put("file://" + file.absolutePath))
+                settled("prepare", data) { plugin.prepare(it) }
+                Thread.sleep(300)
+            }
+            try {
+                ahead(stalled)
+                ahead(hdrFile)
+                val box = JSObject()
+                box.put("url", "file://" + hdrFile.absolutePath)
+                box.put("x", 0.0); box.put("y", 0.0); box.put("width", 300.0); box.put("height", 200.0)
+                assertTrue(settled("show", box) { plugin.show(it) }.resolved!!.getBoolean("gainMap"))
+                settled("hide", JSObject()) { plugin.hide(it) }
+            } finally {
+                // Opening both ends lets the stalled read finish.
+                java.io.RandomAccessFile(stalled, "rw").close()
+                stalled.delete()
+            }
         }
     }
 
