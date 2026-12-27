@@ -444,9 +444,14 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
                 // carries a captured value across to main rather than
                 // reading the store inside the main-queue closure.
                 let dimensions = Self.wireDimensions(self.store.items())
+                #if MANORAMA_PLACES && DEBUG
+                let names = Gazetteer.annotations(result.events, self.store.items())
+                #else
+                let names: [String:[String]] = [:]
+                #endif
                 DispatchQueue.main.async {
                     call.resolve([
-                        "clusters": Self.wireClusters(result.events),
+                        "clusters": Self.wireClusters(result.events, names: names),
                         "screenshotCount": result.screenshotItemIds.count,
                         "rootPath": NSNull(),
                         "dimensions": dimensions,
@@ -863,7 +868,7 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
         return out
     }
 
-    private static func wireClusters(_ events: [EventCluster]) -> [[String: Any]] {
+    private static func wireClusters(_ events: [EventCluster], names: [String:[String]]) -> [[String: Any]] {
         events.map { event in
             var payload: [String: Any] = [
                 "id": event.id,
@@ -873,6 +878,7 @@ public class EventClusteringPlugin: CAPPlugin, CAPBridgedPlugin {
                 "coverItemId": event.coverItemId,
                 "itemIds": event.itemIds,
             ]
+            payload["placeNames"] = names[event.id]
             if let days = event.subDays {
                 payload["subDays"] = days.map { day in
                     ["id": day.id, "date": milliseconds(day.date), "itemIds": day.itemIds]

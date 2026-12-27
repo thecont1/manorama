@@ -8,7 +8,25 @@ pub mod dims;
 mod filename;
 #[cfg(feature = "fs-scan")]
 pub mod fs_scan;
+#[cfg(all(debug_assertions, manorama_places))]
+mod gazetteer;
 mod geo;
+#[cfg(all(debug_assertions, manorama_places))]
+mod places;
+
+pub const PLACES_ENABLED: bool = cfg!(all(debug_assertions, manorama_places));
+/// Only the development build with a supplied local pack enriches replies.
+pub fn annotate_places(
+    wire: &mut serde_json::Value,
+    events: &[EventCluster],
+    items: &[MediaMetadataItem],
+    calendar: Calendar,
+) {
+    #[cfg(all(debug_assertions, manorama_places))]
+    places::annotate(wire, events, items, calendar);
+    #[cfg(not(all(debug_assertions, manorama_places)))]
+    let _ = (wire, events, items, calendar);
+}
 mod index;
 mod models;
 pub mod parser;

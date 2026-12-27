@@ -31,6 +31,9 @@ struct RawDumpIndexSummary {
 /// paths. The root travels beside it rather than inside it, so the shared
 /// report stays the shared report.
 struct RawDumpScanOutcome {
+    #if MANORAMA_PLACES && DEBUG
+    var placeNames: [String:[String]] = [:]
+    #endif
     let report: RawDumpScanReport
     let rootPath: String
     let label: String
@@ -295,7 +298,7 @@ final class RawDumpEventStore: @unchecked Sendable {
                 }
                 if let size = item.byteSize { byteSizes[id] = size }
             }
-            return RawDumpScanOutcome(
+            var result = RawDumpScanOutcome(
                 report: RawDumpScanReport(
                     clusters: index.events,
                     screenshotCount: index.screenshotItemIds.count,
@@ -308,6 +311,12 @@ final class RawDumpEventStore: @unchecked Sendable {
                 dimensions: dimensions,
                 byteSizes: byteSizes
             )
+            #if MANORAMA_PLACES && DEBUG
+            if index.itemCache.values.contains(where: { $0.latitude != nil && $0.longitude != nil }) {
+                result.placeNames = Gazetteer.annotations(index.events, Array(index.itemCache.values))
+            }
+            #endif
+            return result
         }
         let changed = force || !reusable || configChanged || labelChanged || regroup || hasAbsent || !pending.isEmpty
         if !changed, let existing {
@@ -373,7 +382,13 @@ enum RawDumpWire {
         var byteSizes: [String: Any] = [:]
         for (id, size) in outcome.byteSizes { byteSizes[id] = size }
         return [
-            "clusters": outcome.report.clusters.map(cluster),
+            "clusters": outcome.report.clusters.map { event in
+                var wire = cluster(event)
+                #if MANORAMA_PLACES && DEBUG
+                wire["placeNames"] = outcome.placeNames[event.id]
+                #endif
+                return wire
+            },
             "screenshotCount": outcome.report.screenshotCount,
             // Device-local and never sent anywhere: the viewer needs the
             // root to ask the shell's own media handler for an original,

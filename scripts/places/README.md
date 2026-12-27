@@ -1,6 +1,6 @@
-# Offline Places: P1 evidence
+# Offline Places: point lookup and P2 event names
 
-No app target loads this file. Run `bash scripts/places/test.sh` on the Mac.
+Only opt-in development builds load the gazetteer. Run `bash scripts/places/test.sh` on the Mac.
 Both probes use the same signed-coordinate representation, latitude range
 search and great-circle distance. Output is a set of **candidates**, not
 event names: locality (0, within 40 km, “near” beyond 10 km), neighbourhood
@@ -46,7 +46,28 @@ returns a nearby town. Attari returns Manhala across the border; Pangong has
 no close match. The remaining probes exercise water, zero axes, poles, date
 line and invalid input. These are regression expectations, not ground truth.
 
-For P2, require corroborating frames before suggesting a destination, avoid
-asserting a visit or country, and fall back to the date when uncertain.
-Do not merge events by name. Keep radius-based visual search independent of
-name coverage. No map, UI, timezone regrouping or OSM import in P1.
+## Development builds
+
+Run the digest and point checks above before preparing a build. Set
+`MANORAMA_PLACES=1` for scripts/build-macos.sh debug or scripts/test-macos-boundary.sh.
+For the iOS Debug app target pass `CAMERA_ROLL_EXPERIMENTS=MANORAMA_PLACES` to xcodebuild.
+Never override dependencies' compilation conditions. The Apple app reads only
+the bundled raw resource. To exercise the Swift tests and Rust desktop/JNI builds:
+
+```sh
+export MANORAMA_PLACES_RAW="$(mktemp)"
+gzip -dc scripts/places/places.bin > "$MANORAMA_PLACES_RAW"
+./scripts/test-event-clustering.sh -Xswiftc -DMANORAMA_PLACES
+cargo test --locked -p event-clustering --features android,fs-scan
+```
+
+The same absolute path at build time enables Tauri debug and Android assembleDebug.
+No runtime filesystem path is accepted from a renderer. Disable by unsetting
+the variables; release builds exclude the experiment. No layout change in P2.
+Carry the data attribution above into the eventual acknowledgements surface.
+
+One vote per geotagged minute, a strict majority and at least two distinct
+minutes for neighbourhoods or destinations. Suppress home-cell city votes.
+Resolve multi-day events per existing day, deduplicate in chronological order,
+return at most 32 hints, otherwise keep the date alone. Nearby destinations
+remain estimates. No event merging, title suggestion or timezone regrouping.

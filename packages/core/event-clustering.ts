@@ -27,6 +27,8 @@ export type EventDayGroup = {
 }
 
 export type EventCluster = {
+  /** On-device display hint only. Never a suggested gallery title. */
+  placeNames?: string[]
   /** `evt_` + 20 hex. Stable across rescans. */
   id: string
   startDate: number
@@ -302,6 +304,12 @@ export const parseEventCluster = (value: unknown): EventCluster | null => {
       : itemIds[0],
   }
 
+  const names = body.placeNames
+  if (Array.isArray(names) && names.length > 0 && names.length <= 32 &&
+      names.every(name => typeof name === 'string' && name.trim().length > 0 &&
+        name.length <= 260 && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name))) {
+    cluster.placeNames = [...new Set<string>(names)]
+  }
   if (body.isMultiDay && Array.isArray(body.subDays)) {
     const days = body.subDays
       .slice(0, MAX_EVENT_DAYS)

@@ -65,6 +65,13 @@ const clusterWire = (overrides: Record<string, unknown> = {}): Record<string, un
 })
 
 describe('parseEventCluster', () => {
+  test('keeps bounded place hints once, never rejects a cluster for a bad hint', () => {
+    const parse = (placeNames: unknown) => parseEventCluster(clusterWire({ placeNames }))
+    expect(parse(['Hampi', 'Hampi', 'near Mysuru'])?.placeNames).toEqual(['Hampi', 'near Mysuru'])
+    for (const junk of [[], [''], ['x\ny'], [42], Array(33).fill('X'), ['x'.repeat(261)]]) {
+      expect(parse(junk)).toEqual(parseEventCluster(clusterWire()))
+    }
+  })
   test('reads the contract shape', () => {
     const parsed = parseEventCluster(clusterWire())
     expect(parsed).not.toBeNull()

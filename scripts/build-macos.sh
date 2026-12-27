@@ -20,7 +20,10 @@ case "$CONFIG" in
   # debug compiles without optimisation — the shell is thin enough that the
   # faster build is the better iteration loop; release stays -O for the
   # artifact desktop-release.yml ships.
-  debug)   OPTIMISATION=-Onone ;;
+  debug)   OPTIMISATION=-Onone
+           if [[ "${MANORAMA_PLACES:-0}" == 1 ]]; then
+             OPTIMISATION="-Onone -DDEBUG -DMANORAMA_PLACES"
+           fi ;;
   release) OPTIMISATION=-O ;;
   *) echo "usage: scripts/build-macos.sh [debug|release]" >&2; exit 2 ;;
 esac
@@ -143,6 +146,9 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/manorama" "$APP_BUNDLE/Contents/MacOS/manorama"
 cp -R "$APP/Resources/ViewerBundle" "$APP_BUNDLE/Contents/Resources/ViewerBundle"
+if [[ "$CONFIG" == debug && "${MANORAMA_PLACES:-0}" == 1 ]]; then
+  gzip -dc scripts/places/places.bin > "$APP_BUNDLE/Contents/Resources/CameraRollPlaces.raw"
+fi
 # RevenueCat's resource bundle (the privacy manifest and any lookup tables
 # the SDK resolves through Bundle.module). Static linking still compiles the
 # SPM-generated accessor into the object, and it searches the main bundle's

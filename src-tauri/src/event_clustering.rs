@@ -503,7 +503,13 @@ impl Inner {
             }
             return Err(error);
         }
-        let reply = scan_reply(&index, &ticket.source.root_path, reads);
+        let mut reply = scan_reply(&index, &ticket.source.root_path, reads);
+        if manorama_events::PLACES_ENABLED {
+            if let Ok(calendar) = Calendar::iana(&ticket.zone) {
+                let items: Vec<_> = index.item_cache.values().cloned().collect();
+                manorama_events::annotate_places(&mut reply.clusters, &index.events, &items, calendar);
+            }
+        }
         self.index = Some(index);
         Ok(reply)
     }

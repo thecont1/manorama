@@ -171,6 +171,18 @@ pub fn cluster_json(items_json: &str, config_json: &str) -> Result<String, Error
         &options.config,
         &options.calendar.calendar()?,
     )?;
+    #[cfg(all(debug_assertions, manorama_places))]
+    {
+        let mut wire = serde_json::to_value(&result)?;
+        crate::annotate_places(
+            &mut wire["events"],
+            &result.events,
+            &items,
+            options.calendar.calendar()?,
+        );
+        bounded_json(&wire)
+    }
+    #[cfg(not(all(debug_assertions, manorama_places)))]
     bounded_json(&result)
 }
 pub fn decode_index_json(json: &str) -> Result<String, Error> {

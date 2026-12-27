@@ -1,13 +1,14 @@
+#if MANORAMA_PLACES
 import Foundation
 
-struct Place {
+struct Place: Sendable {
     let lat, lon: Double
     let id: UInt32
     let kind: Int
     let name: String
 }
 
-struct Gazetteer {
+struct Gazetteer: Sendable {
     let points: [Place]
     enum Invalid: Error { case data }
 
@@ -41,8 +42,8 @@ struct Gazetteer {
         points = rows
     }
 
-    func lookup(_ lat: Double, _ lon: Double) -> String {
-        guard abs(lat) <= 90, abs(lon) <= 180 else { return "-" }
+    func candidates(_ lat: Double, _ lon: Double) -> [(Place, Double)] {
+        guard abs(lat) <= 90, abs(lon) <= 180 else { return [] }
         let rad = Double.pi / 180
         var lo = 0, hi = points.count
         while lo < hi {
@@ -63,22 +64,7 @@ struct Gazetteer {
                 hits[i] = p
             }
         }
-        var candidates = [String]()
-        for i in 0..<3 {
-            if let p = hits[i] {
-                candidates.append((best[i] > 10 ? "near " : "") + p.name + ":\(p.id):\(i)")
-            }
-        }
-        return candidates.isEmpty ? "-" : candidates.joined(separator: " | ")
+        return hits.enumerated().compactMap { i, p in p.map { ($0, best[i]) } }
     }
 }
-
-@main struct Probe {
-    static func main() throws {
-        let gazetteer = try Gazetteer(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
-        while let line = readLine() {
-            let xy = line.split(separator: " ").compactMap { Double($0) }
-            print(xy.count == 2 ? gazetteer.lookup(xy[0],xy[1]) : "-")
-        }
-    }
-}
+#endif

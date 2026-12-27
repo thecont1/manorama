@@ -28,6 +28,10 @@ SWIFT_SOURCES=(
   "$APP"/{LocalGallery,FolderStore,LocalSchemeHandler,Trace,OAuthLoopback,AppleSignIn,NativeBridge,InvokeReply,FolderDumpScanner,RawDumpEvents,Billing}.swift
   "$CORE"/*.swift
 )
+if [[ "${MANORAMA_PLACES:-0}" == 1 ]]; then
+  SWIFT_SOURCES+=(-DDEBUG -DMANORAMA_PLACES)
+  gzip -dc "$ROOT/scripts/places/places.bin" > "$SCRATCH/CameraRollPlaces.raw"
+fi
 
 for suite in BoundaryTests ManoramaMacTests; do
   if [[ "$suite" == ManoramaMacTests ]]; then
