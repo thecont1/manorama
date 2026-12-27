@@ -1604,9 +1604,9 @@ for (const vp of viewports) {
         const images = [...document.querySelectorAll("img")];
         return {
           root: limit(document.documentElement),
-          stage: [...new Set(images.filter((img) => img.closest(".viewer-frame")).map(limit))],
-          elsewhere: [...new Set(images.filter((img) => !img.closest(".viewer-frame")).map(limit))],
-          stageCount: images.filter((img) => img.closest(".viewer-frame")).length,
+          stage: [...new Set(images.filter((img) => img.matches(".viewer-frame .frame-img")).map(limit))],
+          elsewhere: [...new Set(images.filter((img) => !img.matches(".viewer-frame .frame-img")).map(limit))],
+          stageCount: images.filter((img) => img.matches(".viewer-frame .frame-img")).length,
         };
       });
       // An engine without the property has nothing to limit.
