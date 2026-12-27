@@ -45,6 +45,14 @@ the bridge. Evaluation exports are developer-only, not app dependencies.
 No model has been selected for release. Places may resolve embedded GPS
 against bundled data offline; display names must not change event identity.
 
+In the opt-in macOS Camera Roll lab, `roll_lab` opens a session on the
+current verified scan and signed-in owner namespace. Subsequent calls require
+its opaque token. Only member ids, visit labels, counts and owner-authored
+collection data cross the boundary. Preparation is explicitly started,
+bounded and resumable. Search never uses location except for explicit scope
+filters. Journal notes and edit decisions are not gallery metadata.
+The lab is excluded from release builds.
+
 ### Library presentation
 
 The ordinary Library contains no event cards and performs no event scan.
