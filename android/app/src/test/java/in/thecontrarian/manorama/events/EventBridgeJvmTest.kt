@@ -70,6 +70,16 @@ class EventBridgeJvmTest {
     }
 
     @Test
+    fun aFolderHoldsEverythingBeneathItAndNothingBeside() {
+        assertTrue(isWithin("/storage/DCIM/Trips", "/storage/DCIM/Trips"))
+        assertTrue(isWithin("/storage/DCIM/trips/2026/March", "/storage/DCIM/Trips"))
+        assertFalse(isWithin("/storage/DCIM/Trips2", "/storage/DCIM/Trips"))
+        assertFalse(isWithin("/storage/DCIM", "/storage/DCIM/Trips"))
+        assertEquals("/storage/DCIM", directoryOf("/storage/DCIM/a.jpg"))
+        assertEquals(null, directoryOf("a.jpg"))
+    }
+
+    @Test
     fun workerFailuresAlwaysRejectExactlyOnce() {
         val failures = mutableListOf<String>()
         val direct = Executor { action -> action.run() }

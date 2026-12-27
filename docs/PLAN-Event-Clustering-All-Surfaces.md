@@ -115,7 +115,7 @@ The packaged debug APK contains 785,592-byte (`arm64-v8a`) and 863,672-byte (`x8
 
 **Kotlin layer.**
 - `EventClusteringPlugin.kt` (`@CapacitorPlugin(name = "EventClustering")`), registered in `MainActivity`, implements the 11 commands listed in section 1. A state worker owns source declarations, MediaStore, status and index work; a separate asset worker owns image requests and cloud confirmation so a dialog cannot block a scan or clear operation.
-- `MediaStoreSource.kt` queries `MediaStore.Images` for `DATE_TAKEN`, dimensions, bucket, pending/trashed state and file metadata. It never decodes bitmaps. The source is either all photos or one MediaStore bucket, chosen in a native folder picker; there is one source per device. API 36 rejects aggregate `COUNT(_id)` projections, so bucket/library counts query ordinary `_ID` rows and count the cursor in Kotlin.
+- `MediaStoreSource.kt` queries `MediaStore.Images` for `DATE_TAKEN`, dimensions, bucket, pending/trashed state and file metadata. It never decodes bitmaps. The source is either all photos or one folder with everything beneath it, chosen in a native folder picker; there is one source per device. API 36 rejects aggregate `COUNT(_id)` projections, so bucket/library counts query ordinary `_ID` rows and count the cursor in Kotlin.
 - GPS comes from MediaStore latitude/longitude columns first, then `ExifInterface` only on a verified local file. Denied location permission opens no EXIF/provider stream and forces a fresh time-only index; regranting location rereads metadata.
 - `RustBridge.kt`: `System.loadLibrary` plus the external functions above.
 - `MediaObserver.kt`: a `ContentObserver` with debounce, replacing `RawDumpWatcher`.

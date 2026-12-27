@@ -11,19 +11,24 @@ internal data class EventSourceState(
     val sourceId: String? = null,
     val sourceKind: String? = null,
     val bucketId: String? = null,
+    /** The chosen folder's directory. Absent from declarations made before
+     *  subfolders were taken in; the next scan fills it. */
+    val folderPath: String? = null,
     val label: String? = null,
     val selectedPhotoCount: Int? = null,
     val downloadCloudOnOpen: Boolean = false,
     val permissionRequested: Boolean = false,
     val locationRead: Boolean? = null,
     val header: EventHeader? = null,
-)
+) {
+    val folder: MediaFolder? get() = bucketId?.let { MediaFolder(it, folderPath) }
+}
 
 internal fun eventSourceReachable(
     state: EventSourceState,
     permissionGranted: Boolean,
-    bucketCount: (String?) -> Int,
-): Boolean = state.enabled && permissionGranted && (state.bucketId == null || bucketCount(state.bucketId) > 0)
+    folderCount: (MediaFolder?) -> Int,
+): Boolean = state.enabled && permissionGranted && (state.folder == null || folderCount(state.folder) > 0)
 
 internal class EventStateStore(context: Context) {
     private val directory = EventPrivateFiles.directory(File(context.filesDir, "EventClustering"))
@@ -52,6 +57,7 @@ internal class EventStateStore(context: Context) {
                 sourceId = json.optStringOrNull("sourceId"),
                 sourceKind = json.optStringOrNull("sourceKind"),
                 bucketId = json.optStringOrNull("bucketId"),
+                folderPath = json.optStringOrNull("folderPath"),
                 label = json.optStringOrNull("label"),
                 selectedPhotoCount = json.opt("selectedPhotoCount")?.let { it as? Number }?.toInt(),
                 downloadCloudOnOpen = json.optBoolean("downloadCloudOnOpen", false),
@@ -75,6 +81,7 @@ internal class EventStateStore(context: Context) {
             .put("sourceId", state.sourceId ?: JSONObject.NULL)
             .put("sourceKind", state.sourceKind ?: JSONObject.NULL)
             .put("bucketId", state.bucketId ?: JSONObject.NULL)
+            .put("folderPath", state.folderPath ?: JSONObject.NULL)
             .put("label", state.label ?: JSONObject.NULL)
             .put("selectedPhotoCount", state.selectedPhotoCount ?: JSONObject.NULL)
             .put("downloadCloudOnOpen", state.downloadCloudOnOpen)

@@ -52,7 +52,23 @@ internal data class MediaRecord(
     fun hasLocalFile(): Boolean = localPath?.let { File(it).let { file -> file.isFile && file.canRead() } } == true
 }
 
-internal data class MediaBucket(val id: String, val label: String, val count: Int)
+/** One folder the picker offers. [count] covers everything beneath it. */
+internal data class MediaBucket(val id: String, val label: String, val path: String?, val count: Int) {
+    val folder get() = MediaFolder(id, path)
+}
+
+/**
+ * A chosen folder. MediaStore's bucket is one directory exactly, never its
+ * subfolders, so the directory itself is carried beside the bucket id.
+ */
+internal data class MediaFolder(val bucketId: String, val path: String?)
+
+internal fun directoryOf(file: String?): String? =
+    file?.substringBeforeLast('/', "")?.takeIf { it.isNotBlank() }
+
+/** Whether [directory] is [root] or lies beneath it, as MediaStore compares paths. */
+internal fun isWithin(directory: String, root: String): Boolean =
+    directory.equals(root, ignoreCase = true) || directory.startsWith("$root/", ignoreCase = true)
 
 internal class MediaStoreSource(private val context: Context) {
     private val resolver get() = context.contentResolver
@@ -62,8 +78,10 @@ internal class MediaStoreSource(private val context: Context) {
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.BUCKET_ID,
             MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            DATA,
         )
         val counts = linkedMapOf<Pair<String, String>, Int>()
+        val paths = mutableMapOf<Pair<String, String>, String>()
         resolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             projection,
@@ -78,18 +96,43 @@ internal class MediaStoreSource(private val context: Context) {
                 val label = cursor.getString(labelColumn)?.takeIf { it.isNotBlank() } ?: "Camera Roll"
                 val key = id to label
                 counts[key] = (counts[key] ?: 0) + 1
+                if (key !in paths) directoryOf(cursor.stringOrNull(DATA))?.let { paths[key] = it }
             }
         }
-        return counts.map { (key, count) -> MediaBucket(key.first, key.second, count) }
+        return counts.map { (key, own) ->
+            val path = paths[key]
+            val total = if (path == null) own else counts.entries.sumOf { (other, count) ->
+                if (other == key || paths[other]?.let { isWithin(it, path) } == true) count else 0
+            }
+            MediaBucket(key.first, key.second, path, total)
+        }
     }
 
-    fun totalCount(): Int = queryCount(null)
+    /** The directory behind a bucket, for a declaration that predates [MediaFolder.path]. */
+    fun directory(bucketId: String): String? = resolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        arrayOf(DATA),
+        "$visibleSelection AND ${MediaStore.Images.Media.BUCKET_ID} = ?",
+        arrayOf(bucketId),
+        null,
+    )?.use { if (it.moveToFirst()) directoryOf(it.stringOrNull(DATA)) else null }
 
-    fun count(bucketId: String?): Int = queryCount(bucketId)
+    /** The chosen folder and everything beneath it, at any depth. A range and
+     *  not LIKE, so a folder name with % or _ in it means only itself:
+     *  '0' is the character after '/'. */
+    private fun within(folder: MediaFolder): Pair<String, Array<String>> {
+        val path = folder.path ?: directory(folder.bucketId)
+            ?: return "${MediaStore.Images.Media.BUCKET_ID} = ?" to arrayOf(folder.bucketId)
+        return "(${MediaStore.Images.Media.BUCKET_ID} = ? OR ($DATA >= ? AND $DATA < ?))" to
+            arrayOf(folder.bucketId, "$path/", "${path}0")
+    }
 
-    private fun queryCount(bucketId: String?): Int {
-        val selection = if (bucketId == null) visibleSelection else "$visibleSelection AND ${MediaStore.Images.Media.BUCKET_ID} = ?"
-        val args = if (bucketId == null) null else arrayOf(bucketId)
+    fun totalCount(): Int = count(null)
+
+    fun count(folder: MediaFolder?): Int {
+        val scope = folder?.let { within(it) }
+        val selection = if (scope == null) visibleSelection else "$visibleSelection AND ${scope.first}"
+        val args = scope?.second
         return resolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.Images.Media._ID),
@@ -99,9 +142,10 @@ internal class MediaStoreSource(private val context: Context) {
         )?.use { it.count } ?: 0
     }
 
-    fun records(bucketId: String?): List<MediaRecord> {
-        val selection = if (bucketId == null) visibleSelection else "$visibleSelection AND ${MediaStore.Images.Media.BUCKET_ID} = ?"
-        val args = if (bucketId == null) null else arrayOf(bucketId)
+    fun records(folder: MediaFolder?): List<MediaRecord> {
+        val scope = folder?.let { within(it) }
+        val selection = if (scope == null) visibleSelection else "$visibleSelection AND ${scope.first}"
+        val args = scope?.second
         val result = mutableListOf<MediaRecord>()
         resolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -115,14 +159,15 @@ internal class MediaStoreSource(private val context: Context) {
         return result
     }
 
-    fun record(id: String, bucketId: String?): MediaRecord? {
+    fun record(id: String, folder: MediaFolder?): MediaRecord? {
         if (!isMediaStoreId(id)) return null
+        val scope = folder?.let { within(it) }
         val selection = buildString {
             append(visibleSelection)
             append(" AND ${MediaStore.Images.Media._ID} = ?")
-            if (bucketId != null) append(" AND ${MediaStore.Images.Media.BUCKET_ID} = ?")
+            if (scope != null) append(" AND ${scope.first}")
         }
-        val args = if (bucketId == null) arrayOf(id) else arrayOf(id, bucketId)
+        val args = arrayOf(id) + (scope?.second ?: emptyArray())
         return resolver.query(
             ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toLong()),
             projection,
@@ -133,10 +178,10 @@ internal class MediaStoreSource(private val context: Context) {
     }
 
     fun metadata(
-        bucketId: String?,
+        folder: MediaFolder?,
         locationAllowed: Boolean,
         reusable: (MediaRecord) -> Pair<Double, Double>?,
-    ): List<JSONObject> = records(bucketId).map { record ->
+    ): List<JSONObject> = records(folder).map { record ->
         val cached = if (locationAllowed) reusable(record) else null
         val coordinates = if (locationAllowed && cached == null) localCoordinates(record) else cached
         val metadata = record.metadata(includeCoordinates = false)
@@ -247,6 +292,9 @@ internal class MediaStoreSource(private val context: Context) {
         }
 
     companion object {
+        @Suppress("DEPRECATION")
+        private const val DATA = MediaStore.Images.Media.DATA
+
         fun isMediaStoreId(value: String): Boolean =
             value.length in 1..19 && value.first() in '1'..'9' && value.all { it in '0'..'9' } && value.toLongOrNull() != null
     }

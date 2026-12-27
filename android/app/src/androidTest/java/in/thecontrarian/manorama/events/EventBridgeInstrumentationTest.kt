@@ -95,11 +95,11 @@ class EventBridgeInstrumentationTest {
         )
         val firstRecord = source.records(null).single { it.id == first.toString() }
         val bucket = source.buckets().single { it.label == "EventBridgeA" }
-        assertEquals(1, source.count(bucket.id))
-        assertEquals(source.records(bucket.id).size, source.count(bucket.id))
-        assertEquals(0, source.count("not-the-bucket"))
+        assertEquals(1, source.count(bucket.folder))
+        assertEquals(source.records(bucket.folder).size, source.count(bucket.folder))
+        assertEquals(0, source.count(MediaFolder("not-the-bucket", null)))
         assertTrue(source.totalCount() >= 2)
-        assertEquals(listOf(first.toString()), source.records(bucket.id).map { it.id })
+        assertEquals(listOf(first.toString()), source.records(bucket.folder).map { it.id })
         val providerTime = context.contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             arrayOf(
@@ -120,15 +120,15 @@ class EventBridgeInstrumentationTest {
         } ?: 0L
         assertTrue(providerTime > 0)
         assertEquals(providerTime / 1000.0, firstRecord.timestamp, 0.001)
-        val withLocation = source.metadata(bucket.id, true) { null }[0]
+        val withLocation = source.metadata(bucket.folder, true) { null }[0]
         assertTrue(withLocation.toString(), withLocation.has("latitude"))
         assertEquals(12.5, withLocation.getDouble("latitude"), 0.001)
         assertEquals(34.5, withLocation.getDouble("longitude"), 0.001)
-        val withoutLocation = source.metadata(bucket.id, false) { 12.5 to 34.5 }[0]
+        val withoutLocation = source.metadata(bucket.folder, false) { 12.5 to 34.5 }[0]
         assertFalse(withoutLocation.has("latitude"))
         assertFalse(withoutLocation.has("longitude"))
-        assertNotNull(source.record(first.toString(), bucket.id))
-        assertEquals(null, source.record(first.toString(), "not-the-bucket"))
+        assertNotNull(source.record(first.toString(), bucket.folder))
+        assertEquals(null, source.record(first.toString(), MediaFolder("not-the-bucket", null)))
     }
 
     @Test
@@ -215,11 +215,39 @@ class EventBridgeInstrumentationTest {
     }
 
     @Test
+    fun aFolderTakesInEverySubfolderAsOneSet() {
+        assumeTrue(Build.VERSION.SDK_INT >= 29)
+        val root = insertFixture("EventBridge_Flat", 12.5, 34.5)
+        val child = insertFixture("EventBridge_Flat/One", 12.5, 34.5)
+        val deep = insertFixture("EventBridge_Flat/One/Two", 12.5, 34.5)
+        val beside = insertFixture("EventBridge_Flat2", 12.5, 34.5)
+        val lookalike = insertFixture("EventBridgeXFlat/One", 12.5, 34.5)
+        val bucket = source.buckets().single { it.label == "EventBridge_Flat" }
+        val expected = setOf(root, child, deep).map { it.toString() }.toSet()
+
+        assertEquals(3, bucket.count)
+        // A declaration saved before subfolders counted has no directory yet.
+        for (folder in listOf(bucket.folder, MediaFolder(bucket.id, null))) {
+            assertEquals(3, source.count(folder))
+            assertEquals(expected, source.records(folder).map { it.id }.toSet())
+            for (id in expected) assertNotNull(source.record(id, folder))
+            for (id in listOf(beside, lookalike)) assertEquals(null, source.record(id.toString(), folder))
+        }
+        // Emptying the top level leaves the folder and its subfolders in place.
+        context.contentResolver.delete(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            "${MediaStore.Images.Media._ID} = ?",
+            arrayOf(root.toString()),
+        )
+        assertEquals(2, source.count(bucket.folder))
+    }
+
+    @Test
     fun aVanishedBucketBecomesUnavailable() {
         assumeTrue(Build.VERSION.SDK_INT >= 29)
         val id = insertFixture("EventBridgeVanishing", 12.5, 34.5)
         val bucket = source.buckets().single { it.label == "EventBridgeVanishing" }
-        assertEquals(1, source.count(bucket.id))
+        assertEquals(1, source.count(bucket.folder))
         assertEquals(
             1,
             context.contentResolver.delete(
@@ -228,8 +256,8 @@ class EventBridgeInstrumentationTest {
                 arrayOf(id.toString()),
             ),
         )
-        assertEquals(0, source.count(bucket.id))
-        assertTrue(source.records(bucket.id).isEmpty())
+        assertEquals(0, source.count(bucket.folder))
+        assertTrue(source.records(bucket.folder).isEmpty())
     }
 
     @Test
