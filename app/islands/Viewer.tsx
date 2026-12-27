@@ -22,6 +22,7 @@ import { ActionGroup, ActionRow } from '../components/ui/ActionRow'
 import { createCredentialQueue, type CredentialResult, type CredentialStatus } from '../lib/credential-queue'
 import SeededDoodleBackground from './SeededDoodleBackground'
 import { DEFAULT_BACKGROUND, type BackgroundPreference } from '../lib/background-preference'
+import { readStoredTheme } from '../lib/owner-theme'
 import { advanceEasedPosition, clamp, glideEase } from '../lib/sizing'
 import type { FoldLayout, FoldSegment, FoldVerticalBarEdge } from '../../packages/core/fold'
 import { flatSpreadSegments, insetSpreadRegion, spreadRanges } from '../../packages/core/spread'
@@ -1087,12 +1088,13 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   useLayoutEffect(() => { indexRef.current = index; pendingSpreadIndexRef.current = null }, [index])
   useEffect(() => { modeRef.current = effectiveMode }, [effectiveMode])
 
-  // Galleries always land on a canvas: the stored Light/Dark pairing,
-  // else Dark. The Library theme never picks one — an unchosen canvas
-  // is the app default, not a theme echo. The embedded home demo keeps
-  // its bare stage (it mounts no field at all).
+  // Galleries always land on a canvas: the one chosen in this gallery,
+  // else the app's own Light or Dark. A visitor who never set a theme has
+  // none stored and gets Dark. The embedded home demo keeps its bare stage
+  // (it mounts no field at all).
   useEffect(() => {
-    setBackground(embedded ? 'none' : readViewPrefs(slug).background ?? DEFAULT_BACKGROUND)
+    setBackground(embedded ? 'none' : readViewPrefs(slug).background
+      ?? readStoredTheme(typeof localStorage === 'undefined' ? null : localStorage))
   }, [slug, viewPrefs, embedded])
 
   useEffect(() => {
