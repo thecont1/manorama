@@ -136,6 +136,7 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
   const [hiddenCount, setHiddenCount] = useState(0)
   const [hiddenRows, setHiddenRows] = useState<{ id: string; title: string }[] | null>(null)
   const [openingId, setOpeningId] = useState<string | null>(null)
+  const openingRef = useRef(false)
   const [openError, setOpenError] = useState<string | null>(null)
   const [viewer, setViewer] = useState<OpenViewer | null>(null)
   const viewerRef = useRef<OpenViewer | null>(null)
@@ -245,6 +246,7 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
 
   const openRow = async (row: { id: string; title: string }) => {
     if (openingId) return
+    openingRef.current = true
     setOpeningId(row.id)
     setOpenError(null)
     let lease: OfflineGalleryLease | undefined
@@ -254,6 +256,7 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
       lease = undefined
     }
     if (!aliveRef.current) return
+    openingRef.current = false
     setOpeningId(null)
     if (!lease) {
       setOpenError(`“${row.title}” is not available offline.`)
@@ -267,11 +270,12 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
     })
   }
 
-  // Asked once: the effect can run again before the host has taken over.
+  // Asked once: the effect can run again before the host has taken over. It
+  // also runs a frame late, so it reads what is open now, not what was.
   const handedOver = useRef(false)
   useEffect(() => {
     if (!connect) handedOver.current = false
-    else if (!viewer && openingId === null && !handedOver.current) {
+    else if (!viewerRef.current && !openingRef.current && !handedOver.current) {
       handedOver.current = true
       onRequest('sync')
     }

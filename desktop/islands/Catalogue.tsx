@@ -599,6 +599,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
   // when the connection returns.
   const [connect, setConnect] = useState(false)
   const awaitingNetwork = useRef(false)
+  // The sign-in the server refused while the saved Library was opening. The
+  // refusal is final, so it is acted on, never asked for a second time over a
+  // connection that may be gone by then.
+  const refusedToken = useRef<string | null>(null)
   const connectRun = useRef(0)
   const [locking, setLocking] = useState(false)
   const lockAccountView = useCallback(() => {
@@ -690,7 +694,9 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     const base = normalizeApiBase(apiBase)
     const material = inspection?.kind === 'enrolled' ? inspection.material : null
     if (await matchesExpiredBoundToken(stored.token, material)) return accountServiceReachable(base)
-    return (await checkDesktopAccount(base, stored.token)).status !== 'unreachable'
+    const { status } = await checkDesktopAccount(base, stored.token)
+    if (status === 'rejected') refusedToken.current = stored.token
+    return status !== 'unreachable'
   }, [apiBase, inspection])
 
   /** Resolves true when the full Library should take over at once. An answer
@@ -698,6 +704,8 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
    *  moves on when nothing is open. */
   const tryConnect = useCallback(async (graceMs: number): Promise<boolean> => {
     const run = ++connectRun.current
+    // A connection that returns while this is still waiting starts a new try.
+    awaitingNetwork.current = true
     let late = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const answer = canConnect().catch(() => false).then((ready) => {
@@ -839,6 +847,7 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
     offlineResume={offlineTransition?.status === 'unreachable' ? { onReturn: resumeOffline } : null}
     onSessionVerification={handleSessionVerification}
     onReturnToOffline={returnToSavedOffline}
+    refusedToken={refusedToken}
   /></div>
 }
 
@@ -847,8 +856,10 @@ export default function Catalogue({ apiBase }: { apiBase: string }) {
 const offlineEndDate = (seconds: number) =>
   new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(seconds * 1000))
 
-function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection, offlineResume, onSessionVerification, onReturnToOffline, request, quiet, onQuiet, onLockLibrary, visit }: {
+function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOfflineInspection, offlineResume, onSessionVerification, onReturnToOffline, request, quiet, onQuiet, onLockLibrary, visit, refusedToken }: {
   visit: AbortSignal
+  /** A sign-in the server has already refused during this launch. */
+  refusedToken: { current: string | null }
   onLockLibrary: () => void
   request: LibraryRequest
   quiet: boolean
@@ -1982,7 +1993,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       onSessionVerification('unreachable')
       return false
     }
-    const proof = await checkDesktopAccount(base, candidate.token)
+    const proof = refusedToken.current === candidate.token
+      ? { status: 'rejected' as const }
+      : await checkDesktopAccount(base, candidate.token)
     const outcome = proof.status
     const current = () => !visit.aborted && alive() && sessionVerificationRun.current === run
     if (!current()) return false

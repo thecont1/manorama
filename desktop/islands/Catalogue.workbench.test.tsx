@@ -1614,6 +1614,22 @@ describe('desktop catalogue workbench', () => {
     }
   }, 12000)
 
+  test('a connection that returns while the first answer is still awaited is not missed', async () => {
+    const { password, launchFiles } = await enrolled()
+    const container = await mount(true, undefined, 'pro', launchFiles)
+    const connected = globals.fetch
+    globals.fetch = (() => new Promise(() => {})) as unknown as typeof fetch
+    try {
+      await unlockWith(container, password)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'), 6000)).not.toBeNull()
+      globals.fetch = connected
+      window.dispatchEvent(new dom.Event('online') as unknown as Event)
+      expect(await waitFor(() => container.querySelector('[data-admin-ready]'))).not.toBeNull()
+    } finally {
+      globals.fetch = connected
+    }
+  }, 12000)
+
   test('an owner who signed out on purpose is left with the saved Library', async () => {
     const { password, launchFiles } = await enrolled()
     const container = await mount(false, undefined, 'pro', launchFiles)
@@ -1688,9 +1704,14 @@ describe('desktop catalogue workbench', () => {
     lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
     lockVerifier = sealed.verifier
     const defaultFetch = globals.fetch
+    let refusals = 0
     globals.fetch = (async (url: string, init?: RequestInit) => {
       const path = String(url)
-      if (path.endsWith('/api/account')) return new Response('no', { status: 401 })
+      if (path.endsWith('/api/account')) {
+        // The connection drops right after the refusal: it must still count.
+        if (refusals++) throw new TypeError('Failed to fetch')
+        return new Response('no', { status: 401 })
+      }
       return (defaultFetch as typeof fetch)(url, init)
     }) as unknown as typeof fetch
     try {
