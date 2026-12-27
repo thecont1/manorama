@@ -17,14 +17,15 @@
   "expected" : {
     "events" : [
       {
-        "coverItemId" : "shoots/ms202603-trip0002.JPG",
-        "endDate" : 1772524800,
+        "coverItemId" : "shoots/MS202603-Trip0003.jpg",
+        "endDate" : 1772542800,
         "id" : "evt_33e5b0f0c5278c81ad42",
         "isMultiDay" : true,
         "itemIds" : [
           "shoots/MS202603-Trip0001-Enhanced-NR.jpg",
           "shoots/ms202603-trip0002.JPG",
-          "shoots/MS202603-Trip0003.jpg"
+          "shoots/MS202603-Trip0003.jpg",
+          "other/MS202603-Trip0001.jpg"
         ],
         "startDate" : 1772352000,
         "subDays" : [
@@ -40,20 +41,11 @@
             "date" : 1772524800,
             "id" : "2026-03-03",
             "itemIds" : [
-              "shoots/MS202603-Trip0003.jpg"
+              "shoots/MS202603-Trip0003.jpg",
+              "other/MS202603-Trip0001.jpg"
             ]
           }
         ]
-      },
-      {
-        "coverItemId" : "other/MS202603-Trip0001.jpg",
-        "endDate" : 1772542800,
-        "id" : "evt_d1dccdfe77d5374ed065",
-        "isMultiDay" : false,
-        "itemIds" : [
-          "other/MS202603-Trip0001.jpg"
-        ],
-        "startDate" : 1772542800
       },
       {
         "coverItemId" : "sequence/DSCF0100.jpg",

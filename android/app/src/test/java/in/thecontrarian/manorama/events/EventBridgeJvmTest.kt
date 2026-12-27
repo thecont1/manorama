@@ -70,6 +70,21 @@ class EventBridgeJvmTest {
     }
 
     @Test
+    fun aFolderHoldsEverythingBeneathItAndNothingBeside() {
+        val totals = countsBeneath(listOf(
+            "/storage/DCIM/Trips" to 1,
+            "/storage/DCIM/trips/2026/March" to 2,
+            "/storage/DCIM/Trips2" to 4,
+        ))
+        assertEquals(3, totals["/storage/dcim/trips"])
+        assertEquals(2, totals["/storage/dcim/trips/2026"])
+        assertEquals(4, totals["/storage/dcim/trips2"])
+        assertEquals(7, totals["/storage/dcim"])
+        assertEquals("/storage/DCIM", directoryOf("/storage/DCIM/a.jpg"))
+        assertEquals(null, directoryOf("a.jpg"))
+    }
+
+    @Test
     fun workerFailuresAlwaysRejectExactlyOnce() {
         val failures = mutableListOf<String>()
         val direct = Executor { action -> action.run() }

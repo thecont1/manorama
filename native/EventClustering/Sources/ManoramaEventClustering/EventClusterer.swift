@@ -36,6 +36,11 @@ public protocol VisualBoundaryProbe: Sendable {
 }
 
 public struct EventClusterer: Sendable {
+    /// The rules that turn a timeline into events. Raised when the same items
+    /// would now group differently, so a shell can tell that stored events are
+    /// out of date though every file is unchanged. 2: folders are ignored.
+    public static let groupingVersion = 2
+
     /// Namespace for the deterministic event ids: the same timeline under
     /// two different sources is two different sets of events.
     private let sourceId: String
@@ -475,26 +480,26 @@ public struct EventClusterer: Sendable {
 }
 
 private enum FilenameSignal: Equatable {
-    case named(folder: String, yearMonth: Int, label: String)
-    case sequence(folder: String, prefix: String)
+    case named(yearMonth: Int, label: String)
+    case sequence(prefix: String)
 
     static func parse(_ id: String) -> FilenameSignal? {
-        guard let (folder, stem) = stemBytes(id), !stem.isEmpty else { return nil }
+        guard let stem = stemBytes(id), !stem.isEmpty else { return nil }
         var bytes = stem
         stripEnhancedSuffix(&bytes)
         guard !bytes.isEmpty else { return nil }
-        return named(folder: folder, bytes: bytes) ?? sequence(folder: folder, bytes: bytes)
+        return named(bytes: bytes) ?? sequence(bytes: bytes)
     }
 
     static func sequenceNumber(_ id: String) -> UInt64? {
-        guard let (_, stem) = stemBytes(id) else { return nil }
+        guard let stem = stemBytes(id) else { return nil }
         var bytes = stem
         stripEnhancedSuffix(&bytes)
         guard let trailing = trailingDigits(bytes) else { return nil }
         return parseDigits(Array(bytes[trailing.start..<bytes.count]))
     }
 
-    private static func named(folder: String, bytes: [UInt8]) -> FilenameSignal? {
+    private static func named(bytes: [UInt8]) -> FilenameSignal? {
         guard bytes.count >= 10,
               bytes[0] == 77 || bytes[0] == 109,
               bytes[1] == 83 || bytes[1] == 115,
@@ -510,10 +515,10 @@ private enum FilenameSignal: Equatable {
         guard !label.isEmpty,
               label.filter(isASCIIAlpha).count >= 3,
               label.allSatisfy({ isASCIIAlphanumeric($0) || [45, 95, 32, 46, 39].contains($0) }) else { return nil }
-        return .named(folder: folder, yearMonth: Int(yearMonth), label: asciiLower(label))
+        return .named(yearMonth: Int(yearMonth), label: asciiLower(label))
     }
 
-    private static func sequence(folder: String, bytes: [UInt8]) -> FilenameSignal? {
+    private static func sequence(bytes: [UInt8]) -> FilenameSignal? {
         guard let trailing = trailingDigits(bytes),
               parseDigits(Array(bytes[trailing.start..<bytes.count])) != nil else { return nil }
         var prefix = Array(bytes[..<trailing.start])
@@ -522,15 +527,17 @@ private enum FilenameSignal: Equatable {
               prefix.allSatisfy({ isASCIIAlpha($0) || $0 == 45 || $0 == 95 }) else { return nil }
         let normalizedPrefix = asciiLower(prefix)
         if normalizedPrefix == "img", trailing.count == 14 { return nil }
-        return .sequence(folder: folder, prefix: normalizedPrefix)
+        return .sequence(prefix: normalizedPrefix)
     }
 
-    private static func stemBytes(_ id: String) -> (folder: String, bytes: [UInt8])? {
+    /// The file's own name only. The folders above it say nothing about the
+    /// shoot: the dump is one flat space, however its owner filed it.
+    private static func stemBytes(_ id: String) -> [UInt8]? {
         let normalized = id.replacingOccurrences(of: "\\", with: "/")
         let parts = normalized.split(separator: "/", omittingEmptySubsequences: false)
         guard let filename = parts.last,
               let dot = filename.lastIndex(of: "."), dot != filename.startIndex else { return nil }
-        return (String(parts.dropLast().joined(separator: "/")), Array(filename[..<dot].utf8))
+        return Array(filename[..<dot].utf8)
     }
 
     private static func stripEnhancedSuffix(_ bytes: inout [UInt8]) {

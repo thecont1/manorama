@@ -222,7 +222,7 @@ final class GoldenEventFixtureTests: XCTestCase {
             item("long/MS202603-Trip0002.jpg", date(4, 10, 8)),
             item("overflow/MS202603-Trip99999999999999999999.jpg", date(4, 12, 8)),
             item("overflow/MS202603-Trip99999999999999999998.jpg", date(4, 12, 14)),
-        ], eventCount: 10, multiDayCount: 1, coverItemId: "overflow/MS202603-Trip99999999999999999998.jpg", indexCases: [
+        ], eventCount: 9, multiDayCount: 1, coverItemId: "overflow/MS202603-Trip99999999999999999998.jpg", indexCases: [
             FixtureIndexCase(schemaVersion: 1, expectedReusable: true),
         ]))
         return cases

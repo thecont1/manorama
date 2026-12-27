@@ -146,7 +146,10 @@ class EventClusteringPlugin : Plugin() {
                 main.post { call.reject("Camera Roll access is not granted for this app") }
                 return@submitSettled
             }
-            if (state.bucketId != null && source.count(state.bucketId) == 0) {
+            // A folder is everything beneath it. The directory is remembered so
+            // it stays the same folder once its own top level is empty.
+            val folder = state.folder?.let { it.copy(path = it.path ?: source.directory(it.bucketId)) }
+            if (folder != null && source.count(folder) == 0) {
                 main.post { call.reject("The selected Camera Roll folder is no longer available. Choose it again in Library Settings.") }
                 return@submitSettled
             }
@@ -155,7 +158,7 @@ class EventClusteringPlugin : Plugin() {
             val previous = readIndex(id, state.sourceId, force || state.locationRead != location)
             val oldItems = previous?.optJSONObject("itemCache")
             val oldConfig = previous?.optJSONObject("config") ?: JSONObject()
-            val items = source.metadata(state.bucketId, location) { record ->
+            val items = source.metadata(folder, location) { record ->
                 val cached = oldItems?.optJSONObject(record.id) ?: return@metadata null
                 val cachedModified = cached.optDouble("fileModTime", Double.NaN)
                 val currentModified = record.fileModTime ?: Double.NaN
@@ -193,6 +196,7 @@ class EventClusteringPlugin : Plugin() {
             val events = result.getJSONArray("events")
             stateStore.update {
                 it.copy(
+                    folderPath = folder?.path,
                     selectedPhotoCount = items.size,
                     locationRead = location,
                     header = EventHeader(indexedAt, events.length()),
@@ -222,6 +226,7 @@ class EventClusteringPlugin : Plugin() {
                     sourceId = null,
                     sourceKind = null,
                     bucketId = null,
+                    folderPath = null,
                     label = null,
                     selectedPhotoCount = null,
                     locationRead = null,
@@ -271,7 +276,7 @@ class EventClusteringPlugin : Plugin() {
                         main.post { call.reject("Camera Roll access is not available") }
                         return@execute
                     }
-                    val records = request.ids.map { source.record(it, state.bucketId) }
+                    val records = request.ids.map { source.record(it, state.folder) }
                     if (assets.generation() != assetGeneration || !tokensCurrent()) {
                         main.post { call.reject("Event photograph request cancelled") }
                         return@execute
@@ -408,7 +413,7 @@ class EventClusteringPlugin : Plugin() {
                 // Scan-index membership, not syntactic validity: an id the
                 // index does not know is not this shell's bytes to copy.
                 val records = ids.mapNotNull { id ->
-                    try { source.record(id, state.bucketId) } catch (_: Throwable) { null }
+                    try { source.record(id, state.folder) } catch (_: Throwable) { null }
                 }.associateBy { it.id }
                 val missing = ids.filter { !records.containsKey(it) }
                 if (missing.isNotEmpty() && records.isEmpty()) {
@@ -530,7 +535,7 @@ class EventClusteringPlugin : Plugin() {
             worker.execute {
                 try {
                     val state = stateStore.read()
-                    val record = if (state.enabled && hasPhotoPermission()) source.record(id, state.bucketId) else null
+                    val record = if (state.enabled && hasPhotoPermission()) source.record(id, state.folder) else null
                     val uri = record?.let { source.contentUri(it.id) }
                     val activity = bridge.activity
                     if (record == null || uri == null || activity == null) {
@@ -569,7 +574,7 @@ class EventClusteringPlugin : Plugin() {
                 stateStore.update {
                     it.copy(
                         locationRead = if (locationChanged) null else it.locationRead,
-                        selectedPhotoCount = if (hasPhotoPermission() && it.enabled) source.count(it.bucketId) else null,
+                        selectedPhotoCount = if (hasPhotoPermission() && it.enabled) source.count(it.folder) else null,
                     )
                 }
                 if (state.enabled && hasPhotoPermission()) observer.start() else observer.stop()
@@ -654,6 +659,7 @@ class EventClusteringPlugin : Plugin() {
                                         sourceId = sourceId,
                                         sourceKind = if (bucket == null) "library" else "folder",
                                         bucketId = bucket?.id,
+                                        folderPath = bucket?.path,
                                         label = label,
                                         selectedPhotoCount = bucket?.count ?: source.totalCount(),
                                         locationRead = null,

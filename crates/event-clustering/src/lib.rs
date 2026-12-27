@@ -16,7 +16,7 @@ pub mod parser;
 pub use calendar::{Calendar, CalendarSpec};
 pub use cluster::{cluster, event_id, EventClusterer};
 pub use geo::{haversine_km, is_same_place_km, GeoCell};
-pub use index::{EventIndex, SourceFingerprint, SCHEMA_VERSION};
+pub use index::{EventIndex, SourceFingerprint, GROUPING_VERSION, SCHEMA_VERSION};
 pub use models::*;
 
 #[derive(Debug)]

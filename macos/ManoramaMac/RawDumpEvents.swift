@@ -240,6 +240,9 @@ final class RawDumpEventStore: @unchecked Sendable {
         let reusable = !force && (existing?.matches(deviceId: deviceId, sourceId: sourceId) ?? false)
         let configChanged = existing.map { reusable && $0.config != config } ?? false
         let labelChanged = existing.map { reusable && $0.source.label != label } ?? false
+        // Events grouped under older rules are regrouped from the headers
+        // already here; no photograph is opened again for it.
+        let regroup = existing.map { reusable && $0.groupingVersion != EventClusterer.groupingVersion } ?? false
         var base = reusable ? existing! : EventIndex(
             source: EventIndex.SourceFingerprint(
                 deviceId: deviceId,
@@ -256,6 +259,7 @@ final class RawDumpEventStore: @unchecked Sendable {
         base.config = config
         // The folder may have been renamed since the last scan.
         base.source.label = label
+        base.groupingVersion = EventClusterer.groupingVersion
         let previous = reusable ? base.itemCache : [:]
 
         // A vanished file leaves the cache and the screenshot list, in the
@@ -305,7 +309,7 @@ final class RawDumpEventStore: @unchecked Sendable {
                 byteSizes: byteSizes
             )
         }
-        let changed = force || !reusable || configChanged || labelChanged || hasAbsent || !pending.isEmpty
+        let changed = force || !reusable || configChanged || labelChanged || regroup || hasAbsent || !pending.isEmpty
         if !changed, let existing {
             guard root.isStillCurrent() else { throw EventAssetSupportError.reselectionRequired }
             return outcome(for: existing, reads: 0)

@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SCHEMA_VERSION: i64 = 1;
+/// The rules that turn a timeline into events. Raised when the same items
+/// would now group differently, so a shell can tell that stored events are
+/// out of date even though every file is unchanged. 2: folders are ignored.
+pub const GROUPING_VERSION: u32 = 2;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceFingerprint {

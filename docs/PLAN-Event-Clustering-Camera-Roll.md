@@ -120,8 +120,8 @@ Run a deterministic, configurable pipeline on the extracted `MediaMetadataItem` 
    * Compute `featurePrintA.computeDistance(&distance, to: featurePrintB)` and split the session only if visual distance exceeds a calibrated threshold.
    * On macOS, **skip** this step if the file is an unhydrated cloud placeholder (`URLUbiquitousItemDownloadingStatusKey != .current`).
 6. **Pass 5 — Filename Evidence:**
-   * Rejoin only adjacent groups whose members all expose the same conservative, folder-scoped filename signal.
-   * Explicit `MSYYYYMM-LabelNNNN` shoots may span up to 14 days; same-folder alphabetic sequences require increasing numbers no more than 12 apart, an 18-hour capture gap and a 72-hour total span. Fourteen-digit `IMG_YYYYMMDDHHMMSS` timestamps are not sequence evidence.
+   * Rejoin only adjacent groups whose members all expose the same conservative filename signal. Folders are ignored: the dump is one flat space (owner decision, 2026-12-27).
+   * Explicit `MSYYYYMM-LabelNNNN` shoots may span up to 14 days; alphabetic sequences require increasing numbers no more than 12 apart, an 18-hour capture gap and a 72-hour total span. Fourteen-digit `IMG_YYYYMMDDHHMMSS` timestamps are not sequence evidence.
    * This pass affects folder-backed IDs that expose filenames. Current iOS `PHAsset.localIdentifier` values do not, so iOS retains the spatiotemporal baseline.
 
 ### Layer 4: Persistence & Incremental Sync
