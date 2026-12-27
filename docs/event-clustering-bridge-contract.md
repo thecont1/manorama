@@ -363,6 +363,15 @@ Unknown schema versions are discarded.
   pages through the event like a gallery.
 * The UI presents date span, frame count, cover, multi-day badge and day entry
   points. It never receives or shows a semantic classification label.
+* Development-only offline Places adds optional `placeNames: string[]` to a
+  cluster, in first-stop order, at most 32 distinct names. Omit when unknown,
+  the resource is missing, or the experiment is disabled. Resolve locally
+  from the same snapshot after grouping. Never copy names into gallery
+  titles, account records, telemetry, the event index or the web app.
+  A candidate is not proof of a visit. No GPS, home cell or point IDs
+  cross the bridge. Attribution: modified [GeoNames](https://www.geonames.org/)
+  data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
+  see `scripts/places/README.md` for selection and coordinate rounding.
 * Covers and picker thumbnails are lazy and intrinsically sized. A bitmap is
   never rendered larger than its intrinsic pixels.
 
