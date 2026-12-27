@@ -3444,3 +3444,6 @@ html.hdr-native-active .doodle-bg { visibility: hidden !important; }
    The stage names it by id: there is only ever one, and a render never
    rewrites an id it did not set. */
 html.hdr-native-active #hdr-native-twin { visibility: hidden !important; }
+/* Its preview sits in the same box, opaque and in standard range: left
+   visible it would cover the native photograph with a thumbnail. */
+html.hdr-native-active .viewer-frame:has(> #hdr-native-twin) > .frame-ph { visibility: hidden !important; }

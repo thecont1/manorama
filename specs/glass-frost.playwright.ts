@@ -223,6 +223,21 @@ test("Android controls stay legible over native HDR and regain frost on return t
     document.querySelector('.viewer-frame[aria-current="true"] img.frame-img')!.id = "hdr-native-twin";
   });
   await expect(page.locator('.viewer-frame[aria-current="true"] img.frame-img').first()).toHaveCSS("visibility", "hidden");
+  // Its JPEG preview shares the box and would cover the native photograph;
+  // every other frame keeps its own.
+  const previews = await page.evaluate(() => {
+    const seen = (frame: Element | null) => {
+      const preview = frame?.querySelector<HTMLImageElement>(".frame-ph");
+      if (!preview) return null;
+      preview.src = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+      return getComputedStyle(preview).visibility;
+    };
+    return {
+      carried: seen(document.querySelector('.viewer-frame[aria-current="true"]')),
+      other: seen(document.querySelector('.viewer-frame:not([aria-current="true"]):not(.viewer-frame--video)')),
+    };
+  });
+  expect(previews).toEqual({ carried: "hidden", other: "visible" });
   await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();
   const sheet = page.locator(".gallery-shell .m-sheet");
   await expect(sheet).toBeVisible();
