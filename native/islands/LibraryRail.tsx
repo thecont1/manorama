@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'hono/jsx'
+import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { cacheFillRegistry } from '../lib/cache-fill'
 import {
   gridPreviewSrcFor,
@@ -15,14 +15,13 @@ import type { MediaReference } from '../../packages/core/encrypted-source'
 import { HeicImg } from '../../app/components/ui/HeicImg'
 import { libraryPaintMetrics } from '../lib/library-metrics'
 import { libraryIdentityFor } from '../lib/library-acquisition'
-import { motifs } from '../../scripts/doodle-lab/motifs'
 
-// Sample the same drawings as the wallpaper, at a much larger scale.
-// The Vault id already ends in a uniformly distributed digest. Using it
-// as the draw keeps a gallery recognisable across remounts and restarts.
-const drawings = motifs.filter(motif => motif.family !== 'marks')
-// Draw the paper colour from a different part of the digest so a motif
-// can appear on several colours without changing on scroll or relaunch.
+// A gallery whose photograph this device cannot show gets the app's own
+// doodle wallpaper on coloured paper, edge to edge. The Vault id already ends
+// in a uniformly distributed digest; drawing from it keeps a gallery
+// recognisable across remounts and restarts.
+// The colour and the stretch of wallpaper come from different parts of the
+// digest, so neither gives the other away.
 const papers = [
   '#e99b80', '#a4c4e5', '#dbafce', '#9dcbb4', '#e6bf72', '#bcafe2',
   '#e995a6', '#87c7cd', '#c2cd85', '#ebae79', '#a6b5d6', '#d7c3a2',
@@ -31,27 +30,11 @@ export function coverPaper(id: string) {
   const seed = Number.parseInt(id.slice(-16, -8), 16)
   return papers[(Number.isFinite(seed) ? seed : 0) % papers.length]
 }
-export function coverDrawing(id: string) {
+/** Where in the repeating wallpaper this gallery's cover is cut from. */
+export function coverCut(id: string) {
   const seed = Number.parseInt(id.slice(-8), 16)
-  return drawings[(Number.isFinite(seed) ? seed : 0) % drawings.length]
-}
-
-function DoodleCover({ id }: { id: string }) {
-  const motif = coverDrawing(id)
-  const svg = useRef<SVGSVGElement>(null)
-  useLayoutEffect(() => {
-    const node = svg.current
-    if (!node || typeof node.getBBox !== 'function') return
-    // getBBox excludes the stroke. Round joins and caps extend exactly
-    // half a stroke at the extrema; include that ink without extra padding.
-    const { x, y, width, height } = node.getBBox()
-    if (width && height) node.setAttribute('viewBox', [x - .75, y - .75, width + 1.5, height + 1.5].join(' '))
-  }, [motif])
-  return <svg ref={svg} class="native-cover-doodle" aria-hidden="true" focusable="false" preserveAspectRatio="xMidYMid meet"
-    viewBox={`-2 -2 ${motif.width + 4} ${motif.height + 4}`} fill="none" stroke="currentColor"
-    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-    {motif.paths.map(d => <path key={d} d={d} />)}
-  </svg>
+  const draw = Number.isFinite(seed) ? seed : 0
+  return `${-(draw % 512)}px ${-(Math.floor(draw / 512) % 512)}px`
 }
 
 export type RailImage = {
@@ -311,9 +294,9 @@ const RailCell = ({
   const doodle = (encryptedCell || image.encryptedCover) && failed
   if (compact) return (
     <span class={doodle ? 'lib-th native-library-cover native-doodle-cover' : 'lib-th native-library-cover'}
-      style={doodle ? { '--cover-paper': coverPaper(galleryId) } : cellStyle} data-rail-cell data-at={index}>
+      style={doodle ? { '--cover-cut': coverCut(galleryId) } : cellStyle} data-rail-cell data-at={index}>
       {media}
-      {doodle ? <DoodleCover id={galleryId} /> : failed ? <span class="native-cover-note">{navigator.onLine === false ? 'Cover offline' : 'Preview unavailable'}</span> : null}
+      {doodle ? <span class="native-cover-doodle" aria-hidden="true" /> : failed ? <span class="native-cover-note">{navigator.onLine === false ? 'Cover offline' : 'Preview unavailable'}</span> : null}
     </span>
   )
   return (
@@ -337,7 +320,7 @@ export const LibraryCover = ({ galleryId, images, loader, title, onOpen, encrypt
     return () => observer.disconnect()
   }, [])
   return (
-    <button type="button" class="lib-card-title native-tile-open" data-lib-cover="true" data-needs-key={needsKey ? 'true' : undefined}
+    <button type="button" class="lib-card-title native-tile-open" data-lib-cover="true" data-needs-key={needsKey ? 'true' : undefined} style={{ '--cover-paper': coverPaper(galleryId) }}
       aria-label={needsKey || locked ? `Unlock ${title}` : `Open ${title}`} title={title} onClick={() => onOpen(0)}>
       <span ref={host} class="native-library-cover-slot">
         {image ? <RailCell key={JSON.stringify([galleryId, image.id, image.libraryOnly ?? libraryIdentityFor(image), keyEpoch])} compact galleryId={galleryId} image={image} index={0} left={0} width={0}

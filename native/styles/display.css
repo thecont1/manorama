@@ -13,8 +13,6 @@
   --native-stage-border: rgb(243 240 232 / 0.18);
   --native-stage-shadow: rgb(243 240 232 / 0.18);
   --native-stage-accent: rgb(252 15 192);
-  --native-curtain-start: rgb(46 50 47 / 0.96);
-  --native-curtain-end: rgb(12 14 14 / 0.97);
 }
 
 /* The capability query is the switch, not UA detection. Browsers that do
@@ -28,8 +26,6 @@
     --native-stage-border: color(display-p3 0.93 0.91 0.86 / 0.18);
     --native-stage-shadow: color(display-p3 0.93 0.91 0.86 / 0.18);
     --native-stage-accent: color(display-p3 1 0 0.62);
-    --native-curtain-start: color(display-p3 0.18 0.20 0.18 / 0.96);
-    --native-curtain-end: color(display-p3 0.045 0.05 0.05 / 0.97);
   }
 }
 
@@ -52,6 +48,6 @@
   background: var(--native-stage-surface-strong);
 }
 .curtain {
+  /* Keep the shared veil: translucent over the photo, darker under the title. */
   color: var(--native-stage-ink);
-  background: linear-gradient(130deg, var(--native-curtain-start), var(--native-stage-surface-strong) 58%, var(--native-curtain-end));
 }

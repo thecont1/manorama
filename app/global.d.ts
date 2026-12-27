@@ -8,7 +8,8 @@ type Head = {
   ogImage?: string
   /** Owner surfaces opt into the pre-paint theme bootstrap (theme-init.js).
    *  Public gallery pages must not: html.light would flip the viewer's
-   *  doodle-ink, and viewer appearance follows the Canvas choice instead. */
+   *  ink. The viewer reads the theme itself, and only to pick a canvas for
+   *  a gallery that has none chosen. */
   ownerTheme?: boolean
   /** The homepage is the one page the world may find: it drops the noindex
    *  meta and the noindex header, and takes the canonical `/` URL. Every

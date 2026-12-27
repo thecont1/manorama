@@ -3,7 +3,8 @@ import type { FoldVerticalBarEdge } from '../../../packages/core/fold'
 
 /** Temporary viewer chrome: horizontal bars ordinarily, or one physical side
  *  column when UIKit puts the system bars on a vertical edge. Purely
- *  presentational — the viewer owns every handler. Always inside .m-dark. */
+ *  presentational — the viewer owns every handler. Its ink answers the gallery's canvas,
+ *  not the app theme (styles.css, glass.css). */
 
 export type ViewerChromeProps = {
   visible: boolean

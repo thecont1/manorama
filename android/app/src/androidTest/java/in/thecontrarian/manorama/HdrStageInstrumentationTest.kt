@@ -147,6 +147,126 @@ class HdrStageInstrumentationTest {
         }
     }
 
+    private fun settled(method: String, data: JSObject, run: (com.getcapacitor.PluginCall) -> Unit): SettlingCall {
+        val outcome = SettlingCall()
+        run(object : com.getcapacitor.PluginCall(null, "HdrStage", method, method, data) {
+            override fun resolve(d: JSObject?) { outcome.resolve(d) }
+            override fun resolve() { outcome.resolve() }
+            override fun reject(m: String?) { outcome.reject(m) }
+        })
+        assertTrue("$method must settle", outcome.await())
+        assertEquals(null, outcome.rejected)
+        return outcome
+    }
+
+    @Test
+    fun the_photograph_follows_its_twin_and_brightness_only_ever_ramps() {
+        // Window.desiredHdrHeadroom is the ramp; it arrived with Android 15.
+        assumeTrue(Build.VERSION.SDK_INT >= 35)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val plugin = activityPlugin(scenario)
+            val box = JSObject()
+            box.put("url", "file://" + hdrFile.absolutePath)
+            box.put("x", 20.0); box.put("y", 40.0); box.put("width", 300.0); box.put("height", 200.0)
+            settled("show", box) { plugin.show(it) }
+            fun photograph(activity: android.app.Activity): ImageView {
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                val parent = (activity as BridgeActivity).bridge.webView.parent as ViewGroup
+                for (i in 0 until parent.childCount) (parent.getChildAt(i) as? ImageView)?.let { return it }
+                throw AssertionError("no native photograph among ${content.childCount} children")
+            }
+            // It arrives at standard range, where the swap cannot be seen.
+            var first = 0f
+            scenario.onActivity { first = it.window.desiredHdrHeadroom }
+            assertTrue("arrives at or just above standard range, was $first", first >= 1f && first < 1.5f)
+            Thread.sleep(1000)
+            var full = 0f
+            scenario.onActivity { full = it.window.desiredHdrHeadroom }
+            // The photograph's own range, within what this panel offers: on a
+            // standard-range panel that is 1, and the ramp has nowhere to go.
+            var expected = 0f
+            scenario.onActivity { activity ->
+                val file = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(hdrFile))
+                val panel = if (Build.VERSION.SDK_INT >= 36) activity.display!!.highestHdrSdrRatio else Float.MAX_VALUE
+                expected = minOf(file.gainmap!!.displayRatioForFullHdr, panel).coerceAtLeast(1f)
+                file.recycle()
+            }
+            assertEquals("eases up to the photograph's range within the panel's", expected, full, 0.01f)
+
+            val to = JSObject()
+            to.put("x", -100.0); to.put("y", 40.0)
+            settled("move", to) { plugin.move(it) }
+            scenario.onActivity { activity ->
+                val density = activity.resources.displayMetrics.density
+                assertEquals(-120f * density, photograph(activity).translationX, 0.5f)
+                assertEquals(0f, photograph(activity).translationY, 0.5f)
+                // Moving costs it nothing.
+                assertEquals(full, activity.window.desiredHdrHeadroom, 0.01f)
+                assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.window.colorMode)
+            }
+
+            settled("dim", JSObject()) { plugin.dim(it) }
+            scenario.onActivity { activity ->
+                assertEquals(1f, activity.window.desiredHdrHeadroom, 0.01f)
+                // Still on screen, still in HDR mode: only the range changed.
+                assertNotNull(photograph(activity))
+                assertEquals(ActivityInfo.COLOR_MODE_HDR, activity.window.colorMode)
+            }
+            settled("hide", JSObject()) { plugin.hide(it) }
+            scenario.onActivity { assertEquals("the system chooses again", 0f, it.window.desiredHdrHeadroom, 0.01f) }
+        }
+    }
+
+    @Test
+    fun what_the_page_downloads_is_what_the_stage_decodes() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val plugin = activityPlugin(scenario)
+            // Unreachable on purpose: a second download could only fail.
+            fun url(name: String) = "https://photographs.invalid/$name"
+            fun show(name: String): SettlingCall {
+                val box = JSObject()
+                box.put("url", url(name))
+                box.put("x", 0.0); box.put("y", 0.0); box.put("width", 300.0); box.put("height", 200.0)
+                val outcome = SettlingCall()
+                plugin.show(object : com.getcapacitor.PluginCall(null, "HdrStage", "show", "show", box) {
+                    override fun resolve(d: JSObject?) { outcome.resolve(d) }
+                    override fun reject(m: String?) { outcome.reject(m) }
+                })
+                assertTrue("show must settle", outcome.await())
+                return outcome
+            }
+            // The page receives every byte unchanged.
+            val hdr = plugin.tee(url("hdr"), hdrFile.inputStream(), -1).use { it.readBytes() }
+            assertTrue(hdr.contentEquals(hdrFile.readBytes()))
+            assertTrue(show("hdr").resolved!!.getBoolean("gainMap"))
+            val sdr = plugin.tee(url("sdr"), sdrFile.inputStream(), -1).use { it.readBytes() }
+            assertTrue(sdr.contentEquals(sdrFile.readBytes()))
+            assertFalse(show("sdr").resolved!!.getBoolean("gainMap"))
+            // A reader that stops at the announced length never sees the end.
+            plugin.tee(url("sized"), hdrFile.inputStream(), hdrFile.length()).use { stream ->
+                var left = hdrFile.length().toInt()
+                val chunk = ByteArray(32768)
+                while (left > 0) left -= stream.read(chunk, 0, minOf(chunk.size, left))
+            }
+            assertTrue(show("sized").resolved!!.getBoolean("gainMap"))
+            // Replaced under the same name, in either direction.
+            plugin.tee(url("sdr"), hdrFile.inputStream(), -1).use { it.readBytes() }
+            assertTrue(show("sdr").resolved!!.getBoolean("gainMap"))
+            plugin.tee(url("hdr"), sdrFile.inputStream(), -1).use { it.readBytes() }
+            assertFalse(show("hdr").resolved!!.getBoolean("gainMap"))
+            // The gain-map namespace counts under any prefix.
+            val xmp = "http://ns.adobe.com/xap/1.0/\u0000<x xmlns:g=\"http://ns.adobe.com/hdr-gain-map/1.0/\" g:Version=\"1.0\"/>".toByteArray(Charsets.ISO_8859_1)
+            val size = xmp.size + 2
+            val head = byteArrayOf(-1, 0xd8.toByte(), -1, 0xe1.toByte(), (size shr 8).toByte(), size.toByte()) + xmp + byteArrayOf(-1, 0xda.toByte(), 0, 2)
+            assertEquals(true, OriginalTee.gainMapIn(head))
+            // Half a file is not a photograph.
+            plugin.tee(url("half"), hdrFile.inputStream(), hdrFile.length()).use { it.read(ByteArray(300_000)) }
+            assertNotNull(show("half").rejected)
+            settled("hide", JSObject()) { plugin.hide(it) }
+        }
+    }
+
     @Test
     fun hiding_immediately_after_show_still_settles_the_show_call() {
         assumeTrue(Build.VERSION.SDK_INT >= 34)

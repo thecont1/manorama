@@ -52,8 +52,8 @@ test('light mode: owner screens and the dark gallery stay readable', async ({ br
     await sheet.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(sheet).toHaveCount(0)
 
-    // The gallery canvas defaults to Dark now, but pin the album to Dark
-    // explicitly anyway: the check below is that the *surfaces* keep
+    // An unchosen canvas would follow the Light theme, so pin the album
+    // to Dark: the check below is that the *surfaces* keep
     // their own ink when a shell restores html.light globally.
     await page.goto(`${base}/thecontrarian/mixed-album`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.viewer-stage', { timeout: 15_000 })

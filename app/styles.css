@@ -58,8 +58,8 @@
    The redesign's shared visual foundation. Everything is prefixed --m- and
    scoped behind the .m-owner class: nothing here applies to body, the viewer,
    or any existing screen until a phase opts in. Light values live under the
-   same html.light class the owner theme already writes; the viewer never keys
-   off html.light (see megaplan §5.1). */
+   same html.light class the owner theme already writes; the viewer keys off
+   its canvas, never html.light (see megaplan §5.1). */
 
 @font-face {
   font-family: 'Bricolage Grotesque';
@@ -106,10 +106,11 @@
   --m-ease: cubic-bezier(.22, 1, .36, 1);
 }
 
-/* .m-dark re-declares the dark tokens so viewer chrome, sheets and the
-   curtain stay dark even under html.light — viewer UI never follows the
-   owner theme. */
-.m-dark {
+/* .m-dark re-declares the dark tokens so viewer sheets and the curtain stay
+   dark even under html.light. The viewer's floating controls carry their own
+   dark fill, so they need the same light ink; glass.css flips both together
+   when a shell's gallery sits on the Light canvas. */
+.m-dark, .gallery-shell :is(.m-chrome, .stage-arrows) {
   --m-ground: #0a0a0a; --m-surface: #161616; --m-raised: #262626;
   --m-active: #303030; --m-rule: #1d1d1d; --m-control: #4a4a4a;
   --m-ink: #f3f0e8; --m-secondary: #b8b4ab; --m-meta: #98948c;
@@ -460,6 +461,14 @@ a.m-actionrow, button.m-actionrow { cursor: pointer; }
 
 * { box-sizing: border-box; }
 html, body { width: 100%; min-height: 100%; margin: 0; background: #0a0a0a; }
+/* Extended range belongs to the photograph being looked at. Walls,
+   pickers, covers, filmstrips and the curtain hold to standard range, so
+   a grid of thumbnails never out-shines the interface around it; the
+   stage then shows each photograph at everything its file carries. This
+   limits how bright pixels are displayed and touches no bytes. A web view
+   that cannot show extended range ignores both rules. */
+:root { dynamic-range-limit: standard; }
+.viewer-frame :is(.frame-img, video) { dynamic-range-limit: no-limit; }
 body { overflow: hidden; }
 body.gallery-entered { overflow: hidden; }
 button, input { font: inherit; }
@@ -545,18 +554,37 @@ button { color: inherit; }
 .viewer-track--vertical .viewer-frame--video.viewer-frame--portrait { display: grid; place-items: center; height: calc(100vh - var(--viewer-arrows-bar, 0px)); height: calc(100svh - var(--viewer-arrows-bar, 0px)); overflow: hidden; }
 .viewer-track--vertical .viewer-frame--video.viewer-frame--portrait img { width: auto; height: auto; max-width: 100%; max-height: calc(100vh - var(--viewer-arrows-bar, 0px)); max-height: calc(100svh - var(--viewer-arrows-bar, 0px)); object-fit: contain; }
 .viewer-track--single .viewer-frame .frame-ph { width: 100%; height: 100%; }
-.viewer-track--single .viewer-frame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; place-items: center; opacity: 0; transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease; pointer-events: none; }
+.viewer-track--single .viewer-frame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; place-items: center; opacity: 0; pointer-events: none; }
 .viewer-track--single .viewer-frame:not(.viewer-frame--hidden) { opacity: 1; pointer-events: auto; }
 .viewer-track--single .viewer-frame img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
-/* The one-at-a-time change is a decode-guarded sequential fade, not a
-   wipe and never a crossfade: the incumbent holds until the incoming
-   photograph has decoded (the wait is capped, so a stalled fetch cannot
-   freeze stepping), fades out alone over 120ms, then the incoming frame
-   fades in alone over 160ms — a blank beat separates them. The keyframe
-   covers a fresh mount (picker jumps) where no transition can run. */
-.viewer-track--single .viewer-frame--leaving { opacity: 0; transition: opacity 120ms ease-out; }
-.viewer-track--single .viewer-frame.viewer-frame--entering { z-index: 2; opacity: 1; animation: single-enter 160ms ease-in both; }
-@keyframes single-enter { from { opacity: 0; } to { opacity: 1; } }
+/* Translate the two stage-sized frames by the same distance. Their
+   photographs keep their own centred, intrinsic-size-capped boxes. */
+.viewer-track--single[data-slide="forward"] { --single-offset: 100%; }
+.viewer-track--single[data-slide="back"] { --single-offset: -100%; }
+.viewer-track--single[data-slide] :is(.viewer-frame--leaving, .viewer-frame--entering) {
+  animation: single-depart var(--single-duration, 320ms) cubic-bezier(.22, .68, .28, 1) both;
+  pointer-events: none;
+}
+.viewer-track--single[data-slide] .viewer-frame--entering { animation-name: single-arrive; }
+/* --single-from is where a swipe let go, so the slide picks the pair up
+   from under the finger instead of starting again from rest. */
+@keyframes single-depart {
+  from { transform: translateX(var(--single-from, 0px)); }
+  to { transform: translateX(calc(-1 * var(--single-offset))); }
+}
+@keyframes single-arrive {
+  from { transform: translateX(calc(var(--single-offset) + var(--single-from, 0px))); }
+  to { transform: translateX(0px); }
+}
+/* During a swipe the photograph and both neighbours ride the finger's
+   offset. The slide's own keyframes take over the moment it starts. */
+.viewer-track--single[data-drag]:not([data-slide]) .viewer-frame[aria-current="true"] { transform: translateX(var(--single-drag, 0px)); }
+.viewer-track--single[data-drag]:not([data-slide]) .viewer-frame[aria-current="true"] + .viewer-frame { opacity: 1; transform: translateX(calc(100% + var(--single-drag, 0px))); }
+.viewer-track--single[data-drag]:not([data-slide]) .viewer-frame:has(+ .viewer-frame[aria-current="true"]) { opacity: 1; transform: translateX(calc(-100% + var(--single-drag, 0px))); }
+.viewer-track--single[data-drag="settle"]:not([data-slide]) .viewer-frame { transition: transform 240ms cubic-bezier(.22, .68, .28, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .viewer-track--single[data-slide] :is(.viewer-frame--leaving, .viewer-frame--entering) { animation-duration: 1ms; }
+}
 
 /* The quiet dot remains the sole stage control and opens provenance plus
    current-image information. */
@@ -1083,10 +1111,9 @@ html.light .admin-button--solid:hover, html.light .admin-button--solid:focus-vis
 html.light .admin-button:hover, html.light .admin-button:focus-visible { color: #000; }
 html.light .admin-button--solid:hover, html.light .admin-button--solid:focus-visible { color: #e9e5dc; }
 html.light :is(.admin-page, .m-owner) :is(.m-topbar-logo, .landing-brand-mark, .admin-brand-mark) { filter: brightness(0); }
-/* The gallery stays dark under html.light — the viewer never follows the
-   owner theme. --ink flips globally on <html>, so re-pin it wherever a
-   stage is mounted: endcap "The End.", arrows and the
-   sheet copy all read from the triplet. */
+/* --ink flips globally with html.light, but a gallery's canvas can differ
+   from the theme. Pin the light ink wherever a stage is mounted; the Light
+   canvas turns its end card dark again (.bg-light, below). */
 html.light body:has(.viewer-stage) { --ink: 243, 240, 232; color-scheme: dark; }
 
 /* ── M magnifier ─────────────────────────────────────────────────────
@@ -1248,6 +1275,11 @@ body.magnifier-paused * { cursor: auto !important; }
   letter-spacing: .09em;
   text-transform: uppercase;
 }
+/* A thin dark fill turns mid-grey on the Light canvas and loses its label. */
+.viewer-stage.bg-light :is(.video-control, .video-chip) { background: rgba(10, 10, 10, .78); }
+.viewer-stage.bg-light.chrome-on .video-control:not(:hover, :focus-visible) { opacity: .92; }
+.viewer-stage.bg-light .video-control:focus-visible { outline-color: #171715; }
+.viewer-stage.bg-light .video-chip { color: rgba(var(--ink), .88); }
 .video-unavailable {
   position: absolute;
   z-index: 12;
@@ -1620,7 +1652,7 @@ body.magnifier-paused * { cursor: auto !important; }
    embedded marketing home-demo stage, which mounts no field at all.)
    The overlay chrome
    (arrows, logo pill, curtain) keeps its own dark surfaces and stays
-   readable over both. The viewer manages its ink independently of html.light. */
+   readable over both. Ink answers the canvas, not html.light. */
 :is(.viewer-stage, .magnifier-world).bg-dark { --gallery-canvas: #101010; --doodle-ink: #484848; }
 :is(.viewer-stage, .magnifier-world).bg-light { --gallery-canvas: #e9e5dc; --doodle-ink: #aaa59b; }
 /* The end card needs dark ink on a light canvas. Arrows and video chips
@@ -3405,11 +3437,18 @@ html.light {
 .ops-master-list { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; }
 .ops-master-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(var(--ink), .08); }
 
-/* Spike B (P2-3): while the native HDR surface carries the settled active
-   photograph, the web layers above it go transparent so it shows through
-   the transparent WebView. Only the active frame's pixels and the ground
-   beneath them; the chrome and every other frame stay as they were. */
+/* Spike B (P2-3): while the native HDR surface carries a photograph, the
+   web layers above it go transparent so it shows through the transparent
+   WebView. Only that photograph's pixels and the ground beneath them; the
+   chrome and every other frame stay as they were. */
 html.hdr-native-active, html.hdr-native-active body { background: transparent !important; background-image: none !important; }
 html.hdr-native-active .viewer-stage { background: transparent !important; }
 html.hdr-native-active .doodle-bg { visibility: hidden !important; }
-html.hdr-native-active .viewer-frame[aria-current="true"] img { visibility: hidden !important; }
+/* The photograph the native surface is carrying, wherever it has moved
+   to — not "the current frame", which changes the moment a slide starts.
+   The stage names it by id: there is only ever one, and a render never
+   rewrites an id it did not set. */
+html.hdr-native-active #hdr-native-twin { visibility: hidden !important; }
+/* Its preview sits in the same box, opaque and in standard range: left
+   visible it would cover the native photograph with a thumbnail. */
+html.hdr-native-active .viewer-frame:has(> #hdr-native-twin) > .frame-ph { visibility: hidden !important; }

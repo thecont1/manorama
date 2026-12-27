@@ -140,37 +140,29 @@ test.describe('phone Library wall', () => {
     }
   })
 
-  test('locked galleries hang as coloured tiles with the drawing clear of the title', async ({ page }) => {
+  test('locked galleries hang as coloured tiles doodled from edge to edge', async ({ page }) => {
     const tiles = await openWall(page, 3, 'free', true)
     await expect(page.locator('.native-library-layout')).toHaveCSS('background-image', /app-canvas-/)
     await expect(tiles.locator('.native-cover-doodle')).toHaveCount(3)
     await expect(tiles.locator('.native-cover-note')).toHaveCount(0)
     const sizes = await tiles.locator('.native-cover-doodle').evaluateAll(nodes => nodes.map(node => {
-      const svg = node as SVGSVGElement
-      const tile = svg.closest('li')!.getBoundingClientRect()
-      const paper = svg.parentElement!.getBoundingClientRect()
-      const art = svg.getBoundingClientRect()
-      const title = svg.closest('li')!.querySelector('.lib-card-title-text')!
-      return { tile: [tile.width, tile.height], paper: [paper.width, paper.height],
-        art: art.toJSON(), titleTop: title.getBoundingClientRect().top,
-        colour: getComputedStyle(svg.parentElement!).backgroundColor,
+      const box = (element: Element) => { const { x, y, width, height } = element.getBoundingClientRect(); return [x, y, width, height].map(Math.round) }
+      const title = node.closest('li')!.querySelector('.lib-card-title-text')!
+      return { tile: box(node.closest('li')!), art: box(node), pattern: getComputedStyle(node).backgroundImage,
+        cut: getComputedStyle(node).backgroundPosition, colour: getComputedStyle(node.parentElement!).backgroundColor,
         ink: getComputedStyle(title).color, halo: getComputedStyle(title).textShadow,
-        dx: art.x + art.width / 2 - tile.x - tile.width / 2,
-        border: getComputedStyle(svg.parentElement!).borderWidth }
+        border: getComputedStyle(node.parentElement!).borderWidth }
     }))
-    for (const { tile, paper, art, titleTop, colour, ink, halo, dx, border } of sizes) {
-      // The paper fills its tile, which keeps the locked cover's 3:2 shape.
-      expect(paper[0]).toBeCloseTo(tile[0], 0)
-      expect(paper[1]).toBeCloseTo(tile[1], 0)
-      expect(tile[0] / tile[1]).toBeCloseTo(1.5, 1)
-      expect(Math.abs(art.width - art.height)).toBeLessThan(1)
-      expect(art.width).toBeLessThanOrEqual(Math.min(tile[0], tile[1]) * .64 + 1)
-      expect(art.bottom).toBeLessThanOrEqual(titleTop + .5)
-      expect(Math.abs(dx)).toBeLessThan(1)
+    expect(new Set(sizes.map(({ cut }) => cut)).size).toBe(3)
+    for (const { tile, art, pattern, colour, ink, halo, border } of sizes) {
+      // The drawings fill the tile, which keeps the locked cover's 3:2 shape.
+      expect(art).toEqual(tile)
+      expect(tile[2] / tile[3]).toBeCloseTo(1.5, 1)
+      expect(pattern).toContain('app-canvas-')
       expect(colour).toMatch(/^rgb\(/)
-      // Plain dark ink on flat colour; the halo is for photographs only.
-      expect(ink).toBe('rgba(37, 35, 35, 0.92)')
-      expect(halo).toBe('none')
+      // Dark ink, kept clear of the drawings by the paper's own colour.
+      expect(ink).toBe('rgb(37, 35, 35)')
+      expect(halo).toContain(colour)
       expect(border).toBe('0px')
     }
   })

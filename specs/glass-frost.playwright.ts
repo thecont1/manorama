@@ -214,6 +214,49 @@ const assertMacosSheetContrast = async (sheet: import("@playwright/test").Locato
   }
 };
 
+test("Android controls stay legible over native HDR and regain frost on return to web pixels", async ({ page }) => {
+  await enterWithShell(page, { "data-android-shell": "" });
+  await page.addStyleTag({ path: fileURLToPath(new URL("../native/styles/glass.css", import.meta.url)) });
+  // The shell marks the one photograph the native surface is carrying.
+  await page.evaluate(() => {
+    document.documentElement.classList.add("hdr-native-active");
+    document.querySelector('.viewer-frame[aria-current="true"] img.frame-img')!.id = "hdr-native-twin";
+  });
+  await expect(page.locator('.viewer-frame[aria-current="true"] img.frame-img').first()).toHaveCSS("visibility", "hidden");
+  // Its JPEG preview shares the box and would cover the native photograph;
+  // every other frame keeps its own.
+  const previews = await page.evaluate(() => {
+    const seen = (frame: Element | null) => {
+      const preview = frame?.querySelector<HTMLImageElement>(".frame-ph");
+      if (!preview) return null;
+      preview.src = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+      return getComputedStyle(preview).visibility;
+    };
+    return {
+      carried: seen(document.querySelector('.viewer-frame[aria-current="true"]')),
+      other: seen(document.querySelector('.viewer-frame:not([aria-current="true"]):not(.viewer-frame--video)')),
+    };
+  });
+  expect(previews).toEqual({ carried: "hidden", other: "visible" });
+  await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();
+  const sheet = page.locator(".gallery-shell .m-sheet");
+  await expect(sheet).toBeVisible();
+  for (const control of [sheet, page.locator(".gallery-shell .m-chrome-pill").first()]) {
+    expect(await control.evaluate(paint)).toEqual({ backdrop: "none", background: "rgba(16, 16, 18, 0.94)" });
+  }
+  await page.locator(".gallery-shell").evaluate((shell) => {
+    shell.setAttribute("data-hdr-backdrop", "");
+    shell.style.setProperty("--hdr-sheet-clip", "inset(15px 20px 30px 10px round 22px)");
+  });
+  await expect(sheet).toHaveCSS("backdrop-filter", "blur(24px) saturate(1.4)");
+  const photo = page.locator('.viewer-frame[aria-current="true"] img.frame-img').first();
+  await expect(photo).toHaveCSS("visibility", "visible");
+  await expect(photo).toHaveCSS("clip-path", /inset\(15px 20px 30px 10px/);
+  await page.evaluate(() => document.documentElement.classList.remove("hdr-native-active"));
+  await expect(photo).toHaveCSS("clip-path", "none");
+  await expect(sheet).toHaveCSS("backdrop-filter", "blur(24px) saturate(1.4)");
+});
+
 test("macOS Settings and Info retain readable frost over a bright photograph", async ({ page }) => {
   await enterWithMacosShell(page);
   await page.getByRole("button", { name: "Gallery Settings", exact: true }).click();

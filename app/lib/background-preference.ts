@@ -1,5 +1,6 @@
 /**
- * The "Canvas" preference: Dark (the default — light-ink doodle field on
+ * The "Canvas" preference: Dark (the fallback when neither the gallery
+ * nor the app theme says otherwise — light-ink doodle field on
  * the charcoal canvas) or Light (dark-ink doodles on the warm-paper
  * canvas). Both pairings put every photograph in a 10px optical margin,
  * so the artwork shows through the gaps between frames.

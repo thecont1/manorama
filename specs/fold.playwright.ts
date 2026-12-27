@@ -404,6 +404,49 @@ describeIfConfigured('native fold runtime', () => {
     })
   }
 
+  test('a HEIC sliding out of One by one stays decoded until it has left', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const images = [
+      foldImage(0, { filename: 'leaving.heic', src: '/leaving.heic', placeholder: svg('leaving preview') }),
+      ...Array.from({ length: 3 }, (_, index) => foldImage(index + 1)),
+    ]
+    await page.route('**/leaving.heic', (route) => route.fulfill({
+      status: 200, contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="900"><rect width="100%" height="100%" fill="#171817"/></svg>',
+    }))
+    await page.route(apiPattern, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ...manifest,
+        manifest: { ...manifest.manifest, images },
+        settings: { ...manifest.settings, defaultMode: 'single' },
+      }),
+    }))
+    await page.goto(`${nativeUrl}/?owner=fixture&slug=fold-fixture`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-curtain]').click()
+    const decoded = page.locator('[data-index="1"] img.frame-img')
+    await expect(decoded).toHaveAttribute('src', /^blob:/)
+    await page.addStyleTag({ content: '.viewer-track--single[data-slide] .viewer-frame { animation-play-state: paused; animation-delay: -100ms; }' })
+    // Every frame of the slide, not one lucky sample.
+    const seen = page.evaluate(() => new Promise<{ frames: number; lost: number }>((resolve) => {
+      const out = { frames: 0, lost: 0 }
+      const look = () => {
+        const leaving = document.querySelector('.viewer-frame--leaving')
+        if (leaving) { out.frames++; if (!leaving.querySelector('img.frame-img')) out.lost++ }
+        else if (out.frames) { resolve(out); return }
+        requestAnimationFrame(look)
+      }
+      look()
+    }))
+    await page.keyboard.press('ArrowRight')
+    const result = await seen
+    expect(result.frames).toBeGreaterThan(2)
+    expect(result.lost).toBe(0)
+    // Released once it has gone.
+    await expect(decoded).toHaveCount(0)
+  })
+
   test('keeps the raw wheel threshold in single mode on a one-segment shell', async ({ page }) => {
     const images = Array.from({ length: 6 }, (_, index) => foldImage(index))
     await page.route(apiPattern, (route) => route.fulfill({

@@ -2347,8 +2347,9 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
 
   // The theme belongs to the catalogue, not to the stage — and not to the
   // sign-in surface either. While a photograph is in view the class is held
-  // off: the stage is a neutral near-black by contract, and a light `--ink`
-  // over that ground would leave the curtain copy unreadable. Signed out, the
+  // off: the curtain is dark in both themes, and a dark `--ink` would leave
+  // its copy unreadable. The viewer reads the stored choice itself, for a
+  // gallery that has no canvas of its own. Signed out, the
   // login page always launches dark; the stored choice only applies once an
   // owner is actually signed in. The choice itself is remembered either way.
   useEffect(() => {

@@ -106,7 +106,8 @@ The contract is small and bounded:
 
 `app/styles/glass.css` defines `--glass-*` custom properties following the
 `--m-*` convention: dark defaults on `:root`, light values under `html.light`,
-dark re-pinned under `.m-dark` (viewer chrome never follows `html.light`).
+dark re-pinned under `.m-dark` and on the viewer's floating controls, which
+turn to pale glass with dark ink only over a Light canvas.
 Numbers the checks need live in `packages/core/glass-tokens.ts` as a plain TS
 object — no CSS strings, no platform logic.
 

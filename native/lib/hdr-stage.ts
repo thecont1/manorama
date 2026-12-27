@@ -5,10 +5,51 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
  *  HDR to SDR. Android-only; any failure falls back to the web <img>. */
 export type HdrStageCapabilities = { hdrDisplay: boolean; gainMapSupported: boolean; apiLevel: number }
 export type HdrStageRect = { x: number; y: number; width: number; height: number }
+
+// The WebView cannot sample the native photograph. Reveal the already
+// decoded web copy only beneath the sheet, in the photo's own coordinates.
+// Negative insets preserve the sheet corners when it spans a letterbox.
+export const hdrSheetClip = (photo: HdrStageRect, sheet: HdrStageRect): string => {
+  const x = sheet.x - photo.x
+  const y = sheet.y - photo.y
+  if (sheet.width <= 0 || sheet.height <= 0 || x >= photo.width || y >= photo.height ||
+      x + sheet.width <= 0 || y + sheet.height <= 0) return ''
+  return `inset(${y}px ${photo.width - x - sheet.width}px ${photo.height - y - sheet.height}px ${x}px round var(--m-radius-sheet))`
+}
+
+/** In Scroll the photograph being looked at is the one across the middle of
+ *  the stage; -1 while the middle falls in a gap between two. */
+export const frameAcross = (frames: { y: number; height: number }[], middle: number): number =>
+  frames.findIndex((frame) => frame.y <= middle && frame.y + frame.height >= middle)
+
+/** What the native photograph does this frame, given where its web twin
+ *  now sits. One renderer carries a photograph through its whole journey:
+ *  it rides along while only its position changes and is still in view,
+ *  and is given up the moment it is resized, gone, or out of sight (where
+ *  the swap back to web pixels cannot be seen). Measured on a 120 Hz phone
+ *  it rides one frame behind the page, in Scroll as in the other views. */
+export type HdrFollow = 'hold' | 'move' | 'drop'
+export const hdrFollow = (
+  shown: HdrStageRect,
+  sent: HdrStageRect,
+  now: HdrStageRect | null,
+  viewport: { width: number; height: number },
+): HdrFollow => {
+  if (!now) return 'drop'
+  if (Math.abs(now.width - shown.width) > 0.5 || Math.abs(now.height - shown.height) > 0.5) return 'drop'
+  if (now.x + now.width <= 0 || now.x >= viewport.width || now.y + now.height <= 0 || now.y >= viewport.height) return 'drop'
+  if (Math.abs(now.x - sent.x) < 0.05 && Math.abs(now.y - sent.y) < 0.05) return 'hold'
+  return 'move'
+}
+
 export type HdrStageBridge = {
   capabilities(): Promise<HdrStageCapabilities>
-  show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string }): Promise<{ gainMap: boolean; width: number; height: number }>
-  hide(): Promise<void>
+  show(options: { url: string; x: number; y: number; width: number; height: number; headers?: Record<string, string>; ground?: string; maxHeadroom?: number }): Promise<{ gainMap: boolean; width: number; height: number }>
+  /** Slide the shown photograph to where its web twin now is. */
+  move(options: { x: number; y: number }): Promise<void>
+  /** Ease the brightness back to standard range; resolves once it is there. */
+  dim(): Promise<void>
+  hide(options?: { moving: boolean }): Promise<void>
 }
 
 const productionBridge = (): HdrStageBridge => registerPlugin<HdrStageBridge>('HdrStage')
@@ -36,7 +77,7 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
   }
   /** Show the settled frame natively; returns true when the native surface
    *  is carrying it (gain map present). Any error hides and returns false. */
-  const show = async (key: string, url: string, rect: HdrStageRect, headers?: Record<string, string>, ground?: string): Promise<boolean> => {
+  const show = async (key: string, url: string, rect: HdrStageRect, headers?: Record<string, string>, ground?: string, maxHeadroom?: number): Promise<boolean> => {
     if (!hdrStageAvailable(platform)) return false
     // Capture the generation before the capabilities await so a hide during
     // that wait cancels this show before it ever reaches the plugin.
@@ -44,10 +85,13 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
     const caps = await capabilities()
     if (token !== generation) return false
     if (!shouldUseNativeStage(platform, caps)) return false
+    // Brightness can only be capped from Android 15; before that a capped
+    // photograph stays in standard range rather than ignore the cap.
+    if (maxHeadroom !== undefined && caps!.apiLevel < 35) return false
     if (busy || shownKey === key) return shownKey === key
     busy = true
     try {
-      const result = await bridge.show({ url, ...rect, headers, ground })
+      const result = await bridge.show({ url, ...rect, headers, ground, maxHeadroom })
       // A superseded show owns nothing: never hide or mutate the state a
       // newer generation now owns.
       if (token !== generation) return false
@@ -59,12 +103,24 @@ export const createHdrStageController = (deps: { bridge?: HdrStageBridge; platfo
       return false
     } finally { if (token === generation) busy = false }
   }
-  const hide = async () => {
+  const hide = async (moving = false) => {
     generation++
     shownKey = null
     busy = false
     if (!hdrStageAvailable(platform)) return
-    await bridge.hide().catch(() => {})
+    await bridge.hide({ moving }).catch(() => {})
   }
-  return { capabilities, show, hide, isShowing: () => shownKey !== null }
+  /** Fire and forget: a position that arrives late is simply replaced by
+   *  the next one, and a photograph that is no longer shown ignores it. */
+  const move = (x: number, y: number) => {
+    if (shownKey === null) return
+    void bridge.move({ x, y }).catch(() => {})
+  }
+  /** Brightness eases down before a planned return to web pixels, so the
+   *  swap itself happens at standard range and cannot be seen. */
+  const dim = async () => {
+    if (shownKey === null) return
+    await bridge.dim().catch(() => {})
+  }
+  return { capabilities, show, move, dim, hide, isShowing: () => shownKey !== null }
 }
