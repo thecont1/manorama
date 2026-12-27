@@ -1146,15 +1146,18 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   border: 0;
   box-shadow: none;
   aspect-ratio: 1;
+  position: relative;
+  overflow: hidden;
 }
 /* Keep the resolver mounted for recovery, but never paint a browser's
    empty-image frame or give it a second row in the square. */
 .native-doodle-cover img { position: absolute; visibility: hidden; }
+/* The wallpaper's own drawings, edge to edge at the scale the ground uses. */
 .native-cover-doodle {
-  display: block;
-  width: 60%;
-  height: 60%;
-  color: #252323;
+  position: absolute;
+  inset: 0;
+  background: url('/app-canvas-dark.svg') var(--cover-cut, 0 0) / 512px 512px;
+  opacity: .5;
   pointer-events: none;
 }
 .native-library-layout .native-library-compact-card .lib-card-title-text {
@@ -1204,9 +1207,10 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   --wall-ink: rgba(255, 255, 255, .94);
   --wall-halo: 0 1px 2px rgba(0, 0, 0, .6), 0 0 12px rgba(0, 0, 0, .5);
 }
-/* A drawn cover is flat colour: plain dark ink reads on it unaided. */
+/* Dark ink on a drawn cover, with the paper's own colour close around the
+   letters so the drawings stop short of them. */
 .native-library-layout .native-library-grid[data-wall] .native-library-compact-card:has(.native-doodle-cover) {
-  --wall-ink: rgba(37, 35, 35, .92);
+  --wall-ink: rgb(37, 35, 35);
   --wall-halo: none;
 }
 .native-library-layout .native-library-grid[data-wall] .native-library-compact-card:has(.native-cover-note) {
@@ -1240,19 +1244,15 @@ body.manorama-native[data-native-fold-divided] .native-library-layout .native-se
   background: none;
 }
 .native-library-layout .native-library-grid[data-wall] .native-library-cover img { transition: none; }
-/* The drawing sits above the title's two lines, never under them. */
 .native-library-layout .native-library-grid[data-wall] .lib-card .native-library-cover.native-doodle-cover {
   aspect-ratio: auto;
   max-width: none;
   max-height: none;
-  box-sizing: border-box;
-  padding-block-end: 2.4rem;
   background: var(--cover-paper);
-  container-type: size;
 }
-.native-library-layout .native-library-grid[data-wall] .native-cover-doodle {
-  width: min(64cqw, 64cqh);
-  height: min(64cqw, 64cqh);
+.native-library-layout .native-library-grid[data-wall] .native-library-compact-card:has(.native-doodle-cover) .native-tile-open {
+  --wall-halo: 0 0 2px var(--cover-paper), 0 0 3px var(--cover-paper), 0 0 4px var(--cover-paper),
+    0 0 6px var(--cover-paper), 0 0 9px var(--cover-paper);
 }
 .native-library-layout .native-library-grid[data-wall] .native-cover-note {
   color: #b8b4ab;
