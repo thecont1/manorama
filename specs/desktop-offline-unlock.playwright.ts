@@ -1,7 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 import type { LibraryLockMaterial } from '../desktop/lib/library-lock-ipc'
-import { bridgePayload, installBridge } from './desktop-admin-fixture'
+import { snapshotPayload } from '../desktop/lib/offline-ownership'
+import { sealSnapshot } from '../desktop/lib/offline-unlock'
+import { blockProductionApi, bridgePayload, installBridge } from './desktop-admin-fixture'
 
 const base = process.env.DESKTOP_URL ?? 'http://localhost:5175'
 const localOrigin = new URL(base).origin
@@ -300,4 +302,48 @@ test('the active Library lock keeps every control reachable at narrow and zoomed
     expect(geometry!.actionBottom).toBeLessThanOrEqual(geometry!.innerHeight + 1)
     if (geometry!.scrollHeight > geometry!.clientHeight) expect(geometry!.scrollTop).toBeGreaterThan(0)
   }
+})
+
+test('Lock Library keeps its place when Sync Library opens the full Library', async ({ page }) => {
+  const password = 'correct library password'
+  const sealed = await sealSnapshot(password, {
+    account: 'account', device: 'device', origin: 'https://manorama.xyz', passwordGeneration: 1, snapshotGeneration: 1,
+  }, snapshotPayload([]))
+  await blockProductionApi(page)
+  let connected = false
+  await page.route('https://manorama.xyz/api/account', (route) => connected ? route.fallback() : route.abort('internetdisconnected'))
+  await page.addInitScript(installBridge, {
+    ...bridgePayload,
+    inventory: 'protected' as const,
+    lockMaterial: activeMaterial({ digest: sealed.digest, kdf: sealed.spec }),
+    lockVerifier: sealed.verifier,
+    files: { ...enrolledFiles, 'offline-library.json': sealed.envelope },
+    events: {
+      status: { configured: true, label: 'Synthetic Camera Roll', isAvailable: true, lastIndexedAt: null, eventCount: 0 },
+      clusters: [],
+    },
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(base)
+  await page.getByLabel('Library password').fill(password)
+  await page.keyboard.press('Enter')
+
+  const lock = page.getByRole('button', { name: 'Lock Library', exact: true })
+  const sync = page.getByRole('button', { name: 'Sync Library', exact: true })
+  await expect(sync).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Camera Roll', exact: true })).toBeDisabled()
+  await page.evaluate(() => document.fonts.ready)
+  const saved = (await lock.boundingBox())!
+  expect((await sync.boundingBox())!.x).toBeGreaterThan(saved.x + saved.width)
+
+  connected = true
+  await sync.click()
+  await expect(page.locator('[data-admin-ready]')).toBeVisible()
+  await expect(sync).toHaveCount(0)
+  await expect.poll(async () => {
+    const full = (await lock.boundingBox())!
+    return [full.x - saved.x, full.y - saved.y].map(Math.round)
+  }).toEqual([0, 0])
+  const vault = await page.locator('.lib-vault-tracker').boundingBox()
+  if (vault) expect(vault.y - (saved.y + saved.height)).toBeGreaterThanOrEqual(24)
 })

@@ -189,7 +189,7 @@ describe('OfflineLibrary', () => {
     expect(row?.getAttribute('type')).toBe('button')
     expect(container.querySelector('.lib-compact-grid')).not.toBeNull()
     const actions = container.querySelectorAll('[data-offline-actions] button')
-    expect([...actions].map(button => button.textContent?.trim())).toEqual(['Sync Library', 'Lock Library'])
+    expect([...actions].map(button => button.textContent?.trim())).toEqual(['Lock Library', 'Sync Library'])
   })
 
   test('Lock Library ends only the viewing scope', async () => {

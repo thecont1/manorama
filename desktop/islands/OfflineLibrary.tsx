@@ -8,7 +8,8 @@ import { CompactCoverImg } from '../../app/components/library/CompactCoverImg'
 import { onRefreshCommand } from '../../app/lib/refresh-command'
 import { SectionChevron } from '../../app/components/library/SectionChevron'
 import { useMasonry } from '../../app/components/library/useMasonry'
-import { LibraryActions, LibraryRail, LibrarySettingsButton, LibraryTitle, type LibraryRequest } from './LibraryRail'
+import { LibraryActions, LibraryRail, LibrarySettingsButton, type LibraryRequest } from './LibraryRail'
+import { LibraryPlaces } from './EventClusters'
 import type { LibraryTile } from '../lib/offline-library'
 import type { OfflineGalleryLease } from '../../native/lib/offline-gallery'
 import { hasMacosShell, publishAddFolder, publishAddGallery, publishChrome, publishClose, publishNavigation, publishRefresh, shellPost } from '../lib/shell'
@@ -361,7 +362,9 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
     <div class="admin-content">
       <LibraryRail quiet={quiet}>
         <div class="admin-library-heading">
-          <LibraryTitle />
+          {/* The same two names as the full Library, so nothing below them
+              moves between the two. Camera Roll opens once connected. */}
+          <LibraryPlaces place="library" onPlace={() => undefined} />
           <div class="admin-heading-actions">
             <LibrarySettingsButton open={false} onClick={() => onRequest('settings')} />
             <LibraryActions quiet={quiet} onQuiet={onQuiet} onAdd={() => onRequest('add')} busy={busy} />
@@ -371,8 +374,8 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
           {rows === null ? 'Opening Library…' : `${rows.length + hiddenCount} ${rows.length + hiddenCount === 1 ? 'gallery' : 'galleries'} available on this device`}
         </p>
         <div class="library-device-actions" data-offline-actions>
-          <button type="button" class="admin-button" disabled={busy} onClick={() => onRequest('sync')}>Sync Library</button>
           <button type="button" class="admin-button" onClick={() => result.scope.lock()}>Lock Library</button>
+          <button type="button" class="admin-button" disabled={busy} onClick={() => onRequest('sync')}>Sync Library</button>
         </div>
         {failedRequest ? <p role="status" class="admin-library-sub">
           Could not {failedRequest === 'add' ? 'add a gallery' : failedRequest === 'settings' ? 'open account settings' : 'sync your Library'}. Check your connection and try again. Your saved photographs are still available.
