@@ -286,7 +286,12 @@ if [ "${MANORAMA_MACOS_REQUIRE_SECURE_STORAGE:-}" = "1" ]; then
     echo "FATAL: the signed app has no secure storage: it needs an embedded profile and the shared keychain group" >&2
     exit 1
   fi
-  echo "    secure storage: profile embedded, shared keychain group signed"
+  CERT_DIR="$(mktemp -d)"
+  codesign -d --extract-certificates="$CERT_DIR/cert" "$APP_BUNDLE" 2>/dev/null
+  security cms -D -i "$APP_BUNDLE/Contents/embedded.provisionprofile" |
+    python3 scripts/check-macos-profile.py "$BUNDLE_ID" "$CERT_DIR/cert0"
+  rm -rf "$CERT_DIR"
+  echo "    secure storage: profile verified, shared keychain group signed"
 fi
 
 echo "==> done: $APP_BUNDLE"
