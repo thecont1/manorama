@@ -93,6 +93,14 @@ const waitFor = async <T,>(check: () => T, timeoutMs = 3000): Promise<T> => {
   return check()
 }
 
+const ACCOUNT_URL = 'https://manorama.xyz/api/account'
+/** No connection. Unlocking asks the account once; anything else recorded
+ *  here is network use the saved Library must never make. */
+const severed = (calls: string[]) => (async (url: string) => {
+  calls.push(String(url))
+  throw new TypeError('offline')
+}) as unknown as typeof fetch
+
 const DEVICE_ID = '11111111-2222-3333-4444-555555555555'
 /** This Mac's row in the account's device list — anonymous, slot 0. */
 const selfDevice = {
@@ -1278,7 +1286,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  for (const action of ['sync', 'settings', 'add']) test(`the password opens the Library before verification and resumes ${action} only on request`, async () => {
+  for (const action of ['sync', 'settings', 'add']) test(`without a connection the password opens the saved Library, and ${action} works once it returns`, async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const now = Math.floor(Date.now() / 1000)
@@ -1293,9 +1301,11 @@ describe('desktop catalogue workbench', () => {
     lockVerifier = sealed.verifier
     const defaultFetch = globals.fetch
     const calls: string[] = []
+    let down = true
     globals.fetch = (async (url: string, init?: RequestInit) => {
       const path = String(url)
       calls.push(path)
+      if (down && path.endsWith('/api/account')) throw new TypeError('offline')
       if (path.endsWith('/api/account')) return new Response(JSON.stringify({ ownerSlug: 'thecontrarian' }), { status: 200 })
       return (defaultFetch as typeof fetch)(url, init)
     }) as unknown as typeof fetch
@@ -1318,7 +1328,8 @@ describe('desktop catalogue workbench', () => {
       container.querySelector<HTMLButtonElement>('.lib-quiet-toggle')!.click()
       await settle()
       expect(container.querySelector('.gallery-list.lib-quiet')).not.toBeNull()
-      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+      calls.length = 0
+      down = false
 
       if (action === 'sync') byText(container, 'Sync Library')!.click()
       else container.querySelector<HTMLButtonElement>(action === 'settings' ? '.admin-settings-pill' : '.admin-add-pill')!.click()
@@ -1345,7 +1356,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('an unlocked cloud row opens through the scoped vault viewer without network use', async () => {
+  test('an unlocked cloud row opens through the scoped vault viewer without further network use', async () => {
     sessionToken = validSessionToken()
     installTauri(true)
     const owner = 'thecontrarian'
@@ -1413,10 +1424,7 @@ describe('desktop catalogue workbench', () => {
 
     const defaultFetch = globals.fetch
     const calls: string[] = []
-    globals.fetch = (async (url: string, init?: RequestInit) => {
-      calls.push(String(url))
-      return (defaultFetch as typeof fetch)(url, init)
-    }) as unknown as typeof fetch
+    globals.fetch = severed(calls)
     try {
       const container = dom.document.createElement('div') as unknown as HTMLElement
       dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
@@ -1426,7 +1434,7 @@ describe('desktop catalogue workbench', () => {
       await settle()
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector<HTMLButtonElement>('[data-offline-row="cloud-gallery-stable-id"]'))).not.toBeNull()
-      expect(calls).toEqual([])
+      expect(calls).toEqual([ACCOUNT_URL])
 
       container.querySelector<HTMLButtonElement>('[data-offline-row="cloud-gallery-stable-id"]')!.click()
       expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
@@ -1437,7 +1445,7 @@ describe('desktop catalogue workbench', () => {
       for (const label of ['Sync Library', 'Lock Library']) {
         expect(container.textContent).not.toContain(label)
       }
-      expect(calls).toEqual([])
+      expect(calls).toEqual([ACCOUNT_URL])
     } finally {
       globals.fetch = defaultFetch
       URL.createObjectURL = priorCreateObjectURL
@@ -1505,10 +1513,7 @@ describe('desktop catalogue workbench', () => {
 
     const defaultFetch = globals.fetch
     const calls: string[] = []
-    globals.fetch = (async (url: string, init?: RequestInit) => {
-      calls.push(String(url))
-      return (defaultFetch as typeof fetch)(url, init)
-    }) as unknown as typeof fetch
+    globals.fetch = severed(calls)
     try {
       const container = dom.document.createElement('div') as unknown as HTMLElement
       dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
@@ -1531,7 +1536,7 @@ describe('desktop catalogue workbench', () => {
       toggle.click()
       expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]'))).not.toBeNull()
       expect(container.querySelector('input[type="password"]')).toBeNull()
-      expect(calls).toEqual([])
+      expect(calls).toEqual([ACCOUNT_URL])
 
       // Collapsing conceals the section again; re-expanding reveals it, and
       // opening a revealed row uses the same scoped vault viewer as any row.
@@ -1542,9 +1547,85 @@ describe('desktop catalogue workbench', () => {
       expect(await waitFor(() => container.querySelector('[data-offline-row="hidden-stable-id"]'))).not.toBeNull()
       container.querySelector<HTMLButtonElement>('[data-offline-row="hidden-stable-id"]')!.click()
       expect(await waitFor(() => container.querySelector('.viewer-stage'))).not.toBeNull()
-      expect(calls).toEqual([])
+      expect(calls).toEqual([ACCOUNT_URL])
     } finally {
       globals.fetch = defaultFetch
+    }
+  })
+
+  const enrolled = async (rows: Parameters<typeof snapshotPayload>[0] = []) => {
+    sessionToken = validSessionToken()
+    const password = 'correct library password'
+    const sealed = await sealSnapshot(password, {
+      account: 'account', device: DEVICE_ID, origin: 'https://manorama.xyz', passwordGeneration: 1, snapshotGeneration: 1,
+    }, snapshotPayload(rows))
+    lockMaterial = await activeLockMaterial({ digest: sealed.digest, kdf: sealed.spec })
+    lockVerifier = sealed.verifier
+    return { password, launchFiles: { 'offline-library.json': sealed.envelope } }
+  }
+  const unlockWith = async (container: HTMLElement, password: string) => {
+    setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
+    await settle()
+    container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
+  }
+
+  test('the password leads straight to the full Library while the sign-in is valid', async () => {
+    const { password, launchFiles } = await enrolled()
+    const container = await mount(true, undefined, 'pro', launchFiles)
+    let savedShown = false
+    await unlockWith(container, password)
+    expect(await waitFor(() => {
+      savedShown ||= !!container.querySelector('.offline-library-shell')
+      return container.querySelector('[data-admin-ready]')
+    })).not.toBeNull()
+    expect(savedShown).toBe(false)
+  })
+
+  test('the saved Library moves on by itself when the connection returns', async () => {
+    const { password, launchFiles } = await enrolled()
+    const container = await mount(true, undefined, 'pro', launchFiles)
+    const connected = globals.fetch
+    globals.fetch = severed([])
+    try {
+      await unlockWith(container, password)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+      globals.fetch = connected
+      window.dispatchEvent(new dom.Event('online') as unknown as Event)
+      expect(await waitFor(() => container.querySelector('[data-admin-ready]'))).not.toBeNull()
+    } finally {
+      globals.fetch = connected
+    }
+  })
+
+  test('a slow account answer opens the saved Library first, then the full one', async () => {
+    const { password, launchFiles } = await enrolled()
+    const container = await mount(true, undefined, 'pro', launchFiles)
+    const connected = globals.fetch
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => { answer = resolve })
+    globals.fetch = (async (url: string, init?: RequestInit) => { await held; return (connected as typeof fetch)(url, init) }) as unknown as typeof fetch
+    try {
+      await unlockWith(container, password)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'), 6000)).not.toBeNull()
+      answer()
+      expect(await waitFor(() => container.querySelector('[data-admin-ready]'))).not.toBeNull()
+    } finally {
+      globals.fetch = connected
+    }
+  }, 12000)
+
+  test('an owner who signed out on purpose is left with the saved Library', async () => {
+    const { password, launchFiles } = await enrolled()
+    const container = await mount(false, undefined, 'pro', launchFiles)
+    const connected = globals.fetch
+    const calls: string[] = []
+    globals.fetch = severed(calls)
+    try {
+      await unlockWith(container, password)
+      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
+      expect(calls).toEqual([])
+    } finally {
+      globals.fetch = connected
     }
   })
 
@@ -1576,25 +1657,25 @@ describe('desktop catalogue workbench', () => {
       await settle()
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-      expect(accountCalls).toEqual([])
+      expect(accountCalls).toHaveLength(1)
 
       byText(container, 'Sync Library')!.click()
       expect(await waitFor(() => container.textContent?.includes('Could not sync your Library'))).toBe(true)
       expect(container.querySelector('.desktop-welcome')).toBeNull()
       expect(container.querySelector('[data-admin-ready]')).toBeNull()
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-      expect(accountCalls).toHaveLength(1)
+      expect(accountCalls).toHaveLength(2)
 
       byText(container, 'Lock Library')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.admin-page')).toBeNull()
-      expect(accountCalls).toHaveLength(1)
+      expect(accountCalls).toHaveLength(2)
     } finally {
       globals.fetch = defaultFetch
     }
   })
 
-  test('a rejected go-online verification revokes the offline grant instead of offering return', async () => {
+  test('a sign-in the server rejects after unlocking revokes the offline grant instead of offering return', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1617,9 +1698,6 @@ describe('desktop catalogue workbench', () => {
       setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
       await settle()
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
-      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-
-      byText(container, 'Sync Library')!.click()
       expect(await waitFor(() => container.textContent?.includes('no longer valid'))).toBe(true)
       expect(await waitFor(() => lockMaterial?.state === 'revoked')).toBe(true)
       expect(files['session.json']).toBeUndefined()
@@ -1630,7 +1708,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('Lock Library preserves the session and expiry and allows a fresh unlock without network', async () => {
+  test('Lock Library preserves the session and expiry and allows a fresh unlock without a connection', async () => {
     sessionToken = validSessionToken()
     const password = 'correct library password'
     const sealed = await sealSnapshot(password, {
@@ -1644,18 +1722,14 @@ describe('desktop catalogue workbench', () => {
     lockVerifier = sealed.verifier
     const defaultFetch = globals.fetch
     const networkCalls: string[] = []
-    globals.fetch = (async (url: string, init?: RequestInit) => {
-      const path = String(url)
-      networkCalls.push(path)
-      return (defaultFetch as typeof fetch)(url, init)
-    }) as unknown as typeof fetch
+    globals.fetch = severed(networkCalls)
     try {
       const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
       setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
       await settle()
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-      expect(networkCalls).toEqual([])
+      expect(networkCalls).toEqual([ACCOUNT_URL])
 
       const session = files['session.json']
       expect(session).toBeDefined()
@@ -1674,7 +1748,7 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
       expect(lockMaterial?.exp).toBe(expiry)
-      expect(networkCalls).toEqual([])
+      expect(networkCalls).toEqual([ACCOUNT_URL, ACCOUNT_URL])
     } finally {
       globals.fetch = defaultFetch
     }
@@ -1719,11 +1793,7 @@ describe('desktop catalogue workbench', () => {
     lockVerifier = sealed.verifier
     const defaultFetch = globals.fetch
     const calls: string[] = []
-    globals.fetch = (async (url: string, init?: RequestInit) => {
-      const path = String(url)
-      calls.push(path)
-      return (defaultFetch as typeof fetch)(url, init)
-    }) as unknown as typeof fetch
+    globals.fetch = severed(calls)
     try {
       const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
       setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
@@ -1731,10 +1801,11 @@ describe('desktop catalogue workbench', () => {
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
       expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
 
+      calls.length = 0
       byText(container, 'Lock Library')!.click()
       expect(await waitFor(() => container.querySelector('.library-lock-panel'))).not.toBeNull()
       expect(container.querySelector('.offline-library-shell')).toBeNull()
-      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+      expect(calls).toEqual([])
     } finally {
       globals.fetch = defaultFetch
     }
@@ -1820,7 +1891,7 @@ describe('desktop catalogue workbench', () => {
     }
   })
 
-  test('day eight after unlocking: the suspended offline scope resumes from the expired-token sign-in', async () => {
+  test('day eight: unlocking asks for a new sign-in without sending the expired one, and the saved Library stays available', async () => {
     const now = Math.floor(Date.now() / 1000)
     const iat = now - 8 * 86400
     sessionToken = [
@@ -1846,23 +1917,21 @@ describe('desktop catalogue workbench', () => {
     lockVerifier = sealed.verifier
     const defaultFetch = globals.fetch
     const calls: string[] = []
+    const bearers: (string | null)[] = []
     globals.fetch = (async (url: string, init?: RequestInit) => {
       calls.push(String(url))
-      return (defaultFetch as typeof fetch)(url, init)
+      bearers.push(new Headers(init?.headers).get('Authorization'))
+      return new Response('no', { status: 401 })
     }) as unknown as typeof fetch
     try {
       const container = await mount(true, undefined, 'pro', { 'offline-library.json': sealed.envelope })
-      // Day 8: the offline grant itself never needed the online token —
-      // the password opens the saved photographs exactly as on day one.
       setInput(container.querySelector<HTMLInputElement>('#library-password')!, password)
       await settle()
       container.querySelector('form.library-lock-form')!.dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event)
-      expect(await waitFor(() => container.querySelector('.offline-library-shell'))).not.toBeNull()
-
-      byText(container, 'Sync Library')!.click()
       expect(await waitFor(() => container.querySelector('.desktop-welcome'))).not.toBeNull()
       await settle()
-      expect(calls.some((path) => path.endsWith('/api/account'))).toBe(false)
+      expect(calls).toEqual([ACCOUNT_URL])
+      expect(bearers).toEqual([null])
       expect(lockMaterial?.state).toBe('active')
 
       byText(container, 'Return to saved photographs')!.click()

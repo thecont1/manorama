@@ -113,12 +113,15 @@ function OfflineCardDetailLine({ detailFor, rowId }: {
  *  by stable snapshot id through the scope itself, and the mounted Viewer
  *  gets no owner panel, edit store, bearer or API base — read-only is a
  *  property of the wiring, not merely of the visible chrome. */
-export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, failedRequest }: {
+export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, failedRequest, connect = false }: {
   result: OfflineUnlockResult
   onRequest: (action: LibraryRequest) => void
   quiet: boolean
   onQuiet: () => void
   failedRequest?: LibraryRequest | null
+  /** The account can be reached: hand over to the full Library once no
+   *  gallery is open or opening. */
+  connect?: boolean
 }) {
   const [rows, setRows] = useState<LibraryTile[] | null>(null)
   const [localOpen, setLocalOpen] = useState(true)
@@ -262,6 +265,16 @@ export default function OfflineLibrary({ result, onRequest, quiet, onQuiet, fail
       document.querySelector<HTMLElement>('[data-curtain]')?.focus()
     })
   }
+
+  // Asked once: the effect can run again before the host has taken over.
+  const handedOver = useRef(false)
+  useEffect(() => {
+    if (!connect) handedOver.current = false
+    else if (!viewer && openingId === null && !handedOver.current) {
+      handedOver.current = true
+      onRequest('sync')
+    }
+  }, [connect, viewer, openingId, onRequest])
 
   const coverFor = useCallback((id: string) => result.scope.cover(id), [result.scope])
   const detailFor = useCallback((id: string) => result.scope.detail(id), [result.scope])

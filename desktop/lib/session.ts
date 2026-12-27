@@ -110,6 +110,23 @@ export const checkDesktopAccount = async (
 export const verifyDesktopSession = async (...args: Parameters<typeof checkDesktopAccount>): Promise<DesktopSessionVerification> =>
   (await checkDesktopAccount(...args)).status
 
+/** Whether the account service answers at all, asked without a credential:
+ *  a locally expired bearer must not travel just to learn that. */
+export const accountServiceReachable = async (apiBase: string, timeoutMs = 8000): Promise<boolean> => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(`${normalizeApiBase(apiBase)}/api/account`, {
+      cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal,
+    })
+    return response.status === 401 || response.status === 200
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Decode the already server-verified bearer into the offline grant's
  *  session proof. This helper performs no authentication itself: callers must
  *  first receive the exact `/api/account` 200 whose owner slug they pass here. */
