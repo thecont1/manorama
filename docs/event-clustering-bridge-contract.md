@@ -38,6 +38,13 @@ Everything below is computed on-device. No timestamp, coordinate, thumbnail,
 folder path or item id is sent to a server. The `/api/*` surface gains no route
 for this feature, and the D1 schema gains no column.
 
+The macOS boundary probe can compare transient Vision feature prints.
+Collections may separately evaluate local visual fingerprints for retrieval,
+never classification. No vectors, raw coordinates or model inputs cross
+the bridge. Evaluation exports are developer-only, not app dependencies.
+No model has been selected for release. Places may resolve embedded GPS
+against bundled data offline; display names must not change event identity.
+
 ### Library presentation
 
 The ordinary Library contains no event cards and performs no event scan.
@@ -374,8 +381,8 @@ Unknown schema versions are discarded.
 | :--- | :--- | :--- | :--- | :--- |
 | macOS (`macos/ManoramaMac`) | `desktop/` | Swift | `NativeBridge` snake_case commands | implemented |
 | Windows / Linux (`src-tauri`) | `desktop/` | Rust | Tauri `invoke`, explicit `generate_handler!` | implemented |
-| iOS / iPadOS (`ios/App/App`) | `native/dist` | Swift | `registerPluginInstance(EventClusteringPlugin())`, camelCase methods under `EventClustering` | pending — implementation files are on the [#273](https://github.com/thecont1/manorama/pull/273) branch and absent from checkouts that predate its merge |
-| Android (`android/`) | `native/dist` | Rust via JNI | registered Kotlin Capacitor plugin | pending — implementation files are on the [#273](https://github.com/thecont1/manorama/pull/273) branch and absent from checkouts that predate its merge |
+| iOS / iPadOS (`ios/App/App`) | `native/dist` | Swift | `registerPluginInstance(EventClusteringPlugin())`, camelCase methods under `EventClustering` | implemented |
+| Android (`android/`) | `native/dist` | Rust via JNI | registered Kotlin Capacitor plugin | implemented |
 | Web app (`app/`) | `app/` | none | none | absent by invariant 7 |
 
 `desktop/lib/event-clustering.ts` dynamically imports Tauri's `invoke` and

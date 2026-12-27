@@ -82,7 +82,11 @@ exactly as before.
    Never change a storage preference or evict a copy because of a plan change.
 6. **No ambient surfaces.** No screensaver, widget, Lock Screen, StandBy, Apple TV, or
    Vision Pro work. manorama is a place people come to with the intent to look at
-   photographs. Permanently out of scope unless the owner says otherwise.
+   photographs. Owner clarification (2026-12-27): the system may show a bare
+   progress count and cancellation for Camera Roll preparation explicitly
+   started by the owner (iOS Live Activity or Android ongoing notification).
+   No photographs, titles, locations, suggestions or completion promotion.
+   End it on completion or cancellation. No other ambient surface is permitted.
 7. **The web app receives no feature that requires persistence.** It is the portable
    version, and its forgetfulness is deliberate. Vault, offline, global view and P2P are
    native-only by design.
