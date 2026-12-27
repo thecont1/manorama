@@ -58,8 +58,8 @@
    The redesign's shared visual foundation. Everything is prefixed --m- and
    scoped behind the .m-owner class: nothing here applies to body, the viewer,
    or any existing screen until a phase opts in. Light values live under the
-   same html.light class the owner theme already writes; the viewer never keys
-   off html.light (see megaplan §5.1). */
+   same html.light class the owner theme already writes; the viewer keys off
+   its canvas, never html.light (see megaplan §5.1). */
 
 @font-face {
   font-family: 'Bricolage Grotesque';
@@ -106,10 +106,11 @@
   --m-ease: cubic-bezier(.22, 1, .36, 1);
 }
 
-/* .m-dark re-declares the dark tokens so viewer chrome, sheets and the
-   curtain stay dark even under html.light — viewer UI never follows the
-   owner theme. */
-.m-dark {
+/* .m-dark re-declares the dark tokens so viewer sheets and the curtain stay
+   dark even under html.light. The viewer's floating controls carry their own
+   dark fill, so they need the same light ink; glass.css flips both together
+   when a shell's gallery sits on the Light canvas. */
+.m-dark, .gallery-shell :is(.m-chrome, .stage-arrows) {
   --m-ground: #0a0a0a; --m-surface: #161616; --m-raised: #262626;
   --m-active: #303030; --m-rule: #1d1d1d; --m-control: #4a4a4a;
   --m-ink: #f3f0e8; --m-secondary: #b8b4ab; --m-meta: #98948c;
@@ -1110,10 +1111,9 @@ html.light .admin-button--solid:hover, html.light .admin-button--solid:focus-vis
 html.light .admin-button:hover, html.light .admin-button:focus-visible { color: #000; }
 html.light .admin-button--solid:hover, html.light .admin-button--solid:focus-visible { color: #e9e5dc; }
 html.light :is(.admin-page, .m-owner) :is(.m-topbar-logo, .landing-brand-mark, .admin-brand-mark) { filter: brightness(0); }
-/* The gallery stays dark under html.light — the viewer never follows the
-   owner theme. --ink flips globally on <html>, so re-pin it wherever a
-   stage is mounted: endcap "The End.", arrows and the
-   sheet copy all read from the triplet. */
+/* --ink flips globally with html.light, but a gallery's canvas can differ
+   from the theme. Pin the light ink wherever a stage is mounted; the Light
+   canvas turns its end card dark again (.bg-light, below). */
 html.light body:has(.viewer-stage) { --ink: 243, 240, 232; color-scheme: dark; }
 
 /* ── M magnifier ─────────────────────────────────────────────────────
@@ -1275,6 +1275,11 @@ body.magnifier-paused * { cursor: auto !important; }
   letter-spacing: .09em;
   text-transform: uppercase;
 }
+/* A thin dark fill turns mid-grey on the Light canvas and loses its label. */
+.viewer-stage.bg-light :is(.video-control, .video-chip) { background: rgba(10, 10, 10, .78); }
+.viewer-stage.bg-light.chrome-on .video-control:not(:hover, :focus-visible) { opacity: .92; }
+.viewer-stage.bg-light .video-control:focus-visible { outline-color: #171715; }
+.viewer-stage.bg-light .video-chip { color: rgba(var(--ink), .88); }
 .video-unavailable {
   position: absolute;
   z-index: 12;
@@ -1647,7 +1652,7 @@ body.magnifier-paused * { cursor: auto !important; }
    embedded marketing home-demo stage, which mounts no field at all.)
    The overlay chrome
    (arrows, logo pill, curtain) keeps its own dark surfaces and stays
-   readable over both. The viewer manages its ink independently of html.light. */
+   readable over both. Ink answers the canvas, not html.light. */
 :is(.viewer-stage, .magnifier-world).bg-dark { --gallery-canvas: #101010; --doodle-ink: #484848; }
 :is(.viewer-stage, .magnifier-world).bg-light { --gallery-canvas: #e9e5dc; --doodle-ink: #aaa59b; }
 /* The end card needs dark ink on a light canvas. Arrows and video chips

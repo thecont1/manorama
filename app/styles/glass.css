@@ -63,9 +63,9 @@ html.light {
   --glass-shadow: 0 8px 28px rgba(0, 0, 0, .14), 0 1px 3px rgba(0, 0, 0, .08);
 }
 
-/* Viewer chrome stays dark under html.light — same contract as .m-dark
-   re-pinning the --m-* tokens. */
-.m-dark {
+/* Viewer sheets stay dark under html.light, and floating controls start
+   dark — same contract as .m-dark re-pinning the --m-* tokens. */
+.m-dark, .gallery-shell :is(.m-chrome, .stage-arrows) {
   --glass-fill-lens: rgba(18, 18, 24, .14);
   --glass-fill-regular: rgba(18, 18, 24, .30);
   --glass-fill-frost: rgba(18, 18, 24, .40);
@@ -76,6 +76,8 @@ html.light {
   --glass-rim-key: rgba(255, 255, 255, .68);
   --glass-rim-counter: rgba(255, 255, 255, .35);
   --glass-edge: rgba(0, 0, 0, .32);
+  /* Restated so it resolves here, not with the theme's edges on :root. */
+  --glass-rim: inset 0 1px 0 var(--glass-rim-key), inset 0 -1px 0 var(--glass-rim-counter), inset 0 0 0 1px var(--glass-edge);
   --glass-ink: #ffffff;
   --glass-ink-secondary: rgba(255, 255, 255, .66);
   --glass-accent-ink: #c4d7ff;
@@ -196,6 +198,27 @@ html.light {
 /* Blur cannot improve contrast over a uniformly bright photograph. */
 :root[data-macos-shell] .gallery-shell .m-sheet {
   --glass-fill-frost: rgba(18, 18, 24, .90);
+}
+
+/* On the Light canvas the controls turn to pale glass with dark ink. The
+   fill is dense enough to hold 4.5:1 over a black photograph. The Duo side
+   column keeps its own near-black fill, so it keeps the light ink. */
+:root:is([data-ios-shell], [data-android-shell], [data-macos-shell])
+  .gallery-shell:has(.viewer-stage.bg-light) :is(.m-chrome:not(.m-chrome--side), .stage-arrows) {
+  --ink: 22, 24, 23;
+  --m-ink: #171715;
+  --m-focus: #171715;
+  --glass-fill-regular: rgba(255, 255, 255, .72);
+  --glass-fill-frost: rgba(255, 255, 255, .86);
+  --glass-rim-key: rgba(255, 255, 255, .96);
+  --glass-rim-counter: rgba(255, 255, 255, .56);
+  --glass-edge: rgba(0, 0, 0, .12);
+  --glass-rim: inset 0 1px 0 var(--glass-rim-key), inset 0 -1px 0 var(--glass-rim-counter), inset 0 0 0 1px var(--glass-edge);
+  --glass-ink: #1d1d1f;
+  --glass-ink-secondary: rgba(29, 29, 31, .72);
+  --glass-solid: rgba(248, 248, 250, .96);
+  --glass-shadow: 0 8px 28px rgba(0, 0, 0, .14), 0 1px 3px rgba(0, 0, 0, .08);
+  color-scheme: light;
 }
 
 /* Sheets, popovers and dialogs (the shared Sheet component is role=dialog):
