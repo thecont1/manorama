@@ -137,6 +137,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD || secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MACOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}
         run: |
           # The checked-out ref may be an old tag that predates the helper —
           # a manual dispatch builds inputs.tag while this workflow file
@@ -147,7 +148,7 @@ jobs:
             -H "Accept: application/vnd.github.raw" \
             "https://api.github.com/repos/${{ github.repository }}/contents/scripts/require-env.sh?ref=${{ github.workflow_sha }}" \
             -o "$RUNNER_TEMP/require-env.sh"
-          bash "$RUNNER_TEMP/require-env.sh" APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          bash "$RUNNER_TEMP/require-env.sh" APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID MACOS_PROVISIONING_PROFILE_BASE64
 
       # The publish-provider OAuth client ids are public app identifiers
       # baked into the bundle at build time — they live as repository
@@ -256,7 +257,13 @@ jobs:
           MANORAMA_DESKTOP_DROPBOX_CLIENT_ID: ${{ vars.MANORAMA_DESKTOP_DROPBOX_CLIENT_ID }}
           MANORAMA_DESKTOP_GOOGLE_CLIENT_ID: ${{ vars.MANORAMA_DESKTOP_GOOGLE_CLIENT_ID }}
           MANORAMA_DESKTOP_GOOGLE_CLIENT_SECRET: ${{ vars.MANORAMA_DESKTOP_GOOGLE_CLIENT_SECRET }}
+          # Authorises the shared keychain group. Without it the app opens on
+          # "Secure storage is unavailable".
+          PROFILE_B64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}
+          MANORAMA_MACOS_REQUIRE_SECURE_STORAGE: "1"
         run: |
+          export MANORAMA_MACOS_PROFILE="$RUNNER_TEMP/manorama.provisionprofile"
+          printf '%s' "$PROFILE_B64" | base64 --decode > "$MANORAMA_MACOS_PROFILE"
           scripts/build-macos.sh release
           APP_BUNDLE=macos/ManoramaMac/build/manorama.app
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")

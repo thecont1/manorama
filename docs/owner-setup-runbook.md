@@ -178,6 +178,11 @@ App-Sandboxed (`macos/ManoramaMac/ManoramaMac.entitlements`). The Tauri shell is
 - [ ] **Apple Distribution certificate** ("3rd Party Mac Developer Application") + a Mac App
       Store **provisioning profile** for `in.thecontrarian.manorama.desktop` — Developer ID
       signs outside-store builds but is not accepted for App Store upload
+- [ ] **Developer ID provisioning profile** for `in.thecontrarian.manorama`, stored as the
+      repository secret `MACOS_PROVISIONING_PROFILE_BASE64`. Direct downloads need it for secure
+      storage, and the release workflow stops without it. The profile is tied to the Developer ID
+      certificate: when that certificate is renewed, create a new profile and replace the secret:
+      `base64 -i <profile> | gh secret set MACOS_PROVISIONING_PROFILE_BASE64 --repo thecont1/manorama`
 - [ ] **App record** in App Store Connect for the macOS bundle ID (can share the iOS record's
       family or stand alone — decide the SKU early)
 - [ ] **Export compliance**: the app encrypts user data at rest but ships under the mass-market

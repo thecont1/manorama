@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -124,5 +125,34 @@ describe('release workflow credential gates', () => {
     for (let i = runStart + 1; i < submitIndex; i += 1) {
       expect(lines[i]).not.toMatch(/^\s*if \[ -n/)
     }
+  })
+
+  test('the released Mac app carries secure storage, or the build fails', () => {
+    const build = readFileSync(join(repoRoot, 'scripts', 'build-macos.sh'), 'utf8')
+    const entitlements = readFileSync(join(repoRoot, 'macos', 'ManoramaMac', 'ManoramaMac-DeveloperID.entitlements'), 'utf8')
+    expect(entitlements).toContain('<string>373K7W3LKU.manorama.shared</string>')
+    // The secret is required before any credential is touched, then reaches
+    // the build as a profile, and the signed app is checked for the group.
+    expect(desktopWorkflow).toMatch(/require-env\.sh" .*MACOS_PROVISIONING_PROFILE_BASE64/)
+    expect(desktopWorkflow).toContain('export MANORAMA_MACOS_PROFILE=')
+    expect(desktopWorkflow).toContain('MANORAMA_MACOS_REQUIRE_SECURE_STORAGE: "1"')
+    expect(build).toContain('DEFAULT_ENTITLEMENTS="$APP/ManoramaMac-DeveloperID.entitlements"')
+    expect(build).toContain('MANORAMA_MACOS_REQUIRE_SECURE_STORAGE')
+  })
+
+  test('a profile that cannot authorise secure storage stops the Mac release', () => {
+    const cert = join(mkdtempSync(join(tmpdir(), 'mac-profile-')), 'cert0')
+    writeFileSync(cert, 'signer')
+    const check = (app: string, group: string, signer = 'signer') => spawnSync('python3', [join(repoRoot, 'scripts', 'check-macos-profile.py'), 'in.thecontrarian.manorama', cert], {
+      encoding: 'utf8',
+      input: `<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>com.apple.application-identifier</key><string>${app}</string><key>keychain-access-groups</key><array><string>${group}</string></array></dict><key>DeveloperCertificates</key><array><data>${btoa(signer)}</data></array></dict></plist>`,
+    })
+    const app = '373K7W3LKU.in.thecontrarian.manorama'
+    expect(check(app, '373K7W3LKU.*').status).toBe(0)
+    expect(check(app, '373K7W3LKU.manorama.shared').status).toBe(0)
+    expect(check(`${app}.desktop`, '373K7W3LKU.*').stderr).toContain('the profile is for')
+    expect(check(app, '373K7W3LKU.other').stderr).toContain('does not authorise')
+    expect(check(app, '373K7W3LKU.*', 'renewed').stderr).toContain('not issued for the certificate')
+    expect(check(app, '373K7W3LKU.*', 'renewed').status).toBe(1)
   })
 })
