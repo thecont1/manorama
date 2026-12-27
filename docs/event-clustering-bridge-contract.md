@@ -28,8 +28,9 @@ Event clustering runs on exactly **one user-declared raw dump per device**:
 | Android | MediaStore selection | MediaStore id |
 
 Normal curated galleries are never re-grouped. Gallery roots scan only their
-top level. The user-declared raw dump alone recurses: its subfolders are never
-published. A folder cannot be both a gallery root and the dump. Declaring
+top level. The user-declared raw dump alone recurses, on every platform: all
+images beneath the chosen folder form one flat set, and no folder boundary
+changes how they are grouped or shown. Its subfolders are never published. A folder cannot be both a gallery root and the dump. Declaring
 either while the other exists is rejected, including canonical and symlink
 aliases resolving to the same folder.
 

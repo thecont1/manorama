@@ -559,7 +559,7 @@ fn canonical_accents_and_ascii_preserve_opaque_ids_and_source_bytes() {
     );
 }
 #[test]
-fn explicit_named_shoots_rejoin_across_days_without_crossing_folders() {
+fn explicit_named_shoots_rejoin_across_days_and_folders() {
     let items = vec![
         MediaMetadataItem::new("shoots/MS202603-Trip0001-Enhanced-NR.jpg", 0.0),
         MediaMetadataItem::new("shoots/ms202603-trip0002.JPG", 4.0 * 3_600.0),
@@ -583,7 +583,8 @@ fn explicit_named_shoots_rejoin_across_days_without_crossing_folders() {
 
     let crossed = vec![
         MediaMetadataItem::new("one/MS202603-Trip0001.jpg", 0.0),
-        MediaMetadataItem::new("two/MS202603-Trip0002.jpg", 4.0 * 3_600.0),
+        MediaMetadataItem::new("MS202603-Trip0002.jpg", 4.0 * 3_600.0),
+        MediaMetadataItem::new("two/deeper/MS202603-Trip0003.jpg", 8.0 * 3_600.0),
     ];
     assert_eq!(
         cluster(
@@ -595,7 +596,7 @@ fn explicit_named_shoots_rejoin_across_days_without_crossing_folders() {
         .unwrap()
         .events
         .len(),
-        2
+        1
     );
 }
 

@@ -68,6 +68,9 @@ struct SavedDeclaration {
 #[serde(rename_all = "camelCase")]
 struct StoredIndex {
     indexed_zone: String,
+    /// Absent from files written before folders stopped separating events.
+    #[serde(default)]
+    grouping: u32,
     index: EventIndex,
 }
 
@@ -220,7 +223,8 @@ impl EventState {
                         if Some(stored.indexed_zone.as_str()) != source.indexed_zone.as_deref() {
                             return None;
                         }
-                        (stored.index.schema_version == manorama_events::SCHEMA_VERSION
+                        (stored.grouping == manorama_events::GROUPING_VERSION
+                            && stored.index.schema_version == manorama_events::SCHEMA_VERSION
                             && stored.index.matches(&inner.device_id, &source.source_id)
                             && stored.index.encode().is_ok()
                             && stored.index.source.source_kind == EventIndex::FOLDER_SOURCE_KIND
@@ -479,6 +483,7 @@ impl Inner {
         open_source_root(&ticket.source)?;
         let stored = StoredIndex {
             indexed_zone: ticket.zone.clone(),
+            grouping: manorama_events::GROUPING_VERSION,
             index: index.clone(),
         };
         private_store::write_0600(

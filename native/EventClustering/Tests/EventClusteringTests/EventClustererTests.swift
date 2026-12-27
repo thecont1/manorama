@@ -308,7 +308,7 @@ final class EventClustererTests: XCTestCase {
 
     // MARK: - Filename evidence
 
-    func testExplicitNamedShootsRejoinAcrossDaysWithoutCrossingFolders() {
+    func testExplicitNamedShootsRejoinAcrossDaysAndFolders() {
         let items = [
             item("shoots/MS202603-Trip0001-Enhanced-NR.jpg", date(2026, 3, 1, 8)),
             item("shoots/ms202603-trip0002.JPG", date(2026, 3, 1, 12)),
@@ -323,9 +323,10 @@ final class EventClustererTests: XCTestCase {
 
         let crossed = [
             item("one/MS202603-Trip0001.jpg", date(2026, 3, 1, 8)),
-            item("two/MS202603-Trip0002.jpg", date(2026, 3, 1, 12)),
+            item("MS202603-Trip0002.jpg", date(2026, 3, 1, 12)),
+            item("two/deeper/MS202603-Trip0003.jpg", date(2026, 3, 1, 16)),
         ]
-        XCTAssertEqual(clusterer().cluster(crossed).events.count, 2)
+        XCTAssertEqual(clusterer().cluster(crossed).events.count, 1)
     }
 
     func testNamedShootMergeHasAFourteenDayCeiling() {

@@ -1,21 +1,14 @@
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum FilenameSignal {
-    Named {
-        folder: String,
-        year_month: u16,
-        label: String,
-    },
-    Sequence {
-        folder: String,
-        prefix: String,
-    },
+    Named { year_month: u16, label: String },
+    Sequence { prefix: String },
 }
 
 pub(crate) fn signal(id: &str) -> Option<FilenameSignal> {
     let normalized = id.replace('\\', "/");
-    let (folder, filename) = normalized
-        .rsplit_once('/')
-        .unwrap_or(("", normalized.as_str()));
+    // The folders above a photograph say nothing about the shoot: the dump is
+    // one flat space, however its owner happened to file it.
+    let filename = normalized.rsplit('/').next().unwrap_or(&normalized);
     let (stem, _) = filename.rsplit_once('.')?;
     let mut bytes = stem.as_bytes().to_vec();
     strip_enhanced_suffix(&mut bytes);
@@ -23,10 +16,10 @@ pub(crate) fn signal(id: &str) -> Option<FilenameSignal> {
         return None;
     }
 
-    if let Some(named) = named_signal(folder, &bytes) {
+    if let Some(named) = named_signal(&bytes) {
         return Some(named);
     }
-    sequence_signal(folder, &bytes)
+    sequence_signal(&bytes)
 }
 
 pub(crate) fn sequence_number(id: &str) -> Option<u64> {
@@ -39,7 +32,7 @@ pub(crate) fn sequence_number(id: &str) -> Option<u64> {
     parse_u64(&bytes[start..])
 }
 
-fn named_signal(folder: &str, bytes: &[u8]) -> Option<FilenameSignal> {
+fn named_signal(bytes: &[u8]) -> Option<FilenameSignal> {
     if bytes.len() < 10 || !bytes[..2].eq_ignore_ascii_case(b"MS") {
         return None;
     }
@@ -74,13 +67,12 @@ fn named_signal(folder: &str, bytes: &[u8]) -> Option<FilenameSignal> {
         return None;
     }
     Some(FilenameSignal::Named {
-        folder: folder.to_owned(),
         year_month: year_month as u16,
         label: ascii_lower(&label),
     })
 }
 
-fn sequence_signal(folder: &str, bytes: &[u8]) -> Option<FilenameSignal> {
+fn sequence_signal(bytes: &[u8]) -> Option<FilenameSignal> {
     let (start, digits) = trailing_digits(bytes)?;
     parse_u64(bytes.get(start..)?)?;
     let mut prefix = bytes.get(..start)?.to_vec();
@@ -105,10 +97,7 @@ fn sequence_signal(folder: &str, bytes: &[u8]) -> Option<FilenameSignal> {
     if prefix == "img" && digits == 14 {
         return None;
     }
-    Some(FilenameSignal::Sequence {
-        folder: folder.to_owned(),
-        prefix,
-    })
+    Some(FilenameSignal::Sequence { prefix })
 }
 
 fn trailing_digits(bytes: &[u8]) -> Option<(usize, usize)> {

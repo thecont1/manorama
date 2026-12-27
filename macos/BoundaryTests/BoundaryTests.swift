@@ -879,6 +879,19 @@ final class BoundaryTests {
               abs(indexStampAfterRescan.timeIntervalSince(unchangedStamp)) < 0.001
                   && indexDataAfterRescan == indexDataBeforeRescan && lastIndexedUnchanged,
               "stamp=\(indexStampAfterRescan.timeIntervalSince1970)")
+        // An index grouped under older rules: right headers, stale events.
+        if var older = dumpStore.readIndex() {
+            older.groupingVersion = nil
+            older.events = []
+            try? EventIndex.encode(older).write(to: dumpStore.indexURL)
+        }
+        let regrouped = try? RawDumpEventStore(configDir: dumpConfig).scan(
+            root: dumpRoot, deviceId: "boundary-device",
+            sourceId: "boundary-source", label: "Boundary Dump", force: false)
+        check("events from older grouping rules are regrouped without opening a photograph",
+              regrouped?.report.metadataReadCount == 0
+                  && regrouped?.report.eventCount == firstScan?.report.eventCount,
+              "read=\(regrouped?.report.metadataReadCount ?? -1) events=\(regrouped?.report.eventCount ?? -1)")
         // Touch one frame: its mod time moves, so its row alone is stale.
         let touchedFile = dumpRoot.appendingPathComponent("2026-03-14/IMG_0002.jpg")
         try? FileManager.default.setAttributes(

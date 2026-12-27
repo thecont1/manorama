@@ -65,6 +65,9 @@ public struct EventIndex: Codable, Equatable {
     public var itemCache: [String: MediaMetadataItem]
     public var events: [EventCluster]
     public var screenshotItemIds: [String]
+    /// The `EventClusterer.groupingVersion` behind `events`. Nil in files
+    /// written before it was recorded; the headers beside it stay good.
+    public var groupingVersion: Int?
 
     public init(
         schemaVersion: Int = EventIndex.schemaVersion,
