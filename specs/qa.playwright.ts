@@ -1708,6 +1708,54 @@ for (const vp of viewports) {
       await page.mouse.up();
       await rested("1");
 
+      // Caught while it springs back, it stays where it was caught: the
+      // give at the edge is not applied a second time.
+      const caught = await track.evaluate(async (el) => {
+        const frame = () => el.querySelector<HTMLElement>('.viewer-frame[aria-current="true"]')!;
+        const at = () => frame().getBoundingClientRect().left - el.getBoundingClientRect().left;
+        const stage = el.closest<HTMLElement>("[data-stage]")!;
+        stage.setPointerCapture = () => {};
+        stage.releasePointerCapture = () => {};
+        const send = (type: string, x: number) => frame().dispatchEvent(new PointerEvent(type, {
+          bubbles: true, isPrimary: true, pointerId: 7, pointerType: "touch", clientX: x, clientY: 300 }));
+        send("pointerdown", 100);
+        send("pointermove", 300);
+        const pulled = at();
+        send("pointercancel", 300);
+        // Hold the spring at its very start, so the catch is exact.
+        el.getAnimations({ subtree: true }).forEach((animation) => { animation.pause(); animation.currentTime = 0; });
+        send("pointerdown", 200);
+        const held = at();
+        send("pointermove", 220);
+        const moved = at();
+        send("pointercancel", 220);
+        return { pulled, held, moved };
+      });
+      expect(caught.pulled).toBeGreaterThan(40);
+      expect(caught.held).toBeCloseTo(caught.pulled, 0);
+      expect(caught.moved - caught.held).toBeCloseTo(20 * 0.28, 0);
+      await rested("1");
+
+      // A jump past the neighbour is not catchable: the photograph being
+      // left is not beside the one arriving, so a touch lets it finish.
+      await page.addStyleTag({ content: ".viewer-track--single[data-slide] .viewer-frame { animation-play-state: paused !important; animation-delay: -100ms !important; }" });
+      await page.keyboard.press("g");
+      await page.locator(".viewer-filmstrip-item").nth(3).click();
+      const jump = page.locator("[data-track][data-slide]");
+      await expect(jump).toHaveCount(1);
+      const touched = await jump.evaluate((el) => {
+        const leaving = el.querySelector<HTMLElement>(".viewer-frame--leaving")!;
+        leaving.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 8, pointerType: "touch", clientX: 200, clientY: 300 }));
+        const state = { drag: el.getAttribute("data-drag"), from: leaving.dataset.index };
+        leaving.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, isPrimary: true, pointerId: 8, pointerType: "touch", clientX: 200, clientY: 300 }));
+        return state;
+      });
+      expect(touched).toEqual({ drag: null, from: "1" });
+      await expect(jump.locator(".viewer-frame--leaving")).toHaveAttribute("data-index", "1");
+      await rested("4");
+      await page.keyboard.press("Home");
+      await rested("1");
+
       // Reduced motion: nothing rides the finger, the swipe still steps.
       await page.emulateMedia({ reducedMotion: "reduce" });
       await drag(-120, 4, 0);

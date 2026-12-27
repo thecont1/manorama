@@ -459,8 +459,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
   const singleSlideBusyRef = useRef(false)
   const singleSlideSeqRef = useRef(0)
   // True from the moment the slide's keyframes are on screen, as opposed to
-  // the decode wait before them. Only a running slide can be caught.
-  const singleSlideRunningRef = useRef(false)
+  // the decode wait before them. Only a running slide between neighbours can
+  // be caught: a drag shows the frames either side of the current one, and
+  // after a longer jump the photograph being left is neither of them.
+  const singleSlideCatchableRef = useRef(false)
   // Decoded pixel truth for frames whose stored dims were wrong (4:3
   // fallbacks, stale scans). Held in state because hono/jsx rewrites
   // style.cssText on every render — an imperative aspectRatio write gets
@@ -1658,7 +1660,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
     singleSlideSeqRef.current++
     singleSlideBusyRef.current = false
-    singleSlideRunningRef.current = false
+    singleSlideCatchableRef.current = false
     clearSingleDrag()
     setSingleSlide(null)
   }
@@ -1687,7 +1689,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       void Promise.race([decoded, cap]).then(() => {
         if (seq !== singleSlideSeqRef.current || unmountedRef.current) return
         if (modeRef.current !== 'single') { singleSlideBusyRef.current = false; clearSingleDrag(); return }
-        singleSlideRunningRef.current = true
+        singleSlideCatchableRef.current = Math.abs(next - from) === 1
         setSingleSlide({ from, to: next })
         setIndex(next)
         // The animation normally releases the lock. A hidden or detached
@@ -1699,7 +1701,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       if (singleSlideBusyRef.current) {
         singleSlideSeqRef.current += 1
         singleSlideBusyRef.current = false
-        singleSlideRunningRef.current = false
+        singleSlideCatchableRef.current = false
         setSingleSlide(null)
       }
       if (effectiveMode === 'single') clearSingleDrag()
@@ -2790,10 +2792,9 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     const track = () => trackRef.current
     // Past either end there is nothing to bring in, so the photograph
     // gives a little and no more.
-    const resisted = (travel: number) => {
-      const atEdge = (travel > 0 && indexRef.current === 0) || (travel < 0 && indexRef.current === images.length - 1)
-      return atEdge ? travel * 0.28 : travel
-    }
+    const give = (travel: number) =>
+      (travel > 0 && indexRef.current === 0) || (travel < 0 && indexRef.current === images.length - 1) ? 0.28 : 1
+    const resisted = (travel: number) => travel * give(travel)
     const settle = () => {
       const el = track()
       if (!el || !el.hasAttribute('data-drag')) return
@@ -2812,17 +2813,20 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       // A photograph still sliding or springing back can be caught where it is.
       let base = 0
       const el = track()
-      const moving = singleSlideRunningRef.current || el?.getAttribute('data-drag') === 'settle'
+      const moving = singleSlideCatchableRef.current || el?.getAttribute('data-drag') === 'settle'
       if (el && moving) {
         const current = el.querySelector<HTMLElement>('.viewer-frame[aria-current="true"]')
         if (current) base = new DOMMatrixReadOnly(getComputedStyle(current).transform).m41
-        if (singleSlideRunningRef.current) finishSlide(singleSlideSeqRef.current)
+        // What is on screen has already been resisted; the drag resists it
+        // again, so carry the finger's travel and not the photograph's.
+        base /= give(base)
+        if (singleSlideCatchableRef.current) finishSlide(singleSlideSeqRef.current)
       }
       window.clearTimeout(settleTimer)
       const follow = !singleSlideBusyRef.current && !singleEndcapRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
       swipe = { id: event.pointerId, startX: event.clientX, base: follow ? base : 0, slop: 0, moved: base !== 0, follow, samples: [{ x: event.clientX, time: performance.now() }] }
       if (follow && el && base !== 0) {
-        el.style.setProperty('--single-drag', `${base}px`)
+        el.style.setProperty('--single-drag', `${resisted(base)}px`)
         el.setAttribute('data-drag', 'active')
       }
       stage.setPointerCapture(event.pointerId)
@@ -3525,6 +3529,10 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
 
   useEffect(() => {
     const keep = new Set<string>()
+    // The photograph sliding out stays decoded until it has left; dropped
+    // at the start, it would turn back into its preview in full view.
+    const leaving = effectiveMode === 'single' && singleSlide ? images[singleSlide.from] : undefined
+    if (leaving) keep.add(leaving.id)
     images.forEach((image, imageIndex) => {
       if (!isFrameActive(imageIndex)) return
       keep.add(image.id)
@@ -3549,7 +3557,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
       }
       return next
     })
-  }, [index, effectiveMode, images, heicSrc, verticalActive, stripActive])
+  }, [index, effectiveMode, images, heicSrc, verticalActive, stripActive, singleSlide])
 
   useEffect(() => () => {
     unmountedRef.current = true
