@@ -3085,7 +3085,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
     let frame = 0
     let detach: (() => void) | null = null
     void (async () => {
-      const { createHdrStageController, hdrFollow, hdrSheetClip, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
+      const { createHdrStageController, frameAcross, hdrFollow, hdrSheetClip, shouldUseNativeStage } = await import('../../native/lib/hdr-stage')
       const { bearerHeaders } = await import('../../native/lib/api')
       if (cancelled) return
       const controller = createHdrStageController()
@@ -3135,13 +3135,23 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
         setHdrNativeKey(null)
         void controller.hide(true)
       }
-      // Scroll moves the page on the compositor, ahead of script; the
-      // native layer would trail it, so there the photograph is given up.
-      const canFollow = effectiveMode !== 'vertical'
+      // In Scroll the photograph shares the screen with others in standard
+      // range, so it glows gently: Android's guidance for a mixed screen is
+      // about twice the interface's white.
+      const headroom = effectiveMode === 'vertical' ? 2 : undefined
+      // Free scrolling leaves the current index where it was, so in Scroll
+      // the photograph being looked at is the one across the middle.
+      const subject = () => {
+        if (effectiveMode !== 'vertical') return stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
+        const middle = stage.getBoundingClientRect().top + stage.clientHeight / 2
+        const frames = [...stage.querySelectorAll<HTMLElement>('.viewer-frame')]
+        const across = frames[frameAcross(frames.map(boxOf), middle)]
+        return across?.querySelector<HTMLImageElement>('img.frame-img') ?? null
+      }
       const tick = () => {
         if (cancelled) return
         frame = requestAnimationFrame(tick)
-        const img = stage.querySelector<HTMLImageElement>('.viewer-frame[aria-current="true"] img.frame-img')
+        const img = subject()
         const moving = momentumRef.current !== null || singleSlideBusyRef.current || draggingRef.current
         if (shown) {
           // One renderer carries the photograph for its whole journey: it
@@ -3150,7 +3160,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           // rest on another photograph.
           // A frame that is fading or faded is no longer the native layer's to carry.
           const now = shown.img.isConnected && carried(shown.img) ? boxOf(shown.img) : null
-          const action = hdrFollow(shown.box, shown.sent, now, { width: window.innerWidth, height: window.innerHeight }, canFollow)
+          const action = hdrFollow(shown.box, shown.sent, now, { width: window.innerWidth, height: window.innerHeight })
           if (action === 'drop' || !now) { hide(); return }
           if (action === 'move') { shown.sent = now; controller.move(now.x, now.y) }
           if (shell) {
@@ -3190,7 +3200,7 @@ export default function Viewer({ slug, galleryTitle, images: sourceImages, encry
           pending = true
           void bearerHeaders().then(async (headers) => {
             if (cancelled || revision !== request) return
-            const ok = await controller.show(key, url, rect, headers, ground)
+            const ok = await controller.show(key, url, rect, headers, ground, headroom)
             if (cancelled || revision !== request) return
             pending = false
             if (ok) {

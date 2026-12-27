@@ -17,25 +17,29 @@ export const hdrSheetClip = (photo: HdrStageRect, sheet: HdrStageRect): string =
   return `inset(${y}px ${photo.width - x - sheet.width}px ${photo.height - y - sheet.height}px ${x}px round var(--m-radius-sheet))`
 }
 
+/** In Scroll the photograph being looked at is the one across the middle of
+ *  the stage; -1 while the middle falls in a gap between two. */
+export const frameAcross = (frames: { y: number; height: number }[], middle: number): number =>
+  frames.findIndex((frame) => frame.y <= middle && frame.y + frame.height >= middle)
+
 /** What the native photograph does this frame, given where its web twin
  *  now sits. One renderer carries a photograph through its whole journey:
  *  it rides along while only its position changes and is still in view,
  *  and is given up the moment it is resized, gone, or out of sight (where
- *  the swap back to web pixels cannot be seen). `canFollow` is false where
- *  the page moves without script, and the native layer would trail it. */
+ *  the swap back to web pixels cannot be seen). Measured on a 120 Hz phone
+ *  it rides one frame behind the page, in Scroll as in the other views. */
 export type HdrFollow = 'hold' | 'move' | 'drop'
 export const hdrFollow = (
   shown: HdrStageRect,
   sent: HdrStageRect,
   now: HdrStageRect | null,
   viewport: { width: number; height: number },
-  canFollow: boolean,
 ): HdrFollow => {
   if (!now) return 'drop'
   if (Math.abs(now.width - shown.width) > 0.5 || Math.abs(now.height - shown.height) > 0.5) return 'drop'
   if (now.x + now.width <= 0 || now.x >= viewport.width || now.y + now.height <= 0 || now.y >= viewport.height) return 'drop'
   if (Math.abs(now.x - sent.x) < 0.05 && Math.abs(now.y - sent.y) < 0.05) return 'hold'
-  return canFollow ? 'move' : 'drop'
+  return 'move'
 }
 
 export type HdrStageBridge = {

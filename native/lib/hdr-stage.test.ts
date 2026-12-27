@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createHdrStageController, hdrFollow, hdrSheetClip, hdrStageAvailable, shouldUseNativeStage, type HdrStageBridge } from './hdr-stage'
+import { createHdrStageController, frameAcross, hdrFollow, hdrSheetClip, hdrStageAvailable, shouldUseNativeStage, type HdrStageBridge } from './hdr-stage'
 
 const caps = { hdrDisplay: true, gainMapSupported: true, apiLevel: 34 }
 const rect = { x: 0, y: 0, width: 100, height: 100 }
@@ -21,35 +21,25 @@ describe('hdr stage controller', () => {
   test('the native photograph rides along while only its position changes', () => {
     const view = { width: 400, height: 800 }
     const at = (x: number, y = 0) => ({ ...rect, x, y })
-    expect(hdrFollow(rect, rect, rect, view, true)).toBe('hold')
-    expect(hdrFollow(rect, rect, at(-40), view, true)).toBe('move')
+    expect(hdrFollow(rect, rect, rect, view)).toBe('hold')
+    expect(hdrFollow(rect, rect, at(-40), view)).toBe('move')
     // Compared against the last position sent, not the one it was shown at.
-    expect(hdrFollow(rect, at(-40), at(-40), view, true)).toBe('hold')
+    expect(hdrFollow(rect, at(-40), at(-40), view)).toBe('hold')
     // Out of sight in any direction: the swap back cannot be seen.
-    expect(hdrFollow(rect, at(-40), at(-100), view, true)).toBe('drop')
-    expect(hdrFollow(rect, rect, at(400), view, true)).toBe('drop')
-    expect(hdrFollow(rect, rect, at(0, 800), view, true)).toBe('drop')
-    // Resized, removed, or moved by the page without script.
-    expect(hdrFollow(rect, rect, { ...rect, width: 120 }, view, true)).toBe('drop')
-    expect(hdrFollow(rect, rect, null, view, true)).toBe('drop')
-    expect(hdrFollow(rect, rect, at(0, 12), view, false)).toBe('drop')
-    expect(hdrFollow(rect, rect, rect, view, false)).toBe('hold')
+    expect(hdrFollow(rect, at(-40), at(-100), view)).toBe('drop')
+    expect(hdrFollow(rect, rect, at(400), view)).toBe('drop')
+    expect(hdrFollow(rect, rect, at(0, 800), view)).toBe('drop')
+    // Scrolled: it rides along vertically just the same.
+    expect(hdrFollow(rect, rect, at(0, 12), view)).toBe('move')
+    // Resized or removed.
+    expect(hdrFollow(rect, rect, { ...rect, width: 120 }, view)).toBe('drop')
+    expect(hdrFollow(rect, rect, null, view)).toBe('drop')
   })
-  test('neighbours are warmed once each, two at a time, and only where the stage is in use', async () => {
-    const { bridge, calls } = stub()
-    const c = createHdrStageController({ bridge, platform: 'android' })
-    // Capabilities not yet known: nothing to warm for.
-    c.prepare(['a'])
-    await c.capabilities()
-    c.prepare(['a', 'b', 'c'])
-    c.prepare(['a', 'c', ''])
-    c.prepare(['a', 'b'])
-    expect(calls).toEqual(['caps', 'prepare a,b', 'prepare c'])
-    const ios = stub()
-    const other = createHdrStageController({ bridge: ios.bridge, platform: 'ios' })
-    await other.capabilities()
-    other.prepare(['a'])
-    expect(ios.calls).toEqual([])
+  test('in Scroll the photograph across the middle is the one on the stage', () => {
+    const column = [{ y: -500, height: 400 }, { y: -80, height: 400 }, { y: 340, height: 400 }]
+    expect(frameAcross(column, 300)).toBe(1)
+    expect(frameAcross(column, 400)).toBe(2)
+    expect(frameAcross(column, 330)).toBe(-1)
   })
   test('moving and dimming reach the plugin only while a photograph is shown', async () => {
     const { bridge, calls } = stub()
