@@ -125,4 +125,17 @@ describe('release workflow credential gates', () => {
       expect(lines[i]).not.toMatch(/^\s*if \[ -n/)
     }
   })
+
+  test('the released Mac app carries secure storage, or the build fails', () => {
+    const build = readFileSync(join(repoRoot, 'scripts', 'build-macos.sh'), 'utf8')
+    const entitlements = readFileSync(join(repoRoot, 'macos', 'ManoramaMac', 'ManoramaMac-DeveloperID.entitlements'), 'utf8')
+    expect(entitlements).toContain('<string>373K7W3LKU.manorama.shared</string>')
+    // The secret is required before any credential is touched, then reaches
+    // the build as a profile, and the signed app is checked for the group.
+    expect(desktopWorkflow).toMatch(/require-env\.sh" .*MACOS_PROVISIONING_PROFILE_BASE64/)
+    expect(desktopWorkflow).toContain('export MANORAMA_MACOS_PROFILE=')
+    expect(desktopWorkflow).toContain('MANORAMA_MACOS_REQUIRE_SECURE_STORAGE: "1"')
+    expect(build).toContain('DEFAULT_ENTITLEMENTS="$APP/ManoramaMac-DeveloperID.entitlements"')
+    expect(build).toContain('MANORAMA_MACOS_REQUIRE_SECURE_STORAGE')
+  })
 })

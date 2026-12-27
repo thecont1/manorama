@@ -92,13 +92,18 @@ are present.
 
 `build-macos.sh` codesigns the bundle with the Developer ID identity
 (`MACOS_SIGN_IDENTITY` overridable, `--options runtime --timestamp`) and
-passes `macos/ManoramaMac/ManoramaMac.entitlements`. The signature matters
-beyond Gatekeeper: key custody lives in two tiers. Profiled builds (the
-App Store entitlements, or a future Developer ID provisioning profile)
-carry `keychain-access-groups` and use the data-protection keychain under
+passes `macos/ManoramaMac/ManoramaMac.entitlements`, or
+`ManoramaMac-DeveloperID.entitlements` when `MANORAMA_MACOS_PROFILE` names a
+Developer ID provisioning profile. Releases always take the second form:
+`desktop-release.yml` decodes the profile from the
+`MACOS_PROVISIONING_PROFILE_BASE64` secret and the build fails if the signed
+app lacks the shared group. 0.8.0 shipped without it, and its Library opened
+on "Secure storage is unavailable". The signature matters
+beyond Gatekeeper: key custody lives in two tiers. Profiled builds (App
+Store and released Developer ID builds) carry `keychain-access-groups` and use the data-protection keychain under
 the shared group `373K7W3LKU.manorama.shared` — every team-signed build
-reads the same items with no prompt. This direct build is sandboxed and
-carries no profile, so the group cannot be validated — AMFI refuses the
+reads the same items with no prompt. A local build without a profile is
+sandboxed too, so the group cannot be validated — AMFI refuses the
 restricted entitlement at exec — and custody falls to the file-based
 login keychain, where each item trusts only the signature that wrote it:
 a foreign-signature item prompts once on first read, and "Always Allow"
@@ -120,9 +125,9 @@ loopback), `files.user-selected.read-write` (the NSOpenPanel pick),
 picks as security-scoped bookmarks rather than plain paths.
 `keychain-access-groups` is deliberately NOT in this file: restricted
 entitlements on a sandboxed profile-less signature fail AMFI at exec —
-it lives in `ManoramaMac-AppStore.entitlements`, where the provisioning
-profile validates it, and graduates here only when a Developer ID
-profile carrying the group is embedded. Adding an entitlement is a
+it lives in `ManoramaMac-AppStore.entitlements` and
+`ManoramaMac-DeveloperID.entitlements`, each signed only alongside the
+provisioning profile that validates it. Adding an entitlement is a
 real capability decision, not a flag flip: no JIT, no unsigned dylibs,
 no DYLD means nothing else belongs in the file.
 

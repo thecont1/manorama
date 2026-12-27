@@ -2,14 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Offline end-to-end test builds: a Developer ID signed shell carrying
-	     the shared keychain access group, validated by the embedded Developer
-	     ID provisioning profile (manorama-developer-id.provisionprofile, on
-	     the base App ID in.thecontrarian.manorama, which authorises the team
-	     wildcard group). Both pieces together, per the note in
-	     scripts/build-macos.sh — neither alone would survive AMFI. This is
-	     the custody shape the offline Library targets for distribution, so
-	     end-to-end evidence gathered under it is production-representative. -->
+	<!-- Direct downloads: a Developer ID shell carrying the shared keychain
+	     group, authorised by the embedded Developer ID provisioning profile
+	     on the base App ID. Both pieces ship together, per the note in
+	     scripts/build-macos.sh: this file without the profile is killed at
+	     exec, and without this file the Library has no secure storage. -->
 	<key>com.apple.application-identifier</key>
 	<string>373K7W3LKU.in.thecontrarian.manorama</string>
 	<key>com.apple.developer.team-identifier</key>

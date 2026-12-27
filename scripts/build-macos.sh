@@ -237,17 +237,25 @@ echo "==> signing the app bundle"
 # silent; the bridge migrates foreign-signature items on first touch.
 IDENTITY="${MACOS_SIGN_IDENTITY:-Developer ID Application: Mahesh Shantaram (373K7W3LKU)}"
 # App Store builds sign with ManoramaMac-AppStore.entitlements, which adds the
-# application/team identifiers the distribution signature requires; direct
-# (Developer ID) builds keep the leaner set.
-ENTITLEMENTS="${MANORAMA_MACOS_ENTITLEMENTS:-$APP/ManoramaMac.entitlements}"
-# Note: keychain-access-groups belongs ONLY in the App Store file. It is a
-# restricted entitlement — on a sandboxed Developer ID build with no
+# application/team identifiers the distribution signature requires. Direct
+# (Developer ID) builds given a profile sign with the set it authorises; a
+# local build without one keeps the leaner set and has no secure storage.
+if [ -n "${MANORAMA_MACOS_PROFILE:-}" ]; then
+  DEFAULT_ENTITLEMENTS="$APP/ManoramaMac-DeveloperID.entitlements"
+else
+  DEFAULT_ENTITLEMENTS="$APP/ManoramaMac.entitlements"
+fi
+ENTITLEMENTS="${MANORAMA_MACOS_ENTITLEMENTS:-$DEFAULT_ENTITLEMENTS}"
+# Note: keychain-access-groups belongs only in the files signed alongside a
+# profile. It is a restricted entitlement — on a sandboxed Developer ID build with no
 # provisioning profile, AMFI cannot validate it and the kernel kills the
 # process at exec ("restricted entitlements, code signature validation
 # failed"). Shared custody reaches direct builds only when BOTH pieces ship
 # together: an embedded Developer ID profile carrying the group AND an
 # entitlements file that declares it — the profile alone changes nothing.
-# Until then the bridge's legacy file-keychain path serves them unchanged.
+# The offline Library's launch check asks the shared group and nothing else,
+# so an app without it opens on "Secure storage is unavailable": every
+# release build must carry both.
 # com.apple.developer.applesignin is restricted the same way: it lives in
 # ManoramaMac-DevProfiled.entitlements, which a local build may only use
 # together with MANORAMA_MACOS_PROFILE below.
@@ -267,6 +275,19 @@ if [ -n "${MANORAMA_MACOS_PROFILE:-}" ]; then
 fi
 codesign --force --sign "$IDENTITY" --options runtime --timestamp \
   --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
+
+# 0.8.0 shipped without the shared group and opened on "Secure storage is
+# unavailable". A release that asks for it must prove the signed app has it.
+if [ "${MANORAMA_MACOS_REQUIRE_SECURE_STORAGE:-}" = "1" ]; then
+  codesign --verify --strict "$APP_BUNDLE"
+  SIGNED_ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP_BUNDLE" 2>/dev/null)"
+  if [ ! -f "$APP_BUNDLE/Contents/embedded.provisionprofile" ] ||
+     [[ "$SIGNED_ENTITLEMENTS" != *"373K7W3LKU.manorama.shared"* ]]; then
+    echo "FATAL: the signed app has no secure storage: it needs an embedded profile and the shared keychain group" >&2
+    exit 1
+  fi
+  echo "    secure storage: profile embedded, shared keychain group signed"
+fi
 
 echo "==> done: $APP_BUNDLE"
 echo "    run: open '$APP_BUNDLE'"
