@@ -11,7 +11,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-import numpy as np
 from PIL import Image, ImageOps, ImageCms
 import pillow_heif
 from encoder import ROOT, SHA, tensor
@@ -161,7 +160,15 @@ def run(folder, spec, out):
         if folder/seeds[0] not in paths:
             raise ValueError("Unknown seed")
         paths.append(folder/seeds[0])
-    db=sqlite3.connect(out/"prints.sqlite")
+    cache=out/"prints.sqlite"
+    db=sqlite3.connect(cache)
+    try:
+        if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise sqlite3.DatabaseError("Invalid cache")
+    except sqlite3.DatabaseError:
+        db.close()
+        cache.rename(out/f"unreadable-{time.time_ns()}.sqlite")
+        db=sqlite3.connect(cache)
     rows=index(folder, paths, db, box)
     if box and (not rows or rows[-1][0]!=seeds[0] or len({r[1] for r in rows if r[0]==seeds[0]})!=2):
         raise ValueError("Region unavailable")

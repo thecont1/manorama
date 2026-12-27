@@ -40,6 +40,9 @@ class Journal(unittest.TestCase):
             run(photos,spec,out)
             rerun = json.loads((out/"orders.json").read_text())
             self.assertEqual(report,rerun)
+            (out/"prints.sqlite").write_bytes(b"broken cache"*50)
+            run(photos,spec,out)
+            self.assertEqual(report,json.loads((out/"orders.json").read_text()))
             (photos/"37.png").unlink()
             run(photos,spec,out)
             with self.assertRaises(ValueError):

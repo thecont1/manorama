@@ -7,6 +7,17 @@ different questions: did we find the subject, and would the photographer keep it
 
 ## Run
 
+After setup, the guided Mac path needs no config. Run from the repository root:
+
+```sh
+~/.cache/manorama-c1/env/bin/python -B scripts/collections/journal.py
+~/.cache/manorama-c1/env/bin/python -B scripts/collections/journal.py score
+```
+
+Choose the local folder, then the example(s). Mark and export the sheet before
+running the second command. For full controls including held-out matches use
+the manual path below. The guided path does not infer bursts or measure recall.
+
 On Apple silicon with Xcode and uv, run `bash scripts/collections/setup.sh` once.
 Setup downloads packages and [DINOv2 Small](https://huggingface.co/facebook/dinov2-small)
 under [Apache 2.0](https://github.com/facebookresearch/dinov2/blob/main/MODEL_CARD.md).
