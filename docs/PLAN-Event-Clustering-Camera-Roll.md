@@ -1,5 +1,12 @@
 # Plan: Event Clustering for Camera Roll
 
+**Places clarification, 2026-12-27.** The zero-added-byte constraint below
+applies to the grouping algorithm. An offline gazetteer for naming places
+is approved separately (10 MB compressed planning budget). P1 evaluates
+city, neighbourhood and travel coverage in isolation. It does not change
+event membership, trigger network lookups, label subjects or ship a UI.
+Place names are estimates, never proof of a visit or jurisdiction.
+
 ## 1. Context, Philosophy & Core Non-Negotiables
 **Manorama** (`github.com/thecont1/manorama`) is a cross-platform, privacy-first photo gallery across macOS, iOS, and iPadOS (SwiftUI), Windows (Tauri), and Android (Capacitor).
 
