@@ -132,6 +132,8 @@ type BridgePayload = {
   inventory?: 'protected' | 'repair' | 'unavailable'
   lockMaterial?: unknown
   lockMaterialError?: string
+  /** The one password proof the native lock accepts; omit to refuse all. */
+  lockVerifier?: string
   files?: Record<string, string | null>
   catalogue: string
   session: string
@@ -257,7 +259,8 @@ export const installBridge = (payload: BridgePayload) => {
         return payload.lockMaterial ? structuredClone(payload.lockMaterial) : null
       }
       if (cmd === 'library_lock_attempt') {
-        return { slot: String((args as Record<string, unknown> | undefined)?.expectedSlot ?? ''), accepted: false }
+        return { slot: String((args as Record<string, unknown> | undefined)?.expectedSlot ?? ''),
+          accepted: !!payload.lockVerifier && (args as Record<string, unknown> | undefined)?.candidate === payload.lockVerifier }
       }
       if (cmd === 'read_private_file') {
         const name = String(args?.name ?? '')

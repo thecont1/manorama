@@ -37,7 +37,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
   inspection: OfflineLaunchInspection | null
   hasSession: boolean | null
   onOnline: () => void
-  onOffline: (result: OfflineUnlockResult) => void
+  onOffline: (result: OfflineUnlockResult) => Promise<void>
   onInspection: (inspection: OfflineLaunchInspection) => void
   unlock: (password: string) => Promise<OfflineUnlockResult>
 }) {
@@ -70,7 +70,7 @@ export function LibraryUnlock({ inspection, hasSession, onOnline, onOffline, onI
     setBusy(true)
     setMessage(null)
     try {
-      onOffline(await unlock(password))
+      await onOffline(await unlock(password))
       setPassword('')
     } catch (error) {
       setMessage(unlockMessage(error))

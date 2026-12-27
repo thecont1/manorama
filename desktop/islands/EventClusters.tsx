@@ -48,6 +48,11 @@ type SharedProps = {
 
 export type { LibraryPlace }
 
+// Shells already seen to offer Camera Roll. The rail is mounted anew when the
+// saved Library gives way to the full one, and asking again from nothing would
+// drop the second name for a moment and move everything below it.
+const offered = new WeakSet<EventClusteringClient>()
+
 /** Library and Camera Roll as the rail's two titled places: the current one
  *  is the heading. Unsupported shells and the plain web have one place, so
  *  they render the plain Library title and nothing to choose between. */
@@ -57,14 +62,19 @@ export function LibraryPlaces({ client, native, place, onPlace, cameraRollAllowe
   onPlace: (place: LibraryPlace, trigger: HTMLElement) => void
 }) {
   const bridge = client ?? eventClusteringClient()
-  const [available, setAvailable] = useState(false)
+  const [available, setAvailable] = useState(() => nativeGate(native) && offered.has(bridge))
   useEffect(() => {
     if (!nativeGate(native)) return
     let live = true
-    void isEventClusteringAvailable(bridge).then((supported) => { if (live) setAvailable(supported) })
+    void isEventClusteringAvailable(bridge).then((supported) => {
+      if (supported) offered.add(bridge)
+      else offered.delete(bridge)
+      if (live) setAvailable(supported)
+    })
     return () => { live = false }
   }, [bridge, native])
-  if (!available) return <LibraryTitle />
+  // Camera Roll itself keeps both names: they are the way back.
+  if (!available && place === 'library') return <LibraryTitle />
   return <div class="admin-library-titlebar">
     <LibraryPlacesNav place={place} onPlace={onPlace} cameraRollAllowed={cameraRollAllowed} libraryHeadingId="galleries-heading" />
   </div>

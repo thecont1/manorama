@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { useCallback, useState } from 'hono/jsx'
 import { Window } from 'happy-dom'
 import { flushSync } from 'hono/jsx/dom'
 import { unmountTracker } from '../../test/unmount'
@@ -188,7 +189,7 @@ describe('OfflineLibrary', () => {
     expect(row?.getAttribute('type')).toBe('button')
     expect(container.querySelector('.lib-compact-grid')).not.toBeNull()
     const actions = container.querySelectorAll('[data-offline-actions] button')
-    expect([...actions].map(button => button.textContent?.trim())).toEqual(['Sync Library', 'Lock Library'])
+    expect([...actions].map(button => button.textContent?.trim())).toEqual(['Lock Library', 'Sync Library'])
   })
 
   test('Lock Library ends only the viewing scope', async () => {
@@ -340,6 +341,32 @@ describe('OfflineLibrary', () => {
     expect(calls.closes).toBe(1)
     expect(container.querySelector('.gallery-shell')).toBeNull()
     expect(rowButton(container)).not.toBeNull()
+  })
+
+  test('a reachable account waits for the open gallery to close', async () => {
+    const { result } = resultFor({ rows: [{ id: 'row-1', title: 'Kashmir offline' }] })
+    const requests: string[] = []
+    const container = dom.document.createElement('div') as unknown as HTMLElement
+    dom.document.body.appendChild(container as unknown as Parameters<typeof dom.document.body.appendChild>[0])
+    let arrive = () => {}
+    const Host = () => {
+      const [connect, setConnect] = useState(false)
+      arrive = () => setConnect(true)
+      // The Library's host stops connecting as soon as it takes over.
+      const onRequest = useCallback((action: string) => { requests.push(action); setConnect(false) }, [])
+      return <OfflineLibrary result={result} onRequest={onRequest} quiet={false} onQuiet={() => {}} connect={connect} />
+    }
+    mounts.mount(<Host />, container)
+    await settle()
+    rowButton(container)!.click()
+    await settle()
+    arrive()
+    await settle()
+    expect(container.querySelector('.gallery-shell')).not.toBeNull()
+    expect(requests).toEqual([])
+    container.querySelector<HTMLElement>('[data-veil-chrome] [data-chrome-library]')?.click()
+    await settle()
+    expect(requests).toEqual(['sync'])
   })
 
   test('a row the scope cannot open stays listed with an explanatory local error', async () => {

@@ -1138,8 +1138,11 @@ html.light .library-lock-brand { filter: brightness(0); }
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
-  margin-top: 18px;
+  margin-block: 18px 32px;
 }
+/* The saved and the full Library say different things above these buttons.
+   Room for two lines in both keeps Lock Library where it is between them. */
+.admin-library-sub:has(+ .library-device-actions) { min-height: 2lh; }
 .library-recovery { width: 100%; }
 .library-recovery summary {
   cursor: pointer;
