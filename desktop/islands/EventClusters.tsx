@@ -73,7 +73,8 @@ export function LibraryPlaces({ client, native, place, onPlace, cameraRollAllowe
     })
     return () => { live = false }
   }, [bridge, native])
-  if (!available) return <LibraryTitle />
+  // Camera Roll itself keeps both names: they are the way back.
+  if (!available && place === 'library') return <LibraryTitle />
   return <div class="admin-library-titlebar">
     <LibraryPlacesNav place={place} onPlace={onPlace} cameraRollAllowed={cameraRollAllowed} libraryHeadingId="galleries-heading" />
   </div>
