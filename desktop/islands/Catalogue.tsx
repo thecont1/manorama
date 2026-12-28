@@ -5105,6 +5105,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         <section class={quietActive ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
           {cameraRollOpen && cameraRollAllowed && !settingsOpen && !settingsClosing ? (
             <CameraRoll
+              owner={accountProfile?.ownerSlug}
               beforeCreate={() => checkCreation(true)}
               actionsRef={cameraRollActions}
                 onSelectionCountChange={setCameraRollMarks}

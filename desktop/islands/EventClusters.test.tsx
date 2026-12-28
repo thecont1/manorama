@@ -9,6 +9,7 @@ import { createEventClustering, type RawDumpBridge } from '../lib/event-clusteri
 import CameraRoll, { CameraRollFolderAction, LibraryPlaces } from './EventClusters'
 import { eventCurationImages } from '../../app/components/events/EventCurationViewer'
 import { eventClusterGroups } from '../../packages/core/event-clustering'
+import RollStudio from './RollStudio'
 
 const at = (year: number, month: number, day: number, hour = 12) =>
   new Date(year, month - 1, day, hour, 0, 0, 0).getTime()
@@ -166,6 +167,49 @@ const mountMode = async (deps: ReturnType<typeof fake>, props: Partial<Parameter
 }
 
 describe('Camera Roll controls', () => {
+  test('local studio keeps feedback in Discovery, opens visits and saves a journal', async () => {
+    const calls: Record<string,unknown>[] = []
+    const send = async <T,>(_command:string, raw?:unknown):Promise<T> => {
+      const args=raw as Record<string,unknown>
+      calls.push(args)
+      const journal={books:[],labels:{}}
+      if(args.action==='open')return {token:'test',journal,ready:3,total:3,
+        visits:[{events:[first.id],names:['India','Bengaluru'],pick:1,area:10}]} as T
+      expect(args.token).toBe('test')
+      return (args.action==='search'?{ids:[second.coverItemId]}:{journal}) as T
+    }
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={{id:first.coverItemId}} marked={[]} onOpen={()=>{}} onMark={()=>{}}>
+      <span>Timeline</span>
+    </RollStudio>,root)
+    await until(()=>!!button('Add'))
+    click(button('Discovery'))
+    await settle()
+    click(button('Not this'))
+    await settle()
+    click(button('More matches'))
+    await settle()
+    expect(calls.at(-1)?.negative).toEqual([second.coverItemId])
+    click(button('Places'))
+    await until(()=>!!button('Broader'))
+    expect(root.textContent).toContain('Bengaluru')
+    click(button('Broader'))
+    await settle()
+    expect(calls.at(-1)?.label).toBe('India')
+    click(button('Collections (1)'))
+    await settle()
+    click(button('Add note'))
+    await settle()
+    for(const [selector,value] of [['input','Frames'],['textarea','Private note']]){
+      const field=root.querySelector<HTMLInputElement>(selector)!
+      field.value=value
+      field.dispatchEvent(new dom.Event('input',{bubbles:true}) as unknown as Event)
+      await settle()
+    }
+    click(button('Save collection'))
+    await settle()
+    expect(calls.at(-1)?.book).toMatchObject({title:'Frames',ids:[first.coverItemId],notes:{[first.coverItemId]:'Private note'}})
+  })
   test('the row actions re-scan and re-pick the folder through the mode controller', async () => {
     const deps = fake()
     const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null } = { current: null }
@@ -349,12 +393,9 @@ describe('Camera Roll rail', () => {
     // Recency-first: the April square leads, the March portrait follows.
     const square = root.querySelector<HTMLImageElement>('.event-card img')!
     const portrait = root.querySelectorAll<HTMLImageElement>('.event-card img')[1]
-    const portraitFrame = portrait.closest<HTMLElement>('.event-card-cover')!
-    const squareFrame = square.closest<HTMLElement>('.event-card-cover')!
-    expect(portraitFrame.style.aspectRatio).toBe('1200 / 1800')
-    expect(squareFrame.style.aspectRatio).toBe('64 / 64')
-    expect(portraitFrame.style.maxInlineSize).toBe('min(100%, 600px, calc(var(--event-cover-max-block) * 0.6666666666666666))')
-    expect(squareFrame.style.maxInlineSize).toBe('min(100%, 32px, calc(var(--event-cover-max-block) * 1))')
+    const aspect = (image: HTMLElement) => image.closest<HTMLElement>('.event-card')!.dataset.wallAspect
+    expect(aspect(portrait)).toBe(String(1200 / 1800))
+    expect(aspect(square)).toBe('1')
     expect(portrait.style.maxInlineSize).toBe('min(100%, 600px)')
     expect(portrait.style.maxBlockSize).toBe('min(100%, 900px)')
     expect(square.style.maxInlineSize).toBe('min(100%, 32px)')

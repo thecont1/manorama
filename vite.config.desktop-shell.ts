@@ -62,6 +62,7 @@ export default defineConfig({
   envDir: '..',
   envPrefix: ['VITE_', 'MANORAMA_DESKTOP_'],
   define: {
+    __ROLL_LAB__: JSON.stringify(process.env.ROLL_LAB === '1'),
     __MANORAMA_COMMIT__: JSON.stringify(buildCommit),
     __MANORAMA_APP_VERSION__: JSON.stringify(appVersion),
   },

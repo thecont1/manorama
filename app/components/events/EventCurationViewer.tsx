@@ -13,6 +13,7 @@ import {
 import type { GalleryImage, GalleryMediaItem } from '../../../packages/core/imagesource'
 import { BROWSE_HINT, loadPickerItemH, PickerSizer, savePickerItemH } from '../viewer/PickerEditor'
 import { useEventAssetWindow, type EventAssetClient, type EventAssetPhoto } from './asset-window'
+import { PhotoWall } from '../ui/PhotoWall'
 import { EventAssetPickerPhoto } from './asset-picker-photo'
 
 export type EventCurationPhoto = EventAssetPhoto
@@ -73,7 +74,8 @@ export const eventCurationImages = (
  *  communication that opened photographs can be marked into a Local gallery,
  *  which becomes the count and the Create affordance the moment anything is
  *  marked. */
-export default function EventCurationViewer({ group, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata, onAssetsMutated }: {
+export default function EventCurationViewer({ onExample, group, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata, onAssetsMutated }: {
+  onExample?: (id: string) => void
   group: EventClusterGroup
   initialIndex: number
   client: EventCurationClient
@@ -295,6 +297,8 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
         </div>
         <span class="event-curation-divider" aria-hidden="true" />
         <div class="event-curation-act">
+          {currentId && onExample ? <button type="button" class="event-curation-mark"
+            onClick={() => { closeViewer(); onExample(currentId) }}>Find more like this</button> : null}
           {currentId && clientRotate ? <button type="button" class="event-curation-rotate" disabled={rotateBusy !== null}
             title="Rotate photograph clockwise"
             onClick={() => rotate(currentId)}>{rotateBusy === currentId ? 'Rotating…' : 'Rotate'}</button> : null}
@@ -317,15 +321,15 @@ export default function EventCurationViewer({ group, initialIndex, client, scanD
         </div>
       </div>
       <div ref={matrixFrameRef} class="viewer-filmstrip-frame">
-        <div class="viewer-filmstrip-track">
+        <PhotoWall class="viewer-filmstrip-track">
           {group.itemIds.map((id, index) => (
             <EventAssetPickerPhoto key={`${id}:${rotationTick[id] ?? 0}`} id={id} active={index === current} client={client}
-              scanDimensions={scanDimensions}
+              scanDimensions={scanDimensions} maxPixelSize={pickerItemH > 14 ? 1024 : 512}
               marked={selectedIds.has(id)} onToggleMark={() => onToggleSelected(id)}
               onRotate={clientRotate ? () => rotate(id) : undefined} rotateBusy={rotateBusy === id}
               onOpen={() => openStrip(index)} />
           ))}
-        </div>
+        </PhotoWall>
       </div>
       <footer class="viewer-picker-header">
         <strong>

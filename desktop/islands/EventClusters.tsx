@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
+import { useContext, useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { beginEventDragSession } from '../../app/components/events/drag-chip'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import type { ViewerChromeControl, ViewerChromeHandle } from '../../app/islands/Viewer'
@@ -30,6 +30,9 @@ import {
 } from '../lib/event-clustering'
 import { useEventClustering, type EventClusteringController } from '../lib/event-clustering-state'
 import { hasMacosShell } from '../lib/shell'
+import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
+import RollStudio, { VisitCaptions } from './RollStudio'
+declare const __ROLL_LAB__: boolean
 import { LibraryPlacesNav, type LibraryPlace } from '../../app/components/library/LibraryPlaces'
 import { LibraryTitle } from './LibraryRail'
 import { isDesktopRuntime, pickGalleryFolder } from '../lib/tauri'
@@ -149,8 +152,9 @@ const formatBytes = (bytes: number): string => {
   return `${value >= 10 || power === 0 ? Math.round(value) : value.toFixed(1)} ${units[power]}`
 }
 
-function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave, mergeArmed, onMergeKey }: {
+function EventCard({ cluster, dimensions, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave, mergeArmed, onMergeKey }: {
   cluster: EventClusterGroup
+  dimensions?: { width: number; height: number }
   client: EventClusteringClient
   revision: number
   onOpen: (event: EventClusterGroup, index: number, trigger?: HTMLElement) => void
@@ -183,7 +187,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
     let alive = true
     const load = () => {
       if (retryState.current.terminal) return
-      const pending = request.current ??= client.images({ ids: [cluster.coverItemId], purpose: 'thumbnail', maxPixelSize: 512 })
+      const pending = request.current ??= client.images({ ids: [cluster.coverItemId], purpose: 'thumbnail', maxPixelSize: 1024 })
       void pending.then(([item]) => {
         if (!alive) return
         request.current = null
@@ -212,10 +216,14 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
   const dragCleanup = useRef<(() => void) | null>(null)
   useEffect(() => () => { dragCleanup.current?.() }, [])
   const span = formatEventDateSpan(cluster, presentation)
+  const captions = useContext(VisitCaptions)
+  const caption = cluster.clusterIds.length===1 ? captions.get(cluster.id) : undefined
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
-  const intrinsicCover = cover !== null && cover.src !== null && cover.width > 0 && cover.height > 0
-  return <li ref={ref} data-event-card={cluster.id}
-    class={`lib-compact-card event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}${mergeArmed ? ' event-card--merge-armed' : ''}`}
+  // The scan already knows the cover's proportions, so a tile keeps its place
+  // when the photograph arrives.
+  const size = dimensions ?? (cover?.width && cover.height ? cover : { width: 3, height: 2 })
+  return <div ref={ref} role="listitem" data-event-card={cluster.id} {...wallTile(size.width, size.height)}
+    class={`event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}${mergeArmed ? ' event-card--merge-armed' : ''}`}
     onDragEnter={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragOver={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragLeave={(event: DragEvent) => {
@@ -248,19 +256,18 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
         }
       }}
       onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
-      <span class="event-card-cover" style={intrinsicCover ? {
-        aspectRatio: `${cover.width} / ${cover.height}`,
-        maxInlineSize: `min(100%, ${cover.width / dpr}px, calc(var(--event-cover-max-block) * ${cover.width / cover.height}))`,
-      } : undefined}>
+      <span class="event-card-cover">
         {cover?.src ? <img src={cover.src} alt="" loading="lazy" width={cover.width} height={cover.height} draggable={false}
           style={{ maxInlineSize: `min(100%, ${cover.width / dpr}px)`, maxBlockSize: `min(100%, ${cover.height / dpr}px)`, aspectRatio: `${cover.width} / ${cover.height}` }} />
           : <span class="m-note">{formatEventPreviewState(cover?.state, presentation)}</span>}
       </span>
-      <strong>{span}</strong>
-      <span class="m-note">{formatEventFrameCount(cluster, presentation)}{clubbed ? ' · clubbed' : ''}</span>
+      <span class="roll-label">
+        <strong>{caption ?? span}</strong>
+        <span>{caption ? `${span} · ` : ''}{formatEventFrameCount(cluster, presentation)}{clubbed ? ' · clubbed' : ''}</span>
+      </span>
     </button>
     {clubbed ? <button type="button" class="event-card-unmerge" onClick={() => onUnmerge(cluster)}>Ungroup</button> : null}
-  </li>
+  </div>
 }
 
 function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge }: {
@@ -310,8 +317,8 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
     </div> : null}
     <p class="m-note event-merge-hint">Drag one event onto another to club them for this session — or press M on the source, then M on the target.</p>
     <span class="visually-hidden" role="status">{armedMergeId ? 'Merge source chosen. Focus the target event and press M to club them, or Escape to cancel.' : ''}</span>
-    <ul class="lib-compact-grid event-grid" role="list">{groups.map((cluster) =>
-      <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} client={events.client} revision={events.sourceRevision}
+    <PhotoWall class="event-grid" role="list">{groups.map((cluster) =>
+      <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} dimensions={events.scan?.dimensions?.[cluster.coverItemId]} client={events.client} revision={events.sourceRevision}
         clubbed={cluster.clusterIds.length > 1} onMerge={mergeWithSettle} onUnmerge={onUnmerge}
         lifted={liftedId !== null && cluster.clusterIds.includes(liftedId)}
         dropTarget={targetId !== null && targetId !== liftedId && cluster.id === targetId}
@@ -322,14 +329,15 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
         mergeArmed={armedMergeId !== null && cluster.clusterIds.includes(armedMergeId)}
         onMergeKey={mergeKey(cluster)}
         onTargetLeave={(id) => { setTargetId((current) => current === id ? null : current) }}
-        onOpen={onOpen} presentation={formatted} />)}</ul>
+        onOpen={onOpen} presentation={formatted} />)}</PhotoWall>
   </>
 }
 
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+export default function CameraRoll({ owner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+  owner?: string
   beforeCreate: () => Promise<void>
   /** The host row's action wiring: the mode registers what its chrome can
    *  do here, because the scan controller lives inside the mode while the
@@ -351,6 +359,8 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
   onPublishCreatedGallery?: (rootPath: string) => void
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
+  const [example, setExample] = useState<{ id:string; revision:number } | null>(null)
+  const lab = typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ && owner && events.scan && !events.busy && !events.stale
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   useEffect(() => {
@@ -473,9 +483,17 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
         <p class="m-note">Camera Roll is unavailable</p>
         <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
       </div>
+      : lab && owner && events.scan ?
+        <RollStudio key={owner+':'+events.sourceRevision} owner={owner} client={events.client}
+          clusters={events.scan.clusters} marked={chosen} dimensions={events.scan.dimensions} onOpen={openEvent}
+          example={example?.revision===events.sourceRevision ? example : null}
+          onMark={ids => setSelectedIds(new Set(ids))}>
+          <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation} onMerge={mergeCards} onUnmerge={unmergeCard} />
+        </RollStudio>
       : <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation} onMerge={mergeCards} onUnmerge={unmergeCard} />}
     {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
+      onExample={lab ? id => setExample({id,revision:events.sourceRevision}) : undefined}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
       onClearSelection={() => setSelectedIds(new Set())}
       onCreateGallery={onRegisterCreatedGallery ? openCreate : undefined} createBusy={createBusy} createError={createError}

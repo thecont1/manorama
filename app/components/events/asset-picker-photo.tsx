@@ -18,7 +18,7 @@ const GUESSED_HEIGHT = 800
  * production picker's clean cells and marking lives in the strip viewer,
  * while a referenced gallery's membership was fixed at creation.
  */
-export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen, marked, onToggleMark, onRotate, rotateBusy }: {
+export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen, marked, onToggleMark, onRotate, rotateBusy, maxPixelSize = 512 }: {
   id: string
   active: boolean
   client: EventAssetClient
@@ -35,6 +35,8 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
    *  where membership is fixed. */
   onRotate?: () => void
   rotateBusy?: boolean
+  /** A wall hung at a larger size asks for enough pixels to fill it. */
+  maxPixelSize?: number
 }) {
   const [photo, setPhoto] = useState<EventAssetPhoto | null>(null)
   const ref = useRef<HTMLSpanElement | null>(null)
@@ -44,7 +46,7 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
     const load = () => {
       if (requested) return
       requested = true
-      void client.images({ ids: [id], purpose: 'thumbnail', maxPixelSize: 512 })
+      void client.images({ ids: [id], purpose: 'thumbnail', maxPixelSize })
         .then(([item]) => { if (alive) setPhoto(item) })
         .catch(() => {})
     }
@@ -54,7 +56,7 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
     if (observer && ref.current) observer.observe(ref.current)
     else load()
     return () => { alive = false; observer?.disconnect() }
-  }, [id, client])
+  }, [id, client, maxPixelSize])
   const dims = photo && photo.width > 0 && photo.height > 0
     ? { width: photo.width, height: photo.height }
     : scanDimensions[id] ?? { width: GUESSED_WIDTH, height: GUESSED_HEIGHT }

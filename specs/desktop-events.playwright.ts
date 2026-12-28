@@ -294,7 +294,7 @@ test('activation scans once and exposes named event cards, list items and day gr
   await waitForReadyCovers(page)
 
   const mode = page.locator('[data-camera-roll-mode]')
-  const list = mode.locator('ul.event-grid')
+  const list = mode.locator('.event-grid')
   await expect(list).toHaveAttribute('role', 'list')
   await expect(list.getByRole('listitem')).toHaveCount(EVENTS.length)
   await expect(mode.getByRole('button', { name: READY_TRIP_LABEL, exact: true })).toBeVisible()
@@ -309,7 +309,7 @@ test('activation scans once and exposes named event cards, list items and day gr
   const assets = await expectLocalAssetsOnly(page)
   expect(assets).toHaveLength(2)
   expect(assets.map((call) => call.args?.ids)).toEqual(expect.arrayContaining([[TRIP.coverItemId], [AFTERNOON.coverItemId]]))
-  for (const asset of assets) expect(asset.args).toMatchObject({ purpose: 'thumbnail', maxPixelSize: 512 })
+  for (const asset of assets) expect(asset.args).toMatchObject({ purpose: 'thumbnail', maxPixelSize: 1024 })
   expect(network.leases()).toHaveLength(2)
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
@@ -644,11 +644,13 @@ test.describe('intrinsic event covers', () => {
         const shape = shapes[index]!
         expect(cover.naturalWidth).toBe(shape.width)
         expect(cover.naturalHeight).toBe(shape.height)
-        expect(cover.frameWidth / cover.frameHeight).toBeCloseTo(shape.width / shape.height, 2)
-        expect(cover.imageWidth / cover.imageHeight).toBeCloseTo(shape.width / shape.height, 2)
-        expect(cover.frameWidth).toBeLessThanOrEqual(shape.width / 2 + 1)
-        expect(cover.frameHeight).toBeLessThanOrEqual(shape.height / 2 + 1)
-        expect(cover.frameHeight).toBeLessThanOrEqual(Math.min(384, cover.viewportHeight / 2) + 1)
+        // The tile hangs at the photograph's proportions, within the wall's
+        // limits; the image never outgrows its tile or its own pixels.
+        const aspect = Math.min(4, Math.max(0.5, shape.width / shape.height))
+        expect(Math.abs(cover.frameWidth - cover.frameHeight * aspect)).toBeLessThanOrEqual(1.5)
+        expect(cover.imageWidth).toBeLessThanOrEqual(cover.frameWidth + 1)
+        expect(cover.imageHeight).toBeLessThanOrEqual(cover.frameHeight + 1)
+        expect(cover.frameHeight).toBeLessThanOrEqual(cover.viewportHeight / 2 + 1)
         expect(cover.imageWidth).toBeLessThanOrEqual(shape.width / 2 + 1)
         expect(cover.imageHeight).toBeLessThanOrEqual(shape.height / 2 + 1)
         expect(cover.objectFit).toBe('contain')
