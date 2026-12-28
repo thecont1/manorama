@@ -53,6 +53,21 @@ bounded and resumable. Search never uses location except for explicit scope
 filters. Journal notes and edit decisions are not gallery metadata.
 The lab is excluded from release builds.
 
+The Mac experiment opens on the reverse-chronological photograph wall.
+A stack is a reversible presentation of members, not a new event or an
+edit to an original. Unprepared items stay separate. The signed-in device
+directory already available to each client identifies destination devices,
+not proof that a particular folder exists or that its contents are online.
+The browser holds no local index. No discovery choices, place names,
+collection names or evidence of individual photographs are registered
+with the account service.
+
+Native-only Vault entries use an opaque owner, device and root scope.
+The renderer coordinates the Vault index and budget, not fingerprint
+bytes. A saved journal is not a disposable thumbnail. A Vault clear must
+not reimport legacy evaluation data. Refinement uses the current book
+only; it changes suggestions, never membership.
+
 ### Library presentation
 
 The ordinary Library contains no event cards and performs no event scan.
