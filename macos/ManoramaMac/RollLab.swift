@@ -59,6 +59,66 @@
     }
   }
 
+  // Same MNV1 record, associated data, filename and Keychain namespace as
+  // EncryptedVault. Shards bound a 12-photo preparation write. No raw print
+  // or plaintext staging file is sent through the renderer.
+  struct RollVault {
+    let root: URL
+    let scope: String
+    let key: SymmetricKey
+    var room: Int
+    var records = [String:Int]()
+    static func identity(_ root: EventAssetSupport.VerifiedRoot, _ device: String,
+      _ id: String, _ owner: String) -> String {
+      SHA256.hash(data: Data("\(device):\(id):\(root.identity.device):\(root.identity.inode):\(owner)".utf8))
+        .map { String(format: "%02x", $0) }.joined()
+    }
+    static func encode(_ text: String) -> String {
+      Data(text.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    static func shard(_ id: String) -> String {
+      "prints-" + String(format: "%02x", Array(SHA256.hash(data: Data(id.utf8)))[0])
+    }
+    func url(_ entry: String) -> URL {
+      root.appendingPathComponent("g.\(Self.encode(scope)).e.\(Self.encode(entry)).bin")
+    }
+    func header(_ count: Int) -> Data {
+      var size = UInt32(count).bigEndian
+      return Data([0x4d,0x4e,0x56,0x31,1,1,12,16]) + withUnsafeBytes(of: &size) { Data($0) }
+    }
+    func aad(_ h: Data, _ entry: String) -> Data { h + Data((scope + "\0" + entry).utf8) }
+    mutating func read<T:Decodable>(_ entry: String, as type: T.Type) throws -> T? {
+      let file = url(entry)
+      guard let raw = try NativeBridge.readVaultFileData(at: file) else { return nil }
+      guard raw.count >= 40, raw.count < Int(UInt32.max),
+        raw.prefix(12) == header(raw.count - 24) else { throw SearchError.invalid }
+      let box = try AES.GCM.SealedBox(combined: raw.dropFirst(12))
+      let data = try AES.GCM.open(box, using: key, authenticating: aad(raw.prefix(12), entry))
+      records[entry] = raw.count
+      return try PropertyListDecoder().decode(type, from: data)
+    }
+    mutating func write<T:Encodable>(_ value: T, _ entry: String) throws {
+      let data = try PropertyListEncoder().encode(value)
+      guard data.count < 16 * 1024 * 1024 else { throw SearchError.invalid }
+      let h = header(data.count + 16)
+      let sealed = try AES.GCM.seal(data, using: key, authenticating: aad(h,entry))
+      guard let combined = sealed.combined else { throw SearchError.invalid }
+      let file = url(entry)
+      let bytes = h + combined
+      if entry != "journal" {
+        let old = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let delta = max(0,bytes.count - old)
+        guard delta <= room else { throw SearchError.paused }
+        room -= delta
+      }
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      try bytes.write(to: file, options: .atomic)
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+      records[entry] = bytes.count
+    }
+  }
+
   final class RollLab {
     private let lock = NSLock()
     private var token = "", scope = "", stamp: Date?, ids = [String](),
@@ -69,14 +129,41 @@
     private var trips = [String: Int]()
     private var failed = Set<String>()
     private var bursts = [String: Int]()
+    private var shards = [String:[String]]()
+    private var times = [String:TimeInterval]()
+    private var stacks = [[String]]()
     private let signature = Signature(
       engine: "dino-s14+vision2", revision: "1", preprocessing: "fit512-224", width: 1152)
     struct Book: Codable {
       let id: String, title: String, ids: [String], notes: [String: String]
+      let lens: String?, excluded: [String]?, previews: [String]?, seeds: [String]?, area: String?
     }
     struct Journal: Codable {
       var books = [Book]()
       var labels = [String: String]()
+      var edits: [StackEdit]?
+      var eventGroups: [[String]]?
+    }
+    struct StackEdit: Codable {
+      let groups: [[String]]
+      let versions: [String:String]
+      let covers: [String]
+      let pair: [String]
+      let joined: Bool
+      let prediction: Bool?
+    }
+    private var automatic = [[String]]()
+    private var covers = Set<String>()
+    private var shadow = [Float]()
+    private var disagreements = 0
+    // Never serialize the training history or its file versions into WebKit.
+    private func publicJournal() throws -> Any {
+      var value = journal
+      value.edits = nil
+      return try encoded(value)
+    }
+    private func wall() -> [String:Any] {
+      ["stacks": stacks, "covers": Array(covers), "canUndo": !(journal.edits ?? []).isEmpty]
     }
     private var journal = Journal()
     private func encoded<T: Encodable>(_ x: T) throws -> Any {
@@ -84,19 +171,18 @@
     }
     func perform(
       _ args: [String: Any], root: EventAssetSupport.VerifiedRoot, store: RawDumpEventStore,
-      device: String, id: String
+      device: String, id: String, vault: inout RollVault
     ) throws -> [String: Any] {
       lock.lock()
       defer { lock.unlock() }
       guard let action = args["action"] as? String, let owner = args["owner"] as? String,
         !owner.isEmpty, owner.count <= 200, root.isStillCurrent()
       else { throw SearchError.invalid }
-      let key = SHA256.hash(
-        data: Data("\(device):\(id):\(root.identity.device):\(root.identity.inode):\(owner)".utf8)
-      ).map { String(format: "%02x", $0) }.joined()
+      let key = RollVault.identity(root,device,id,owner)
+      guard vault.scope == "camera-roll:" + key else { throw SearchError.stale }
       let directory = store.indexURL.deletingLastPathComponent().appendingPathComponent(
         "RollLab/" + key)
-      let db = PrintStore(directory: directory)
+      let marker = directory.appendingPathComponent("vault-imported")
       let file = directory.appendingPathComponent("journal.json")
       let modified = try store.indexURL.resourceValues(forKeys: [.contentModificationDateKey])
         .contentModificationDate
@@ -105,7 +191,7 @@
         guard let scan = store.readIndex(), scan.matches(deviceId: device, sourceId: id),
           let url = Bundle.main.url(forResource: "divisions", withExtension: "mp02")
         else { throw SearchError.stale }
-        let visits = try RollPlaces(Data(contentsOf: url, options: .mappedIfSafe)).visits(scan)
+        let (visits, places) = try RollPlaces(Data(contentsOf: url, options: .mappedIfSafe)).browse(scan)
         index = scan
         scope = key
         stamp = modified
@@ -114,35 +200,53 @@
         versions = [:]
         bursts = [:]
         ids = scan.events.flatMap { $0.itemIds }
-        var last: Date?
-        var burst = 0
-        for item in ids.compactMap({ scan.itemCache[$0] }).sorted(by: {
-          $0.timestamp < $1.timestamp
-        }) {
+        for item in ids.compactMap({ scan.itemCache[$0] }) {
           versions[item.id] = "\(item.fileModTime ?? -1):\(item.byteSize ?? 0)"
-          if last == nil || item.timestamp.timeIntervalSince(last!) > 3 { burst += 1 }
-          bursts[item.id] = burst
-          last = item.timestamp
         }
         for (i, v) in visits.enumerated() { for e in v.events { trips[e] = i } }
-        var cp = try db.load() ?? Checkpoint(source: key, signature: signature, rows: [:])
-        if cp.signature != signature || cp.source != key {
-          cp = Checkpoint(source: key, signature: signature, rows: [:])
+        times = Dictionary(uniqueKeysWithValues: ids.compactMap { id in
+          scan.itemCache[id].map { (id,$0.timestamp.timeIntervalSince1970) }
+        })
+        ids.sort { a,b in
+          times[a] == times[b] ? a < b : (times[a] ?? 0) > (times[b] ?? 0)
         }
-        let cachedCount = cp.rows.count
+        shards = Dictionary(grouping: ids, by: RollVault.shard)
+        let fm = FileManager.default
+        let migrate = !fm.fileExists(atPath: marker.path)
+        var cp = Checkpoint(source:key,signature:signature,rows:[:])
+        if migrate, fm.fileExists(atPath: directory.appendingPathComponent("visual.sqlite").path),
+          let previous = try PrintStore(directory:directory).load(), previous.signature == signature,
+          previous.source == key { cp = previous }
+        for name in shards.keys {
+          if let page = try vault.read(name, as: Checkpoint.self),
+            page.source == key, page.signature == signature {
+            cp.rows.merge(page.rows) { _, newer in newer }
+          }
+        }
         cp.rows = cp.rows.filter {
           versions[$0.key] == $0.value.version && $0.value.bytes.count == 4608
         }
-        if cachedCount == 0 || cachedCount != cp.rows.count { try db.save(cp, changed: nil) }
+        journal = try vault.read("journal",as:Journal.self) ?? Journal()
+        if migrate {
+          if vault.records["journal"] == nil, fm.fileExists(atPath:file.path) {
+            journal = try JSONDecoder().decode(Journal.self, from:Data(contentsOf:file))
+          }
+          try savePages(cp, Set(shards.keys), &vault)
+          try vault.write(journal,"journal")
+          try fm.createDirectory(at:directory,withIntermediateDirectories:true)
+          try Data().write(to:marker,options:.atomic)
+        }
         checkpoint = cp
-        journal =
-          FileManager.default.fileExists(atPath: file.path)
-          ? try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file)) : Journal()
+        regroup()
         token = UUID().uuidString
-        return [
-          "token": token, "visits": try encoded(visits), "journal": try encoded(journal),
-          "ready": cp.rows.count, "total": ids.count,
-        ]
+        var reply = wall()
+        reply["token"] = token
+        reply["visits"] = try encoded(visits)
+        reply["places"] = try encoded(places)
+        reply["journal"] = try publicJournal()
+        reply["ready"] = cp.rows.count
+        reply["total"] = ids.count
+        return reply
       }
       guard !token.isEmpty, args["token"] as? String == token, key == scope, stamp == modified,
         let scan = index, checkpoint != nil
@@ -151,6 +255,25 @@
       let seeds = args["seeds"] as? [String] ?? []
       guard seeds.count <= 20, valid(seeds) else { throw SearchError.invalid }
       switch action {
+      case "stack":
+        var next = journal
+        var edits = next.edits ?? []
+        if args["operation"] as? String == "undo" {
+          guard !edits.isEmpty else { throw SearchError.invalid }
+          edits.removeLast()
+        } else {
+          edits.append(try change(args))
+        }
+        next.edits = edits
+        try vault.write(next, "journal")
+        journal = next
+        applyEdits()
+        return wall()
+      case "stackEvaluation":
+        let scored = (journal.edits ?? []).filter { $0.prediction != nil }
+        return ["decisions": journal.edits?.count ?? 0, "scored": scored.count,
+                "correct": scored.filter { $0.prediction == $0.joined }.count,
+                "trained": !shadow.isEmpty, "disagreements": disagreements]
       case "save":
         var next = journal
         if let raw = args["book"] as? [String: Any] {
@@ -158,11 +281,21 @@
             Book.self, from: JSONSerialization.data(withJSONObject: raw))
           let members = Set(book.ids)
           guard UUID(uuidString: book.id) != nil, !book.title.isEmpty, book.title.count <= 120,
+            ["Example", "Discovery"].contains(book.lens ?? "Example"),
+            ["all", "near", "trip"].contains(book.area ?? "all"),
+            (book.seeds ?? []).count <= 20, valid(book.seeds ?? []),
+            (book.previews ?? []).count <= 6, valid(book.previews ?? []),
+            valid(book.excluded ?? []),
             !members.isEmpty, members.count == book.ids.count, valid(book.ids),
             book.notes.allSatisfy({ members.contains($0.key) && $0.value.count <= 5000 })
           else { throw SearchError.invalid }
           next.books.removeAll { $0.id == book.id }
           next.books.insert(book, at: 0)
+        } else if let groups = args["eventGroups"] as? [[String]] {
+          let anchors = groups.flatMap { $0 }
+          guard groups.allSatisfy({ $0.count >= 2 }), valid(anchors),
+                Set(anchors).count == anchors.count else { throw SearchError.invalid }
+          next.eventGroups = groups
         } else if let event = args["event"] as? String, trips[event] != nil,
           let label = args["label"] as? String, label.count <= 256
         {
@@ -170,10 +303,9 @@
         } else {
           throw SearchError.invalid
         }
-        try JSONEncoder().encode(next).write(to: file, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try vault.write(next,"journal")
         journal = next
-        return ["journal": try encoded(journal)]
+        return ["journal": try publicJournal()]
       case "prepare":
         if encoder == nil {
           guard let url = Bundle.main.url(forResource: "encoder", withExtension: "mlmodelc") else {
@@ -203,12 +335,21 @@
           attempts += 1
           if attempts >= 12 { break }
         }
-        try db.save(checkpoint!, changed: changed)
+        do { try savePages(checkpoint!,Set(changed.map(RollVault.shard)),&vault) }
+        catch {
+          for item in changed { checkpoint!.rows.removeValue(forKey:item) }
+          throw error
+        }
         return ["ready": checkpoint!.rows.count, "skipped": failed.count, "total": ids.count]
+      case "wall":
+        regroup()
+        return wall()
       case "search":
         let no = args["negative"] as? [String] ?? []
         let omit = args["omit"] as? [String] ?? []
-        guard !seeds.isEmpty, no.count <= 40, valid(no), valid(omit) else {
+        let positives = args["kept"] as? [String] ?? []
+        guard !seeds.isEmpty, no.count <= ids.count, positives.count <= ids.count,
+          valid(positives), valid(no), valid(omit), Set(no).isDisjoint(with: positives + seeds) else {
           throw SearchError.invalid
         }
         let rows = checkpoint!.rows
@@ -232,22 +373,219 @@
             }
           }
         }
-        let exclude = Set((omit + seeds + no).compactMap { bursts[$0] })
+        let exclude = Set((omit + seeds + positives + no).compactMap { bursts[$0] })
         pool = pool.filter { rows[$0] != nil && !exclude.contains(bursts[$0] ?? -1) }
         let engine = args["engine"] as? String
-        return ["ids": Self.rank(pool, rows, seeds, no, engine, bursts)]
+        return ["ids": Self.rank(pool, rows, seeds, no, engine, bursts, kept: positives)]
       default: throw SearchError.invalid
       }
     }
+    private func savePages(_ cp:Checkpoint,_ pages:Set<String>,_ vault:inout RollVault) throws {
+      for page in pages {
+        var slice = Checkpoint(source:cp.source,signature:cp.signature,rows:[:])
+        for id in shards[page] ?? [] { slice.rows[id] = cp.rows[id] }
+        if !slice.rows.isEmpty { try vault.write(slice,page) }
+      }
+    }
+
+    private func regroup() {
+      automatic = Self.group(ids,times,checkpoint?.rows ?? [:])
+      applyEdits()
+    }
+
+    // Each edit freezes only the affected membership. An explicit singleton
+    // is a separation, not an invitation to join the same burst on rescan.
+    private func change(_ args: [String:Any]) throws -> StackEdit {
+      guard let op = args["operation"] as? String, let id = args["id"] as? String,
+            let n = bursts[id] else { throw SearchError.invalid }
+      let target = stacks[n]
+      var groups = [[String]](), pair = [String](), leads = [String]()
+      switch op {
+      case "merge":
+        guard let source = args["source"] as? [String], !source.isEmpty,
+              source.count <= ids.count, Set(source).count == source.count,
+              source.allSatisfy({ bursts[$0] != nil && bursts[$0] != n })
+        else { throw SearchError.invalid }
+        let touched = Set(source.compactMap { bursts[$0] })
+        let selected = Set(source)
+        var merged = target
+        for number in touched.sorted() {
+          let members = stacks[number]
+          if args["individual"] as? Bool == true {
+            merged += members.filter(selected.contains)
+            let rest = members.filter { !selected.contains($0) }
+            if !rest.isEmpty { groups.append(rest) }
+          } else { merged += members }
+        }
+        groups.append(merged)
+        pair = [source[0], id]
+        // Keep an explicit target cover; otherwise recalculate the middle.
+        leads = groups.compactMap { $0.first(where: covers.contains) }
+      case "cover", "remove", "ungroup":
+        guard target.count > 1 else { throw SearchError.invalid }
+        let rest = target.filter { $0 != id }
+        if op == "cover" {
+          groups = [target]
+          leads = [id]
+        } else {
+          groups = op == "remove" ? [rest, [id]] : target.map { [$0] }
+          if op == "remove", rest.count > 1 { leads = rest.filter(covers.contains) }
+          pair = [id,rest[0]]
+        }
+      default: throw SearchError.invalid
+      }
+      let values = Dictionary(uniqueKeysWithValues: groups.joined().map { ($0, versions[$0]!) })
+      return StackEdit(groups: groups, versions: values, covers: leads, pair: pair,
+                       joined: op == "merge", prediction: predict(pair))
+    }
+
+    private func applyEdits() {
+      var assignment = [String:Int]()
+      for (n,group) in automatic.enumerated() { for id in group { assignment[id] = n } }
+      var key = automatic.count
+      covers.removeAll()
+      var good = [[Float]](), bad = [[Float]]()
+      for edit in journal.edits ?? [] {
+        for group in edit.groups {
+          for id in group where versions[id] != nil && versions[id] == edit.versions[id] {
+            assignment[id] = key
+            covers.remove(id)
+            if edit.covers.contains(id) { covers.insert(id) }
+          }
+          key += 1
+        }
+        if edit.pair.allSatisfy({ versions[$0] == edit.versions[$0] }), let x = features(edit.pair) {
+          if edit.joined { good.append(x) } else { bad.append(x) }
+        }
+      }
+      var grouped = [Int:[String]](), order = [Int]()
+      for id in ids {
+        let k = assignment[id]!
+        if grouped[k] == nil { order.append(k) }
+        grouped[k, default: []].append(id)
+      }
+      stacks = order.compactMap { grouped[$0] }
+      covers = Set(stacks.filter { $0.count > 1 }.compactMap { $0.first(where: covers.contains) })
+      bursts.removeAll(keepingCapacity:true)
+      for (n,stack) in stacks.enumerated() { for id in stack { bursts[id]=n } }
+      // Observe only. Never feed the learned weights to group(), ranking,
+      // or cover selection. Refitting removes every trace of an undone vote.
+      shadow = good.isEmpty || bad.isEmpty ? [] : Self.direction(good,bad,6)
+      disagreements = 0
+      if !shadow.isEmpty {
+        for (a,b) in zip(ids,ids.dropFirst()) {
+          guard let decision = predict([a,b]) else { continue }
+          if decision != (assignment[a] == assignment[b]) { disagreements += 1 }
+        }
+      }
+    }
+    private func predict(_ pair: [String]) -> Bool? {
+      guard !shadow.isEmpty, let x = features(pair) else { return nil }
+      let score = zip(x,shadow).reduce(Float(0)) { $0 + $1.0 * $1.1 }
+      return abs(score) < 0.0001 ? nil : score > 0
+    }
+    private func features(_ pair: [String]) -> [Float]? {
+      guard pair.count == 2, let a = checkpoint?.rows[pair[0]], let b = checkpoint?.rows[pair[1]],
+            let t = times[pair[0]], let u = times[pair[1]] else { return nil }
+      var distance: Float = 0, located: Float = 0
+      if let p = index?.itemCache[pair[0]], let q = index?.itemCache[pair[1]],
+         let x = p.latitude, let y = p.longitude, let r = q.latitude, let s = q.longitude {
+        distance = 1 / (1 + Float(GeoMath.haversineKm(x,y,r,s)) * 10)
+        located = 1
+      }
+      return a.bytes.withUnsafeBytes { lhs in b.bytes.withUnsafeBytes { rhs in
+        func dot(_ start:Int, _ length:Int) -> Float {
+          var result:Float = 0
+          vDSP_dotpr(lhs.bindMemory(to:Float.self).baseAddress! + start, 1,
+                     rhs.bindMemory(to:Float.self).baseAddress! + start, 1, &result, vDSP_Length(length))
+          return result
+        }
+        return [dot(0,384), dot(384,768), 1 / (1 + Float(abs(t-u))/60), distance, located, 1]
+      }}
+    }
+    // Compare against the lead, not the previous frame: a slow pan must
+    // not chain a whole walk into one photograph. Exact prints can recur
+    // much later. Missing prints are always visible in their own right.
+    static func group(_ ordered:[String],_ times:[String:TimeInterval],_ rows:[String:PrintRow]) -> [[String]] {
+      var groups = [[String]]()
+      var exact = [Data:Int]()
+      for id in ordered {
+        var match:Int?
+        if let row=rows[id] {
+          match=exact[row.bytes]
+          if match == nil,let now=times[id] {
+            for n in groups.indices.reversed().prefix(32) {
+              let lead=groups[n][0]
+              guard let t=times[lead] else {continue}
+              let seconds=abs(t-now)
+              if seconds>120 {break}
+              guard let other=rows[lead] else {continue}
+              let same=row.bytes.withUnsafeBytes { a in other.bytes.withUnsafeBytes { b in
+                func similarity(_ start:Int,_ width:Int)->Float {
+                  var score:Float=0
+                  vDSP_dotpr(a.bindMemory(to:Float.self).baseAddress!+start,1,
+                    b.bindMemory(to:Float.self).baseAddress!+start,1,&score,vDSP_Length(width))
+                  return score
+                }
+                let dino = similarity(0,384), vision = similarity(384,768)
+                // A photographer can spend a minute reconsidering one
+                // composition. Allow an exposure shift in either encoder,
+                // but neither a shared subject nor a quick shutter alone
+                // is enough. Longer gaps still require near-identity.
+                if seconds <= 90 {
+                  return dino >= 0.72 && vision >= 0.66 && dino + vision >= 1.50
+                }
+                return dino >= 0.965 && vision >= 0.95
+              }}
+              if same { match=n; break }
+            }
+          }
+          exact[row.bytes]=match ?? groups.count
+        }
+        if let match {groups[match].append(id)} else {groups.append([id])}
+      }
+      return groups
+    }
+
+    // Fit a small class-balanced linear model over fixed embeddings. Each
+    // class gets one vote, however many more dismissals than keeps there are.
+    // Refit from scratch so Undo removes a choice's entire contribution.
+    static func direction(_ good:[[Float]],_ bad:[[Float]],_ width:Int)->[Float] {
+      var w=[Float](repeating:0,count:width)
+      for _ in 0..<16 {
+        var delta=w.map { -0.08 * $0 }
+        for (samples,sign):([[Float]],Float) in [(good,1),(bad,-1)] where !samples.isEmpty {
+          for x in samples {
+            var d:Float=0
+            vDSP_dotpr(w,1,x,1,&d,vDSP_Length(width))
+            var scale=sign / Float(samples.count) / (1+exp(sign*d))
+            delta.withUnsafeMutableBufferPointer { buf in
+              vDSP_vsma(x,1,&scale,buf.baseAddress!,1,buf.baseAddress!,1,vDSP_Length(width))
+            }
+          }
+        }
+        for i in w.indices {w[i]+=delta[i]}
+      }
+      return Retrieval.unit(w)
+    }
     static func rank(
       _ pool: [String], _ rows: [String: PrintRow], _ seeds: [String], _ no: [String],
-      _ engine: String?, _ bursts: [String: Int]
+      _ engine: String?, _ bursts: [String: Int], kept:[String]=[]
     ) -> [String] {
       var fusion = [String: Double]()
       for (offset, width) in [(0, 384), (384, 768)] {
         if (engine == "dino" && offset > 0) || (engine == "vision" && offset == 0) { continue }
-        let good = seeds.compactMap { rows[$0]?.vector }
-        let bad = no.compactMap { rows[$0]?.vector }
+        func examples(_ ids:[String])->[[Float]] {
+          var seen=Set<String>()
+          return ids.compactMap { id in
+            guard seen.insert(id).inserted, let row=rows[id] else {return nil}
+            return row.bytes.withUnsafeBytes { Array($0.bindMemory(to: Float.self)[offset..<(offset+width)]) }
+          }
+        }
+        let good = examples(seeds)
+        let train = examples(seeds+kept)
+        let bad = examples(no)
+        let learned = bad.isEmpty && train.count<=1 ? nil : direction(train,bad,width)
         var scores = [String: Float]()
         for id in pool {
           scores[id] = rows[id]!.bytes.withUnsafeBytes { raw in
@@ -255,11 +593,13 @@
             func cosine(_ v: [Float]) -> Float {
               v.withUnsafeBufferPointer { buf in
                 var result: Float = 0
-                vDSP_dotpr(vector, 1, buf.baseAddress! + offset, 1, &result, vDSP_Length(width))
+                vDSP_dotpr(vector, 1, buf.baseAddress!, 1, &result, vDSP_Length(width))
                 return result
               }
             }
-            return (good.map(cosine).max() ?? 0) - 0.25 * max(0, bad.map(cosine).max() ?? 0)
+            let anchor=good.map(cosine).max() ?? 0
+            guard let learned else {return anchor}
+            return 0.55*anchor + 0.45*cosine(learned)
           }
         }
         let order = pool.sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0]! > scores[$1]! }

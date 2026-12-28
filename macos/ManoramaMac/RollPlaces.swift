@@ -99,7 +99,12 @@
     struct Visit: Codable {
       let events: [String], names: [String], pick: Int, area: Int
     }
-    func visits(_ index: EventIndex) -> [Visit] {
+    struct Place: Codable {
+      let key: Int, name: String, ids: [String], children: [Place]
+    }
+    // A journey is useful for search scope, not for deciding where each
+    // picture belongs. A train ride may cross several borders in one event.
+    func browse(_ index: EventIndex) -> (visits: [Visit], places: [Place]) {
       var paths = [String: [Int]]()
       var days = [Int: Set<Int>]()
       var months = [Int: Set<Int>]()
@@ -149,7 +154,7 @@
         }
         lastAway = home ? nil : e.endDate
       }
-      return units.compactMap { events, votes in
+      let visits: [Visit] = units.compactMap { events, votes in
         var current = votes
         var names = [String]()
         var nodes = [Int]()
@@ -177,6 +182,58 @@
         return names.isEmpty
           ? nil : Visit(events: events, names: names, pick: pick, area: nodes[pick])
       }
+      let ordered = index.events.sorted { $0.startDate > $1.startDate }
+        .flatMap { $0.itemIds }.filter { paths[$0]?.contains(where: { $0 >= 0 }) == true }
+      func sorted(_ groups: [Int: [String]]) -> [(key: Int, value: [String])] {
+        groups.sorted { a, b in
+          a.value.count == b.value.count ? a.key < b.key : a.value.count > b.value.count
+        }
+      }
+      func place(_ key: Int, _ ids: [String], _ levels: [Int]) -> Place {
+        let parts = Dictionary(grouping: ids) { id in
+          levels.map { paths[id]![$0] }.first { node in
+            node >= 0 && node != key && points[node].name != points[key].name
+              && !points[node].name.lowercased().hasSuffix(" ward")
+          } ?? -1
+        }
+        let children = sorted(parts).compactMap { node, members -> Place? in
+          guard node >= 0, members.count < ids.count else { return nil }
+          return place(node, members, [])
+        }
+        return Place(key: key, name: points[key].name, ids: ids, children: children)
+      }
+      var places = [Place]()
+      let regions = Dictionary(grouping: ordered) { id in
+        let p = paths[id]!
+        return p[1] >= 0 ? p[1] : (p[2] >= 0 ? p[2] : (p[0] >= 0 ? p[0] : p.last { $0 >= 0 }!))
+      }
+      for (region, ids) in regions {
+        let cities = sorted(Dictionary(grouping: ids) { paths[$0]![2] })
+        // Keep substantial cities in their own right. A trip spread over
+        // towns and villages reads as one region, not a directory of stops.
+        // Coastal holidays are remembered by the state even when the
+        // nearest city happens to win nearly every GPS vote.
+        let regional = points[region].kind == 4 && ["Goa", "Kerala"].contains(points[region].name)
+        let anchors = cities.filter { city, photos in
+          !regional && city >= 0 && dataClass[city] == 1
+            && (known(city) || photos.count * 5 >= ids.count * 3)
+        }.map { $0.key }
+        let groups = Dictionary(grouping: ids) { id in
+          let city = paths[id]![2]
+          guard city >= 0 else { return region }
+          if anchors.contains(city) { return city }
+          let p = points[city]
+          return anchors.first {
+            GeoMath.haversineKm(p.lat, p.lon, points[$0].lat, points[$0].lon) < 28
+          } ?? region
+        }
+        for (node, photos) in groups {
+          places.append(place(node, photos, node == region ? [2, 3, 4] : [3, 4, 2]))
+        }
+      }
+      return (visits, places.sorted {
+        $0.ids.count == $1.ids.count ? $0.key < $1.key : $0.ids.count > $1.ids.count
+      })
     }
   }
 #endif
