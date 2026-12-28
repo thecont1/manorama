@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import { beginEventDragSession } from '../../app/components/events/drag-chip'
+import { GalleryMark } from '../../app/components/events/GalleryMarks'
 import {
   deviceEventPresentation,
   eventClusterGroups,
@@ -90,6 +91,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
       </span>
       <strong>{span}</strong><span class="m-note">{formatEventFrameCount(cluster, presentation)}{clubbed ? ' · clubbed' : ''}</span>
     </button>
+    <GalleryMark id={cluster.coverItemId} cover />
     {clubbed ? <button type="button" class="event-card-unmerge" onClick={() => onUnmerge(cluster)}>Ungroup</button> : null}
   </li>
 }

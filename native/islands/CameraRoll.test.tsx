@@ -313,6 +313,20 @@ describe('Camera Roll Library mode', () => {
     } finally { Capacitor.getPlatform = platform }
   })
 
+  test('marking an event cover on touch selects only that photograph for a linked gallery', async () => {
+    const deps = fake()
+    let received: string[] = []
+    render(<CameraRoll client={deps.client} onCreateGallery={creation=>{ received = creation.ids }} />,root)
+    await until(()=>root.querySelectorAll('.event-card .roll-bookmark').length === 2)
+    root.querySelector<HTMLButtonElement>(`[data-event-card="${second.id}"] .roll-bookmark`)!.click()
+    await until(()=>!!button('Review (1)'))
+    expect(deps.requests.some(request=>request.purpose==='viewer')).toBe(false)
+    button('Create gallery').click()
+    await until(()=>!!root.querySelector('.event-create-sheet'))
+    root.querySelector<HTMLButtonElement>('.event-create-actions .admin-button--solid')!.click()
+    await until(()=>received.length === 1)
+    expect(received).toEqual([second.coverItemId])
+  })
   test('opening the mode scans once, lists every event, and the viewer returns to its card', async () => {
     const deps = fake()
     let closed = false

@@ -1,3 +1,4 @@
+@import '../../app/styles/roll-marks.css';
 .event-curation { position: fixed; inset: 0; z-index: 100; isolation: isolate; background: var(--bg, #0a0a0a); color: var(--text, #eee); }
 .event-curation .gallery-shell { min-height: 100%; }
 .event-section { container: events / inline-size; }
