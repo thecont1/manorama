@@ -276,6 +276,7 @@ export default function RollStudio({
   const top = useRef<HTMLDivElement>(null)
   const writes = useRef(Promise.resolve())
   const pending = useRef(false)
+  const drafts = useRef(new Map<string, Book>())
   const engine = enginePreference()
   const captions = useMemo(() => {
     const map = new Map<string, string>()
@@ -316,7 +317,14 @@ export default function RollStudio({
     setLimit(24)
     top.current?.scrollIntoView?.({ block: 'start' })
   }
-  function openBook(next: Book | null) {
+  function openBook(wanted: Book | null) {
+    // The journal lags a save in flight; its copy would undo that change.
+    const next = wanted && (drafts.current.get(wanted.id) ?? wanted)
+    // Nothing about the query changes, so nothing would refill the results.
+    if (next && next.id === book?.id) {
+      top.current?.scrollIntoView?.({ block: 'start' })
+      return
+    }
     reset()
     setBook(next)
     setShowKeptFrames(false)
@@ -327,10 +335,12 @@ export default function RollStudio({
     go(next)
   }
   function store(next: Book) {
+    drafts.current.set(next.id, next)
     setBook(next)
     writes.current = writes.current.then(async () => {
       try {
         const { journal } = await call<{ journal: Journal }>('save', { book: next })
+        if (drafts.current.get(next.id) === next) drafts.current.delete(next.id)
         if (live.current) {
           setSession((s) => s && { ...s, journal })
           retry((old) => (old?.id === next.id ? null : old))
@@ -346,7 +356,7 @@ export default function RollStudio({
     if (!e) return
     const place = session.places?.find((p) => p.ids.includes(ids[0]))?.name ?? captions.get(e.id)
     const title = [place, formatEventDateSpan(e)].filter(Boolean).join(' · ').slice(0, 120)
-    const same = session.journal.books.find(
+    const same = [...drafts.current.values(), ...session.journal.books].find(
       (b) => b.lens === lens && ids.length === 1 && b.seeds?.length === 1 && b.seeds[0] === ids[0]
     )
     if (same && !variation) {

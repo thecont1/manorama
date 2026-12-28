@@ -1079,7 +1079,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 }
 .basket-print img {
   display: block; width: auto; height: auto; object-fit: contain; border: 3px solid #faf8f3;
-  border-radius: 4px; box-shadow: 0 2px 8px #0007; box-sizing: border-box;
+  box-sizing: border-box;
 }
 .basket-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .basket-actions .admin-button { font-size: .85rem; padding-inline: 12px; }

@@ -42,14 +42,33 @@ export function useStackGesture(editor: StackEditor | undefined, scope: unknown,
     select([])
     return clear
   }, [scope, editor?.index, individual])
+  // The overlay stack takes Escape at the document, ahead of any tile, and
+  // WebKit leaves focus on the page after a click. Claim it at the window,
+  // but only while the selection is on the surface the reader can reach.
+  useEffect(() => {
+    if (!selection.length) return
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return
+      const reachable = [...document.querySelectorAll<HTMLElement>('[data-stack-selected]')]
+        .some(tile => selection.includes(tile.dataset.stackFrame!) && !tile.closest('[inert]'))
+      if (!reachable) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      select([])
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [selection])
   return (id: string, open: () => void) => {
     if (!editor) return { onClick: open }
     const selected = selection.includes(id)
     const toggle = () => select(selected ? selection.filter(value => value !== id) : [...selection, id])
     const merge = (source: string[], destination = id) => {
+      // Keep the selection: the same merge can be tried once this one lands.
+      if (editor.busy) return
       const key = editor.index.get(destination)?.key ?? destination
       const ids = source.filter(value => (editor.index.get(value)?.key ?? value) !== key)
-      if (ids.length && !editor.busy) editor.edit('merge', destination, ids, individual)
+      if (ids.length) editor.edit('merge', destination, ids, individual)
       select([])
       clear()
     }
@@ -128,7 +147,7 @@ export function useStackGesture(editor: StackEditor | undefined, scope: unknown,
         const escape = (key: KeyboardEvent) => {
           if (key.key !== 'Escape') return
           key.preventDefault()
-          key.stopPropagation()
+          key.stopImmediatePropagation()
           clear()
         }
         cancel.current = () => {
@@ -137,13 +156,13 @@ export function useStackGesture(editor: StackEditor | undefined, scope: unknown,
           document.removeEventListener('pointermove', move, true)
           document.removeEventListener('pointerup', up, true)
           document.removeEventListener('pointercancel', clear, true)
-          document.removeEventListener('keydown', escape, true)
+          window.removeEventListener('keydown', escape, true)
           window.removeEventListener('blur', clear)
         }
         document.addEventListener('pointermove', move, true)
         document.addEventListener('pointerup', up, true)
         document.addEventListener('pointercancel', clear, true)
-        document.addEventListener('keydown', escape, true)
+        window.addEventListener('keydown', escape, true)
         window.addEventListener('blur', clear)
       },
     }

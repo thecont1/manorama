@@ -1,6 +1,8 @@
-import { useRef } from 'hono/jsx'
+import { useLayoutEffect, useRef, useState } from 'hono/jsx'
 
 export type Explore = (id: string, lens: 'Example' | 'Discovery') => void
+
+type Choices = [string, () => void][]
 
 // A native dialog floats above the wall's clipping and the viewer's controls.
 export function PhotoChoices({
@@ -11,19 +13,30 @@ export function PhotoChoices({
 }: {
   id: string
   explore?: Explore
-  extra?: [string, () => void][]
+  /** A viewer's menu can be opened on a neighbour, so it asks by id. */
+  extra?: Choices | ((id: string) => Choices)
   title?: string
 }) {
   const box = useRef<HTMLDialogElement>(null)
-  const subject = useRef<string | null>(null)
-  const choices: [string, () => void][] = []
+  // Captured when the menu opens: the strip can move on beneath it.
+  const [at, open] = useState<{ id: string; x: number; y: number; flip: number } | null>(null)
+  const subject = at?.id ?? id
+  useLayoutEffect(() => {
+    const panel = box.current
+    if (!at || !panel) return
+    if (!panel.open) panel.showModal()
+    panel.style.left = Math.max(8, Math.min(window.innerWidth - panel.offsetWidth - 8, at.x)) + 'px'
+    panel.style.top =
+      Math.max(8, at.y + panel.offsetHeight < window.innerHeight - 8 ? at.y : at.flip - panel.offsetHeight) + 'px'
+  }, [at])
+  const choices: Choices = []
   if (explore) {
     choices.push(
-      ['More like this…', () => explore(subject.current ?? id, 'Example')],
-      ['Discovery', () => explore(subject.current ?? id, 'Discovery')]
+      ['More like this…', () => explore(subject, 'Example')],
+      ['Discovery', () => explore(subject, 'Discovery')]
     )
   }
-  choices.push(...extra)
+  choices.push(...(typeof extra === 'function' ? extra(subject) : extra))
   return (
     <>
       <button
@@ -32,20 +45,15 @@ export function PhotoChoices({
         aria-label={title}
         aria-haspopup="dialog"
         onClick={(e) => {
-          const panel = box.current!
           const trigger = e.currentTarget as HTMLElement
           const rect = trigger.getBoundingClientRect()
-          subject.current = trigger.dataset.contextPhoto ?? id
-          const x = e.button === 2 ? e.clientX : rect.right - 232
-          const y = e.button === 2 ? e.clientY : rect.bottom
-          panel.showModal()
-          panel.style.left =
-            Math.max(8, Math.min(window.innerWidth - panel.offsetWidth - 8, x)) + 'px'
-          panel.style.top =
-            Math.max(
-              8,
-              y + panel.offsetHeight < window.innerHeight - 8 ? y : (e.button === 2 ? y : rect.top) - panel.offsetHeight
-            ) + 'px'
+          const pointer = e.button === 2
+          open({
+            id: trigger.dataset.contextPhoto ?? id,
+            x: pointer ? e.clientX : rect.right - 232,
+            y: pointer ? e.clientY : rect.bottom,
+            flip: pointer ? e.clientY : rect.top,
+          })
         }}
       >
         •••

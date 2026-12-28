@@ -310,7 +310,7 @@ export default function EventCurationViewer({ startInViewer, displayTitle, onExa
         </div>
         <span class="event-curation-divider" aria-hidden="true" />
         <div class="event-curation-act">
-          {currentId && onExample ? <PhotoChoices id={currentId} extra={stackChoices(stackEditor,currentId)} explore={(id,lens)=>{closeViewer(); onExample(id,lens)}}/> : null}
+          {currentId && onExample ? <PhotoChoices id={currentId} extra={(id) => stackChoices(stackEditor,id)} explore={(id,lens)=>{closeViewer(); onExample(id,lens)}}/> : null}
           {currentId && clientRotate ? <button type="button" class="event-curation-rotate" disabled={rotateBusy !== null}
             title="Rotate photograph clockwise"
             onClick={() => rotate(currentId)}>{rotateBusy === currentId ? 'Rotating…' : 'Rotate'}</button> : null}

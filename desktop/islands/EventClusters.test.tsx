@@ -3,13 +3,14 @@ import { readFileSync } from 'node:fs'
 import { Window } from 'happy-dom'
 import { useState } from 'hono/jsx'
 import { render } from 'hono/jsx/dom'
-import { overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
+import { overlayDepth, pushOverlay, releaseAllOverlays } from '../../app/lib/overlay-stack'
 import type { EventAssetRequest, EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
 import { createEventClustering, type RawDumpBridge } from '../lib/event-clustering'
 import CameraRoll, { CameraRollFolderAction, LibraryPlaces } from './EventClusters'
 import EventCurationViewer, { eventCurationImages } from '../../app/components/events/EventCurationViewer'
 import { eventClusterGroups } from '../../packages/core/event-clustering'
 import RollStudio from './RollStudio'
+import { PhotoChoices } from '../../app/components/events/PhotoChoices'
 import { indexStacks, leadFrame, wallStacks } from '../../app/components/events/roll-stacks'
 import { useStackGesture, type StackEditor } from '../../app/components/events/StackControls'
 import { LibraryRail } from './LibraryRail'
@@ -288,6 +289,107 @@ describe('Camera Roll controls', () => {
     click(button('Undo'))
     await until(()=>root.querySelectorAll('.roll-open').length===2)
     expect(edits[1].operation).toBe('undo')
+  })
+  test('Escape clears a stack selection before the picker, and a busy merge keeps it', async () => {
+    const edits: unknown[][] = []
+    let closed = 0, busy = true
+    const base = {index: indexStacks(), canUndo: false, notice: '', edit: (...args: unknown[]) => edits.push(args)}
+    function Wall() {
+      const gesture = useStackGesture({...base, busy}, 'place')
+      return <div class="roll-wall">{['a','b'].map(id => <button key={id} {...gesture(id, () => {})}>{id}</button>)}</div>
+    }
+    render(<Wall />,root)
+    await settle()
+    const release = pushOverlay({host:root,onEscape:()=>{closed++}})
+    const chosen = () => root.querySelectorAll('[data-stack-selected]').length
+    const key = async (el: Element, name: string) => {
+      el.dispatchEvent(new dom.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}) as unknown as Event)
+      await settle()
+    }
+    await key(buttons()[0],'m')
+    await key(buttons()[1],'m')
+    expect(edits).toEqual([])
+    expect(chosen()).toBe(1)
+    await key(dom.document.body as unknown as Element,'Escape')
+    expect([chosen(),closed]).toEqual([0,0])
+    await key(dom.document.body as unknown as Element,'Escape')
+    expect(closed).toBe(1)
+    release()
+  })
+  test('a viewer menu acts on the photograph under the pointer, then on its own again', async () => {
+    const acted: string[] = []
+    render(<PhotoChoices id="current" extra={id => [['Ungroup', () => acted.push(id)]]} />,root)
+    await settle()
+    const dots = root.querySelector<HTMLButtonElement>('.roll-dots')!
+    dots.dataset.contextPhoto = 'side'
+    click(dots)
+    delete dots.dataset.contextPhoto
+    await settle()
+    click(button('Ungroup'))
+    click(dots)
+    await settle()
+    click(button('Ungroup'))
+    expect(acted).toEqual(['side','current'])
+  })
+  test('saved event groups survive a re-scan, and a merge made before the index opens says so', async () => {
+    const wasLab = globals.__ROLL_LAB__
+    globals.__ROLL_LAB__ = true
+    const groups = [[second.coverItemId, first.coverItemId]]
+    let opens = 0
+    ;(dom as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: async (command: string) => {
+      if (command === 'vault_list') return []
+      if (command !== 'roll_lab') return null
+      if (++opens > 1) return new Promise(() => {})
+      return { vaultScope: 'camera-roll:' + 'a'.repeat(64), token: 's', ready: 0, total: 3, places: [], visits: [],
+        stacks: [], journal: { books: [], labels: {}, eventGroups: groups } }
+    } }
+    try {
+      const deps = fake()
+      const actionsRef = { current: null } as NonNullable<Parameters<typeof CameraRoll>[0]['actionsRef']>
+      await mountMode(deps, { owner: 'test', actionsRef })
+      await until(() => root.querySelectorAll('.event-card').length === 1)
+      void actionsRef.current!.rescan()
+      await until(() => opens === 2)
+      expect(root.querySelectorAll('.event-card').length).toBe(1)
+      click(button('Ungroup'))
+      await settle()
+      expect(root.textContent).toContain('Camera Roll is still opening')
+      expect(root.querySelectorAll('.event-card').length).toBe(1)
+    } finally { globals.__ROLL_LAB__ = wasLab }
+  })
+  test('reopening a collection keeps its matches and a note still being saved', async () => {
+    const seed = first.itemIds[0], match = second.coverItemId
+    const kept = {id:'11111111-1111-4111-8111-111111111111',title:'Trees',ids:[seed],notes:{},lens:'Example',seeds:[seed]}
+    const other = {...kept,id:'22222222-2222-4222-8222-222222222222',title:'Poles'}
+    let hold = false
+    const saves: Record<string,unknown>[] = []
+    const send = async <T,>(_command:string, raw?:unknown):Promise<T> => {
+      const args = raw as Record<string,unknown>
+      if (args.action === 'open') return {token:'s',journal:{books:[kept,other],labels:{}},ready:3,total:3,
+        places:[],visits:[],stacks:[]} as T
+      if (args.action === 'search') return {ids:[match]} as T
+      if (hold) return new Promise<T>(()=>{})
+      saves.push(args.book as Record<string,unknown>)
+      return {journal:{books:[kept,other],labels:{}}} as T
+    }
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={null} marked={[]} onOpen={()=>{}} onMark={()=>{}}><span>Events</span></RollStudio>,root)
+    await until(()=>!!button('Trees'))
+    click(button('Trees'))
+    await until(()=>!!button('Keep'))
+    click(button('Trees'))
+    await settle()
+    expect(button('Keep')).toBeTruthy()
+    hold = true
+    click(button('Keep'))
+    await settle()
+    const size = root.querySelectorAll('.roll-tile').length
+    click(button('Poles'))
+    await settle()
+    click(button('Trees'))
+    await settle()
+    expect(button('Keep')).toBeFalsy()
+    expect(root.querySelectorAll('.roll-tile').length).toBe(size)
   })
   test('a photograph starts a live collection without a form; feedback and notes survive browsing places', async () => {
     const calls: Record<string,unknown>[] = []

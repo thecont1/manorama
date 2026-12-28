@@ -22,8 +22,7 @@ body .event-curation .m-chrome--bottom { bottom: calc(env(safe-area-inset-bottom
   position: fixed; z-index: 48; inset-inline: 0; margin-inline: auto;
   bottom: calc(16px + env(safe-area-inset-bottom)); width: fit-content;
   max-width: calc(100% - 16px); padding: 5px; border-radius: 28px;
-  background: #151515; color: #fff; border: 1px solid #ffffff38;
-  font-size: 14px; box-shadow: 0 3px 16px #0005;
+  background: #151515; color: #fff; font-size: 14px;
 }
 .camera-roll-mode .roll-selection button {
   font: inherit; font-weight: 550; color: inherit; background: transparent;
@@ -35,7 +34,7 @@ body .event-curation .m-chrome--bottom { bottom: calc(env(safe-area-inset-bottom
 @media (hover: none) {
   .camera-roll-mode .roll-bookmark { opacity: 1; pointer-events: auto; width: 44px; height: 44px; }
   .camera-roll-mode .event-curation-cell .event-cell-actions { display: flex; opacity: 1; pointer-events: auto; }
-  .camera-roll-mode .event-curation-cell .event-cell-action { width: 36px; height: 36px; }
+  .camera-roll-mode .event-curation-cell .event-cell-action { width: 44px; height: 44px; }
   .camera-roll-mode .event-curation-cell .event-cell-action:not([aria-pressed]) { display: none; }
   .camera-roll-mode .roll-selection button { padding-inline: 9px; min-height: 44px; }
 }

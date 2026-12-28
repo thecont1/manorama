@@ -374,8 +374,23 @@ export default function CameraRoll({ owner, client, native, presentation, action
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
   const [example, setExample] = useState<{ id:string; lens:'Example'|'Discovery'; revision:number } | null>(null)
-  const lab = typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ && owner && events.scan && !events.busy && !events.stale
+  const experiment = typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ && !!owner
+  const lab = experiment && events.scan && !events.busy && !events.stale
   const [editor, setEditor] = useState<RollEditor>()
+  // The studio unmounts for every re-scan. Keep what it last said, so saved
+  // groups and stacks stay on the wall until the next session opens.
+  const [saved, setSaved] = useState<{ owner?: string; editor: RollEditor } | null>(null)
+  const [notReady, setNotReady] = useState(false)
+  const receiveEditor = (next: RollEditor | undefined) => {
+    setEditor(next)
+    if (next) { setSaved({ owner, editor: next }); setNotReady(false) }
+  }
+  const known = editor ?? (saved?.owner === owner ? saved?.editor : undefined)
+  useEffect(() => {
+    if (!notReady) return
+    const timer = setTimeout(() => setNotReady(false), 5500)
+    return () => clearTimeout(timer)
+  }, [notReady])
   const position = useRef<RollPosition | null>(null)
   const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number; expanded: boolean; direct?: boolean; title?: string } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -386,15 +401,16 @@ export default function CameraRoll({ owner, client, native, presentation, action
   }, [selectedIds.size])
   const [temporary, setMerges] = useState<EventMergeMap>({})
   const merges = useMemo(() => {
-    if (!lab || !editor || !events.scan) return temporary
+    if (!experiment) return temporary
+    if (!known || !events.scan) return {}
     const eventOf = new Map(events.scan.clusters.flatMap(e => e.itemIds.map(id => [id,e.id] as const)))
     let joined: EventMergeMap = {}
-    for (const anchors of editor.eventGroups) {
+    for (const anchors of known.eventGroups) {
       const ids = anchors.map(id => eventOf.get(id)).filter((id): id is string => !!id)
       for (const id of ids.slice(1)) joined = mergeEventClusterIds(joined, ids[0], id)
     }
     return joined
-  }, [temporary, lab, editor?.eventGroups, events.scan])
+  }, [temporary, experiment, known?.eventGroups, events.scan])
   const [createOpen, setCreateOpen] = useState(false)
   const [createTitle, setCreateTitle] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
@@ -431,6 +447,7 @@ export default function CameraRoll({ owner, client, native, presentation, action
         // creation belong to the folder that was.
         setSelectedIds(new Set())
         setMerges({})
+        setSaved(null)
         position.current = null
         setCreateOpen(false)
         await events.refresh()
@@ -450,8 +467,8 @@ export default function CameraRoll({ owner, client, native, presentation, action
     setSelected({ cluster, index, revision: events.sourceRevision, expanded, direct, title })
   }
   const saveGroups = (next: EventMergeMap) => {
-    if (!lab) { setMerges(next); return }
-    if (!editor || !events.scan) return
+    if (!experiment) { setMerges(next); return }
+    if (!lab || !editor || !events.scan) { setNotReady(true); return }
     const anchors = new Map(events.scan.clusters.map(e => [e.id,e.coverItemId]))
     editor.saveEvents(eventClusterGroups(events.scan.clusters, next)
       .filter(group => group.clusterIds.length > 1)
@@ -518,6 +535,7 @@ export default function CameraRoll({ owner, client, native, presentation, action
   }
   return <section ref={rollRoot} class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
     <h2 id="camera-roll-title" class={lab ? 'visually-hidden' : 'lib-section-title camera-roll-section-title'}>Camera Roll{events.scan ? <span class="lib-section-count"> ({groups.length})</span> : null}</h2>
+    {notReady ? <div class="roll-feedback" role="status">Camera Roll is still opening. Group those events again in a moment.</div> : null}
     <GalleryMarks.Provider value={{ ids: selectedIds, toggle: toggleMark }}>
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : !events.status.configured ? <div class="lib-empty">
@@ -531,7 +549,7 @@ export default function CameraRoll({ owner, client, native, presentation, action
       : lab && owner && events.scan ?
         <RollStudio key={owner+':'+events.sourceRevision} owner={owner} client={events.client}
           clusters={events.scan.clusters} eventCount={groups.length} marked={chosen} dimensions={events.scan.dimensions}
-          position={position} onEditor={setEditor} onOpen={(group, index, expanded, direct, title) => openEvent(group, index, undefined, expanded, direct, title)}
+          position={position} onEditor={receiveEditor} onOpen={(group, index, expanded, direct, title) => openEvent(group, index, undefined, expanded, direct, title)}
           example={example?.revision===events.sourceRevision ? example : null}
           onMark={ids => setSelectedIds(new Set(ids))}>
           <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation} onMerge={mergeCards} onUnmerge={unmergeCard} />
@@ -547,7 +565,7 @@ export default function CameraRoll({ owner, client, native, presentation, action
     {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
       startInViewer={selected.direct} displayTitle={selected.title}
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
-      stackIndex={lab && !selected.expanded ? editor?.index : undefined}
+      stackIndex={experiment && !selected.expanded ? known?.index : undefined}
       stackEditor={lab ? editor : undefined}
       onExample={lab ? (id,lens) => setExample({id,lens,revision:events.sourceRevision}) : undefined}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
