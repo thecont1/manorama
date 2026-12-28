@@ -300,6 +300,31 @@ describe('Camera Roll controls', () => {
     await until(()=>root.querySelectorAll('.roll-open').length===2)
     expect(edits[1].operation).toBe('undo')
   })
+  test('Escape stops a drag on one wall while another wall holds the selection', async () => {
+    const edits: unknown[][] = []
+    const editor: StackEditor = {index: indexStacks(), canUndo: false, busy: false, notice: '',
+      edit: (...args) => edits.push(args)}
+    function Wall({ids}:{ids:string[]}) {
+      const gesture = useStackGesture(editor, 'collection')
+      return <div class="roll-wall">{ids.map(id => <button key={id} {...gesture(id, () => {})}>{id}</button>)}</div>
+    }
+    render(<><Wall ids={['kept']} /><Wall ids={['a','b']} /></>,root)
+    await settle()
+    const [kept,a,b] = buttons()
+    const key = (el: Element, name: string) =>
+      el.dispatchEvent(new dom.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}) as unknown as Event)
+    key(kept,'m')
+    await settle()
+    Object.defineProperty(dom.document,'elementFromPoint',{configurable:true,value:()=>b})
+    const point = (type: string, x: number) => a.dispatchEvent(new dom.PointerEvent(type,
+      {bubbles:true,button:0,pointerId:7,clientX:x,clientY:10}) as unknown as Event)
+    point('pointerdown',0); point('pointermove',20)
+    key(a,'Escape')
+    point('pointerup',20)
+    await settle()
+    expect(edits).toEqual([])
+    expect(dom.document.querySelector('.event-drag-preview')).toBeNull()
+  })
   test('Escape clears a stack selection before the picker, and a busy merge keeps it', async () => {
     const edits: unknown[][] = []
     let closed = 0, busy = true

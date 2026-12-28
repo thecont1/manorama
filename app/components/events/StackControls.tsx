@@ -28,6 +28,10 @@ export function StackNotice({ editor }: { editor?: StackEditor }) {
   </div>
 }
 
+// There is one pointer, but a collection hangs two walls. Escape on either
+// has to stop the drag, whichever wall it began on.
+let stopDrag: (() => void) | null = null
+
 // Keep the drag inside this particular wall. A pasteboard (including one
 // read by a different app) never needs a path, a photo ID or image bytes.
 export function useStackGesture(editor: StackEditor | undefined, scope: unknown, individual = false) {
@@ -35,8 +39,10 @@ export function useStackGesture(editor: StackEditor | undefined, scope: unknown,
   const cancel = useRef<(() => void) | null>(null)
   const ignoreClick = useRef(false)
   function clear() {
-    cancel.current?.()
+    if (!cancel.current) return
+    cancel.current()
     cancel.current = null
+    stopDrag = null
   }
   useEffect(() => {
     select([])
@@ -54,7 +60,7 @@ export function useStackGesture(editor: StackEditor | undefined, scope: unknown,
       if (!reachable) return
       e.preventDefault()
       e.stopImmediatePropagation()
-      clear()
+      stopDrag?.()
       select([])
     }
     window.addEventListener('keydown', escape, true)
@@ -160,6 +166,7 @@ export function useStackGesture(editor: StackEditor | undefined, scope: unknown,
           window.removeEventListener('keydown', escape, true)
           window.removeEventListener('blur', clear)
         }
+        stopDrag = clear
         document.addEventListener('pointermove', move, true)
         document.addEventListener('pointerup', up, true)
         document.addEventListener('pointercancel', clear, true)
