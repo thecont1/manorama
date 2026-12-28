@@ -309,6 +309,9 @@ final class NativeBridge {
     /// The dump's cached timeline — the shell owns this file, the page does
     /// not get to read it. See `RawDumpEventStore`.
     private let rawDumpStore: RawDumpEventStore
+    #if ROLL_LAB
+    private let rollLab = RollLab()
+    #endif
     /// Descriptor-backed event capabilities, shared with the scheme handler.
     let eventAssetRegistry = EventAssetRegistry()
     /// The filesystem watch on the dump root. A nudge, never a scan.
@@ -863,6 +866,17 @@ final class NativeBridge {
             return await rawDumpStatus()
         case "scan_raw_dump_events":
             return try await scanRawDumpEvents(args)
+        #if ROLL_LAB
+        case "roll_lab":
+            let source = try eventAssetRoot()
+            let device = try stableDeviceId()
+            let id = source.entry.id.uuidString
+            let result = try await offMain {
+                try self.rollLab.perform(args, root: source.root, store: self.rawDumpStore, device: device, id: id)
+            }
+            try confirmEventAssetRoot(source)
+            return result
+        #endif
         case "clear_raw_dump_root":
             clearRawDumpRoot()
             return nil

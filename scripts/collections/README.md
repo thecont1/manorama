@@ -1,5 +1,47 @@
 # Camera Roll C1: would you keep it?
 
+## Integrated Mac experiment
+
+Build with `MANORAMA_ROLL_LAB=1 scripts/build-macos.sh debug` and the existing
+local signing configuration. The flag is ignored for release. The owner must
+connect a folder under Camera Roll and start preparation. This build uses the
+compiled DINOv2-S model and Vision revision 2, not the review archive or its
+Python environment. It needs `encoder.mlpackage` and the pinned `overture-a.bin`
+under the existing development cache at build time. No personal data is bundled.
+Run `bash scripts/collections/test-roll.sh "<approved folder>" "<lab .app>"`
+to exercise the native path with isolated state.
+
+Example ranks against the initial examples. Discovery adds positives and a
+session-only negative penalty for the next page. The optional hybrid adds
+reciprocal ranks with constant 60; it is not a release decision. Near here
+restricts results to 1 km from an example and This trip to its visit (or its
+event when unnamed). The buttons do not enable network access.
+
+The owner namespace and verified folder identity partition a private local
+SQLite print cache and JSON journal. Neither is the encrypted Vault. Names,
+notes, and membership persist on explicit save; rejections do not. Notes do
+not populate gallery metadata. Starting a variation retains the original.
+Unsaved drafts do not survive unmount or rescan. Account renames, removal,
+retention and migration need production hardening before rollout.
+
+Visits use one vote per tagged minute. A known city requires 10 days across
+three months. A smaller area needs two days and at least half the visit.
+Away events up to 48 hours apart share a caption. These are heuristics, not
+boundary containment. Repeated visits group by chosen Overture node, not
+by a shared spelling. The original event partition stays unchanged.
+
+Data: modified [Overture Divisions](https://docs.overturemaps.org/attribution/)
+2026-12-16.0, © OpenStreetMap contributors, Overture Maps Foundation,
+[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Includes
+geoBoundaries, Esri Community Maps contributors and LINZ under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). City and town
+points, prominent villages, large-city subdivisions, inferred parents,
+regions and countries are packed into MP02. No GeoNames join. Before public
+distribution provide the actual derivative under ODbL without restrictions,
+including the required notices, licence and access offer. Include the
+[DINOv2 model licence](https://github.com/facebookresearch/dinov2/blob/main/LICENSE)
+and verify the resources for distribution. No publishing is part of this build.
+
 Developer-only Mac experiment. No application imports, network inference, deployment or
 automatic scan. Stop for owner review before C2. The original journal request is about
 **interesting trees**, not a catalogue of everything that resembles a tree. Ask two

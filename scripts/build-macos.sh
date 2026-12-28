@@ -16,6 +16,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG="${1:-debug}"
+EXPERIMENT=()
+export ROLL_LAB=0
+if [[ "$CONFIG" == debug && "${MANORAMA_ROLL_LAB:-0}" == 1 ]]; then
+  export ROLL_LAB=1
+  EXPERIMENT=(-DROLL_LAB native/CollectionSearch/Sources/CollectionSearch/*.swift)
+fi
 case "$CONFIG" in
   # debug compiles without optimisation — the shell is thin enough that the
   # faster build is the better iteration loop; release stays -O for the
@@ -119,7 +125,7 @@ fi
   -I "macos/Billing/.build/release" \
   -o "$BUILD_DIR/manorama" \
   "macos/Billing/.build/release/RevenueCat.o" \
-  "$APP"/*.swift "$CORE"/*.swift
+  "$APP"/*.swift "$CORE"/*.swift ${EXPERIMENT[@]+"${EXPERIMENT[@]}"}
 
 # The Mach-O headers are the truth about what the compiler emitted: the
 # build fails if the minimum-OS version or the SDK it linked against does
@@ -143,6 +149,13 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/manorama" "$APP_BUNDLE/Contents/MacOS/manorama"
 cp -R "$APP/Resources/ViewerBundle" "$APP_BUNDLE/Contents/Resources/ViewerBundle"
+if [[ "$ROLL_LAB" == 1 ]]; then
+  CACHE="$HOME/.cache/manorama-c1"
+  RES="$APP_BUNDLE/Contents/Resources"
+  [[ "$(shasum -a 256 "$CACHE/overture-a.bin" | cut -d' ' -f1)" == fdb53951ae3a8d5d4772cf6832b2fc0646eecf56d15fe980cc1bbd78236d6438 ]]
+  gzip -dc "$CACHE/overture-a.bin" > "$RES/divisions.mp02"
+  xcrun coremlcompiler compile "$CACHE/encoder.mlpackage" "$RES"
+fi
 # RevenueCat's resource bundle (the privacy manifest and any lookup tables
 # the SDK resolves through Bundle.module). Static linking still compiles the
 # SPM-generated accessor into the object, and it searches the main bundle's
