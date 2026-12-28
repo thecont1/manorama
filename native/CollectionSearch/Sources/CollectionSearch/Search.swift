@@ -199,6 +199,9 @@ actor Search {
 
   func resume(_ id: UUID, retryUnavailable: Bool = false) throws {
     try check(id)
+    // A running slice advances the cursor when it lands, which would skip
+    // the first photograph this retry is meant to reach.
+    guard !retryUnavailable || run == nil else { throw SearchError.busy }
     paused = false
     if retryUnavailable {
       retry.removeAll()

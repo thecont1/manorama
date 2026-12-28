@@ -89,6 +89,24 @@ final class SearchTests: XCTestCase {
     XCTAssertEqual(calls.first, "seed")
     XCTAssertEqual(calls.last, "palm")
   }
+  func testRetryWaitsForTheRunningSliceAndReachesTheFirstFrame() async throws {
+    let fake = Fake()
+    let search = Search(extractor: fake, storage: store)
+    let id = try await search.begin(
+      source: "A", members: ["remote", "wait"].map { frame($0) }, examples: ["remote"])
+    let slice = Task { try await search.prepare(id) }
+    while await fake.held == nil { await Task.yield() }
+    do {
+      try await search.resume(id, retryUnavailable: true)
+      XCTFail("Retry moved the cursor under a running slice")
+    } catch SearchError.busy {}
+    await fake.release()
+    _ = try await slice.value
+    try await search.resume(id, retryUnavailable: true)
+    _ = try await search.prepare(id)
+    let calls = await fake.calls
+    XCTAssertEqual(calls, ["remote", "wait", "remote"])
+  }
   func testResumeChangeScopeAndSignature() async throws {
     let a = Search(extractor: Fake(), storage: store)
     let first = try await a.begin(
