@@ -175,6 +175,24 @@ describe('EncryptedVault', () => {
     expect(storage.files.size).toBe(0)
   })
 
+  test('a clear that cannot retire the older copy still erases, reports it, and keeps Camera Roll shut until it can', async () => {
+    let refuse = 2
+    const storage = makeVault().storage
+    const vault = new EncryptedVault({ storage, beforeClear: async () => { if (refuse-- > 0) throw new Error('disk full') } })
+    const scope = 'camera-roll:' + 'a'.repeat(64)
+    let opened = 0
+    const open = () => vault.withCameraRoll(async () => { opened++; return { vaultScope: scope } })
+    await expect(vault.clear()).rejects.toThrow('disk full')
+    expect(storage.files.size).toBe(0)
+    refuse = 1
+    await expect(open()).rejects.toThrow('disk full')
+    expect(opened).toBe(0)
+    await open()
+    expect(opened).toBe(1)
+    refuse = 1
+    await vault.clear()
+  })
+
   test('round-trips encrypted gallery entries without storing plaintext', async () => {
     const { vault, storage, keys } = makeVault()
     await vault.write('gallery-a', 'frame-1', bytes('private photograph'))

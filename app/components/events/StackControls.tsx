@@ -54,6 +54,7 @@ export function useStackGesture(editor: StackEditor | undefined, scope: unknown,
       if (!reachable) return
       e.preventDefault()
       e.stopImmediatePropagation()
+      clear()
       select([])
     }
     window.addEventListener('keydown', escape, true)

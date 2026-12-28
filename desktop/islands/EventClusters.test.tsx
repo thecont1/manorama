@@ -252,6 +252,16 @@ describe('Camera Roll controls', () => {
     point('pointercancel',20)
     expect(c.hasAttribute('data-stack-drop')).toBe(false)
     expect(edits).toEqual([])
+    point('pointerdown',0); point('pointermove',20)
+    a.dispatchEvent(new dom.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event)
+    point('pointerup',20)
+    await settle()
+    expect(edits).toEqual([])
+    expect(root.querySelectorAll('[data-stack-selected]').length).toBe(0)
+    for (const el of [a,b]) {
+      el.dispatchEvent(new dom.KeyboardEvent('keydown',{key:'M',shiftKey:true,bubbles:true}) as unknown as Event)
+      await settle()
+    }
     point('pointerdown',0); point('pointermove',20); point('pointerup',20)
     expect(edits).toEqual([['merge','c',['a','b'],false]])
     expect(dom.document.querySelector('.event-drag-preview')).toBeNull()

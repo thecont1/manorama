@@ -356,7 +356,8 @@ export default function RollStudio({
     if (!e) return
     const place = session.places?.find((p) => p.ids.includes(ids[0]))?.name ?? captions.get(e.id)
     const title = [place, formatEventDateSpan(e)].filter(Boolean).join(' · ').slice(0, 120)
-    const same = [...drafts.current.values(), ...session.journal.books].find(
+    const books = [...drafts.current.values(), ...session.journal.books.filter((b) => !drafts.current.has(b.id))]
+    const same = books.find(
       (b) => b.lens === lens && ids.length === 1 && b.seeds?.length === 1 && b.seeds[0] === ids[0]
     )
     if (same && !variation) {

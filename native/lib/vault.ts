@@ -312,6 +312,8 @@ export class EncryptedVault {
   private readonly now: () => number
   private readonly diagnose?: (event: string, detail?: string) => void
   private readonly beforeClear?: () => Promise<void>
+  /** False while a clear has not yet managed to retire the older copy. */
+  private retired = true
   private tail: Promise<void> = Promise.resolve()
   private replacementSequence = 0
   private clearEpoch = 0
@@ -433,6 +435,7 @@ export class EncryptedVault {
     const epoch = this.clearEpoch
     return this.serial(async () => {
       if (epoch !== this.clearEpoch) throw new VaultStaleWriteError()
+      if (!this.retired) await this.retire()
       const index = await this.loadIndex()
       const result = await operation(this.cap === null ? null : Math.max(0, this.cap - budgetBytes(index)))
       const galleryId = result.vaultScope
@@ -660,6 +663,10 @@ export class EncryptedVault {
       if (failures.length > 0) throw new VaultDeletionError(failures)
     })
   }
+  private async retire(): Promise<void> {
+    await this.beforeClear?.()
+    this.retired = true
+  }
   /**
    * Cryptographic erasure of the whole vault: every file under the root and
    * every vault-owned gallery key. Session and billing credentials live under
@@ -672,7 +679,9 @@ export class EncryptedVault {
       this.clearEpoch += 1
       this.mutationEpoch += 1
       const failures: string[] = []
-      try { await this.beforeClear?.() } catch (error) { failures.push(`import retirement: ${describeError(error)}`) }
+      this.retired = false
+      // A full disk can refuse this. Erase anyway, then ask again below.
+      await this.retire().catch(() => {})
       const index = await this.loadIndex()
       const galleryIds = new Set<string>(Object.values(index.entries).map((entry) => entry.galleryId))
       let files: VaultFileStat[] | undefined
@@ -701,6 +710,9 @@ export class EncryptedVault {
       }
       for (const galleryId of galleryIds) {
         try { await this.removeGalleryKey(galleryId) } catch (error) { failures.push(`key ${galleryId}: ${describeError(error)}`) }
+      }
+      if (!this.retired) {
+        try { await this.retire() } catch (error) { failures.push(`import retirement: ${describeError(error)}`) }
       }
       if (failures.length > 0) throw new VaultDeletionError(failures)
     })
