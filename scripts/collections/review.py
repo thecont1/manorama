@@ -44,6 +44,9 @@ def pixels(path, box):
             if not 0 <= l < r <= 1 or not 0 <= t < b <= 1:
                 raise ValueError("Region must be left,top,right,bottom in 0..1")
             im = im.crop((l*im.width, t*im.height, r*im.width, b*im.height))
+        if im.mode == "P":
+            # The profile describes the palette's colours; ImageCms cannot read indices.
+            im = im.convert("RGB")
         if im.info.get("icc_profile"):
             im = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(io.BytesIO(im.info["icc_profile"])),
                                           ImageCms.createProfile("sRGB"), outputMode="RGB")
@@ -180,8 +183,9 @@ def run(folder, spec, out):
     names=[r[0] for r in rows]
     groups=list(range(len(rows)))
     for burst in spec.get("bursts",[]):
-        for member in burst:
-            groups[names.index(member)]=names.index(burst[0])
+        # Overlapping lists describe one burst; relabel everything they reach.
+        touched={groups[names.index(member)] for member in burst}
+        groups=[names.index(burst[0]) if g in touched else g for g in groups]
     q=dict(seeds=list(map(names.index,seeds)),reject=list(map(names.index,spec.get("reject",[]))),
            groups=groups,region=len(rows)-1 if box else None)
     if set(q["seeds"]) & set(q["reject"]):

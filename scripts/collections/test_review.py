@@ -3,11 +3,21 @@ from pathlib import Path
 import tempfile
 import unittest
 import numpy as np
-from PIL import Image
-from review import run, score
+from PIL import Image, ImageCms
+from review import pixels, run, score
 
 
 class Journal(unittest.TestCase):
+    def test_palette_with_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"palette.png"
+            profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+            Image.new("RGB", (8,8), (200,40,90)).convert("P", palette=Image.Palette.ADAPTIVE).save(
+                path, icc_profile=profile)
+            im = pixels(path, None)
+            self.assertEqual(im.mode, "RGB")
+            self.assertTrue(all(abs(a-b) <= 2 for a,b in zip(im.getpixel((4,4)), (200,40,90))))
+
     def test_blind_review(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -19,7 +29,7 @@ class Journal(unittest.TestCase):
                 Image.fromarray(pixels).save(photos/f"{i}.png")
             (photos/"outside.png").symlink_to(photos/"0.png")
             spec = dict(seeds=[f"{i}.png" for i in range(5)], reject=["5.png"],
-                        bursts=[["0.png","6.png"], ["7.png","8.png"]], region=[0,0,.6,.6])
+                        bursts=[["0.png","6.png"], ["7.png","8.png"], ["9.png","6.png"]], region=[0,0,.6,.6])
             run(photos, spec, out)
             page = (out/"review.html").read_text()
             self.assertNotIn("DINO", page)
@@ -30,9 +40,9 @@ class Journal(unittest.TestCase):
             self.assertEqual(len(report["arms"]), 36)
             votes = {}
             for order in report["arms"].values():
-                self.assertEqual(len(order), 30)
+                self.assertEqual(len(order), 29)
                 self.assertFalse(set(report["items"][i] for i in order) &
-                                 set(spec["seeds"]+["5.png","6.png"]))
+                                 set(spec["seeds"]+["5.png","6.png","9.png"]))
                 votes.update({str(i):"Keep" for i in order[:20]})
             choices = out/"choices.json"
             choices.write_text(json.dumps(dict(token=report["token"], votes=votes)))

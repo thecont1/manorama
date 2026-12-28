@@ -10,7 +10,8 @@ uv pip install --python "$D/env/bin/python" torch==2.7.0 transformers==4.52.4 nu
   tensorflow==2.19.1 protobuf==5.29.6 ai-edge-litert==2.5.0
 for f in config.json model.safetensors; do
   if [[ ! -f "$D/weights/$f" ]]; then
-    curl -fsSL --retry 2 "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/$f" -o "$D/weights/$f"
+    curl -fsSL --retry 2 "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/$f" -o "$D/weights/$f.part"
+    mv "$D/weights/$f.part" "$D/weights/$f"
   fi
 done
 swiftc -O -parse-as-library Vision.swift -o "$D/vision"
