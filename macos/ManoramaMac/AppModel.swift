@@ -272,7 +272,10 @@ final class AppModel {
     // Ordinary galleries have no Camera Roll menu. Offer the same native
     // viewer actions even when the floating controls have faded away.
     private func showViewerMenu() {
-        guard isGalleryOpen, galleryEntered, let view = webViewRef,
+        // Only the macOS 26 page reports its curtain lifting. Before that the
+        // click itself is the evidence: it landed on the stage.
+        if #available(macOS 26.0, *), !galleryEntered { return }
+        guard isGalleryOpen, let view = webViewRef,
               let window = view.window, window.isKeyWindow else { return }
         let menu = NSMenu()
         let choices: [(String, ViewerChromeControl)] = [

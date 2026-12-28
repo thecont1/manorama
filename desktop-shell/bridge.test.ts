@@ -57,6 +57,12 @@ describe('desktop-shell bridge Tauri runtime emulation', () => {
     expect(right('[data-stage] img')).toBe(true)
     expect(calls).toEqual(['b', 'side:140'])
     expect(document.querySelector('.roll-dots')!.hasAttribute('data-context-photo')).toBe(false)
+    document.body.insertAdjacentHTML('beforeend', '<button class="viewer-filmstrip-item"><i></i></button>' +
+      '<span class="viewer-filmstrip-item event-curation-cell" id="cell"><i></i><button class="roll-dots"></button></span>')
+    const count = posted.length
+    expect(right('button.viewer-filmstrip-item i')).toBe(false)
+    expect(right('#cell i')).toBe(true)
+    expect(posted.length).toBe(count)
     document.querySelector('.roll-dots')!.remove()
     expect(right('[data-stage] img')).toBe(true)
     expect(posted.at(-1)).toEqual({type:'viewer-menu'})

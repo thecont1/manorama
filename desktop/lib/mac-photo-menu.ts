@@ -11,10 +11,14 @@ export function photoMenu(event: MouseEvent) {
   const picker = target.closest('.viewer-filmstrip-item')
   if (!tile && !stage && !picker) return
   if (stage && target.closest('button, a, [data-video-controls]')) return
-  event.preventDefault()
   const menu = tile?.querySelector<HTMLButtonElement>('.roll-dots, .lib-card-menu')
     ?? stage?.closest('.event-curation')?.querySelector<HTMLButtonElement>('.event-curation-act .roll-dots')
-  if (menu && !menu.disabled) {
+  const ready = menu && !menu.disabled
+  // A picker tile with nothing to offer keeps WebKit's own menu; swallowing
+  // the click would leave the pointer dead.
+  if (!ready && !stage) return
+  event.preventDefault()
+  if (ready) {
     if (menu.classList.contains('roll-dots')) {
       const id = stage && target.closest<HTMLElement>('[data-image-id]')?.dataset.imageId
       if (id) menu.dataset.contextPhoto = id
