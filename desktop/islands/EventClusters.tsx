@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'hono/jsx'
+import { useContext, useEffect, useMemo, useRef, useState } from 'hono/jsx'
 import { beginEventDragSession } from '../../app/components/events/drag-chip'
 import { ActionGroup, ActionRow } from '../../app/components/ui/ActionRow'
 import type { ViewerChromeControl, ViewerChromeHandle } from '../../app/islands/Viewer'
@@ -30,6 +30,13 @@ import {
 } from '../lib/event-clustering'
 import { useEventClustering, type EventClusteringController } from '../lib/event-clustering-state'
 import { hasMacosShell } from '../lib/shell'
+import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
+import RollStudio, { VisitCaptions, ExploreContext, CaptionOptions, enginePreference } from './RollStudio'
+import type { RollEditor, RollPosition } from './RollStudio'
+import { PhotoChoices } from '../../app/components/events/PhotoChoices'
+import { GalleryMark, GalleryMarks, markedGroup } from '../../app/components/events/GalleryMarks'
+import { GalleryBasket, useBasketShortcut } from './GalleryBasket'
+declare const __ROLL_LAB__: boolean
 import { LibraryPlacesNav, type LibraryPlace } from '../../app/components/library/LibraryPlaces'
 import { LibraryTitle } from './LibraryRail'
 import { isDesktopRuntime, pickGalleryFolder } from '../lib/tauri'
@@ -134,6 +141,13 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
 
   return <ActionGroup label="Camera Roll" class="camera-roll-settings">
     <ActionRow label="Folder" value={status.configured ? status.label || 'Folder set' : 'Choose folder'} onClick={() => { void choose() }} disabled={busy} />
+    {typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ ? <ActionRow label="Visual search" control={
+      <select aria-label="Visual search engine" value={enginePreference()}
+        onChange={e => localStorage.setItem('roll.engine', (e.target as HTMLSelectElement).value)}>
+        <option value="hybrid">Hybrid (default)</option>
+        <option value="dino">DINOv2</option>
+        <option value="vision">Apple Vision</option>
+      </select>}/> : null}
     {status.configured ? <ActionRow label="Clear folder" tone="destructive" onClick={() => { void clear() }} disabled={busy} /> : null}
     {error ? <p class="m-note m-panel-note" role="alert">{error}</p> : null}
   </ActionGroup>
@@ -149,8 +163,9 @@ const formatBytes = (bytes: number): string => {
   return `${value >= 10 || power === 0 ? Math.round(value) : value.toFixed(1)} ${units[power]}`
 }
 
-function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave, mergeArmed, onMergeKey }: {
+function EventCard({ cluster, dimensions, client, revision, onOpen, presentation, clubbed, onMerge, onUnmerge, lifted, dropTarget, settling, onLiftStart, onLiftEnd, onTargetEnter, onTargetLeave, mergeArmed, onMergeKey }: {
   cluster: EventClusterGroup
+  dimensions?: { width: number; height: number }
   client: EventClusteringClient
   revision: number
   onOpen: (event: EventClusterGroup, index: number, trigger?: HTMLElement) => void
@@ -183,7 +198,7 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
     let alive = true
     const load = () => {
       if (retryState.current.terminal) return
-      const pending = request.current ??= client.images({ ids: [cluster.coverItemId], purpose: 'thumbnail', maxPixelSize: 512 })
+      const pending = request.current ??= client.images({ ids: [cluster.coverItemId], purpose: 'thumbnail', maxPixelSize: 1024 })
       void pending.then(([item]) => {
         if (!alive) return
         request.current = null
@@ -212,10 +227,16 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
   const dragCleanup = useRef<(() => void) | null>(null)
   useEffect(() => () => { dragCleanup.current?.() }, [])
   const span = formatEventDateSpan(cluster, presentation)
+  const captions = useContext(VisitCaptions)
+  const explore = useContext(ExploreContext)
+  const correction = useContext(CaptionOptions)
+  const caption = cluster.clusterIds.length===1 ? captions.get(cluster.id) : undefined
   const dpr = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1)
-  const intrinsicCover = cover !== null && cover.src !== null && cover.width > 0 && cover.height > 0
-  return <li ref={ref} data-event-card={cluster.id}
-    class={`lib-compact-card event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}${mergeArmed ? ' event-card--merge-armed' : ''}`}
+  // The scan already knows the cover's proportions, so a tile keeps its place
+  // when the photograph arrives.
+  const size = dimensions ?? (cover?.width && cover.height ? cover : { width: 3, height: 2 })
+  return <div ref={ref} role="listitem" data-event-card={cluster.id} {...wallTile(size.width, size.height)}
+    class={`event-card${clubbed ? ' event-card--clubbed' : ''}${lifted ? ' event-card--lifted' : ''}${dropTarget ? ' event-card--drop-target' : ''}${settling ? ' event-card--settling' : ''}${mergeArmed ? ' event-card--merge-armed' : ''}`}
     onDragEnter={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragOver={(event: DragEvent) => { event.preventDefault(); onTargetEnter(cluster.id) }}
     onDragLeave={(event: DragEvent) => {
@@ -248,19 +269,21 @@ function EventCard({ cluster, client, revision, onOpen, presentation, clubbed, o
         }
       }}
       onClick={(event) => onOpen(cluster, 0, event.currentTarget as HTMLElement)} aria-label={formatEventCardLabel(cluster, cover?.state, presentation)}>
-      <span class="event-card-cover" style={intrinsicCover ? {
-        aspectRatio: `${cover.width} / ${cover.height}`,
-        maxInlineSize: `min(100%, ${cover.width / dpr}px, calc(var(--event-cover-max-block) * ${cover.width / cover.height}))`,
-      } : undefined}>
+      <span class="event-card-cover">
         {cover?.src ? <img src={cover.src} alt="" loading="lazy" width={cover.width} height={cover.height} draggable={false}
           style={{ maxInlineSize: `min(100%, ${cover.width / dpr}px)`, maxBlockSize: `min(100%, ${cover.height / dpr}px)`, aspectRatio: `${cover.width} / ${cover.height}` }} />
           : <span class="m-note">{formatEventPreviewState(cover?.state, presentation)}</span>}
       </span>
-      <strong>{span}</strong>
-      <span class="m-note">{formatEventFrameCount(cluster, presentation)}{clubbed ? ' · clubbed' : ''}</span>
+      <span class="roll-label">
+        <strong>{caption ?? span}</strong>
+        <span>{caption ? `${span} · ` : ''}{formatEventFrameCount(cluster, presentation)}{clubbed ? ' · clubbed' : ''}</span>
+      </span>
     </button>
-    {clubbed ? <button type="button" class="event-card-unmerge" onClick={() => onUnmerge(cluster)}>Ungroup</button> : null}
-  </li>
+    <GalleryMark id={cluster.coverItemId} cover />
+    {explore ? <PhotoChoices id={cluster.coverItemId} explore={explore}
+      extra={clubbed ? [['Ungroup',()=>onUnmerge(cluster)]] : correction(cluster.id)}/> :
+      clubbed ? <button type="button" class="event-card-unmerge" onClick={() => onUnmerge(cluster)}>Ungroup</button> : null}
+  </div>
 }
 
 function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge }: {
@@ -308,10 +331,10 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
       <span>Folder changed since this was indexed.</span>
       <button type="button" class="admin-button" aria-label="Re-scan the changed folder" disabled={events.busy} onClick={() => { void events.refresh(true) }}>Re-scan</button>
     </div> : null}
-    <p class="m-note event-merge-hint">Drag one event onto another to club them for this session — or press M on the source, then M on the target.</p>
+    <p class="m-note event-merge-hint">Drag one event onto another to group them, or press M on the source, then M on the target.</p>
     <span class="visually-hidden" role="status">{armedMergeId ? 'Merge source chosen. Focus the target event and press M to club them, or Escape to cancel.' : ''}</span>
-    <ul class="lib-compact-grid event-grid" role="list">{groups.map((cluster) =>
-      <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} client={events.client} revision={events.sourceRevision}
+    <PhotoWall class="event-grid" role="list">{groups.map((cluster) =>
+      <EventCard key={cluster.clusterIds.join('|')} cluster={cluster} dimensions={events.scan?.dimensions?.[cluster.coverItemId]} client={events.client} revision={events.sourceRevision}
         clubbed={cluster.clusterIds.length > 1} onMerge={mergeWithSettle} onUnmerge={onUnmerge}
         lifted={liftedId !== null && cluster.clusterIds.includes(liftedId)}
         dropTarget={targetId !== null && targetId !== liftedId && cluster.id === targetId}
@@ -322,22 +345,21 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
         mergeArmed={armedMergeId !== null && cluster.clusterIds.includes(armedMergeId)}
         onMergeKey={mergeKey(cluster)}
         onTargetLeave={(id) => { setTargetId((current) => current === id ? null : current) }}
-        onOpen={onOpen} presentation={formatted} />)}</ul>
+        onOpen={onOpen} presentation={formatted} />)}</PhotoWall>
   </>
 }
 
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+export default function CameraRoll({ owner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+  owner?: string
   beforeCreate: () => Promise<void>
   /** The host row's action wiring: the mode registers what its chrome can
    *  do here, because the scan controller lives inside the mode while the
    *  row lives in the host's rail. */
   actionsRef?: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null }
-  /** The mark count, reported as it changes — the host row morphs its
-   *  Re-scan into creation while a selection lives, both to shorten the
-   *  path and to keep an absent-minded re-scan from the work. */
+  /** Hosts may mirror the count without owning the selection. */
   onSelectionCountChange?: (count: number) => void
   navigationRef?: { current: { goTo(index: number): void } | null }
   chromeRef?: { current: ViewerChromeHandle | null }
@@ -351,12 +373,44 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
   onPublishCreatedGallery?: (rootPath: string) => void
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
-  const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
+  const [example, setExample] = useState<{ id:string; lens:'Example'|'Discovery'; revision:number } | null>(null)
+  const experiment = typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ && !!owner
+  const lab = experiment && events.scan && !events.busy && !events.stale
+  const [editor, setEditor] = useState<RollEditor>()
+  // The studio unmounts for every re-scan. Keep what it last said, so saved
+  // groups and stacks stay on the wall until the next session opens.
+  const [saved, setSaved] = useState<{ owner?: string; editor: RollEditor } | null>(null)
+  const [notReady, setNotReady] = useState(false)
+  const receiveEditor = (next: RollEditor | undefined) => {
+    setEditor(next)
+    if (next) { setSaved({ owner, editor: next }); setNotReady(false) }
+  }
+  const known = editor ?? (saved?.owner === owner ? saved?.editor : undefined)
+  useEffect(() => {
+    if (!notReady) return
+    const timer = setTimeout(() => setNotReady(false), 5500)
+    return () => clearTimeout(timer)
+  }, [notReady])
+  const position = useRef<RollPosition | null>(null)
+  const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number; expanded: boolean; direct?: boolean; title?: string } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const toggleMark = (id: string) => setSelectedIds(current => toggleSelection(current, id))
+  const rollRoot = useBasketShortcut(toggleMark)
   useEffect(() => {
     onSelectionCountChange?.(selectedIds.size)
   }, [selectedIds.size])
-  const [merges, setMerges] = useState<EventMergeMap>({})
+  const [temporary, setMerges] = useState<EventMergeMap>({})
+  const merges = useMemo(() => {
+    if (!experiment) return temporary
+    if (!known || !events.scan) return {}
+    const eventOf = new Map(events.scan.clusters.flatMap(e => e.itemIds.map(id => [id,e.id] as const)))
+    let joined: EventMergeMap = {}
+    for (const anchors of known.eventGroups) {
+      const ids = anchors.map(id => eventOf.get(id)).filter((id): id is string => !!id)
+      for (const id of ids.slice(1)) joined = mergeEventClusterIds(joined, ids[0], id)
+    }
+    return joined
+  }, [temporary, experiment, known?.eventGroups, events.scan])
   const [createOpen, setCreateOpen] = useState(false)
   const [createTitle, setCreateTitle] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
@@ -375,6 +429,11 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
     [events.scan, merges],
   )
   const dumpOrder = useMemo(() => groups.flatMap((group) => group.itemIds), [groups])
+  useEffect(() => {
+    if (!events.scan || events.busy || events.stale) return
+    const known = new Set(dumpOrder)
+    setSelectedIds(current => [...current].every(id => known.has(id)) ? current : new Set([...current].filter(id => known.has(id))))
+  }, [events.scan, events.busy, events.stale])
   const chosen = useMemo(() => orderedSelection(selectedIds, dumpOrder), [selectedIds, dumpOrder])
   const copyTotal = useMemo(() => selectedByteTotal(new Set(chosen), events.scan?.byteSizes ?? {}), [chosen, events.scan])
   // The folder is assignable here, in the sheet it belongs to — sending the
@@ -387,6 +446,9 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
         // A new folder is a new library: the selection and any open
         // creation belong to the folder that was.
         setSelectedIds(new Set())
+        setMerges({})
+        setSaved(null)
+        position.current = null
         setCreateOpen(false)
         await events.refresh()
       }
@@ -399,16 +461,25 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
     createFromSelection: () => { if (selectedIds.size && onRegisterCreatedGallery) openCreate() },
   }
   if (!nativeGate(native)) return null
-  const openEvent = (cluster: EventClusterGroup, index: number, trigger?: HTMLElement) => {
+  const openEvent = (cluster: EventClusterGroup, index: number, trigger?: HTMLElement, expanded = false, direct = false, title?: string) => {
     if (!events.status?.configured || !events.status.isAvailable) return
     viewerReturnFocus.current = trigger ?? document.activeElement as HTMLElement | null
-    setSelected({ cluster, index, revision: events.sourceRevision })
+    setSelected({ cluster, index, revision: events.sourceRevision, expanded, direct, title })
+  }
+  const saveGroups = (next: EventMergeMap) => {
+    if (!experiment) { setMerges(next); return }
+    if (!lab || !editor || !events.scan) { setNotReady(true); return }
+    const anchors = new Map(events.scan.clusters.map(e => [e.id,e.coverItemId]))
+    editor.saveEvents(eventClusterGroups(events.scan.clusters, next)
+      .filter(group => group.clusterIds.length > 1)
+      .map(group => group.clusterIds.map(id => anchors.get(id)!)))
   }
   const mergeCards = (sourceId: string, targetId: string) => {
-    setMerges((current) => mergeEventClusterIds(current, sourceId, targetId))
+    if (!groups.some(group => group.id === sourceId)) return
+    saveGroups(mergeEventClusterIds(merges, sourceId, targetId))
   }
   const unmergeCard = (group: EventClusterGroup) => {
-    setMerges((current) => unmergeEventClusterIds(current, group.clusterIds))
+    saveGroups(unmergeEventClusterIds(merges, group.clusterIds))
   }
   const openCreate = () => {
     const dominant = dominantEventForSelection(events.scan?.clusters ?? [], selectedIds)
@@ -462,8 +533,10 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
       setCreateBusy(false)
     }
   }
-  return <section class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
-    <h2 id="camera-roll-title" class="lib-section-title camera-roll-section-title">Camera Roll{events.scan ? <span class="lib-section-count"> ({groups.length})</span> : null}</h2>
+  return <section ref={rollRoot} class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
+    <h2 id="camera-roll-title" class={lab ? 'visually-hidden' : 'lib-section-title camera-roll-section-title'}>Camera Roll{events.scan ? <span class="lib-section-count"> ({groups.length})</span> : null}</h2>
+    {notReady ? <div class="roll-feedback" role="status">Camera Roll is still opening. Group those events again in a moment.</div> : null}
+    <GalleryMarks.Provider value={{ ids: selectedIds, toggle: toggleMark }}>
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
       : !events.status.configured ? <div class="lib-empty">
         <p class="m-note">No Camera Roll folder</p>
@@ -473,9 +546,28 @@ export default function CameraRoll({ client, native, presentation, actionsRef, o
         <p class="m-note">Camera Roll is unavailable</p>
         <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
       </div>
+      : lab && owner && events.scan ?
+        <RollStudio key={owner+':'+events.sourceRevision} owner={owner} client={events.client}
+          clusters={events.scan.clusters} eventCount={groups.length} marked={chosen} dimensions={events.scan.dimensions}
+          position={position} onEditor={receiveEditor} onOpen={(group, index, expanded, direct, title) => openEvent(group, index, undefined, expanded, direct, title)}
+          example={example?.revision===events.sourceRevision ? example : null}
+          onMark={ids => setSelectedIds(new Set(ids))}>
+          <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation} onMerge={mergeCards} onUnmerge={unmergeCard} />
+        </RollStudio>
       : <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation} onMerge={mergeCards} onUnmerge={unmergeCard} />}
+    </GalleryMarks.Provider>
+    {chosen.length && !validSelection && !createOpen && events.scan && !events.busy && onRegisterCreatedGallery ?
+      <GalleryBasket ids={selectedIds} client={events.client} clear={() => setSelectedIds(new Set())} create={openCreate}
+        review={() => {
+          const group = markedGroup(groups, chosen)
+          if (group) openEvent(group, 0, undefined, true, false, 'Marked photographs')
+        }} /> : null}
     {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
+      startInViewer={selected.direct} displayTitle={selected.title}
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
+      stackIndex={experiment && !selected.expanded ? known?.index : undefined}
+      stackEditor={lab ? editor : undefined}
+      onExample={lab ? (id,lens) => setExample({id,lens,revision:events.sourceRevision}) : undefined}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
       onClearSelection={() => setSelectedIds(new Set())}
       onCreateGallery={onRegisterCreatedGallery ? openCreate : undefined} createBusy={createBusy} createError={createError}

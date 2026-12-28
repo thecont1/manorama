@@ -1,6 +1,8 @@
 import { invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core'
 import { EncryptedVault, webCryptoProvider, type VaultFileStat, type VaultKeyProvider, type VaultStorageProvider } from '../../native/lib/vault'
 
+declare const __ROLL_LAB__: boolean
+
 export type DesktopVaultInvoke = <T>(
   command: string,
   args?: InvokeArgs,
@@ -61,6 +63,8 @@ export const createDesktopVault = (invokeNative: DesktopVaultInvoke = invoke): E
   storage: tauriVaultStorage(invokeNative),
   keys: keychainVaultKeys(invokeNative),
   crypto: webCryptoProvider,
+  beforeClear: typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__
+    ? () => invokeNative<void>('roll_lab_retire_import') : undefined,
   // Diagnostics ride the debug file, not the JS console — the renderer's
   // serialized internals report which leg of a read/write actually failed.
   diagnose: (event, detail) => {

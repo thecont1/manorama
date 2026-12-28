@@ -309,6 +309,9 @@ final class NativeBridge {
     /// The dump's cached timeline — the shell owns this file, the page does
     /// not get to read it. See `RawDumpEventStore`.
     private let rawDumpStore: RawDumpEventStore
+    #if ROLL_LAB
+    private let rollLab = RollLab()
+    #endif
     /// Descriptor-backed event capabilities, shared with the scheme handler.
     let eventAssetRegistry = EventAssetRegistry()
     /// The filesystem watch on the dump root. A nudge, never a scan.
@@ -863,6 +866,39 @@ final class NativeBridge {
             return await rawDumpStatus()
         case "scan_raw_dump_events":
             return try await scanRawDumpEvents(args)
+        #if ROLL_LAB
+        case "roll_lab_retire_import":
+            try RollLab.retireImport(rawDumpStore)
+            return nil
+        case "roll_lab":
+            let source = try eventAssetRoot()
+            let device = try stableDeviceId()
+            let id = source.entry.id.uuidString
+            guard let owner=args["owner"] as? String, !owner.isEmpty, owner.count<=200 else { throw SearchError.invalid }
+            let scope="camera-roll:" + RollVault.identity(source.root,device,id,owner)
+            let account="manorama-vault-key-v1:" + RollVault.encode(scope)
+            let secret: SymmetricKey
+            if let existing = try keychainGet(account) {
+                guard let bytes=Data(base64Encoded:existing),bytes.count==32 else { throw SearchError.invalid }
+                secret=SymmetricKey(data:bytes)
+            } else {
+                guard args["action"] as? String=="open",
+                      VaultMigration.storedScopes(in:vaultRoot)?.contains(RollVault.encode(scope)) == false
+                else { throw SearchError.stale }
+                secret=SymmetricKey(size:.bits256)
+                try keychainSet(account,secret.withUnsafeBytes { Data($0).base64EncodedString() })
+            }
+            let storage = vaultRoot
+            let result = try await offMain {
+                var vault=RollVault(root:storage,scope:scope,key:secret,room:args["room"] as? Int ?? Int.max)
+                var reply = try self.rollLab.perform(args, root: source.root, store: self.rawDumpStore, device: device, id: id,vault:&vault)
+                reply["vaultScope"]=scope
+                reply["records"]=vault.records
+                return reply
+            }
+            try confirmEventAssetRoot(source)
+            return result
+        #endif
         case "clear_raw_dump_root":
             clearRawDumpRoot()
             return nil

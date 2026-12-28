@@ -276,13 +276,16 @@ eyeballing where hardware is unavailable:
 
 ### Capture matrix status
 
+Every iPhone, iPad, macOS and Android state was retaken on 2026-12-28. A file Git
+shows as unchanged came out byte-for-byte identical to the one before it.
+
 | Surface | Evidence | Status |
 | --- | --- | --- |
-| iPhone 1290×2796 | `demo-captures/ios/` six-state matrix, dark and light | Refreshed 2026-12-26 on a physical iPhone 16 Plus |
-| iPad 2752×2064 landscape | `demo-captures/ipad/` six-state matrix | Refreshed 2026-12-26 on the iOS 26.5 simulator, dark and light |
-| macOS | `demo-captures/macos/` six-state matrix, dark and light | Refreshed 2026-12-26. States 02 to 06 use a synthetic account, see `EVIDENCE.md` there |
+| iPhone 1290×2796 | `demo-captures/ios/` six-state matrix, dark and light | Refreshed 2026-12-28 on an iPhone 16 Plus simulator; the previous set came from the physical phone, which was not connected |
+| iPad 2752×2064 landscape | `demo-captures/ipad/` six-state matrix | Refreshed 2026-12-28 on the iOS 26.5 simulator, dark and light |
+| macOS | `demo-captures/macos/` six-state matrix, dark and light | Refreshed 2026-12-28. States 02 to 06 use a synthetic account, see `EVIDENCE.md` there |
 | iPhone Duo | `demo-captures/duo/` | **Gap — real-device only.** iOS 27.x simulators on this host render blank; Playwright two-segment runs are geometry coverage, not native evidence |
-| Android 1224×2992 | `demo-captures/android/` six-state matrix | Refreshed 2026-12-26 on a physical Razr 60 Ultra, unfolded. The Tier-A bend itself is pending (no producer sets `data-android-glass` yet), so bend trip, fold fallback and mid-range pass are outstanding |
+| Android 1224×2992 | `demo-captures/android/` six-state matrix | Refreshed 2026-12-28 on a physical Razr 60 Ultra, unfolded. The Tier-A bend itself is pending (no producer sets `data-android-glass` yet), so bend trip, fold fallback and mid-range pass are outstanding |
 | Web (unchanged) | `demo-captures/web/` | Machine-proven by the freeze spec; a fresh matrix is cosmetic, not load-bearing |
 
 ### Accessibility and performance notes

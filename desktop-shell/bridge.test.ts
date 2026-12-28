@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { Window as HappyWindow } from 'happy-dom'
 import { installShellBridge, shellPost as bridgePost } from './bridge'
 import { publishChrome, shellPost } from '../desktop/lib/shell'
+import { photoMenu } from '../desktop/lib/mac-photo-menu'
 import type { ViewerChromeControl, ViewerChromeHandle } from '../app/islands/Viewer'
 
 describe('desktop-shell bridge Tauri runtime emulation', () => {
@@ -32,6 +33,39 @@ describe('desktop-shell bridge Tauri runtime emulation', () => {
   afterEach(() => {
     globals.window = previousWindow
     globals.document = previousDocument
+  })
+
+  test('secondary click uses the right tile, not the first menu, and leaves text editing alone', () => {
+    document.body.innerHTML = '<div data-gallery-card="a"><button class="lib-card-menu"></button></div>' +
+      '<div data-gallery-card="b"><img><textarea></textarea><button class="lib-card-menu"></button></div>' +
+      '<div class="event-curation"><div data-stage><div data-image-id="side"><img></div></div>' +
+      '<div class="event-curation-act"><button class="roll-dots"></button></div></div>'
+    const right = (selector: string) => {
+      const event = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 140 })
+      document.querySelector(selector)!.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    document.addEventListener('contextmenu', photoMenu, true)
+    const calls: string[] = []
+    for (const b of document.querySelectorAll<HTMLButtonElement>('button')) {
+      b.onclick = e => calls.push(b.parentElement!.dataset.galleryCard ?? b.dataset.contextPhoto + ':' + e.clientX)
+    }
+    expect(right('img')).toBe(false)
+    document.documentElement.dataset.macosShell = '1'
+    expect(right('textarea')).toBe(false)
+    expect(right('img')).toBe(true)
+    expect(right('[data-stage] img')).toBe(true)
+    expect(calls).toEqual(['b', 'side:140'])
+    expect(document.querySelector('.roll-dots')!.hasAttribute('data-context-photo')).toBe(false)
+    document.body.insertAdjacentHTML('beforeend', '<button class="viewer-filmstrip-item"><i></i></button>' +
+      '<span class="viewer-filmstrip-item event-curation-cell" id="cell"><i></i><button class="roll-dots"></button></span>')
+    const count = posted.length
+    expect(right('button.viewer-filmstrip-item i')).toBe(false)
+    expect(right('#cell i')).toBe(true)
+    expect(posted.length).toBe(count)
+    document.querySelector('.roll-dots')!.remove()
+    expect(right('[data-stage] img')).toBe(true)
+    expect(posted.at(-1)).toEqual({type:'viewer-menu'})
   })
 
   test('provides transformCallback, event listen/unlisten, and delivers backend events', async () => {

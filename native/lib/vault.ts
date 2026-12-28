@@ -49,6 +49,9 @@ export interface VaultOptions {
   /** Optional diagnostic sink — receives miss/commit reasons for hosts that
    *  cannot see inside the serialized internals. Never carries bytes. */
   diagnose?: (event: string, detail?: string) => void
+  /** Runs before a whole-vault clear, for hosts holding an older copy that
+   *  a later launch would otherwise import back. */
+  beforeClear?: () => Promise<void>
 }
 
 /**
@@ -68,8 +71,10 @@ type Entry = { galleryId: string; entryId: string; path: string; bytes: number; 
 export const libraryScope = (id: string): string => 'library-cover:' + id
 export const libraryRecord = 'library:current:v1'
 export const isLibraryScope = (id: string): boolean => id.startsWith('library-cover:')
+export const isRollScope = (id: string): boolean => /^camera-roll:[a-f0-9]{64}$/.test(id)
 const protectedEntry = (entry: Pick<Entry, 'galleryId' | 'entryId'>) =>
-  isLibraryScope(entry.galleryId) && entry.entryId === libraryRecord
+  (isLibraryScope(entry.galleryId) && entry.entryId === libraryRecord) ||
+  (isRollScope(entry.galleryId) && entry.entryId === 'journal')
 const budgetBytes = (index: Index) => Object.values(index.entries)
   .reduce((sum, entry) => sum + (protectedEntry(entry) ? 0 : entry.bytes), 0)
 type Index = { version: typeof VAULT_VERSION; entries: Record<string, Entry> }
@@ -306,6 +311,9 @@ export class EncryptedVault {
   private capBytes: number
   private readonly now: () => number
   private readonly diagnose?: (event: string, detail?: string) => void
+  private readonly beforeClear?: () => Promise<void>
+  /** False while a clear has not yet managed to retire the older copy. */
+  private retired = true
   private tail: Promise<void> = Promise.resolve()
   private replacementSequence = 0
   private clearEpoch = 0
@@ -317,6 +325,7 @@ export class EncryptedVault {
     this.capBytes = normalizeCap(options.maxBytes === undefined ? DEFAULT_VAULT_CAP_BYTES : options.maxBytes)
     this.now = options.now ?? Date.now
     this.diagnose = options.diagnose
+    this.beforeClear = options.beforeClear
   }
   /** `null` means unlimited. Setting a bound never evicts by itself. */
   get cap(): number | null { return Number.isFinite(this.capBytes) ? this.capBytes : null }
@@ -415,6 +424,32 @@ export class EncryptedVault {
       const removedEntries = beforeEntries - Object.keys(index.entries).length
       if (removedEntries > 0) await this.saveIndex(index)
       return { removedEntries, removedBytes }
+    })
+  }
+  // The Mac encoder and its prints never enter the renderer. Native writes
+  // atomic Vault records; only their logical names and sizes come back.
+  // Use the same mutation queue as purge, eviction and cover replacement.
+  async withCameraRoll<T>(operation: (room: number | null) => Promise<T & {
+    vaultScope?: string; records?: Record<string, number>
+  }>): Promise<T> {
+    const epoch = this.clearEpoch
+    return this.serial(async () => {
+      if (epoch !== this.clearEpoch) throw new VaultStaleWriteError()
+      if (!this.retired) await this.retire()
+      const index = await this.loadIndex()
+      const result = await operation(this.cap === null ? null : Math.max(0, this.cap - budgetBytes(index)))
+      const galleryId = result.vaultScope
+      if (!galleryId || !isRollScope(galleryId)) throw new Error('Invalid Camera Roll scope')
+      const changes = Object.entries(result.records ?? {})
+      for (const [entryId, bytes] of changes) {
+        if (!/^(journal|prints-[a-f0-9]{2})$/.test(entryId) || !Number.isSafeInteger(bytes) || bytes < 40)
+          throw new Error('Invalid Camera Roll record')
+        index.entries[entryKey(galleryId, entryId)] = {
+          galleryId, entryId, path: entryPath(galleryId, entryId), bytes, lastAccess: this.now(),
+        }
+      }
+      if (changes.length) await this.saveIndex(index)
+      return result
     })
   }
   async write(galleryId: string, entryId: string, plaintext: Uint8Array, guard?: VaultWriteGuard): Promise<void> {
@@ -628,6 +663,10 @@ export class EncryptedVault {
       if (failures.length > 0) throw new VaultDeletionError(failures)
     })
   }
+  private async retire(): Promise<void> {
+    await this.beforeClear?.()
+    this.retired = true
+  }
   /**
    * Cryptographic erasure of the whole vault: every file under the root and
    * every vault-owned gallery key. Session and billing credentials live under
@@ -640,6 +679,9 @@ export class EncryptedVault {
       this.clearEpoch += 1
       this.mutationEpoch += 1
       const failures: string[] = []
+      this.retired = false
+      // A full disk can refuse this. Erase anyway, then ask again below.
+      await this.retire().catch(() => {})
       const index = await this.loadIndex()
       const galleryIds = new Set<string>(Object.values(index.entries).map((entry) => entry.galleryId))
       let files: VaultFileStat[] | undefined
@@ -668,6 +710,9 @@ export class EncryptedVault {
       }
       for (const galleryId of galleryIds) {
         try { await this.removeGalleryKey(galleryId) } catch (error) { failures.push(`key ${galleryId}: ${describeError(error)}`) }
+      }
+      if (!this.retired) {
+        try { await this.retire() } catch (error) { failures.push(`import retirement: ${describeError(error)}`) }
       }
       if (failures.length > 0) throw new VaultDeletionError(failures)
     })

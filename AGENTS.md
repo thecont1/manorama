@@ -82,7 +82,11 @@ exactly as before.
    Never change a storage preference or evict a copy because of a plan change.
 6. **No ambient surfaces.** No screensaver, widget, Lock Screen, StandBy, Apple TV, or
    Vision Pro work. manorama is a place people come to with the intent to look at
-   photographs. Permanently out of scope unless the owner says otherwise.
+   photographs. Owner clarification (2026-12-27): the system may show a bare
+   progress count and cancellation for Camera Roll preparation explicitly
+   started by the owner (iOS Live Activity or Android ongoing notification).
+   No photographs, titles, locations, suggestions or completion promotion.
+   End it on completion or cancellation. No other ambient surface is permitted.
 7. **The web app receives no feature that requires persistence.** It is the portable
    version, and its forgetfulness is deliberate. Vault, offline, global view and P2P are
    native-only by design.
@@ -247,7 +251,10 @@ target and ends where its photographs end. Photographs hang a 2px seam apart, in
 order, and the wall scrolls vertically. Nothing is cropped or stretched to fill a row, and a
 bitmap smaller than its tile floats inside it at its own size (invariant 13). The active
 photograph is highlighted in shocking pink. One solver, `packages/core/photo-wall.ts`, serves
-the Library and every picker. Camera Roll keeps its fixed-height matrix until its own redesign.
+the Library and every picker. **Camera Roll on the Mac uses the same wall (owner amendment,
+2026-12-28):** events, visual matches, places, collections and the photographs inside an
+event. Names sit on the photograph and actions appear over it, never between rows.
+The mobile event list keeps its grid until Camera Roll is integrated there.
 
 **Web photo editing (the horizontal-row exception retired):** the owner's reorder and
 hide editing on web now lives inside the gallery picker's Edit mode, so it follows the

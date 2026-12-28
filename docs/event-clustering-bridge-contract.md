@@ -38,6 +38,55 @@ Everything below is computed on-device. No timestamp, coordinate, thumbnail,
 folder path or item id is sent to a server. The `/api/*` surface gains no route
 for this feature, and the D1 schema gains no column.
 
+The macOS boundary probe can compare transient Vision feature prints.
+Collections may separately evaluate local visual fingerprints for retrieval,
+never classification. No vectors, raw coordinates or model inputs cross
+the bridge. Evaluation exports are developer-only, not app dependencies.
+No model has been selected for release. Places may resolve embedded GPS
+against bundled data offline; display names must not change event identity.
+
+In the opt-in macOS Camera Roll lab, `roll_lab` opens a session on the
+current verified scan and signed-in owner namespace. Subsequent calls require
+its opaque token. Only member ids, visit labels, counts and owner-authored
+collection data cross the boundary. Preparation is explicitly started,
+bounded and resumable. Search never uses location except for explicit scope
+filters. Journal notes and edit decisions are not gallery metadata.
+The lab is excluded from release builds.
+
+The Mac experiment opens on the reverse-chronological event wall labelled
+Photographs. Places, event pickers and collection walls group bursts within
+their own membership and show the later middle exposure as representative.
+A stack is a reversible presentation of members, not a new event or an
+edit to an original. Unprepared items stay separate unless grouped manually.
+The signed-in device
+directory already available to each client identifies destination devices,
+not proof that a particular folder exists or that its contents are online.
+The browser holds no local index. No discovery choices, place names,
+collection names or evidence of individual photographs are registered
+with the account service.
+
+Native-only Vault entries use an opaque owner, device and root scope.
+The renderer coordinates the Vault index and budget, not fingerprint
+bytes. A saved journal is not a disposable thumbnail. A Vault clear must
+not reimport legacy evaluation data. Refinement uses the current book
+only; it changes suggestions, never membership.
+
+In the Mac lab, `stack` accepts merge, remove, ungroup, cover and undo
+under the active scan token. The native side derives the affected groups
+and records their membership and file versions atomically in the protected
+journal. Replay after automatic grouping overrides only the same versions
+of the edited originals. The renderer receives the resulting partition,
+explicit cover IDs and undo availability, not the training history.
+Grouped event cards are a separate projection, saved by member anchors
+in the lab; they never supply burst training labels.
+
+After both positive and negative examples, a local classifier compares
+consecutive photos in shadow mode. The optional `stackEvaluation` reply
+contains only counts and training status. Scored decisions use the model
+before the correction. These are self-selected examples, not estimates of
+accuracy on the full archive. The classifier cannot affect the wall,
+representative selection, or Discovery.
+
 ### Library presentation
 
 The ordinary Library contains no event cards and performs no event scan.
@@ -374,8 +423,8 @@ Unknown schema versions are discarded.
 | :--- | :--- | :--- | :--- | :--- |
 | macOS (`macos/ManoramaMac`) | `desktop/` | Swift | `NativeBridge` snake_case commands | implemented |
 | Windows / Linux (`src-tauri`) | `desktop/` | Rust | Tauri `invoke`, explicit `generate_handler!` | implemented |
-| iOS / iPadOS (`ios/App/App`) | `native/dist` | Swift | `registerPluginInstance(EventClusteringPlugin())`, camelCase methods under `EventClustering` | pending — implementation files are on the [#273](https://github.com/thecont1/manorama/pull/273) branch and absent from checkouts that predate its merge |
-| Android (`android/`) | `native/dist` | Rust via JNI | registered Kotlin Capacitor plugin | pending — implementation files are on the [#273](https://github.com/thecont1/manorama/pull/273) branch and absent from checkouts that predate its merge |
+| iOS / iPadOS (`ios/App/App`) | `native/dist` | Swift | `registerPluginInstance(EventClusteringPlugin())`, camelCase methods under `EventClustering` | implemented |
+| Android (`android/`) | `native/dist` | Rust via JNI | registered Kotlin Capacitor plugin | implemented |
 | Web app (`app/`) | `app/` | none | none | absent by invariant 7 |
 
 `desktop/lib/event-clustering.ts` dynamically imports Tauri's `invoke` and

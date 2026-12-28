@@ -3,12 +3,17 @@ import { readFileSync } from 'node:fs'
 import { Window } from 'happy-dom'
 import { useState } from 'hono/jsx'
 import { render } from 'hono/jsx/dom'
-import { overlayDepth, releaseAllOverlays } from '../../app/lib/overlay-stack'
+import { overlayDepth, pushOverlay, releaseAllOverlays } from '../../app/lib/overlay-stack'
 import type { EventAssetRequest, EventCluster, RawDumpStatus } from '../../packages/core/event-clustering'
 import { createEventClustering, type RawDumpBridge } from '../lib/event-clustering'
 import CameraRoll, { CameraRollFolderAction, LibraryPlaces } from './EventClusters'
-import { eventCurationImages } from '../../app/components/events/EventCurationViewer'
+import EventCurationViewer, { eventCurationImages } from '../../app/components/events/EventCurationViewer'
 import { eventClusterGroups } from '../../packages/core/event-clustering'
+import RollStudio from './RollStudio'
+import { PhotoChoices } from '../../app/components/events/PhotoChoices'
+import { indexStacks, leadFrame, wallStacks } from '../../app/components/events/roll-stacks'
+import { useStackGesture, type StackEditor } from '../../app/components/events/StackControls'
+import { LibraryRail } from './LibraryRail'
 
 const at = (year: number, month: number, day: number, hour = 12) =>
   new Date(year, month - 1, day, hour, 0, 0, 0).getTime()
@@ -166,6 +171,325 @@ const mountMode = async (deps: ReturnType<typeof fake>, props: Partial<Parameter
 }
 
 describe('Camera Roll controls', () => {
+  test('the Mac sidebar collapses without unmounting navigation and remembers the choice', async () => {
+    document.documentElement.dataset.macosShell = '1'
+    const mount = () => render(<LibraryRail quiet={false}><span>Navigation</span></LibraryRail>, root)
+    mount()
+    await settle()
+    const rail = root.querySelector('aside')!
+    click(labelledButton('Hide Sidebar'))
+    await settle()
+    expect(rail.hidden).toBe(true)
+    expect(root.querySelector('aside')).toBe(rail)
+    render(null,root)
+    await settle()
+    mount()
+    await settle()
+    expect(root.querySelector('aside')!.hidden).toBe(true)
+    click(labelledButton('Show Sidebar'))
+    await settle()
+    expect(root.querySelector('aside')!.hidden).toBe(false)
+  })
+  test('use the later middle exposure within the current wall, independent of its order', () => {
+    const index = indexStacks([['4', '3', '2', '1']])
+    expect(leadFrame(['1','2','3','4'], index)).toBe('3')
+    expect(leadFrame(['3','1','2'], index)).toBe('2')
+    expect(wallStacks(['1','other','2'], index)).toEqual([['1','2'],['other']])
+    expect(leadFrame(['1','2'], index)).toBe('2')
+    const chosen = indexStacks([['4','3','2','1']], ['1'])
+    expect(leadFrame(['2','1','3'], chosen)).toBe('1')
+    expect(leadFrame(['2','3','4'], chosen)).toBe('3')
+  })
+  test('Photographs opens on event cards; a place shows one tile per burst with the originals inside', async()=>{
+    const ids=[second.coverItemId,...first.itemIds]
+    const send=async <T,>():Promise<T>=>({token:'session',journal:{books:[],labels:{}},ready:3,total:3,
+      places:[{key:1,name:'Kerala',ids,children:[]}],visits:[],stacks:[[ids[0]],ids.slice(1)]}) as T
+    let opened:string[]=[]
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={null} marked={[]} onOpen={g=>{opened=g.itemIds}} onMark={()=>{}}>
+      <span>Event cards</span>
+    </RollStudio>,root)
+    await until(()=>!!button('Places (1)'))
+    expect(root.textContent).toContain('Event cards')
+    expect(button('Events (2)')).toBeFalsy()
+    expect(root.querySelectorAll('.roll-tile').length).toBe(0)
+    click(button('Places (1)'))
+    await until(()=>!!labelledButton('Kerala'))
+    click(labelledButton('Kerala'))
+    await settle()
+    expect(root.querySelectorAll('.roll-tile').length).toBe(2)
+    click(labelledButton('View stack of 2 photographs'))
+    expect(opened).toEqual(first.itemIds)
+    click(button('Photographs (2)'))
+    await settle()
+    expect(root.textContent).toContain('Event cards')
+  })
+  test('Shift-click and drag stacks the selection, never an outside drop or a cancelled drag', async () => {
+    const edits: unknown[][] = []
+    const editor: StackEditor = {index: indexStacks(), canUndo: false, busy: false, notice: '',
+      edit: (...args) => edits.push(args)}
+    function Wall() {
+      const gesture = useStackGesture(editor, 'place')
+      return <div class="roll-wall">{['a','b','c'].map(id =>
+        <button key={id} {...gesture(id, () => {})}>{id}</button>)}</div>
+    }
+    render(<Wall />,root)
+    await settle()
+    const [a,b,c] = buttons()
+    for (const el of [a,b]) {
+      el.dispatchEvent(new dom.MouseEvent('click',{shiftKey:true,bubbles:true}) as unknown as Event)
+      await settle()
+    }
+    const point = (type: string, x: number) => a.dispatchEvent(new dom.PointerEvent(type,
+      {bubbles:true,button:0,pointerId:7,clientX:x,clientY:10}) as unknown as Event)
+    let target: Element | null = null
+    Object.defineProperty(dom.document,'elementFromPoint',{configurable:true,value:()=>target})
+    point('pointerdown',0); point('pointermove',20); point('pointerup',20)
+    expect(edits).toEqual([])
+    target = c
+    point('pointerdown',0); point('pointermove',20)
+    expect(c.hasAttribute('data-stack-drop')).toBe(true)
+    point('pointercancel',20)
+    expect(c.hasAttribute('data-stack-drop')).toBe(false)
+    expect(edits).toEqual([])
+    point('pointerdown',0); point('pointermove',20)
+    a.dispatchEvent(new dom.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event)
+    point('pointerup',20)
+    await settle()
+    expect(edits).toEqual([])
+    expect(root.querySelectorAll('[data-stack-selected]').length).toBe(0)
+    for (const el of [a,b]) {
+      el.dispatchEvent(new dom.KeyboardEvent('keydown',{key:'M',shiftKey:true,bubbles:true}) as unknown as Event)
+      await settle()
+    }
+    point('pointerdown',0); point('pointermove',20); point('pointerup',20)
+    expect(edits).toEqual([['merge','c',['a','b'],false]])
+    expect(dom.document.querySelector('.event-drag-preview')).toBeNull()
+  })
+  test('keyboard stacking joins two tiles, keeps the chosen cover, and Undo restores the wall', async () => {
+    const ids = [second.coverItemId, ...first.itemIds]
+    const initial = [[ids[0]],ids.slice(1)]
+    const edits: Record<string,unknown>[] = []
+    const send = async <T,>(_command:string, raw?:unknown):Promise<T> => {
+      const args = raw as Record<string,unknown>
+      if (args.action === 'open') return {token:'s',journal:{books:[],labels:{}},ready:3,total:3,
+        places:[{key:1,name:'Kerala',ids,children:[]}],visits:[],stacks:initial} as T
+      edits.push(args)
+      return (args.operation === 'merge' ? {stacks:[ids],covers:[ids[2]],canUndo:true}
+        : {stacks:initial,covers:[],canUndo:false}) as T
+    }
+    let active = -1
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={null} marked={[]} onOpen={(_,i)=>{active=i}} onMark={()=>{}}>
+      <span>Events</span>
+    </RollStudio>,root)
+    await until(()=>!!button('Places (1)'))
+    click(button('Places (1)'))
+    await until(()=>!!labelledButton('Kerala'))
+    click(labelledButton('Kerala'))
+    await until(()=>root.querySelectorAll('.roll-open').length===2)
+    for (const el of root.querySelectorAll('.roll-open')) {
+      el.dispatchEvent(new dom.KeyboardEvent('keydown',{key:'m',bubbles:true}) as unknown as Event)
+      await settle()
+    }
+    await until(()=>!!labelledButton('View stack of 3 photographs'))
+    expect(edits[0]).toMatchObject({operation:'merge',source:[ids[0]],id:ids[1]})
+    click(labelledButton('View stack of 3 photographs'))
+    expect(active).toBe(2)
+    click(button('Undo'))
+    await until(()=>root.querySelectorAll('.roll-open').length===2)
+    expect(edits[1].operation).toBe('undo')
+  })
+  test('Escape stops a drag on one wall while another wall holds the selection', async () => {
+    const edits: unknown[][] = []
+    const editor: StackEditor = {index: indexStacks(), canUndo: false, busy: false, notice: '',
+      edit: (...args) => edits.push(args)}
+    function Wall({ids}:{ids:string[]}) {
+      const gesture = useStackGesture(editor, 'collection')
+      return <div class="roll-wall">{ids.map(id => <button key={id} {...gesture(id, () => {})}>{id}</button>)}</div>
+    }
+    render(<><Wall ids={['kept']} /><Wall ids={['a','b']} /></>,root)
+    await settle()
+    const [kept,a,b] = buttons()
+    const key = (el: Element, name: string) =>
+      el.dispatchEvent(new dom.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}) as unknown as Event)
+    key(kept,'m')
+    await settle()
+    Object.defineProperty(dom.document,'elementFromPoint',{configurable:true,value:()=>b})
+    const point = (type: string, x: number) => a.dispatchEvent(new dom.PointerEvent(type,
+      {bubbles:true,button:0,pointerId:7,clientX:x,clientY:10}) as unknown as Event)
+    point('pointerdown',0); point('pointermove',20)
+    key(a,'Escape')
+    point('pointerup',20)
+    await settle()
+    expect(edits).toEqual([])
+    expect(dom.document.querySelector('.event-drag-preview')).toBeNull()
+  })
+  test('Escape clears a stack selection before the picker, and a busy merge keeps it', async () => {
+    const edits: unknown[][] = []
+    let closed = 0, busy = true
+    const base = {index: indexStacks(), canUndo: false, notice: '', edit: (...args: unknown[]) => edits.push(args)}
+    function Wall() {
+      const gesture = useStackGesture({...base, busy}, 'place')
+      return <div class="roll-wall">{['a','b'].map(id => <button key={id} {...gesture(id, () => {})}>{id}</button>)}</div>
+    }
+    render(<Wall />,root)
+    await settle()
+    const release = pushOverlay({host:root,onEscape:()=>{closed++}})
+    const chosen = () => root.querySelectorAll('[data-stack-selected]').length
+    const key = async (el: Element, name: string) => {
+      el.dispatchEvent(new dom.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}) as unknown as Event)
+      await settle()
+    }
+    await key(buttons()[0],'m')
+    await key(buttons()[1],'m')
+    expect(edits).toEqual([])
+    expect(chosen()).toBe(1)
+    await key(dom.document.body as unknown as Element,'Escape')
+    expect([chosen(),closed]).toEqual([0,0])
+    await key(dom.document.body as unknown as Element,'Escape')
+    expect(closed).toBe(1)
+    release()
+  })
+  test('a viewer menu acts on the photograph under the pointer, then on its own again', async () => {
+    const acted: string[] = []
+    render(<PhotoChoices id="current" extra={id => [['Ungroup', () => acted.push(id)]]} />,root)
+    await settle()
+    const dots = root.querySelector<HTMLButtonElement>('.roll-dots')!
+    dots.dataset.contextPhoto = 'side'
+    click(dots)
+    delete dots.dataset.contextPhoto
+    await settle()
+    click(button('Ungroup'))
+    click(dots)
+    await settle()
+    click(button('Ungroup'))
+    expect(acted).toEqual(['side','current'])
+  })
+  test('saved event groups survive a re-scan, and a merge made before the index opens says so', async () => {
+    const wasLab = globals.__ROLL_LAB__
+    globals.__ROLL_LAB__ = true
+    const groups = [[second.coverItemId, first.coverItemId]]
+    let opens = 0
+    let fail: ((reason: Error) => void) | undefined
+    ;(dom as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: async (command: string) => {
+      if (command === 'vault_list') return []
+      if (command !== 'roll_lab') return null
+      if (++opens > 1) return new Promise((_, reject) => { fail = reject })
+      return { vaultScope: 'camera-roll:' + 'a'.repeat(64), token: 's', ready: 0, total: 3, places: [], visits: [],
+        stacks: [], journal: { books: [], labels: {}, eventGroups: groups } }
+    } }
+    try {
+      const deps = fake()
+      const actionsRef = { current: null } as NonNullable<Parameters<typeof CameraRoll>[0]['actionsRef']>
+      await mountMode(deps, { owner: 'test', actionsRef })
+      await until(() => root.querySelectorAll('.event-card').length === 1)
+      void actionsRef.current!.rescan()
+      await until(() => opens === 2)
+      expect(root.querySelectorAll('.event-card').length).toBe(1)
+      click(button('Ungroup'))
+      await settle()
+      expect(root.textContent).toContain('Camera Roll is still opening')
+      expect(root.querySelectorAll('.event-card').length).toBe(1)
+    } finally {
+      // The Vault queue is shared by every test in the process: an unanswered
+      // command would hold up whichever file runs next.
+      fail?.(new Error('closed'))
+      await settle()
+      globals.__ROLL_LAB__ = wasLab
+    }
+  })
+  test('reopening a collection keeps its matches and a note still being saved', async () => {
+    const seed = first.itemIds[0], match = second.coverItemId
+    const kept = {id:'11111111-1111-4111-8111-111111111111',title:'Trees',ids:[seed],notes:{},lens:'Example',seeds:[seed]}
+    const other = {...kept,id:'22222222-2222-4222-8222-222222222222',title:'Poles'}
+    let hold = false
+    const saves: Record<string,unknown>[] = []
+    const send = async <T,>(_command:string, raw?:unknown):Promise<T> => {
+      const args = raw as Record<string,unknown>
+      if (args.action === 'open') return {token:'s',journal:{books:[kept,other],labels:{}},ready:3,total:3,
+        places:[],visits:[],stacks:[]} as T
+      if (args.action === 'search') return {ids:[match]} as T
+      if (hold) return new Promise<T>(()=>{})
+      saves.push(args.book as Record<string,unknown>)
+      return {journal:{books:[kept,other],labels:{}}} as T
+    }
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={null} marked={[]} onOpen={()=>{}} onMark={()=>{}}><span>Events</span></RollStudio>,root)
+    await until(()=>!!button('Trees'))
+    click(button('Trees'))
+    await until(()=>!!button('Keep'))
+    click(button('Trees'))
+    await settle()
+    expect(button('Keep')).toBeTruthy()
+    hold = true
+    click(button('Keep'))
+    await settle()
+    const size = root.querySelectorAll('.roll-tile').length
+    click(button('Poles'))
+    await settle()
+    click(button('Trees'))
+    await settle()
+    expect(button('Keep')).toBeFalsy()
+    expect(root.querySelectorAll('.roll-tile').length).toBe(size)
+  })
+  test('a photograph starts a live collection without a form; feedback and notes survive browsing places', async () => {
+    const calls: Record<string,unknown>[] = []
+    const journal:{books:unknown[];labels:Record<string,string>}={books:[],labels:{}}
+    const send = async <T,>(_command:string, raw?:unknown):Promise<T> => {
+      const args=raw as Record<string,unknown>
+      calls.push(args)
+      if(args.action==='open')return {token:'test',journal,ready:3,total:3,
+        places:[{key:1,name:'Bengaluru',ids:first.itemIds,children:[
+          {key:2,name:'Vijayanagar',ids:[first.coverItemId],children:[]}
+        ]}],visits:[{events:[first.id],names:['India','Bengaluru'],pick:1,area:10}]} as T
+      expect(args.token).toBe('test')
+      if(args.book)journal.books=[args.book]
+      return (args.action==='search'?{ids:[second.coverItemId]}:{journal}) as T
+    }
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={{id:first.coverItemId}} marked={[]} onOpen={()=>{}} onMark={()=>{}}>
+      <span>Timeline</span>
+    </RollStudio>,root)
+    await until(()=>!!button('Keep'))
+    expect(root.querySelector('.roll-kept .roll-choices[data-escape-owner]')).toBeTruthy()
+    expect(root.querySelector('input,textarea')).toBeNull()
+    expect(calls.find(c=>c.action==='search')?.engine).toBe('hybrid')
+    expect(journal.books[0]).toMatchObject({lens:'Example',ids:[first.coverItemId]})
+    click(button('Not this'))
+    await until(()=>!!button('Undo dismissal') && !button('Not this'))
+    expect(calls.filter(c=>c.action==='search').at(-1)?.omit).toContain(second.coverItemId)
+    expect(calls.filter(c=>c.action==='search').at(-1)?.negative).toEqual([])
+    click(button('Undo dismissal'))
+    await until(()=>!!button('Not this'))
+    click(button('Discovery'))
+    await settle()
+    click(button('Not this'))
+    await settle()
+    expect(calls.filter(c=>c.action==='search').at(-1)?.negative).toEqual([second.coverItemId])
+    click(button('Add note'))
+    await settle()
+    const field=root.querySelector<HTMLTextAreaElement>('textarea')!
+    field.value='Private note'
+    field.dispatchEvent(new dom.Event('input',{bubbles:true}) as unknown as Event)
+    await settle()
+    click(button('Done'))
+    await settle()
+    expect(journal.books[0]).toMatchObject({ids:[first.coverItemId],notes:{[first.coverItemId]:'Private note'}})
+    click(button('‹ Camera Roll'))
+    await settle()
+    expect(root.textContent).toContain('Collections')
+    click(button('Places (1)'))
+    await settle()
+    expect(labelledButton('Vijayanagar')).toBeNull()
+    click(labelledButton('Bengaluru'))
+    await settle()
+    expect(labelledButton('Vijayanagar')).toBeTruthy()
+    expect(root.textContent).not.toContain('Show more')
+    click(button('‹ Places'))
+    await settle()
+    expect(labelledButton('Bengaluru')).toBeTruthy()
+  })
   test('the row actions re-scan and re-pick the folder through the mode controller', async () => {
     const deps = fake()
     const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void> } | null } = { current: null }
@@ -349,12 +673,9 @@ describe('Camera Roll rail', () => {
     // Recency-first: the April square leads, the March portrait follows.
     const square = root.querySelector<HTMLImageElement>('.event-card img')!
     const portrait = root.querySelectorAll<HTMLImageElement>('.event-card img')[1]
-    const portraitFrame = portrait.closest<HTMLElement>('.event-card-cover')!
-    const squareFrame = square.closest<HTMLElement>('.event-card-cover')!
-    expect(portraitFrame.style.aspectRatio).toBe('1200 / 1800')
-    expect(squareFrame.style.aspectRatio).toBe('64 / 64')
-    expect(portraitFrame.style.maxInlineSize).toBe('min(100%, 600px, calc(var(--event-cover-max-block) * 0.6666666666666666))')
-    expect(squareFrame.style.maxInlineSize).toBe('min(100%, 32px, calc(var(--event-cover-max-block) * 1))')
+    const aspect = (image: HTMLElement) => image.closest<HTMLElement>('.event-card')!.dataset.wallAspect
+    expect(aspect(portrait)).toBe(String(1200 / 1800))
+    expect(aspect(square)).toBe('1')
     expect(portrait.style.maxInlineSize).toBe('min(100%, 600px)')
     expect(portrait.style.maxBlockSize).toBe('min(100%, 900px)')
     expect(square.style.maxInlineSize).toBe('min(100%, 32px)')
@@ -564,6 +885,80 @@ describe('Camera Roll rail', () => {
     await until(() => deps.calls.filter((call) => call.command === 'get_event_asset_image').length > leasesBefore)
   })
 
+  test('wall marks gather just the displayed originals and review creates one linked Library gallery', async () => {
+    const deps = fake()
+    let created: string[] = []
+    await mountMode(deps, { onRegisterCreatedGallery: async () => {},
+      onRegisterReferencedGallery: async ids => { created = ids } })
+    await until(() => root.querySelectorAll('.event-card .roll-bookmark').length === 2)
+    for (const id of [first.id, second.id]) {
+      click(root.querySelector(`[data-event-card="${id}"] .roll-bookmark`))
+      await settle()
+    }
+    expect(root.querySelector('.event-curation')).toBeNull()
+    expect(deps.calls.some(c => c.args?.purpose === 'viewer')).toBe(false)
+    click(button('Review (2)'))
+    await until(() => root.querySelectorAll('.event-curation-open').length === 2)
+    expect(root.textContent).toContain('Marked photographs')
+    click(root.querySelector('.viewer-picker-create'))
+    await until(() => overlayDepth() === 2)
+    document.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event)
+    await until(() => overlayDepth() === 1)
+    expect(root.querySelector('.event-curation-picker')).toBeTruthy()
+    click(root.querySelector('.viewer-picker-create'))
+    await until(() => !!root.querySelector('.event-create-sheet'))
+    click(root.querySelector('.event-create-actions .admin-button--solid'))
+    await until(() => created.length === 2)
+    expect(created).toEqual([second.coverItemId,first.coverItemId])
+    expect(root.querySelector('.roll-selection')).toBeNull()
+    expect(deps.commands()).not.toContain('copy_event_assets')
+  })
+  test('Command-click toggles an event cover and a picker frame without opening either', async () => {
+    const deps = fake()
+    const slot = document.createElement('div')
+    slot.id = 'roll-basket'
+    document.body.appendChild(slot)
+    const cmd = (el: Element) => el.dispatchEvent(new dom.MouseEvent('click',
+      { metaKey: true, bubbles: true, cancelable: true }) as unknown as Event)
+    await mountMode(deps, { onRegisterCreatedGallery: async () => {} })
+    await until(()=>!!root.querySelector('.event-card-open'))
+    const card = root.querySelector(`[data-event-card="${first.id}"] .event-card-open`)!
+    cmd(card)
+    await until(()=>slot.querySelectorAll('.basket-print').length===1)
+    expect(root.querySelector('.event-curation')).toBeNull()
+    cmd(card)
+    await until(()=>!slot.querySelector('.basket-print'))
+    click(card)
+    await until(()=>!!root.querySelector('.event-curation-open'))
+    cmd(root.querySelectorAll('.event-curation-open')[1])
+    await until(()=>!!root.querySelector('.event-cell-action.is-marked'))
+    expect(root.querySelector('[data-stage]')).toBeNull()
+    click(button('Close'))
+    await until(()=>!!slot.querySelector('.basket-print'))
+    expect(slot.textContent).toContain('Basket (1)')
+    expect(deps.calls.some(c=>c.args?.purpose==='viewer')).toBe(false)
+    click(card)
+    await until(()=>!!root.querySelector('.event-curation-open'))
+    click(root.querySelector('.event-curation-open'))
+    await until(()=>!!root.querySelector('[data-stage] .viewer-frame[aria-current="true"]'))
+    const frame = root.querySelector('[data-stage] .viewer-frame[aria-current="true"]')!
+    for (const type of ['pointerdown', 'pointerup']) frame.dispatchEvent(new dom.PointerEvent(type,
+      {metaKey:true,button:0,pointerId:1,bubbles:true}) as unknown as Event)
+    cmd(frame)
+    await until(()=>!!button('Create gallery (2)'))
+  })
+  test('a wall opens the production viewer at the chosen photograph and returns without an extra picker', async () => {
+    const deps = fake()
+    let current = -1, closed = false
+    render(<EventCurationViewer group={eventClusterGroups([first])[0]} initialIndex={1}
+      startInViewer displayTitle="Kerala" client={deps.client} scanDimensions={{}} selectedIds={new Set()}
+      onToggleSelected={()=>{}} onClearSelection={()=>{}} onClose={()=>{closed=true}}
+      onPositionChange={p=>{current=p.index}} />,root)
+    await until(()=>!!root.querySelector('[data-chrome-library]') && current === 1)
+    expect(root.querySelector('.event-curation-picker')).toBeNull()
+    click(root.querySelector('[data-chrome-library]'))
+    await until(()=>closed)
+  })
   test('the mode reports its mark count and opens creation through the actions channel', async () => {
     const deps = fake()
     const counts: number[] = []

@@ -976,6 +976,14 @@ enum EventAssetSupport {
             return true
         }
 
+        #if ROLL_LAB
+        func localHandle() -> FileHandle? {
+            guard !isDataless, FolderDumpScanner.pixelsAreLocal(at: fileURL),
+                  pinForReading(), let fileFD else { return nil }
+            let fd = dup(fileFD)
+            return fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+        #endif
         func readHeaderPrefix() -> HeaderRead {
             guard pinForReading(), let fileFD else { return .failed }
             guard let bytes = EventAssetSupport.readHeaderPrefix(fileFD: fileFD), isStillCurrent() else {

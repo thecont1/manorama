@@ -14,6 +14,8 @@
 import type { ViewerChromeControl, ViewerChromeHandle } from '../../app/islands/Viewer'
 
 export type ShellMessage =
+  | { type: 'viewer-menu' }
+  | { type: 'sidebar'; visible: boolean | null }
   | { type: 'ready' }
   | { type: 'position'; index: number; total: number }
   | { type: 'gallery'; open: boolean; title?: string }

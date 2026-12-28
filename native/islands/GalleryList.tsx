@@ -1629,6 +1629,7 @@ export default function GalleryList({ apiBase, owner, slug, deepLinkSelection, o
     }
     setLocalCatalogue(await loadLocalCatalogue())
     setAccountRevision((revision) => revision + 1)
+    closeCameraRoll()
   }
 
   const addLocalFolder = async () => {

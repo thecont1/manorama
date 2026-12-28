@@ -102,6 +102,8 @@ macos/ManoramaMac/build-*/
 # is a stale claim about somebody else's build directory.
 native/EventClustering/.build/
 native/EventClustering/.swiftpm/
+native/CollectionSearch/.build/
+native/CollectionSearch/.swiftpm/
 
 # Local working copy of the procedural-illustrator sampling engine — scratch;
 # its provenance ships as the tool-source zip under outputs/procedural-illustrator.

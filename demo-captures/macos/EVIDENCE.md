@@ -1,6 +1,17 @@
 # macOS evidence notes
 
-## Current six-state matrix, 26 December 2026
+## Current six-state matrix, 28 December 2026
+
+Retaken for the collapsible sidebar and Camera Roll work, by the method
+described under 26 December below, from a build of `f38bde78`. The commits
+after it change cancelling, reopening and clearing, not presentation. The
+experimental search, places and stacks are off in this build. None of the six
+states shows Camera Roll itself, because its walls hold private photographs.
+
+All twelve were retaken. Those Git shows as unchanged since 26 December came
+out byte-for-byte identical.
+
+## Six-state matrix, 26 December 2026
 
 `01` to `06` here and in `light/` were captured at 2880×1800 from a 1440×900
 window of the SwiftUI shell, built from this branch under the separate bundle

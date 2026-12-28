@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'hono/jsx'
 import type { EventAssetDimensions } from '../../../packages/core/event-clustering'
 import { wallTile } from '../ui/PhotoWall'
+import { PhotoChoices, type Explore } from './PhotoChoices'
+import { Bookmark } from './GalleryMarks'
+import { stackChoices, type StackEditor, type StackGesture } from './StackControls'
 import type { EventAssetClient, EventAssetPhoto } from './asset-window'
 
 const GUESSED_WIDTH = 1200
@@ -18,7 +21,11 @@ const GUESSED_HEIGHT = 800
  * production picker's clean cells and marking lives in the strip viewer,
  * while a referenced gallery's membership was fixed at creation.
  */
-export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen, marked, onToggleMark, onRotate, rotateBusy }: {
+export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOpen, marked, onToggleMark, onRotate, rotateBusy, explore, gesture, stackEditor, frameCount = 1, maxPixelSize = 512 }: {
+  gesture?: StackGesture
+  stackEditor?: StackEditor
+  frameCount?: number
+  explore?: Explore
   id: string
   active: boolean
   client: EventAssetClient
@@ -35,6 +42,8 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
    *  where membership is fixed. */
   onRotate?: () => void
   rotateBusy?: boolean
+  /** A wall hung at a larger size asks for enough pixels to fill it. */
+  maxPixelSize?: number
 }) {
   const [photo, setPhoto] = useState<EventAssetPhoto | null>(null)
   const ref = useRef<HTMLSpanElement | null>(null)
@@ -44,7 +53,7 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
     const load = () => {
       if (requested) return
       requested = true
-      void client.images({ ids: [id], purpose: 'thumbnail', maxPixelSize: 512 })
+      void client.images({ ids: [id], purpose: 'thumbnail', maxPixelSize })
         .then(([item]) => { if (alive) setPhoto(item) })
         .catch(() => {})
     }
@@ -54,7 +63,7 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
     if (observer && ref.current) observer.observe(ref.current)
     else load()
     return () => { alive = false; observer?.disconnect() }
-  }, [id, client])
+  }, [id, client, maxPixelSize])
   const dims = photo && photo.width > 0 && photo.height > 0
     ? { width: photo.width, height: photo.height }
     : scanDimensions[id] ?? { width: GUESSED_WIDTH, height: GUESSED_HEIGHT }
@@ -63,12 +72,14 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
     {...wallTile(dims.width, dims.height)}
     style={`aspect-ratio: ${dims.width} / ${dims.height}`}>
     <button type="button" class="event-curation-open" aria-label={active ? 'Current photograph' : 'Inspect photograph'}
-      aria-current={active ? 'true' : 'false'} onClick={onOpen}>
-      {photo?.src ? <img src={photo.src} alt="" loading="lazy" width={photo.width} height={photo.height}
+      aria-current={active ? 'true' : 'false'} {...(gesture ? gesture(id,onOpen) : {onClick:onOpen})}>
+      {photo?.src ? <img src={photo.src} draggable={gesture ? false : undefined} alt="" loading="lazy" width={photo.width} height={photo.height}
         class={photo.src ? 'is-loaded' : ''}
         style={{ maxInlineSize: `min(100%, ${photo.width / dpr}px)`, maxBlockSize: `min(100%, ${photo.height / dpr}px)` }} />
         : <span class="event-curation-placeholder" aria-hidden="true" />}
     </button>
+    {frameCount > 1 ? <span class="roll-label"><strong>{frameCount} frames</strong></span> : null}
+    {explore ? <PhotoChoices id={id} extra={stackChoices(stackEditor,id)} explore={explore}/> : null}
     {onToggleMark || onRotate ? <span class="event-cell-actions">
       {onRotate ? <button type="button" class="event-cell-action"
         aria-label="Rotate photograph clockwise" title="Rotate photograph clockwise"
@@ -79,15 +90,8 @@ export function EventAssetPickerPhoto({ id, active, client, scanDimensions, onOp
           <path d="M8 5V1L5 3z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round" />
         </svg>
       </button> : null}
-      {onToggleMark ? <button type="button" class={`event-cell-action${marked ? ' is-marked' : ''}`}
-        aria-label={marked ? 'Unmark this photograph' : 'Mark this photograph'}
-        aria-pressed={marked ? 'true' : 'false'}
-        title={marked ? 'Unmark this photograph' : 'Mark this photograph'}
-        onClick={(event: MouseEvent) => { event.stopPropagation(); onToggleMark() }}>
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-          <path d="M4 2h8v12l-4-3-4 3z" fill={marked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-        </svg>
-      </button> : null}
+      {onToggleMark ? <Bookmark marked={!!marked} toggle={onToggleMark} styleClass="event-cell-action"
+        label={marked ? 'Unmark this photograph' : 'Mark this photograph'} /> : null}
     </span> : null}
   </span>
 }

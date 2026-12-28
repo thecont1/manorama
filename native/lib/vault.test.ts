@@ -152,6 +152,47 @@ describe('EncryptedVault', () => {
     await expect(readOnlyVault.touch('g', ['i'])).resolves.toEqual([])
   })
 
+  test('native Camera Roll pages count against the cap, journal survives eviction and clear erases both', async () => {
+    const {vault,storage}=makeVault(1024)
+    const scope='camera-roll:'+'a'.repeat(64)
+    await vault.withCameraRoll(async room=>{
+      expect(room).toBe(1024)
+      return {vaultScope:scope,records:{journal:140,'prints-ab':512}}
+    })
+    const index = await storage.read(VAULT_INDEX_PATH)
+    if (!index) throw new Error('Missing Camera Roll Vault index')
+    const entries = JSON.parse(text(index)!).entries
+    for(const e of Object.values(entries) as {path:string;bytes:number}[])await storage.write(e.path,new Uint8Array(e.bytes))
+    expect((await vault.usage()).indexedBytes).toBe(512)
+    await vault.withCameraRoll(async room=>{
+      expect(room).toBe(512)
+      return {vaultScope:scope,records:{}}
+    })
+    vault.setCap(128)
+    await vault.evictToCap()
+    expect((await vault.usage()).entryBytes).toBe(140)
+    await vault.clear()
+    expect(storage.files.size).toBe(0)
+  })
+
+  test('a clear that cannot retire the older copy still erases, reports it, and keeps Camera Roll shut until it can', async () => {
+    let refuse = 2
+    const storage = makeVault().storage
+    const vault = new EncryptedVault({ storage, beforeClear: async () => { if (refuse-- > 0) throw new Error('disk full') } })
+    const scope = 'camera-roll:' + 'a'.repeat(64)
+    let opened = 0
+    const open = () => vault.withCameraRoll(async () => { opened++; return { vaultScope: scope } })
+    await expect(vault.clear()).rejects.toThrow('disk full')
+    expect(storage.files.size).toBe(0)
+    refuse = 1
+    await expect(open()).rejects.toThrow('disk full')
+    expect(opened).toBe(0)
+    await open()
+    expect(opened).toBe(1)
+    refuse = 1
+    await vault.clear()
+  })
+
   test('round-trips encrypted gallery entries without storing plaintext', async () => {
     const { vault, storage, keys } = makeVault()
     await vault.write('gallery-a', 'frame-1', bytes('private photograph'))

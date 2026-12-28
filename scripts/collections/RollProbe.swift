@@ -1,0 +1,217 @@
+import Foundation
+import CryptoKit
+
+// Run against an explicitly provided, local test folder. Only aggregate
+// counts may be printed. The test harness supplies an isolated config root.
+@main struct RollProbe {
+  static func main() throws {
+    let root = try EventAssetSupport.openRoot(
+      URL(fileURLWithPath: CommandLine.arguments[1]), expected: nil)
+    let store = RawDumpEventStore(configDir: Bundle.main.bundleURL)
+    let result = try store.scan(
+      root: root, deviceId: "probe", sourceId: "roll", label: "Test", force: true)
+    let lab = RollLab()
+    let scope="camera-roll:"+RollVault.identity(root,"probe","roll","probe")
+    let vaultRoot=Bundle.main.bundleURL.appendingPathComponent("manorama-vault-v1")
+    var vault=RollVault(root:vaultRoot,scope:scope,key:SymmetricKey(size:.bits256),room:256*1024*1024)
+    var token = ""
+    func command(_ action: String, _ args: [String: Any] = [:]) throws -> [String: Any] {
+      try lab.perform(
+        args.merging(["action": action, "owner": "probe", "token": token]) { _, b in b },
+        root: root, store: store, device: "probe", id: "roll",vault:&vault)
+    }
+    let start = try command("open")
+    token = start["token"] as! String
+    let items = result.report.clusters.flatMap { $0.itemIds }
+    let visits = start["visits"] as! [[String: Any]]
+    let places = start["places"] as! [[String: Any]]
+    let located = places.flatMap { $0["ids"] as! [String] }
+    precondition(!located.isEmpty && Set(located).count == located.count && Set(located).isSubset(of: items))
+    for place in places {
+      let ids = Set(place["ids"] as! [String])
+      let parts = (place["children"] as! [[String: Any]]).flatMap { $0["ids"] as! [String] }
+      precondition(Set(parts).isSubset(of: ids) && Set(parts).count == parts.count)
+    }
+    print("Places", places.count, "located photographs", located.count, "largest groups",
+          places.prefix(6).map { ($0["ids"] as! [String]).count })
+    precondition(items.count >= 12 && !visits.isEmpty)
+    print("Events", result.report.clusters.count, "photos", items.count, "visits", visits.count)
+    if let name = ProcessInfo.processInfo.environment["ROLL_PROBE_PLACE"],
+       let ids = places.first(where: { $0["name"] as? String == name })?["ids"] as? [String] {
+      for i in stride(from: 0, to: ids.count, by: 12) {
+        _ = try command("prepare", ["seeds": Array(ids.dropFirst(i).prefix(12))])
+      }
+      let groups = try command("wall")["stacks"] as! [[String]]
+      let visible = Set(ids)
+      let counts = groups.map { $0.filter(visible.contains).count }.filter { $0 > 0 }
+      precondition(counts.reduce(0,+) == ids.count)
+      print("Scoped wall: originals", ids.count, "tiles", counts.count, "stack sizes", counts.filter { $0 > 1 })
+      if ProcessInfo.processInfo.environment["ROLL_PROBE_DISTANCES"] == "1", let scan = store.readIndex() {
+        let sample = Array(ids.prefix(12))
+        let vectors = try sample.map { id in
+          try vault.read(RollVault.shard(id), as: Checkpoint.self)?.rows[id]?.bytes.withUnsafeBytes {
+            Array($0.bindMemory(to: Float.self))
+          }
+        }
+        for i in sample.indices {
+          for j in max(0,i-3)..<i {
+            guard let a = vectors[i], let b = vectors[j], let x = scan.itemCache[sample[i]],
+              let y = scan.itemCache[sample[j]] else { continue }
+            func score(_ range: Range<Int>) -> Int {
+              Int((range.reduce(Float(0)) { $0 + a[$1] * b[$1] } * 1000).rounded())
+            }
+            print("Pair", j+1, i+1, abs(x.timestamp.timeIntervalSince(y.timestamp)), score(0..<384), score(384..<1152))
+          }
+        }
+      }
+    }
+    let seed = items[0]
+    var ready = 0
+    for _ in 0..<3 {
+      let p = try command("prepare", ["seeds": [seed]])
+      ready = p["ready"] as! Int
+    }
+    precondition(ready >= 12)
+    let wall=try command("wall")["stacks"] as! [[String]]
+    precondition(wall.flatMap{$0}.count==items.count && Set(wall.flatMap{$0})==Set(items))
+    func vector(_ x:Float,_ y:Float)->PrintRow {
+      var a=[Float](repeating:0,count:1152)
+      a[0]=x;a[384]=x;a[1]=y;a[385]=y
+      return PrintRow(version:"test",bytes:a.withUnsafeBytes{Data($0)})
+    }
+    let testRows=["a":vector(1,0),"b":vector(0.999,0.0447),"c":vector(0,1),"d":vector(1,0)]
+    let groups=RollLab.group(["a","b","c","d","e"],["a":400,"b":399,"c":398,"d":1],testRows)
+    precondition(groups==[["a","b","d"],["c"],["e"]])
+    let sequence = ["a":vector(1,0), "b":vector(0.8,0.6), "c":vector(0.28,0.96)]
+    let run = RollLab.group(["a","b","c"],["a":100,"b":75,"c":26],sequence)
+    precondition(run == [["a","b"],["c"]]) // b and c match, but a and c do not
+    precondition(RollLab.group(["a","b"],["a":100,"b":5],sequence).count == 2)
+    var examples=["seed":vector(1,0),"A":vector(0.8,0.6),"B":vector(0.8,-0.6)]
+    let dismissals=(0..<60).map { "negative"+String($0) }
+    for id in dismissals {examples[id]=vector(0.8,0.6)}
+    let order=RollLab.rank(["A","B"],examples,["seed"],dismissals,"hybrid",["A":1,"B":2])
+    precondition(order==["B","A"])
+    print("Wall coverage, repeated frames, dissimilar burst and 60-dismissal ranking passed")
+    for engine in ["dino", "vision", "hybrid"] {
+      let ids = try command("search", ["seeds": [seed], "engine": engine])["ids"] as! [String]
+      precondition(!ids.isEmpty && !ids.contains(seed) && Set(ids).count == ids.count)
+      let next =
+        try command(
+          "search",
+          ["seeds": [seed], "engine": engine, "negative": [ids[0]], "omit": Array(ids.prefix(2))])[
+          "ids"] as! [String]
+      precondition(Set(next).isDisjoint(with: ids.prefix(2)))
+      print(engine, ids.count, "matches, feedback exclusion passed")
+    }
+    let book: [String: Any] = [
+      "id": UUID().uuidString, "title": "Test", "ids": [seed], "notes": [seed: "Test note"],
+      "seeds": [seed], "lens": "Discovery", "area": "near", "previews": [items[1]],
+      "excluded": [items[2]],
+    ]
+    _ = try command("save", ["book": book])
+    let sealed = try Data(contentsOf:vault.url("journal"))
+    precondition(sealed.starts(with:Data("MNV1".utf8)) && sealed.range(of:Data("Test note".utf8))==nil)
+    var wrong=RollVault(root:vaultRoot,scope:scope,key:SymmetricKey(size:.bits256),room:0)
+    do { _ = try wrong.read("journal",as:RollLab.Journal.self); fatalError("wrong key accepted") } catch {}
+    let reopened = try command("open")
+    let journal = reopened["journal"] as! [String: Any]
+    let restored = (journal["books"] as! [[String: Any]])[0]
+    precondition(
+      (restored["notes"] as! [String: String])[seed] == "Test note"
+        && restored["lens"] as? String == "Discovery"
+        && restored["excluded"] as? [String] == [items[2]]
+        && restored["previews"] as? [String] == [items[1]]
+        && restored["area"] as? String == "near"
+        && reopened["ready"] as? Int == ready)
+    do {
+      _ = try command("search", ["seeds": [seed]])
+      fatalError("stale session accepted")
+    } catch SearchError.stale {}
+    token = reopened["token"] as! String
+    let representatives = wall.compactMap { $0.first }.filter { items.prefix(36).contains($0) }
+    precondition(representatives.count >= 3)
+    let a = representatives[0], b = representatives[1], c = representatives[2]
+    func edit(_ operation:String, _ target:String, _ source:[String] = []) throws -> [String:Any] {
+      try command("stack", ["operation":operation, "id":target, "source":source])
+    }
+    func members(_ value:[String:Any], _ id:String) -> [String] {
+      (value["stacks"] as! [[String]]).first { $0.contains(id) }!
+    }
+    let merged = try edit("merge",a,[b,c])
+    precondition(members(merged,a).contains(b) && members(merged,a).contains(c))
+    _ = try edit("cover",b)
+    let resume = try command("open")
+    token = resume["token"] as! String
+    precondition((resume["covers"] as! [String]).contains(b) && members(resume,a) == members(merged,a))
+    let removed = try edit("remove",c)
+    precondition(members(removed,c) == [c] && members(removed,a).contains(b))
+    let split = try edit("ungroup",b)
+    precondition(members(split,a) == [a] && members(split,b) == [b])
+    let stats = try command("stackEvaluation")
+    precondition(stats["decisions"] as? Int == 4 && stats["trained"] as? Bool == true)
+    _ = try command("save", ["eventGroups":[[a,b]]])
+    let saved = try command("open")
+    token = saved["token"] as! String
+    precondition((saved["journal"] as! [String:Any])["eventGroups"] as? [[String]] == [[a,b]])
+    for _ in 0..<4 { _ = try edit("undo",a) }
+    let clean = try command("wall")
+    let reset = try command("stackEvaluation")
+    precondition(reset["trained"] as? Bool == false && reset["decisions"] as? Int == 0)
+    precondition(clean["stacks"] as! [[String]] == wall)
+    do { _ = try edit("merge",a,["../missing"]); fatalError("unknown source") } catch SearchError.invalid {}
+    print("Stack merge, cover, reopen, separation, shadow evaluation and undo passed")
+    do {
+      _ = try command("prepare", ["seeds": ["../outside.jpg"]])
+      fatalError("invalid id accepted")
+    } catch SearchError.invalid {}
+    print("Resume, notes, stale session and invalid id checks passed")
+
+    // Replay a first import that runs out of room, then one after a clear.
+    let fm = FileManager.default
+    let old = store.indexURL.deletingLastPathComponent().appendingPathComponent(
+      "RollLab/" + RollVault.identity(root,"probe","roll","probe"))
+    func files() throws -> [String:Int] {
+      var sizes = [String:Int]()
+      for name in try fm.contentsOfDirectory(atPath: vaultRoot.path) {
+        sizes[name] = try Data(contentsOf: vaultRoot.appendingPathComponent(name)).count
+      }
+      return sizes
+    }
+    var rows = [String:PrintRow]()
+    for (entry,_) in try files() where entry.contains(RollVault.encode(scope)) {
+      for n in 0..<256 {
+        let shard = "prints-" + String(format:"%02x",n)
+        if vault.url(shard).lastPathComponent == entry, let page = try vault.read(shard, as: Checkpoint.self) {
+          rows.merge(page.rows) { a,_ in a }
+        }
+      }
+    }
+    precondition(rows.count == ready)
+    let print1 = Signature(engine: "dino-s14+vision2", revision: "1", preprocessing: "fit512-224", width: 1152)
+    try PrintStore(directory: old).save(Checkpoint(source: RollVault.identity(root,"probe","roll","probe"),
+      signature: print1, rows: rows), changed: nil)
+    try fm.removeItem(at: vaultRoot)
+    try fm.createDirectory(at: vaultRoot, withIntermediateDirectories: true)
+    try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
+    vault.records = [:]
+    vault.room = 12_000
+    do { _ = try command("open"); fatalError("import ignored the budget") } catch SearchError.paused {}
+    let left = try files()
+    precondition(left.isEmpty && vault.records.isEmpty && vault.room == 12_000)
+    vault.room = 256*1024*1024
+    let retried = try command("open")
+    precondition(retried["ready"] as? Int == ready)
+    let counted = Dictionary(uniqueKeysWithValues: vault.records.map { (vault.url($0.key).lastPathComponent,$0.value) })
+    let present = try files()
+    precondition(present == counted)
+
+    // An import interrupted before its marker, followed by a Vault clear.
+    try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
+    try RollLab.retireImport(store)
+    try fm.removeItem(at: vaultRoot)
+    vault.records = [:]
+    let erased = try command("open")
+    precondition(erased["ready"] as? Int == 0)
+    print("Import rollback, retry accounting and clear checks passed")
+  }
+}

@@ -18,9 +18,11 @@ final class ViewerCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     var onEscape: (() -> Void)?
     /// Called when the page reports which gallery is open, if any.
     var onGalleryState: ((Bool, String?) -> Void)?
+    var onSidebar: ((Bool?) -> Void)?
+    var onViewerMenu: (() -> Void)?
     /// Called when the viewer's own chrome appears or hides — the shell's
     /// floating Library capsule rides on it.
-    var onChrome: ((Bool) -> Void)?
+    var onChrome: ((Bool, Bool) -> Void)?
     /// Called when the opening curtain lifts — the bottom cluster waits
     /// for it even though the Library capsule rides the curtain's own
     /// chrome while the veil is down.
@@ -107,6 +109,10 @@ final class ViewerCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
             // A runtime command from the app's bundle: the folder picker,
             // the private files, the vault, the filesystem.
             bridge?.handle(body)
+        case "sidebar":
+            onSidebar?(body["visible"] as? Bool)
+        case "viewer-menu":
+            onViewerMenu?()
         case "gallery":
             // The page says which gallery it has open.
             let open = body["open"] as? Bool ?? false
@@ -115,7 +121,7 @@ final class ViewerCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
         case "chrome":
             // The viewer's chrome appeared or hid — posted by the injected
             // observer, so the shell's capsule can track it.
-            onChrome?(body["visible"] as? Bool ?? false)
+            onChrome?(body["visible"] as? Bool ?? false, body["cameraRoll"] as? Bool ?? false)
         case "entered":
             // The curtain lifted — the cluster may show now (the capsule
             // rode the curtain's own chrome the whole time).
@@ -215,8 +221,9 @@ final class ViewerCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     // A failed provisional navigation leaves the previous document and its listeners alive.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         pageReady = false
+        onSidebar?(nil)
         bridge?.resetDeepLinkReadiness()
-        onChrome?(false)
+        onChrome?(false, false)
         onChromeLayout?(nil)
         trustedDocument = Self.isViewerURL(webView.url)
     }
@@ -302,16 +309,19 @@ struct ViewerWebView: NSViewRepresentable {
                           && document.querySelector('.viewer-filmstrip') === null;
                         if (on !== lastVisible) {
                           lastVisible = on;
-                          post({ type: 'chrome', visible: on });
+                          post({ type: 'chrome', visible: on, cameraRoll: !!library?.closest('.event-curation') });
                         }
                         // The Library exit remains available before the curtain lifts.
                         var curtain = document.querySelector('[data-curtain]');
-                        var raised = !curtain || curtain.hidden === true;
+                        // No curtain in the Library is not an entered gallery.
+                        // A Camera Roll viewer goes directly to the stage, so
+                        // its bar mounting must produce a fresh entered edge.
+                        var bar = document.querySelector('[data-chrome-bottom]');
+                        var raised = curtain ? curtain.hidden === true : !!bar;
                         if (raised !== lastRaised) {
                           lastRaised = raised;
                           post({ type: 'entered', raised: raised });
                         }
-                        var bar = document.querySelector('[data-chrome-bottom]');
                         if (bar !== observedBar) {
                           resizeObserver.disconnect();
                           observedBar = bar;

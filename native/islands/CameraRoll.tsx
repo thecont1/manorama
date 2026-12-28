@@ -17,6 +17,7 @@ import {
 import { eventClusteringClient, isEventClusteringAvailable, type EventClusteringClient } from '../lib/event-clustering'
 import { useEventClustering } from '../lib/event-clustering-state'
 import EventSection from './EventSection'
+import { GalleryMarks, GallerySelection, markedGroup } from '../../app/components/events/GalleryMarks'
 import { LibraryPlacesNav, type LibraryPlace } from '../../app/components/library/LibraryPlaces'
 import '../styles/event-clustering.css'
 
@@ -137,7 +138,7 @@ export default function CameraRoll({ client, presentation, actionsRef, onReadyCh
       } catch { /* the controller surfaces read failures in its own error state */ }
     },
   }
-  const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number } | null>(null)
+  const [selected, setSelected] = useState<{ cluster: EventClusterGroup; index: number; revision: number; review?: boolean } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [merges, setMerges] = useState<EventMergeMap>({})
   const [createBusy, setCreateBusy] = useState(false)
@@ -219,10 +220,21 @@ export default function CameraRoll({ client, presentation, actionsRef, onReadyCh
         <button type="button" class="m-btn m-btn--secondary" onClick={() => { void events.client.settings().catch(() => {}) }}>Photos settings</button>
         <button type="button" class="m-btn m-btn--quiet" onClick={() => { void events.refresh(true) }}>Try again</button>
       </div>
-      : <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation}
+      : <GalleryMarks.Provider value={{ids:selectedIds, toggle:id=>setSelectedIds(current=>toggleSelection(current,id))}}>
+        <EventSection events={events} groups={groups} onOpen={openEvent} presentation={presentation}
         onMerge={(sourceId, targetId) => setMerges((current) => mergeEventClusterIds(current, sourceId, targetId))}
-        onUnmerge={(group) => setMerges((current) => unmergeEventClusterIds(current, group.clusterIds))} />}
+        onUnmerge={(group) => setMerges((current) => unmergeEventClusterIds(current, group.clusterIds))} />
+        </GalleryMarks.Provider>}
+    {chosen.length && !validSelection && !createOpen && ready && !events.busy && onCreateGallery ?
+      <GallerySelection count={chosen.length} clear={() => setSelectedIds(new Set())} create={openCreate}
+        review={() => {
+          const cluster = markedGroup(groups, chosen)
+          if (!cluster) return
+          viewerReturnFocus.current = document.activeElement as HTMLElement | null
+          setSelected({ cluster, index: 0, revision: events.sourceRevision, review: true })
+        }} /> : null}
     {validSelection && selected ? <EventCurationViewer key={selected.cluster.clusterIds.join('|')} group={selected.cluster}
+      displayTitle={selected.review ? 'Marked photographs' : undefined}
       initialIndex={selected.index} client={events.client} scanDimensions={events.scan?.dimensions ?? {}}
       selectedIds={selectedIds} onToggleSelected={(id) => setSelectedIds((current) => toggleSelection(current, id))}
       onAssetsMutated={() => { void events.refresh(true) }}
