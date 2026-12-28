@@ -47,7 +47,9 @@ Owner, device and folder identity partition the encrypted on-device Vault.
 Print pages count against the storage budget; the collection journal is
 protected from routine eviction. Successful migration marks the old SQLite
 cache and JSON journal as imported, not deleted. The marker prevents a
-later Vault clear from repopulating it from those old files. Names,
+later Vault clear from repopulating it from those old files. A clear also
+retires those files before it deletes anything, so an import interrupted
+before its marker cannot restore them. A failed import removes what it wrote. Names,
 notes, membership, scope, example ids and dismissals persist on each choice.
 Each collection is a saved search: the strip can preview suggestions, but
 only examples and kept photographs are marked for a gallery. Notes do not

@@ -867,6 +867,9 @@ final class NativeBridge {
         case "scan_raw_dump_events":
             return try await scanRawDumpEvents(args)
         #if ROLL_LAB
+        case "roll_lab_retire_import":
+            try RollLab.retireImport(rawDumpStore)
+            return nil
         case "roll_lab":
             let source = try eventAssetRoot()
             let device = try stableDeviceId()

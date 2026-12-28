@@ -68,6 +68,25 @@
     let key: SymmetricKey
     var room: Int
     var records = [String:Int]()
+    // What each file held before the current command. A command that throws
+    // reports no records, so anything it left behind would escape the budget.
+    private var undo = [String:Data?]()
+    private var before: (room: Int, records: [String:Int])?
+    mutating func begin() {
+      undo.removeAll()
+      before = (room,records)
+    }
+    mutating func rollback() {
+      for (entry,old) in undo {
+        let file = url(entry)
+        if let old {
+          try? old.write(to: file, options: .atomic)
+          try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } else { try? FileManager.default.removeItem(at: file) }
+      }
+      undo.removeAll()
+      if let before { room = before.room; records = before.records }
+    }
     static func identity(_ root: EventAssetSupport.VerifiedRoot, _ device: String,
       _ id: String, _ owner: String) -> String {
       SHA256.hash(data: Data("\(device):\(id):\(root.identity.device):\(root.identity.inode):\(owner)".utf8))
@@ -113,6 +132,9 @@
         room -= delta
       }
       try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      if !undo.keys.contains(entry) {
+        undo.updateValue(try NativeBridge.readVaultFileData(at: file), forKey: entry)
+      }
       try bytes.write(to: file, options: .atomic)
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
       records[entry] = bytes.count
@@ -175,6 +197,27 @@
     ) throws -> [String: Any] {
       lock.lock()
       defer { lock.unlock() }
+      vault.begin()
+      do { return try execute(args, root: root, store: store, device: device, id: id, vault: &vault) }
+      catch {
+        vault.rollback()
+        throw error
+      }
+    }
+    // Written before a Vault clear and kept outside the Vault, so the old
+    // evaluation files stay retired even if their first import never finished.
+    static func cleared(_ store: RawDumpEventStore) -> URL {
+      store.indexURL.deletingLastPathComponent().appendingPathComponent("RollLab/vault-cleared")
+    }
+    static func retireImport(_ store: RawDumpEventStore) throws {
+      let file = cleared(store)
+      try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data().write(to: file, options: .atomic)
+    }
+    private func execute(
+      _ args: [String: Any], root: EventAssetSupport.VerifiedRoot, store: RawDumpEventStore,
+      device: String, id: String, vault: inout RollVault
+    ) throws -> [String: Any] {
       guard let action = args["action"] as? String, let owner = args["owner"] as? String,
         !owner.isEmpty, owner.count <= 200, root.isStillCurrent()
       else { throw SearchError.invalid }
@@ -213,6 +256,7 @@
         shards = Dictionary(grouping: ids, by: RollVault.shard)
         let fm = FileManager.default
         let migrate = !fm.fileExists(atPath: marker.path)
+          && !fm.fileExists(atPath: Self.cleared(store).path)
         var cp = Checkpoint(source:key,signature:signature,rows:[:])
         if migrate, fm.fileExists(atPath: directory.appendingPathComponent("visual.sqlite").path),
           let previous = try PrintStore(directory:directory).load(), previous.signature == signature,

@@ -49,6 +49,9 @@ export interface VaultOptions {
   /** Optional diagnostic sink — receives miss/commit reasons for hosts that
    *  cannot see inside the serialized internals. Never carries bytes. */
   diagnose?: (event: string, detail?: string) => void
+  /** Runs before a whole-vault clear, for hosts holding an older copy that
+   *  a later launch would otherwise import back. */
+  beforeClear?: () => Promise<void>
 }
 
 /**
@@ -308,6 +311,7 @@ export class EncryptedVault {
   private capBytes: number
   private readonly now: () => number
   private readonly diagnose?: (event: string, detail?: string) => void
+  private readonly beforeClear?: () => Promise<void>
   private tail: Promise<void> = Promise.resolve()
   private replacementSequence = 0
   private clearEpoch = 0
@@ -319,6 +323,7 @@ export class EncryptedVault {
     this.capBytes = normalizeCap(options.maxBytes === undefined ? DEFAULT_VAULT_CAP_BYTES : options.maxBytes)
     this.now = options.now ?? Date.now
     this.diagnose = options.diagnose
+    this.beforeClear = options.beforeClear
   }
   /** `null` means unlimited. Setting a bound never evicts by itself. */
   get cap(): number | null { return Number.isFinite(this.capBytes) ? this.capBytes : null }
@@ -667,6 +672,7 @@ export class EncryptedVault {
       this.clearEpoch += 1
       this.mutationEpoch += 1
       const failures: string[] = []
+      try { await this.beforeClear?.() } catch (error) { failures.push(`import retirement: ${describeError(error)}`) }
       const index = await this.loadIndex()
       const galleryIds = new Set<string>(Object.values(index.entries).map((entry) => entry.galleryId))
       let files: VaultFileStat[] | undefined

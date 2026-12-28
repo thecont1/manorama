@@ -165,5 +165,53 @@ import CryptoKit
       fatalError("invalid id accepted")
     } catch SearchError.invalid {}
     print("Resume, notes, stale session and invalid id checks passed")
+
+    // Replay a first import that runs out of room, then one after a clear.
+    let fm = FileManager.default
+    let old = store.indexURL.deletingLastPathComponent().appendingPathComponent(
+      "RollLab/" + RollVault.identity(root,"probe","roll","probe"))
+    func files() throws -> [String:Int] {
+      var sizes = [String:Int]()
+      for name in try fm.contentsOfDirectory(atPath: vaultRoot.path) {
+        sizes[name] = try Data(contentsOf: vaultRoot.appendingPathComponent(name)).count
+      }
+      return sizes
+    }
+    var rows = [String:PrintRow]()
+    for (entry,_) in try files() where entry.contains(RollVault.encode(scope)) {
+      for n in 0..<256 {
+        let shard = "prints-" + String(format:"%02x",n)
+        if vault.url(shard).lastPathComponent == entry, let page = try vault.read(shard, as: Checkpoint.self) {
+          rows.merge(page.rows) { a,_ in a }
+        }
+      }
+    }
+    precondition(rows.count == ready)
+    let print1 = Signature(engine: "dino-s14+vision2", revision: "1", preprocessing: "fit512-224", width: 1152)
+    try PrintStore(directory: old).save(Checkpoint(source: RollVault.identity(root,"probe","roll","probe"),
+      signature: print1, rows: rows), changed: nil)
+    try fm.removeItem(at: vaultRoot)
+    try fm.createDirectory(at: vaultRoot, withIntermediateDirectories: true)
+    try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
+    vault.records = [:]
+    vault.room = 12_000
+    do { _ = try command("open"); fatalError("import ignored the budget") } catch SearchError.paused {}
+    let left = try files()
+    precondition(left.isEmpty && vault.records.isEmpty && vault.room == 12_000)
+    vault.room = 256*1024*1024
+    let retried = try command("open")
+    precondition(retried["ready"] as? Int == ready)
+    let counted = Dictionary(uniqueKeysWithValues: vault.records.map { (vault.url($0.key).lastPathComponent,$0.value) })
+    let present = try files()
+    precondition(present == counted)
+
+    // An import interrupted before its marker, followed by a Vault clear.
+    try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
+    try RollLab.retireImport(store)
+    try fm.removeItem(at: vaultRoot)
+    vault.records = [:]
+    let erased = try command("open")
+    precondition(erased["ready"] as? Int == 0)
+    print("Import rollback, retry accounting and clear checks passed")
   }
 }
