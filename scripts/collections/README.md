@@ -11,24 +11,60 @@ under the existing development cache at build time. No personal data is bundled.
 Run `bash scripts/collections/test-roll.sh "<approved folder>" "<lab .app>"`
 to exercise the native path with isolated state.
 
-Example ranks against the initial examples. Discovery adds positives and a
-session-only negative penalty for the next page. The optional hybrid adds
-reciprocal ranks with constant 60; it is not a release decision. Near here
+More like this… starts Example from a photograph. Discovery reranks as
+photographs are kept or dismissed. Hybrid is the lab default and adds
+reciprocal ranks with constant 60; alternatives live in Camera Roll settings. Nearby
 restricts results to 1 km from an example and This trip to its visit (or its
 event when unnamed). The buttons do not enable network access.
 
-The owner namespace and verified folder identity partition a private local
-SQLite print cache and JSON journal. Neither is the encrypted Vault. Names,
-notes, and membership persist on explicit save; rejections do not. Notes do
-not populate gallery metadata. Starting a variation retains the original.
-Unsaved drafts do not survive unmount or rescan. Account renames, removal,
-retention and migration need production hardening before rollout.
+Photographs opens on event covers, newest first. Similar frames near one another in time
+must match the lead frame under both encoders; identical prints can also
+match across dates. Each wall uses the middle exposure inside its own scope
+(later middle for even counts). Show every frame restores source order without
+changing any original or event. Unprepared photographs stand alone by default.
+
+Command-click a photograph on the Mac to toggle its Library bookmark. The
+sidebar basket previews the four most recent picks. Review opens only the
+marked originals and Create gallery keeps the existing source-order rules.
+An individual photograph enters the production viewer directly; event
+and stack covers still open the picker first.
+
+Drag onto another photograph or stack in the same wall. Shift-click to
+gather tiles first, or press M on a source, Shift-M to add more, then M
+on the target. Escape cancels. Opening the stack exposes individual frames;
+use the photograph menu to choose a representative, remove a frame or
+ungroup. Undo is also available in that menu after the brief notice closes.
+Edits follow matching originals across views, not the place or collection.
+An explicit representative wins where it is a member of the current view.
+
+Re-scan checks the folder and returns to the current destination if present.
+Keep and Not this refresh suggestions from that position forward. Example
+filters decisions without changing the query; Discovery also learns from
+them. Refresh matches in the collection bar reruns the full query without
+a folder scan. Stack training is separate and observational only.
+
+Owner, device and folder identity partition the encrypted on-device Vault.
+Print pages count against the storage budget; the collection journal is
+protected from routine eviction. Successful migration marks the old SQLite
+cache and JSON journal as imported, not deleted. The marker prevents a
+later Vault clear from repopulating it from those old files. Names,
+notes, membership, scope, example ids and dismissals persist on each choice.
+Each collection is a saved search: the strip can preview suggestions, but
+only examples and kept photographs are marked for a gallery. Notes do not
+populate gallery metadata. Starting a variation retains the original.
+Account renames, legacy file retention and interrupted migrations need
+production hardening before rollout.
 
 Visits use one vote per tagged minute. A known city requires 10 days across
 three months. A smaller area needs two days and at least half the visit.
 Away events up to 48 hours apart share a caption. These are heuristics, not
 boundary containment. Repeated visits group by chosen Overture node, not
 by a shared spelling. The original event partition stays unchanged.
+Places groups the tagged photographs themselves, independently of visits.
+A familiar or dominant city absorbs nearby satellites within 28 km; the
+remainder stays at region level. Goa and Kerala explicitly start as regions.
+The full wall inside each destination includes even the photographs that
+have no finer label. Photographs without a location stay in Events.
 
 Data: modified [Overture Divisions](https://docs.overturemaps.org/attribution/)
 2026-12-16.0, © OpenStreetMap contributors, Overture Maps Foundation,

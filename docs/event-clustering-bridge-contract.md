@@ -53,9 +53,12 @@ bounded and resumable. Search never uses location except for explicit scope
 filters. Journal notes and edit decisions are not gallery metadata.
 The lab is excluded from release builds.
 
-The Mac experiment opens on the reverse-chronological photograph wall.
+The Mac experiment opens on the reverse-chronological event wall labelled
+Photographs. Places, event pickers and collection walls group bursts within
+their own membership and show the later middle exposure as representative.
 A stack is a reversible presentation of members, not a new event or an
-edit to an original. Unprepared items stay separate. The signed-in device
+edit to an original. Unprepared items stay separate unless grouped manually.
+The signed-in device
 directory already available to each client identifies destination devices,
 not proof that a particular folder exists or that its contents are online.
 The browser holds no local index. No discovery choices, place names,
@@ -67,6 +70,22 @@ The renderer coordinates the Vault index and budget, not fingerprint
 bytes. A saved journal is not a disposable thumbnail. A Vault clear must
 not reimport legacy evaluation data. Refinement uses the current book
 only; it changes suggestions, never membership.
+
+In the Mac lab, `stack` accepts merge, remove, ungroup, cover and undo
+under the active scan token. The native side derives the affected groups
+and records their membership and file versions atomically in the protected
+journal. Replay after automatic grouping overrides only the same versions
+of the edited originals. The renderer receives the resulting partition,
+explicit cover IDs and undo availability, not the training history.
+Grouped event cards are a separate projection, saved by member anchors
+in the lab; they never supply burst training labels.
+
+After both positive and negative examples, a local classifier compares
+consecutive photos in shadow mode. The optional `stackEvaluation` reply
+contains only counts and training status. Scored decisions use the model
+before the correction. These are self-selected examples, not estimates of
+accuracy on the full archive. The classifier cannot affect the wall,
+representative selection, or Discovery.
 
 ### Library presentation
 
