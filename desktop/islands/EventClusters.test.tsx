@@ -336,10 +336,11 @@ describe('Camera Roll controls', () => {
     globals.__ROLL_LAB__ = true
     const groups = [[second.coverItemId, first.coverItemId]]
     let opens = 0
+    let fail: ((reason: Error) => void) | undefined
     ;(dom as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: async (command: string) => {
       if (command === 'vault_list') return []
       if (command !== 'roll_lab') return null
-      if (++opens > 1) return new Promise(() => {})
+      if (++opens > 1) return new Promise((_, reject) => { fail = reject })
       return { vaultScope: 'camera-roll:' + 'a'.repeat(64), token: 's', ready: 0, total: 3, places: [], visits: [],
         stacks: [], journal: { books: [], labels: {}, eventGroups: groups } }
     } }
@@ -355,7 +356,13 @@ describe('Camera Roll controls', () => {
       await settle()
       expect(root.textContent).toContain('Camera Roll is still opening')
       expect(root.querySelectorAll('.event-card').length).toBe(1)
-    } finally { globals.__ROLL_LAB__ = wasLab }
+    } finally {
+      // The Vault queue is shared by every test in the process: an unanswered
+      // command would hold up whichever file runs next.
+      fail?.(new Error('closed'))
+      await settle()
+      globals.__ROLL_LAB__ = wasLab
+    }
   })
   test('reopening a collection keeps its matches and a note still being saved', async () => {
     const seed = first.itemIds[0], match = second.coverItemId
