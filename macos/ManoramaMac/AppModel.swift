@@ -26,12 +26,14 @@ final class AppModel {
     private(set) var position: (index: Int, total: Int) = (0, 0)
     /// Whether a gallery is open.
     private(set) var isGalleryOpen: Bool = false
+    private(set) var sidebarVisible: Bool?
     /// The open gallery's title.
     private(set) var galleryTitle: String?
     /// Whether the viewer's own chrome is showing. The floating Library
     /// capsule is chrome too — it appears and leaves with the page's
     /// pills rather than hanging over a photograph at rest.
     private(set) var viewerChromeVisible = false
+    private(set) var cameraRollChrome = false
     /// Whether the gallery's opening curtain has lifted. While the veil
     /// is down the stage wants only the way back to the Library — the
     /// position cluster joins once the photograph is actually clear.
@@ -197,6 +199,8 @@ final class AppModel {
 
         // The page reports the gallery it has open and the photograph it is
         // on, so the shell's status bar is the shell's own.
+        coordinator.onSidebar = { [weak self] visible in self?.sidebarVisible = visible }
+        coordinator.onViewerMenu = { [weak self] in self?.showViewerMenu() }
         coordinator.onGalleryState = { [weak self] open, title in
             self?.isGalleryOpen = open
             self?.galleryTitle = title
@@ -209,7 +213,8 @@ final class AppModel {
                 self?.chromeFocusTarget = nil
             }
         }
-        coordinator.onChrome = { [weak self] visible in
+        coordinator.onChrome = { [weak self] visible, cameraRoll in
+            self?.cameraRollChrome = cameraRoll
             self?.viewerChromeVisible = visible
         }
         coordinator.onEntered = { [weak self] raised in
@@ -252,6 +257,40 @@ final class AppModel {
         // The bridge owns the formula — store bookmarks plus any pending
         // drop scopes — so a refresh can never clobber a drop mid-review.
         bridge.rebuildGrantedRoots()
+    }
+
+    func toggleSidebar() {
+        guard sidebarVisible != nil, !isGalleryOpen else { return }
+        webViewRef?.evaluateJavaScript("""
+            (() => {
+              const toggle = document.querySelector('.mac-sidebar-toggle')
+              if (toggle && !toggle.closest('[inert]') && !document.querySelector('dialog[open]')) toggle.click()
+            })()
+            """)
+    }
+
+    // Ordinary galleries have no Camera Roll menu. Offer the same native
+    // viewer actions even when the floating controls have faded away.
+    private func showViewerMenu() {
+        guard isGalleryOpen, galleryEntered, let view = webViewRef,
+              let window = view.window, window.isKeyWindow else { return }
+        let menu = NSMenu()
+        let choices: [(String, ViewerChromeControl)] = [
+            ("Photo Picker", .position), ("Gallery Settings", .settings), ("Info", .info)
+        ]
+        for (name, control) in choices {
+            let item = menu.addItem(withTitle: name, action: #selector(chooseViewerAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = control.rawValue
+        }
+        let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    @objc private func chooseViewerAction(_ sender: NSMenuItem) {
+        guard isGalleryOpen, let name = sender.representedObject as? String,
+              let control = ViewerChromeControl(rawValue: name) else { return }
+        webViewRef?.evaluateJavaScript("window.__manoramaShell?.activateControl('\(control.rawValue)');")
     }
 
     /// Refresh the Library.

@@ -284,6 +284,12 @@ struct NativeCommands: Commands {
         }
 
         CommandGroup(after: .toolbar) {
+            Button(model.sidebarVisible == false ? "Show Sidebar" : "Hide Sidebar") {
+                model.toggleSidebar()
+            }
+            .keyboardShortcut("s", modifiers: [.control, .command])
+            .disabled(model.sidebarVisible == nil || model.isGalleryOpen)
+            Divider()
             Button("Add Gallery…") {
                 model.webViewRef?.evaluateJavaScript("window.__manoramaAddGallery && window.__manoramaAddGallery();")
             }

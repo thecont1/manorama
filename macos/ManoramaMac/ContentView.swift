@@ -160,8 +160,9 @@ struct ContentView: View {
 
     @available(macOS 26.0, *)
     private var libraryReturnCapsule: some View {
-        chromeButton(.library, label: "Library") {
-            Label("Library", systemImage: "chevron.left")
+        let destination = model.cameraRollChrome ? "Camera Roll" : "Library"
+        return chromeButton(.library, label: destination) {
+            Label(destination, systemImage: "chevron.left")
                 .font(.system(size: 16, weight: .semibold))
                 .padding(.horizontal, 14)
         }

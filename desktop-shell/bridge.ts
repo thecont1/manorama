@@ -29,6 +29,8 @@ export type InvokeReply = {
 }
 
 type ShellMessage =
+  | { type: 'viewer-menu' }
+  | { type: 'sidebar'; visible: boolean | null }
   | { type: 'invoke'; id: number; cmd: string; args: unknown; headers?: Record<string, string> }
   | { type: 'position'; index: number; total: number }
   | { type: 'gallery'; open: boolean; title?: string }
