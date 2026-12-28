@@ -68,8 +68,10 @@ type Entry = { galleryId: string; entryId: string; path: string; bytes: number; 
 export const libraryScope = (id: string): string => 'library-cover:' + id
 export const libraryRecord = 'library:current:v1'
 export const isLibraryScope = (id: string): boolean => id.startsWith('library-cover:')
+export const isRollScope = (id: string): boolean => /^camera-roll:[a-f0-9]{64}$/.test(id)
 const protectedEntry = (entry: Pick<Entry, 'galleryId' | 'entryId'>) =>
-  isLibraryScope(entry.galleryId) && entry.entryId === libraryRecord
+  (isLibraryScope(entry.galleryId) && entry.entryId === libraryRecord) ||
+  (isRollScope(entry.galleryId) && entry.entryId === 'journal')
 const budgetBytes = (index: Index) => Object.values(index.entries)
   .reduce((sum, entry) => sum + (protectedEntry(entry) ? 0 : entry.bytes), 0)
 type Index = { version: typeof VAULT_VERSION; entries: Record<string, Entry> }
@@ -415,6 +417,31 @@ export class EncryptedVault {
       const removedEntries = beforeEntries - Object.keys(index.entries).length
       if (removedEntries > 0) await this.saveIndex(index)
       return { removedEntries, removedBytes }
+    })
+  }
+  // The Mac encoder and its prints never enter the renderer. Native writes
+  // atomic Vault records; only their logical names and sizes come back.
+  // Use the same mutation queue as purge, eviction and cover replacement.
+  async withCameraRoll<T>(operation: (room: number | null) => Promise<T & {
+    vaultScope?: string; records?: Record<string, number>
+  }>): Promise<T> {
+    const epoch = this.clearEpoch
+    return this.serial(async () => {
+      if (epoch !== this.clearEpoch) throw new VaultStaleWriteError()
+      const index = await this.loadIndex()
+      const result = await operation(this.cap === null ? null : Math.max(0, this.cap - budgetBytes(index)))
+      const galleryId = result.vaultScope
+      if (!galleryId || !isRollScope(galleryId)) throw new Error('Invalid Camera Roll scope')
+      const changes = Object.entries(result.records ?? {})
+      for (const [entryId, bytes] of changes) {
+        if (!/^(journal|prints-[a-f0-9]{2})$/.test(entryId) || !Number.isSafeInteger(bytes) || bytes < 40)
+          throw new Error('Invalid Camera Roll record')
+        index.entries[entryKey(galleryId, entryId)] = {
+          galleryId, entryId, path: entryPath(galleryId, entryId), bytes, lastAccess: this.now(),
+        }
+      }
+      if (changes.length) await this.saveIndex(index)
+      return result
     })
   }
   async write(galleryId: string, entryId: string, plaintext: Uint8Array, guard?: VaultWriteGuard): Promise<void> {
