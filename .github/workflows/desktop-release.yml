@@ -39,7 +39,6 @@ jobs:
           - os: windows-latest
             asset: windows
             bundles: |
-              src-tauri/target/release/bundle/msi/*.msi
               src-tauri/target/release/bundle/nsis/*.exe
           # 22.04 keeps the AppImage/.deb runnable on older glibc.
           - os: ubuntu-22.04
