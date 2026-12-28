@@ -1,5 +1,7 @@
 import { createContext, useEffect, useMemo, useRef, useState, type Child } from 'hono/jsx'
 import { invoke } from '@tauri-apps/api/core'
+import { createPortal } from 'hono/jsx/dom'
+import { desktopVault } from '../lib/vault'
 import {
   formatEventDateSpan,
   type EventCluster,
@@ -7,49 +9,161 @@ import {
 } from '../../packages/core/event-clustering'
 import type { EventClusteringClient, EventPhoto } from '../lib/event-clustering'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
+import { GalleryMark } from '../../app/components/events/GalleryMarks'
+
+import { PhotoChoices, type Explore } from '../../app/components/events/PhotoChoices'
+import { Sheet } from '../../app/components/ui/Sheet'
+
+import { indexStacks, leadFrame, wallStacks, type StackIndex } from '../../app/components/events/roll-stacks'
+import { StackNotice, stackChoices, useStackGesture, type StackEditor, type StackGesture } from '../../app/components/events/StackControls'
+
+type Lens = 'Example' | 'Discovery'
+type Place = { key: number; name: string; ids: string[]; children: Place[] }
+export const ExploreContext = createContext<Explore | undefined>(undefined)
+type Options = [string, () => void][]
+export const CaptionOptions = createContext<(event: string) => Options>(() => [])
+export function enginePreference() {
+  try {
+    const name = localStorage.getItem('roll.engine')
+    if (name === 'vision' || name === 'dino') return name
+  } catch {}
+  return 'hybrid'
+}
+
+function Next({ more, advance }: { more: boolean; advance: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!more || !ref.current || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          observer.disconnect()
+          advance()
+        }
+      },
+      { rootMargin: '480px' }
+    )
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [more, advance])
+  return more ? <div ref={ref} class="roll-next" aria-hidden="true" /> : null
+}
 
 export const VisitCaptions = createContext(new Map<string, string>())
 type Visit = { events: string[]; names: string[]; pick: number; area: number }
-type Book = { id: string; title: string; ids: string[]; notes: Record<string, string> }
-type Journal = { books: Book[]; labels: Record<string, string> }
+type Book = {
+  lens?: Lens
+  seeds?: string[]
+  excluded?: string[]
+  area?: string
+  previews?: string[]
+  id: string
+  title: string
+  ids: string[]
+  notes: Record<string, string>
+}
+type Journal = { books: Book[]; labels: Record<string, string>; eventGroups?: string[][] }
+type Wall = { stacks: string[][]; covers?: string[]; canUndo?: boolean }
+export type RollEditor = StackEditor & {
+  eventGroups: string[][]
+  saveEvents: (groups: string[][]) => void
+}
+export type RollPosition = { destination: Destination; placeKeys: number[]; bookId?: string }
 type Counts = { ready: number; total: number; skipped?: number }
-type Session = Counts & { token: string; visits: Visit[]; journal: Journal }
-type Mode = 'Events' | 'Example' | 'Discovery' | 'Places' | 'Collections'
+type Session = Counts & Wall & {
+  token: string
+  places: Place[]
+  visits: Visit[]
+  journal: Journal
+}
+const destinationsList = ['Photographs', 'Places', 'Collections'] as const
+type Destination = typeof destinationsList[number]
+const localRoll: typeof invoke = <T,>(command: string, args?: Parameters<typeof invoke>[1]) => {
+  const body = args as Record<string, unknown>
+  if (body.action === 'search' || body.action === 'wall') return invoke<T>(command, args)
+  return desktopVault.withCameraRoll<T>((room) => invoke(command, { ...body, room }))
+}
 const empty = (): Book => ({ id: crypto.randomUUID(), title: '', ids: [], notes: {} })
 
 type Dimensions = Readonly<Record<string, { width: number; height: number }>>
 
 /** One photograph on the Library's wall. What it says and what can be done
  *  with it are drawn over it, so neighbours hang a seam apart. */
-function WallPhoto({ client, id, dimensions, open, label, actions, state }: {
+function WallPhoto({
+  client,
+  id,
+  dimensions,
+  open,
+  label,
+  actions,
+  state,
+  title,
+  gesture,
+}: {
+  gesture?: StackGesture
   client: EventClusteringClient
   id: string
   dimensions: Dimensions
   open: () => void
+  title?: string
   label?: Child
   actions?: Child
   state?: 'added' | 'rejected'
 }) {
-  const [photo, setPhoto] = useState<EventPhoto | null>(null)
+  const node = useRef<HTMLDivElement>(null)
+  const [photo, setPhoto] = useState<EventPhoto | null | undefined>(undefined)
+  const measured = useRef<{ width: number; height: number } | null>(null)
   useEffect(() => {
     let live = true
-    void client
-      .images({ ids: [id], purpose: 'thumbnail', maxPixelSize: 1024 })
-      .then(([p]) => {
-        if (live) setPhoto(p)
-      })
-      .catch(() => {})
+    let request = 0
+    const load = () => {
+      const ticket = ++request
+      void client
+        .images({ ids: [id], purpose: 'thumbnail', maxPixelSize: 1024 })
+        .then(([p]) => {
+          if (!live || ticket !== request) return
+          if (p?.width && p.height) measured.current = { width: p.width, height: p.height }
+          setPhoto(p ?? null)
+        })
+        .catch(() => {
+          if (live && ticket === request) setPhoto(null)
+        })
+    }
+    const observer =
+      typeof IntersectionObserver === 'undefined'
+        ? null
+        : new IntersectionObserver(
+            (entries) => {
+              if (!live) return
+              if (entries.at(-1)?.isIntersecting) load()
+              else if (request) {
+                // Keep geometry, not decoded images, far behind the reader.
+                request++
+                setPhoto(undefined)
+              }
+            },
+            { rootMargin: '900px' }
+          )
+    if (observer && node.current) observer.observe(node.current)
+    else load()
     return () => {
+      observer?.disconnect()
       live = false
     }
   }, [id, client])
   const scale = window.devicePixelRatio || 1
-  const size = dimensions[id] ?? (photo?.width && photo.height ? photo : { width: 3, height: 2 })
+  const size = dimensions[id] ?? measured.current ?? { width: 3, height: 2 }
   return (
-    <div role="listitem" class={'roll-tile' + (state ? ' is-' + state : '')} {...wallTile(size.width, size.height)}>
-      <button type="button" class="roll-open" aria-label="View photograph" onClick={open}>
+    <div
+      ref={node}
+      role="listitem"
+      class={'roll-tile' + (state ? ' is-' + state : '')}
+      {...wallTile(size.width, size.height)}
+    >
+      <button type="button" class="roll-open" aria-label={title ?? 'View photograph'} {...(gesture ? gesture(id, open) : { onClick: open })}>
         {photo?.src ? (
           <img
+            draggable={false}
             src={photo.src}
             alt=""
             style={{
@@ -57,11 +171,12 @@ function WallPhoto({ client, id, dimensions, open, label, actions, state }: {
               maxBlockSize: 'min(100%, ' + photo.height / scale + 'px)',
             }}
           />
-        ) : photo ? (
+        ) : photo !== undefined ? (
           <span class="m-note">Unavailable</span>
         ) : null}
       </button>
       {label ? <div class="roll-label">{label}</div> : null}
+      <GalleryMark id={id} cover={!!title} />
       {actions ? <div class="roll-actions">{actions}</div> : null}
     </div>
   )
@@ -71,118 +186,248 @@ export default function RollStudio({
   owner,
   client,
   clusters,
+  eventCount = clusters.length,
   example,
   marked,
   dimensions = {},
   onOpen,
+  onEditor,
+  position,
   onMark,
   children,
-  send = invoke,
+  send = localRoll,
 }: {
   send?: typeof invoke
   owner: string
   client: EventClusteringClient
   clusters: EventCluster[]
-  example: { id: string } | null
+  eventCount?: number
+  example: { id: string; lens?: Lens } | null
   marked: string[]
   dimensions?: Dimensions
-  onOpen: (group: EventClusterGroup, index: number) => void
+  onOpen: (group: EventClusterGroup, index: number, expanded?: boolean, direct?: boolean, title?: string) => void
+  onEditor?: (editor: RollEditor | undefined) => void
+  position?: { current: RollPosition | null }
   onMark: (ids: string[]) => void
   children: Child
 }) {
   const [session, setSession] = useState<Session | null>(null)
-  const [mode, setMode] = useState<Mode>('Events')
-  const [book, setBook] = useState<Book>(empty)
-  const [seed, setSeed] = useState<string[]>([])
-  const [negative, reject] = useState<string[]>([])
+  const [book, setBook] = useState<Book | null>(null)
+  const [places, path] = useState<Place[]>([])
   const [results, show] = useState<string[]>([])
-  const [engine, setEngine] = useState('dino')
-  const [area, setArea] = useState('all')
+  const [end, finish] = useState(false)
+  const [destination, go] = useState<Destination>('Photographs')
+  const [showKeptFrames, setShowKeptFrames] = useState(false)
+  const [rail, setRail] = useState<HTMLElement | null>(null)
+  const [pass, refine] = useState(0)
+  const [editor, edit] = useState<{ id?: string; text: string } | null>(null)
+  const [failed, retry] = useState<Book | null>(null)
   const [message, say] = useState('')
   const [busy, setBusy] = useState(false)
   const [running, setRunning] = useState(false)
   const [limit, setLimit] = useState(24)
-  const [returns, setReturns] = useState(false)
-  const [dirty, edit] = useState(false)
-  const [noting, note] = useState<string | null>(null)
+  const [lastPass, setLastPass] = useState<string | null>(null)
+  const [stackBusy, setStackBusy] = useState(false)
+  const [notice, notify] = useState('')
+  const editing = useRef(false)
+  const preserve = useRef<string[]>([])
   const live = useRef(true),
     run = useRef(false),
     generation = useRef(0)
-  const byId = useMemo(() => new Map(clusters.map((e) => [e.id, e])), [clusters])
   const members = useMemo(
     () => new Map(clusters.flatMap((e) => e.itemIds.map((id) => [id, e] as const))),
     [clusters]
   )
   useEffect(() => {
     live.current = true
+    setRail(document.getElementById('roll-destinations'))
     void send<Session>('roll_lab', { action: 'open', owner })
       .then((s) => {
-        if (live.current) setSession(s)
+        if (!live.current) return
+        const previous = position?.current
+        if (previous) {
+          go(previous.destination)
+          const restored: Place[] = []
+          let options = s.places
+          for (const key of previous.placeKeys) {
+            const match = options.find(p => p.key === key)
+            if (!match) break
+            restored.push(match)
+            options = match.children
+          }
+          path(restored)
+          setBook(s.journal.books.find(b => b.id === previous.bookId) ?? null)
+        }
+        setSession(s)
       })
-      .catch(() => say('Search and places could not open. Rescan Camera Roll.'))
+      .catch(() => say('The Camera Roll index could not open. Check Vault space and rescan.'))
     return () => {
       live.current = false
       run.current = false
       generation.current++
+      onEditor?.(undefined)
     }
   }, [])
+  useEffect(() => {
+    if (position && session) position.current = { destination, placeKeys: places.map(p => p.key), bookId: book?.id }
+  }, [session?.token, destination, places, book?.id])
   const call = <T,>(action: string, args: Record<string, unknown> = {}) =>
     send<T>('roll_lab', { owner, token: session?.token, action, ...args })
-  const switchMode = (m: Mode) => {
-    generation.current++
-    setBusy(false)
-    setMode(m)
-    note(null)
-    setLimit(24)
-    say('')
+  const top = useRef<HTMLDivElement>(null)
+  const writes = useRef(Promise.resolve())
+  const pending = useRef(false)
+  const engine = enginePreference()
+  const captions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const v of session?.visits ?? [])
+      for (const id of v.events) map.set(id, session?.journal.labels[v.events[0]] ?? v.names[v.pick])
+    return map
+  }, [session?.visits, session?.journal.labels])
+  function captionOptions(event: string): Options {
+    const visit = session?.visits.find((v) => v.events.includes(event))
+    if (!visit) return []
+    const pos = visit.names.indexOf(captions.get(event) ?? '')
+    const adjust = (label: string) => () => {
+      writes.current = writes.current.then(async () => {
+        try {
+          const { journal } = await call<{ journal: Journal }>('save', { event: visit.events[0], label })
+          if (live.current) setSession((s) => s && { ...s, journal })
+        } catch {
+          if (live.current) say('The place name could not be saved.')
+        }
+      })
+    }
+    const options: Options = []
+    if (pos > 0) options.push(['Broader: ' + visit.names[pos - 1], adjust(visit.names[pos - 1])])
+    if (pos >= 0 && pos + 1 < visit.names.length)
+      options.push(['Narrower: ' + visit.names[pos + 1], adjust(visit.names[pos + 1])])
+    return options
   }
-  function start(ids: string[]) {
-    if (!ids.length || ids.length > 20) {
-      say('Choose between 1 and 20 examples.')
+  function reset() {
+    preserve.current = []
+    ++generation.current
+    pending.current = false
+    setBusy(false)
+    show([])
+    finish(false)
+    say('')
+    edit(null)
+    setLastPass(null)
+    setLimit(24)
+    top.current?.scrollIntoView?.({ block: 'start' })
+  }
+  function openBook(next: Book | null) {
+    reset()
+    setBook(next)
+    setShowKeptFrames(false)
+    path([])
+  }
+  function navigate(next: Destination) {
+    openBook(null)
+    go(next)
+  }
+  function store(next: Book) {
+    setBook(next)
+    writes.current = writes.current.then(async () => {
+      try {
+        const { journal } = await call<{ journal: Journal }>('save', { book: next })
+        if (live.current) {
+          setSession((s) => s && { ...s, journal })
+          retry((old) => (old?.id === next.id ? null : old))
+        }
+      } catch {
+        if (live.current) retry(next)
+      }
+    })
+  }
+  function begin(ids: string[], lens: Lens, variation = false) {
+    if (!ids.length || !session) return
+    const e = members.get(ids[0])
+    if (!e) return
+    const place = session.places?.find((p) => p.ids.includes(ids[0]))?.name ?? captions.get(e.id)
+    const title = [place, formatEventDateSpan(e)].filter(Boolean).join(' · ').slice(0, 120)
+    const same = session.journal.books.find(
+      (b) => b.lens === lens && ids.length === 1 && b.seeds?.length === 1 && b.seeds[0] === ids[0]
+    )
+    if (same && !variation) {
+      openBook(same)
       return
     }
-    switchMode('Example')
-    setSeed(ids)
-    reject([])
-    show([])
-    setArea('all')
-    if (!book.ids.length) {
-      setBook({ ...empty(), ids })
-      edit(true)
-    }
+    const next = { ...empty(), title, lens, ids, seeds: ids.slice(0, 20) }
+    openBook(next)
+    store(next)
   }
+  const explore: Explore = (id, lens) => begin([id], lens)
+  const handled = useRef<typeof example>(null)
   useEffect(() => {
-    if (example && members.has(example.id)) start([example.id])
-  }, [example])
+    if (example && session && example !== handled.current) {
+      handled.current = example
+      explore(example.id, example.lens ?? 'Example')
+    }
+  }, [example, session?.token])
+  const included = useMemo(() => book?.ids.filter((id) => members.has(id)) ?? [], [book?.ids, members])
+  const missing = !!book && included.length !== book.ids.length
+  const guided = book?.lens === 'Discovery'
+  const feedback = JSON.stringify([included, book?.excluded])
+  const latest = useRef(book)
+  latest.current = book
   async function search(append = false) {
-    if (!session || !seed.length) return
+    if (!session?.ready || !book?.lens || pending.current || missing) return
     const ticket = ++generation.current
+    pending.current = true
     setBusy(true)
     say('')
+    const original = (book.seeds ?? included).filter((id) => included.includes(id))
+    const seeds = guided
+      ? [...new Set([original[0] ?? included[0], ...included.slice(-19)])]
+      : original.slice(0, 20)
+    const negative = book.excluded ?? []
+    // Only refresh from the point of the decision onwards. Throwing away
+    // several pages above the pointer would catapult the reader to the top.
+    const prefix = append ? results : preserve.current.filter(id => !included.includes(id) && !negative.includes(id))
+    preserve.current = []
     try {
-      const seeds = mode === 'Discovery' ? [...new Set([...seed, ...book.ids.slice(-19)])].slice(0, 20) : seed
-      const next = await call<{ ids: string[] }>('search', {
-        seeds,
-        negative: mode === 'Discovery' ? negative.slice(-40) : [],
-        omit: [...book.ids, ...negative, ...(append ? results : [])],
+      const answer = await call<{ ids: string[] }>('search', {
+        seeds: seeds.length ? seeds : [included[0]],
         engine,
-        area,
+        area: book.area ?? 'all',
+        negative: guided ? negative : [],
+        kept: guided ? included : [],
+        omit: [...included, ...negative, ...prefix],
       })
       if (ticket !== generation.current) return
-      const ids = next.ids.filter((id) => members.has(id))
-      show(append ? [...results, ...ids] : ids)
-      if (!ids.length) say('No further matches in the prepared photographs for this scope.')
+      const current = latest.current
+      if (!current || current.id !== book.id) return
+      const ids = answer.ids.filter(
+        (id) => members.has(id) && !current.ids.includes(id) && !current.excluded?.includes(id)
+      )
+      const next = [...new Set([...prefix, ...ids])]
+      show(next)
+      finish(!ids.length || answer.ids.length < 24 || (append && next.length === results.length))
+      if (!append) {
+        const previews = next.slice(0, 6)
+        if (JSON.stringify(previews) !== JSON.stringify(current.previews ?? []))
+          store({ ...current, previews })
+      }
     } catch {
-      if (ticket === generation.current)
-        say('Prepare the examples first. Cloud-only files cannot be searched.')
+      if (ticket === generation.current) {
+        finish(true)
+        say('No matches yet. Check that the original is on this Mac and prepared for search.')
+      }
     } finally {
-      if (ticket === generation.current) setBusy(false)
+      if (ticket === generation.current) {
+        pending.current = false
+        setBusy(false)
+      }
     }
   }
-  const visual = mode === 'Discovery' || mode === 'Example'
   useEffect(() => {
-    if (visual && session && seed.length && session.ready) void search()
-  }, [seed, mode, area, engine, session?.token, !!session?.ready])
+    ++generation.current
+    pending.current = false
+    setBusy(false)
+    finish(false)
+    if (book?.lens && session?.ready) void search()
+  }, [book?.id, book?.lens, book?.area, feedback, pass, !!session?.ready, running, engine, session?.stacks])
   async function prepare() {
     if (run.current) return
     run.current = true
@@ -190,382 +435,525 @@ export default function RollStudio({
     say('')
     try {
       while (run.current && live.current) {
-        const c = await call<Counts>('prepare', { seeds: seed })
+        const c = await call<Counts>('prepare', { seeds: latest.current?.ids.slice(0, 20) ?? [] })
         if (!live.current) break
         setSession((s) => s && { ...s, ...c })
         if (c.ready + (c.skipped ?? 0) >= c.total) break
       }
+      if (live.current) {
+        const wall = await call<Wall>('wall')
+        if (live.current) setSession((s) => s && { ...s, ...wall })
+      }
     } catch {
-      say('Preparation stopped. Rescan Camera Roll to retry.')
+      say('Preparation stopped. Check Vault space and rescan to retry.')
     } finally {
       run.current = false
       if (live.current) setRunning(false)
     }
   }
-  async function save(args: Record<string, unknown>) {
-    try {
-      const { journal } = await call<{ journal: Journal }>('save', args)
-      if (!live.current) return
-      setSession((s) => s && { ...s, journal })
-      if (args.book) {
-        edit(false)
-        say('Collection saved on this Mac.')
-      }
-    } catch {
-      say('Could not save on this Mac.')
-    }
-  }
-  function change(next: Partial<Book>) {
-    setBook({ ...book, ...next })
-    edit(true)
-    say('')
-  }
-  function load(b: Book) {
-    if (dirty && book.ids.length) {
-      say('Save your current collection before starting another.')
-      return
-    }
-    setBook(b)
-    reject([])
-    setSeed([])
-    show([])
-    setLimit(24)
-    say('')
-  }
-  function view(ids: string[], id: string) {
+  function view(ids: string[], id: string, expanded = false, title?: string) {
     const e = members.get(id)
     if (!e) return
     onOpen(
       { ...e, clusterIds: [e.id], coverItemId: id, itemIds: ids, subDays: null, isMultiDay: false },
-      ids.indexOf(id)
+      ids.indexOf(id), expanded, !expanded, title ?? (book ? book.title : place?.name)
     )
   }
-  const row = {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: '10px',
-    marginBlock: '12px',
-  } as const
-  const btn = (label: string, fn: () => void, disabled = false, active = false) => (
-    <button
-      type="button"
-      class={active ? 'admin-button admin-button--solid' : 'admin-button'}
-      disabled={disabled}
-      onClick={fn}
-    >
+
+  const place = places.at(-1)
+  const tile = (
+    id: string,
+    ids: string[],
+    actions?: Child,
+    label?: Child,
+    open = () => view(ids, id),
+    title?: string,
+    state?: 'added' | 'rejected',
+    gesture?: StackGesture
+  ) => (
+    <WallPhoto
+      key={id}
+      id={id}
+      dimensions={dimensions}
+      client={client}
+      open={open}
+      actions={actions}
+      label={label}
+      title={title}
+      state={state}
+      gesture={gesture}
+    />
+  )
+  const text = (label: string, run: () => void, disabled = false) => (
+    <button type="button" class="roll-link" disabled={disabled} onClick={run}>
       {label}
     </button>
   )
-  const act = (label: string, fn: () => void, disabled = false) => (
-    <button type="button" class="roll-action" disabled={disabled} onClick={fn}>
-      {label}
-    </button>
+  const destinations = (items: Place[]) => (
+    <PhotoWall class="roll-wall roll-map" role="list">
+      {items.slice(0, limit).map((p) => {
+        // Prefer the middle of a substantial outing, not an airport at
+        // either end. This only chooses the cover, never the reading order.
+        const outings = new Map<string, string[]>()
+        for (const item of p.ids) {
+          const key = members.get(item)?.id ?? item
+          if (!outings.has(key)) outings.set(key, [])
+          outings.get(key)!.push(item)
+        }
+        const outing = [...outings.values()].sort((a, b) => b.length - a.length)[0]
+        const id = outing[Math.floor(outing.length / 2)]
+        return tile(
+          id,
+          p.ids,
+          <PhotoChoices id={id} explore={explore} extra={[['View photographs', () => view(p.ids, id, false, p.name)]]} />,
+          <>
+            <strong>{p.name}</strong>
+            <span>
+              {p.ids.length.toLocaleString()} {p.ids.length === 1 ? 'photograph' : 'photographs'}
+            </span>
+          </>,
+          () => {
+            reset()
+            path([...places, p])
+          },
+          p.name
+        )
+      })}
+    </PhotoWall>
   )
-  const add = (ids: string[]) => change({ ids: [...new Set([...book.ids, ...ids])] })
-  const { visits, captions } = useMemo(() => {
-    const all = session?.visits.slice().reverse() ?? []
-    const captions = new Map<string, string>()
-    const groups = new Map<number, Visit[]>()
-    for (const v of all) {
-      for (const id of v.events) captions.set(id, session?.journal.labels[v.events[0]] ?? v.names[v.pick])
-      const list = groups.get(v.area) ?? []
-      list.push(v)
-      groups.set(v.area, list)
-    }
-    const repeated = [...groups.values()]
-      .filter((list) => list.length > 1)
-      .map((list) => ({
-        ...list[0],
-        events: list
-          .slice()
-          .reverse()
-          .flatMap((v) => v.events),
-      }))
-    return { visits: returns ? repeated : all, captions }
-  }, [session?.visits, session?.journal, returns])
-  const included = book.ids.filter((id) => members.has(id))
-  return (
-    <>
-      {session ? (
-        <nav aria-label="Camera Roll views" style={row}>
-          {(['Events', 'Example', 'Discovery', 'Places', 'Collections'] as Mode[]).map((m) =>
-            btn(
-              m === 'Collections' && book.ids.length ? m + ' (' + book.ids.length + ')' : m,
-              () => switchMode(m),
-              false,
-              m === mode
+  const credit = (
+    <p class="m-note roll-credit">
+      © OpenStreetMap contributors, Overture Maps Foundation. Divisions 2026-12-16.0 (ODbL 1.0). Includes
+      geoBoundaries, Esri Community Maps contributors and LINZ (CC BY 4.0).
+    </p>
+  )
+  const books = session?.journal.books ?? []
+  const roots = session?.places ?? []
+  const stackIndex = useMemo(() => indexStacks(session?.stacks, session?.covers), [session?.stacks, session?.covers])
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => notify(''), 5500)
+    return () => clearTimeout(timer)
+  }, [notice])
+  const controls = useMemo<RollEditor | undefined>(() => session ? {
+    index: stackIndex, busy: stackBusy, notice, canUndo: !!session.canUndo,
+    eventGroups: session.journal.eventGroups ?? [],
+    saveEvents(eventGroups) {
+      writes.current = writes.current.then(async () => {
+        try {
+          const { journal } = await call<{journal: Journal}>('save', { eventGroups })
+          if (live.current) setSession(s => s && { ...s, journal })
+        } catch { if (live.current) notify('Event changes could not be saved.') }
+      })
+    },
+    edit(operation, id, source, individual) {
+      if (editing.current || !live.current) return
+      editing.current = true
+      setStackBusy(true)
+      notify('')
+      writes.current = writes.current.then(async () => {
+        try {
+          const wall = await call<Wall>('stack', { operation, id, source, individual })
+          if (!live.current) return
+          setSession(s => s && { ...s, ...wall })
+          notify(({ merge: 'Stacked', cover: 'Representative changed', ungroup: 'Ungrouped',
+            remove: 'Removed from stack', undo: 'Stack edit undone' })[operation])
+        } catch {
+          if (live.current) notify('Stack unchanged. Could not save to the Vault.')
+        } finally {
+          editing.current = false
+          if (live.current) setStackBusy(false)
+        }
+      })
+    },
+  } : undefined, [stackIndex, session?.token, session?.canUndo, session?.journal.eventGroups, notice, stackBusy])
+  useEffect(() => { onEditor?.(controls) }, [controls])
+  const placeGesture = useStackGesture(controls, place)
+  const keptGesture = useStackGesture(controls, book?.id, showKeptFrames)
+  const resultGesture = useStackGesture(controls, results)
+  const keptGroups = useMemo(() => wallStacks(included, stackIndex), [included, stackIndex])
+  const kept = showKeptFrames ? included : keptGroups.map(group => leadFrame(group, stackIndex))
+  const navigation = (
+    <nav class="roll-destinations" aria-label="Browse Camera Roll">
+      {destinationsList.map((name) => (
+        <button
+          key={name}
+          type="button"
+          aria-current={!book && destination === name ? 'page' : undefined}
+          onClick={() => navigate(name)}
+        >
+          {name}{' '}
+          <span>
+            (
+            {name === 'Photographs'
+              ? eventCount.toLocaleString()
+              : name === 'Places'
+              ? roots.length
+              : books.length}
             )
-          )}
-        </nav>
-      ) : null}
-      {message ? (
-        <p role="status" class="m-note">
-          {message}
-        </p>
-      ) : null}
-      {!session && !message ? <p class="m-note">Reading visits…</p> : null}
-      {session && (visual || running) ? (
-        <div style={row}>
-          <span class="m-note">
-            {session.ready} of {session.total} searchable
-            {session.skipped ? ', ' + session.skipped + ' unavailable' : ''}
           </span>
-          {running
-            ? btn('Pause', () => {
-                run.current = false
-              })
-            : session.ready < session.total
-            ? btn('Prepare on this Mac', () => void prepare())
-            : null}
+        </button>
+      ))}
+      {books.map((b) => (
+        <button
+          key={b.id}
+          type="button"
+          class="roll-book-link"
+          aria-current={book?.id === b.id ? 'page' : undefined}
+          onClick={() => openBook(b)}
+        >
+          {b.title}
+        </button>
+      ))}
+    </nav>
+  )
+  const all = place?.ids ?? []
+  const placeGroups = useMemo(() => wallStacks(place?.ids ?? [], stackIndex), [place, stackIndex])
+  const placeLeads = useMemo(() => placeGroups.map(group => leadFrame(group, stackIndex)), [placeGroups, stackIndex])
+  const matches = useMemo(() => wallStacks(results, stackIndex).map(([id]) => id), [results, stackIndex])
+  const action = (label: string, run: () => void) => (
+    <button type="button" class="roll-action" onClick={run}>
+      {label}
+    </button>
+  )
+  return (
+    <div ref={top} class="roll-studio">
+      <StackNotice editor={controls} />
+      {rail ? createPortal(navigation, rail) : navigation}
+      {rail ? (
+        <div class="roll-compact-nav">
+          <select
+            aria-label="Browse Camera Roll"
+            value={book ? 'Collections' : destination}
+            onChange={(e) => navigate((e.target as HTMLSelectElement).value as Destination)}
+          >
+            {destinationsList.map((name) => (
+              <option value={name}>{name}</option>
+            ))}
+          </select>
         </div>
       ) : null}
-      {session && visual ? (
-        <>
-          <div style={row}>
-            {marked.length
-              ? btn('Use marked photographs', () => {
-                  start(marked)
-                  if (mode === 'Discovery') setMode('Discovery')
-                })
-              : null}
-            <select
-              aria-label="Visual engine"
-              value={engine}
-              onChange={(e) => setEngine((e.target as HTMLSelectElement).value)}
-            >
-              <option value="dino">DINOv2</option>
-              <option value="vision">Apple Vision</option>
-              <option value="hybrid">Hybrid (experimental)</option>
-            </select>
-            <select
-              aria-label="Search scope"
-              value={area}
-              onChange={(e) => setArea((e.target as HTMLSelectElement).value)}
-            >
-              <option value="all">Everywhere</option>
-              <option value="near">Near here (1 km)</option>
-              <option value="trip">This trip</option>
-            </select>
-            {seed.length ? btn('Refresh matches', () => void search(), busy || !session.ready) : null}
-          </div>
-          {!seed.length ? (
-            <p class="m-note">Open a photograph in Events and choose Find more like this.</p>
-          ) : (
-            <div style={row}>
-              <PhotoWall class="roll-wall roll-seed" role="list">
-                <WallPhoto key={seed[0]} id={seed[0]} client={client} dimensions={dimensions} open={() => view(seed, seed[0])} />
-              </PhotoWall>
-              <span>
-                {mode === 'Discovery'
-                  ? 'Point at a photograph to add or reject it. Your choices guide the next matches.'
-                  : 'Matches follow your original example.'}
-              </span>
-            </div>
-          )}
-          {results.length ? (
-            <PhotoWall class="roll-wall" role="list">
-              {results.map((id) => {
-                const added = book.ids.includes(id)
-                const rejected = negative.includes(id)
-                return (
-                  <WallPhoto
-                    key={id}
-                    id={id}
-                    client={client}
-                    dimensions={dimensions}
-                    open={() => view(results, id)}
-                    state={added ? 'added' : rejected ? 'rejected' : undefined}
-                    actions={
-                      <>
-                        {rejected ? null : act(added ? 'Added' : 'Add', () => add([id]), added || busy)}
-                        {added
-                          ? null
-                          : act(
-                              rejected ? 'Undo' : 'Not this',
-                              () => reject(rejected ? negative.filter((n) => n !== id) : [...negative, id]),
-                              busy
-                            )}
-                      </>
-                    }
-                  />
-                )
-              })}
-            </PhotoWall>
-          ) : null}
-          {results.length ? (
-            <div style={row}>{btn('More matches', () => void search(true), busy)}</div>
-          ) : null}
-          {busy ? <p role="status">Finding photographs…</p> : null}
-        </>
+      {failed ? (
+        <p role="alert">
+          Changes to {failed.title} haven’t been saved. {text('Try again', () => store(failed))}
+        </p>
       ) : null}
-      {session && mode === 'Places' ? (
-        <>
-          <div style={row}>
-            {btn('Visits', () => setReturns(false), false, !returns)}
-            {btn('Places you return to', () => setReturns(true), false, returns)}
-          </div>
-          {!visits.length ? (
-            <p>{returns ? 'No repeated visits yet.' : 'No visits with embedded locations.'}</p>
-          ) : null}
-          <PhotoWall class="roll-wall" role="list">
-            {visits.slice(0, limit).map((v) => {
-              const events = v.events.map((id) => byId.get(id)).filter((e): e is EventCluster => !!e)
-              if (!events.length) return null
-              const ids = events.flatMap((e) => e.itemIds),
-                first = events[0],
-                last = events[events.length - 1]
-              const at = v.names.indexOf(session.journal.labels[first.id])
-              const pos = returns || at < 0 ? v.pick : at
-              const adjust = (n: number) => void save({ event: first.id, label: v.names[n] })
-              return (
-                <WallPhoto
-                  key={first.id}
-                  id={first.coverItemId}
-                  client={client}
-                  dimensions={dimensions}
-                  open={() =>
-                    onOpen(
-                      {
-                        ...first,
-                        clusterIds: v.events,
-                        itemIds: ids,
-                        endDate: last.endDate,
-                        isMultiDay: events.length > 1 || first.isMultiDay,
-                      },
-                      0
-                    )
-                  }
-                  label={
-                    <>
-                      <strong>{v.names[pos]}</strong>
-                      <span>
-                        {formatEventDateSpan({
-                          ...first,
-                          endDate: last.endDate,
-                          isMultiDay: events.length > 1 || first.isMultiDay,
-                        })}
-                      </span>
-                    </>
-                  }
-                  actions={
-                    returns ? null : (
-                      <>
-                        {act('Broader', () => adjust(pos - 1), pos === 0)}
-                        {act('Narrower', () => adjust(pos + 1), pos === v.names.length - 1)}
-                      </>
-                    )
-                  }
-                />
-              )
-            })}
-          </PhotoWall>
-          {limit < visits.length ? btn('Show more visits', () => setLimit(limit + 24)) : null}
-          <p class="m-note">
-            © OpenStreetMap contributors, Overture Maps Foundation. Divisions 2026-12-16.0 (ODbL 1.0).
-            Includes geoBoundaries, Esri Community Maps contributors and LINZ (CC BY 4.0).
-          </p>
-        </>
+      {message ? <p role="status">{message}</p> : null}
+      {session &&
+      (running || ((book?.lens || destination === 'Photographs') && session.ready < session.total)) ? (
+        <div class="roll-line m-note">
+          {session.ready.toLocaleString()} of {session.total.toLocaleString()} searchable
+          {session.skipped ? ', ' + session.skipped + ' unavailable' : ''}
+          {running
+            ? text('Pause', () => {
+                run.current = false
+              })
+            : text('Prepare on this Mac', () => void prepare())}
+        </div>
       ) : null}
-      {session && mode === 'Collections' ? (
+      {book ? (
         <>
-          <div style={row}>
-            {session.journal.books.map((b) => btn(b.title, () => load(b), false, book.id === b.id))}
-            {btn('New collection', () => load(empty()))}
-            {included.length ? btn('Start a variation', () => {
-              if (dirty) { say('Save your collection before starting a variation.'); return }
-              setBook({ ...book, id: crypto.randomUUID(), title: '' })
-              reject([])
-              edit(true)
-              say('')
+          <div class="roll-line roll-return">
+            {text('‹ Camera Roll', () => openBook(null))}
+            <span class="m-note">{book.lens ?? 'Collection'}</span>
+            {book.lens && !missing ? text('Refresh matches', () => refine(n => n + 1), busy) : null}
+            {lastPass ? text('Undo dismissal', () => {
+              store({ ...book, excluded: book.excluded?.filter(id => id !== lastPass) })
+              setLastPass(null)
             }) : null}
           </div>
-          <div style={row}>
-            <input
-              placeholder="Collection name"
-              aria-label="Collection name"
-              maxLength={120}
-              value={book.title}
-              onInput={(e) => change({ title: (e.target as HTMLInputElement).value })}
-            />
-            {marked.length ? btn('Add marked', () => add(marked)) : null}
-            {btn(
-              'Save collection',
-              () => void save({ book: { ...book, title: book.title.trim() } }),
-              !dirty || !book.title.trim() || !included.length || included.length !== book.ids.length
-            )}
-            {included.length ? btn('Mark collection for gallery', () => onMark(included)) : null}
-            {included.length
-              ? btn('New suggestions', () => {
-                  start(included.slice(0, 20))
-                  setMode('Discovery')
-                })
+          <div class={included.length === 1 ? 'roll-intro roll-intro-single' : 'roll-intro'}>
+            <div class="roll-line">
+              <h2 class="lib-section-title">{book.title}</h2>
+              <PhotoChoices
+                id={included[0]}
+                title="Collection options"
+                extra={[
+                  ['Rename…', () => edit({ text: book.title })],
+                  ...(included.length
+                    ? ([
+                        ['Start a variation', () => begin(included, 'Discovery', true)],
+                        [
+                          guided ? 'Follow the original example' : 'Discovery',
+                          () => {
+                            show([])
+                            store({ ...book, lens: guided ? 'Example' : 'Discovery' })
+                          },
+                        ],
+                        ['Mark collection for gallery', () => onMark([...new Set([...marked, ...included])])],
+                        ...(marked.length
+                          ? [
+                              [
+                                'Add marked',
+                                () => store({ ...book, ids: [...new Set([...book.ids, ...marked])] }),
+                              ],
+                            ]
+                          : []),
+                      ] as [string, () => void][])
+                    : []),
+                ]}
+              />
+            </div>
+            {keptGroups.length < included.length
+              ? text(showKeptFrames ? 'Group similar photographs' : 'Show every frame', () => setShowKeptFrames(!showKeptFrames))
               : null}
-          </div>
-          {included.length !== book.ids.length ? (
-            <p>Some originals are unavailable. Reconnect them before saving.</p>
-          ) : null}
-          {dirty && included.length ? <p class="m-note">Save before leaving Camera Roll or rescanning.</p> : null}
-          {!included.length ? (
-            <p class="m-note">Add photographs from a search or mark them in Events.</p>
-          ) : null}
-          {noting && included.includes(noting) ? (
-            <section
-              class="event-create-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-label="Private note"
-              onKeyDown={(e: KeyboardEvent) => {
-                if (e.key !== 'Escape') return
-                e.stopPropagation()
-                note(null)
-              }}
-            >
-              <div class="event-create-card">
-                <label class="event-create-field">
-                  <span>Private note</span>
-                  <textarea
-                    autofocus
-                    rows={5}
-                    maxLength={5000}
-                    value={book.notes[noting] ?? ''}
-                    onInput={(e) =>
-                      change({ notes: { ...book.notes, [noting]: (e.target as HTMLTextAreaElement).value } })
+            <PhotoWall class="roll-wall roll-kept" role="list">
+              {kept.slice(0, limit).map((id) =>
+                tile(
+                  id,
+                  kept,
+                  <PhotoChoices
+                    id={id}
+                    explore={explore}
+                    extra={
+                      missing
+                        ? []
+                        : [
+                            ...stackChoices(controls, id),
+                            [
+                              book.notes[id] ? 'Edit note' : 'Add note',
+                              () => edit({ id, text: book.notes[id] ?? '' }),
+                            ],
+                            ...(included.length > 1
+                              ? [
+                                  [
+                                    'Remove from collection',
+                                    () => {
+                                      const notes = { ...book.notes }
+                                      delete notes[id]
+                                      store({
+                                        ...book,
+                                        notes,
+                                        ids: included.filter((x) => x !== id),
+                                        seeds: book.seeds?.filter((x) => x !== id),
+                                      })
+                                    },
+                                  ] as [string, () => void],
+                                ]
+                              : []),
+                          ]
                     }
-                  />
-                </label>
-                <div class="event-create-actions">{btn('Done', () => note(null))}</div>
+                  />,
+                  book.notes[id] ? <span>{book.notes[id]}</span> : undefined,
+                  undefined, undefined, undefined, keptGesture
+                )
+              )}
+            </PhotoWall>
+          </div>
+          {missing ? <p role="alert">Reconnect the missing originals to edit this collection.</p> : null}
+          <Next more={limit < kept.length} advance={() => setLimit((n) => n + 36)} />
+          {book.lens && !missing ? (
+            <>
+              <div class="roll-line">
+                <h3>{guided ? 'Following your choices' : 'More like this'}</h3>
+                {book.excluded?.length || included.length > 1
+                  ? text(
+                      'Refine collection',
+                      () => {
+                        if (!guided) store({ ...book, lens: 'Discovery' })
+                        show([])
+                        refine((n) => n + 1)
+                      },
+                      busy
+                    )
+                  : null}
+                <select
+                  aria-label="Where to look"
+                  value={book.area ?? 'all'}
+                  onChange={(e) => {
+                    show([])
+                    store({ ...book, area: (e.target as HTMLSelectElement).value })
+                  }}
+                >
+                  <option value="all">Everywhere</option>
+                  <option value="near">Nearby</option>
+                  <option value="trip">This trip</option>
+                </select>
               </div>
-            </section>
+              <PhotoWall class="roll-wall" role="list">
+                {matches.map((id) => {
+                  const kept = included.includes(id),
+                    no = book.excluded ?? [],
+                    rejected = no.includes(id)
+                  return tile(
+                    id,
+                    matches,
+                    <>
+                      {kept ? (
+                        <span class="roll-action">Kept</span>
+                      ) : rejected ? (
+                        action('Undo', () => store({ ...book, excluded: no.filter((x) => x !== id) }))
+                      ) : (
+                        <>
+                          {action('Keep', () => {
+                            preserve.current = results.slice(0, results.indexOf(id))
+                            store({ ...book, ids: [...included, id] })
+                          })}
+                          {action('Not this', () => {
+                            preserve.current = results.slice(0, results.indexOf(id))
+                            setLastPass(id)
+                            store({
+                              ...book,
+                              excluded: [...no, id],
+                              previews: book.previews?.filter((x) => x !== id),
+                            })
+                          })}
+                        </>
+                      )}
+                      <PhotoChoices id={id} explore={explore} extra={stackChoices(controls, id)} />
+                    </>,
+                    undefined,
+                    undefined,
+                    undefined,
+                    kept ? 'added' : rejected ? 'rejected' : undefined, resultGesture
+                  )
+                })}
+              </PhotoWall>
+              {busy ? (
+                <p class="m-note" role="status">
+                  Looking through your photographs…
+                </p>
+              ) : null}
+              {end && !results.length && !message ? <p class="m-note">No other matches here.</p> : null}
+              <Next more={!!results.length && !end && !busy} advance={() => void search(true)} />
+            </>
+          ) : null}
+          {editor ? (
+            <Sheet open title={editor.id ? 'Private note' : 'Rename collection'} onClose={() => edit(null)}>
+              <label class="event-create-field">
+                {editor.id ? 'Note' : 'Name'}
+                <textarea
+                  rows={editor.id ? 5 : 1}
+                  maxLength={editor.id ? 5000 : 120}
+                  value={editor.text}
+                  onInput={(e) => edit({ ...editor, text: (e.target as HTMLTextAreaElement).value })}
+                />
+              </label>
+              {text(
+                'Done',
+                () => {
+                  store(
+                    editor.id
+                      ? { ...book, notes: { ...book.notes, [editor.id]: editor.text } }
+                      : { ...book, title: editor.text.trim() }
+                  )
+                  edit(null)
+                },
+                !editor.id && !editor.text.trim()
+              )}
+            </Sheet>
+          ) : null}
+        </>
+      ) : place ? (
+        <>
+          <div class="roll-line roll-return">
+            {text('‹ Places', () => {
+              reset()
+              path([])
+            })}
+            {places.slice(0, -1).map((p, i) =>
+              text(p.name, () => {
+                reset()
+                path(places.slice(0, i + 1))
+              })
+            )}
+          </div>
+          <h2 class="lib-section-title">
+            {place.name} <span class="lib-hidden-count">({all.length.toLocaleString()})</span>
+          </h2>
+          {place.children.length ? (
+            <>
+              <details class="roll-parts" open>
+                <summary>Within {place.name}</summary>
+                {destinations(place.children)}
+                <Next more={limit < place.children.length} advance={() => setLimit((n) => n + 24)} />
+              </details>
+              <h3>Photographs</h3>
+            </>
           ) : null}
           <PhotoWall class="roll-wall" role="list">
-            {included.slice(0, limit).map((id) => (
-              <WallPhoto
-                key={id}
-                id={id}
-                client={client}
-                dimensions={dimensions}
-                open={() => view(included, id)}
-                label={book.notes[id] ? <span>{book.notes[id]}</span> : undefined}
-                actions={
-                  <>
-                    {act(book.notes[id] ? 'Edit note' : 'Add note', () => note(id))}
-                    {act('Remove', () => {
-                      const notes = { ...book.notes }
-                      delete notes[id]
-                      change({ notes, ids: book.ids.filter((i) => i !== id) })
-                    })}
-                  </>
-                }
-              />
-            ))}
+            {placeGroups.slice(0, limit).map((frames) => {
+              const id = leadFrame(frames, stackIndex)
+              if (frames.length === 1) return tile(id, placeLeads, <PhotoChoices id={id} explore={explore} extra={stackChoices(controls,id)} />,
+                undefined, undefined, undefined, undefined, placeGesture)
+              const open = () => view(frames, id, true)
+              return tile(id, frames,
+                <PhotoChoices id={id} explore={explore} extra={[['View photograph', () => view(placeLeads, id)], [`See all ${frames.length} frames`, open], ...stackChoices(controls,id)]} />,
+                <strong class="roll-stack">{frames.length} frames</strong>, open,
+                `View stack of ${frames.length} photographs`, undefined, placeGesture)
+            })}
           </PhotoWall>
-          {limit < included.length ? btn('Show more photographs', () => setLimit(limit + 24)) : null}
+          <Next more={limit < placeGroups.length} advance={() => setLimit((n) => n + 36)} />
+          {credit}
         </>
-      ) : null}
-      {mode === 'Events' || !session ? (
-        <VisitCaptions.Provider value={captions}>{children}</VisitCaptions.Provider>
-      ) : null}
-    </>
+      ) : (
+        <>
+          {destination === 'Collections' && books.length ? (
+            <section>
+              <h2 class="lib-section-title">Collections</h2>
+              {books.map((b) => {
+                const strip = wallStacks(
+                  [...new Set([...b.ids, ...(b.previews ?? []).filter((id) => !b.excluded?.includes(id))])]
+                    .filter((id) => members.has(id)), stackIndex
+                ).slice(0, 6).map(group => leadFrame(group, stackIndex))
+                return (
+                  <div key={b.id} class="roll-book">
+                    {text(b.title, () => openBook(b))}
+                    <PhotoWall class="roll-wall roll-strip" role="list">
+                      {strip.map((id) =>
+                        tile(
+                          id,
+                          strip,
+                          <PhotoChoices
+                            id={id}
+                            explore={explore}
+                            extra={[['Open collection', () => openBook(b)], ['View photograph', () => view(strip, id, false, b.title)]]}
+                          />,
+                          undefined,
+                          () => openBook(b),
+                          b.title
+                        )
+                      )}
+                    </PhotoWall>
+                  </div>
+                )
+              })}
+            </section>
+          ) : null}
+          {destination === 'Collections' && !books.length ? (
+            <p>Choose “More like this…” on a photograph to start a collection.</p>
+          ) : null}
+          {session && destination === 'Places' ? (
+            <section>
+              <h2 class="lib-section-title">Places</h2>
+              <>
+                {roots.length ? (
+                  destinations(roots)
+                ) : (
+                  <p class="m-note">No photographs with a recorded location.</p>
+                )}
+                <Next more={limit < roots.length} advance={() => setLimit((n) => n + 24)} />
+                {credit}
+              </>
+            </section>
+          ) : null}
+          {destination === 'Photographs' ? (
+            <section>
+              <div class="roll-line">
+                <h2 class="lib-section-title">Photographs</h2>
+                {marked.length && session ? text('More like these…', () => begin(marked, 'Example')) : null}
+              </div>
+              {
+                <ExploreContext.Provider value={session ? explore : undefined}>
+                  <CaptionOptions.Provider value={captionOptions}>
+                    <VisitCaptions.Provider value={captions}>{children}</VisitCaptions.Provider>
+                  </CaptionOptions.Provider>
+                </ExploreContext.Provider>
+              }
+            </section>
+          ) : null}
+        </>
+      )}
+    </div>
   )
 }

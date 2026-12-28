@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'hono/jsx'
+import { pushOverlay } from '../../lib/overlay-stack'
 
 export type EventCreationOutcome = 'linked' | 'copy' | 'publish'
 
@@ -31,7 +33,17 @@ export default function EventCreationSheet({ title, onTitleChange, outcome, onOu
   onCancel: () => void
   onConfirm: () => void
 }) {
-  return <section class="event-create-sheet" role="dialog" aria-modal="true" aria-labelledby="event-create-title">
+  const host = useRef<HTMLElement | null>(null)
+  const cancel = useRef(onCancel)
+  cancel.current = busy ? () => {} : onCancel
+  useEffect(() => {
+    const panel = host.current
+    if (!panel?.isConnected) return
+    const release = pushOverlay({ host: panel, onEscape: () => cancel.current() })
+    panel.querySelector('input')?.focus()
+    return release
+  }, [])
+  return <section ref={host} class="event-create-sheet" role="dialog" aria-modal="true" aria-labelledby="event-create-title">
     <div class="event-create-card">
       <h3 id="event-create-title">Create gallery</h3>
       <label class="event-create-field">

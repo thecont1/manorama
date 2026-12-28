@@ -1,4 +1,5 @@
 @import '../app/styles.css';
+@import '../app/styles/roll-marks.css';
 /* Frost-tier material system — inert until the shell's data-macos-shell
    marker lands. See docs/liquid-glass-design-system.md. */
 @import '../app/styles/glass.css';
@@ -473,6 +474,41 @@ html.light .desktop-sync-progress::before { background: #000; }
    on a fullscreen window. The rail keeps its ≤300px column; the galleries
    take the rest. */
 body.manorama-desktop .admin-page--selector .admin-content { width: 100%; }
+
+/* The toggle lives beside the traffic lights, outside the rail so that
+   it remains reachable when the rail is hidden. Neither view remounts. */
+html[data-macos-shell] .mac-sidebar-toggle {
+  position: fixed; top: 2px; left: 82px; z-index: 51;
+  width: 36px; height: 28px; display: grid; place-items: center;
+  border: 0; border-radius: 6px; background: transparent;
+  color: rgba(var(--ink), .82); padding: 0; cursor: default;
+}
+html[data-macos-shell] .mac-sidebar-toggle:hover { background: rgba(var(--ink), .1); }
+html[data-macos-shell] .mac-sidebar-toggle:focus-visible { outline: 2px solid var(--m-focus, #fc0fc0); }
+#mac-library-sidebar[hidden] { display: none; }
+.desktop-catalogue:has(.event-curation) .admin-content .mac-sidebar-toggle { display: none; }
+@media (min-width: 860px) {
+  html[data-macos-shell] body.manorama-desktop .desktop-catalogue .admin-content:has(#mac-library-sidebar) {
+    --rail-width: clamp(282px, 22vw, 312px);
+    --pane-gutter: clamp(16px, 1.5vw, 26px);
+    grid-template-columns: var(--rail-width) minmax(0, 1fr);
+    column-gap: var(--pane-gutter);
+    padding-inline: 0 var(--pane-gutter);
+  }
+  html[data-macos-shell] body.manorama-desktop .desktop-catalogue .admin-content:has(#mac-library-sidebar[hidden]) {
+    --rail-width: 0px;
+  }
+  html[data-macos-shell] .desktop-catalogue #mac-library-sidebar {
+    left: 0; top: 0; width: var(--rail-width); height: 100dvh; max-height: none;
+    padding: 44px 20px 22px; border-radius: 0;
+    background: color-mix(in srgb, var(--m-ground) 91%, transparent);
+    border-inline-end: 1px solid rgba(var(--ink), .12);
+  }
+  html[data-macos-shell] #mac-library-sidebar .admin-brand-mark { width: calc(100% + 16px); }
+  html[data-macos-shell] #mac-library-sidebar .admin-heading-actions { gap: 7px; }
+  html[data-macos-shell] .desktop-catalogue .lib-hidden-chevron { position: static; }
+  html[data-macos-shell] .desktop-catalogue .lib-hidden-toggle { gap: 8px; }
+}
 
 /* The shared rule lets the gap between Library sections grow to 72px —
    on the fullscreen window it reads as a hole. Match the between-galleries
@@ -1014,7 +1050,92 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
    between two rows. The seam wears the ground colour over the wallpaper. */
 :is(.event-grid, .roll-wall)[data-wall] { margin-block: 12px; }
 :is(.event-grid, .roll-wall)[data-wall] > * { overflow: hidden; outline: 2px solid var(--m-ground); }
-.roll-seed { --picker-item-h: 14; flex: 0 0 170px; inline-size: 170px; }
+.roll-studio { scroll-margin-top: 24px; }
+[data-stack-frame], [data-stack-frame] img { user-select: none; -webkit-user-drag: none; }
+:is(.roll-open, .event-curation-open):is([data-stack-drop], [data-stack-selected])::after {
+  content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  border: 3px solid #fc0fc0;
+}
+:is(.roll-open, .event-curation-open)[data-stack-drop]::after { background: rgb(252 15 192 / .14); }
+.roll-feedback {
+  position: fixed; inset: auto auto 76px 50%; transform: translateX(-50%); z-index: 1400;
+  background: #181818; color: white; padding: 10px 16px; border-radius: 8px;
+  font-size: .875rem; box-shadow: 0 2px 10px #0004;
+}
+.roll-feedback button { border: 0; color: white; font: inherit; text-decoration: underline; background: none; margin-left: 14px; cursor: pointer; }
+.roll-destinations { display: grid; gap: 2px; margin-block: 16px; }
+.admin-content:has(.admin-rail:not([hidden]) .gallery-basket) .roll-selection { display: none; }
+.admin-content:has(.admin-rail:not([hidden]) .gallery-basket) .camera-roll-mode { padding-bottom: 0; }
+.admin-rail:has(.gallery-basket) .roll-destinations { max-height: max(145px, 26dvh); overflow-y: auto; }
+.gallery-basket { display: grid; gap: 10px; margin: 8px 0 20px; border-top: 1px solid rgba(var(--ink), .17); }
+.basket-review {
+  display: grid; justify-items: center; color: inherit; cursor: pointer; background: none;
+  border: none; padding: 0; font: inherit; font-size: .94rem; font-weight: 600;
+}
+.basket-fan { display: grid; place-items: center; height: clamp(104px, 13dvh, 148px); width: 100%; }
+.basket-print {
+  grid-area: 1/1; display: grid; place-items: center; width: 118px; height: 72%;
+  min-width: 0; min-height: 0; transform-origin: 50% 90%; pointer-events: none;
+}
+.basket-print img {
+  display: block; width: auto; height: auto; object-fit: contain; border: 3px solid #faf8f3;
+  border-radius: 4px; box-shadow: 0 2px 8px #0007; box-sizing: border-box;
+}
+.basket-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.basket-actions .admin-button { font-size: .85rem; padding-inline: 12px; }
+.basket-review:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .basket-print { transition: transform 180ms ease-out; }
+  .basket-print:last-child img { animation: basket-arrive 180ms ease-out; }
+  @keyframes basket-arrive { from { opacity: 0; transform: translateY(-8px) rotate(4deg); } }
+}
+.roll-destinations button { background: none; color: inherit; font: inherit; font-size: .95rem; text-align: start; border: none; border-radius: 7px; padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.roll-destinations button:hover { background: rgba(var(--ink),.065); }
+.roll-destinations button[aria-current] { background: rgba(var(--ink),.13); font-weight: 650; }
+.roll-destinations button span { color: rgba(var(--ink),.65); font-size: .85em; font-variant-numeric: tabular-nums; }
+.roll-destinations .roll-book-link { padding-inline-start: 24px; font-size: .85rem; }
+.roll-compact-nav { display: none; }
+.admin-content:has(#mac-library-sidebar[hidden]) .roll-compact-nav { display: block; }
+.roll-studio .roll-stack { font-size: .8rem; font-weight: 600; }
+.roll-studio .roll-line h2 + .roll-link { margin-inline-start: auto; font-size:.875rem; }
+body.manorama-desktop .gallery-list .roll-studio > section + section { margin-top: 18px; }
+.roll-studio .event-merge-hint { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.roll-studio .roll-label { text-shadow: 0 1px 2px #000, 0 0 5px #000, 0 0 14px #000; }
+.roll-studio .roll-map .roll-label strong { font-size: clamp(1rem, 1.6vw, 1.45rem); letter-spacing: -.035em; }
+.roll-studio .roll-map .roll-label { padding: 0 12px 12px; }
+.roll-studio .roll-strip { --picker-item-h: 11; margin: 4px 0 16px; }
+.roll-studio .roll-kept { --picker-item-h: 17; }
+.roll-intro-single { display: grid; grid-template-columns: min(28%, 200px) minmax(0,1fr); align-items: center; gap: clamp(12px, 2vw, 24px); }
+.roll-intro-single .roll-kept { grid-column: 1; grid-row: 1; }
+.roll-intro-single .roll-line { grid-column: 2; grid-row: 1; }
+.roll-intro .roll-line h2 { font-size: clamp(1.15rem, 2vw, 1.75rem); flex: 0 1 auto; min-width: 0; max-width: calc(100% - 60px); }
+.roll-intro .roll-line > .roll-dots { color: inherit; text-shadow: none; }
+.roll-intro .roll-line > .roll-dots:hover { background: rgba(var(--ink),.08); border-radius: 50%; }
+.roll-studio .roll-line h3 { font-size: 1rem; }
+@media (hover: none) { .roll-studio .roll-action { min-height: 44px; } }
+.roll-studio .roll-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-block: 6px; }
+.roll-studio .roll-return { position: sticky; top: var(--desktop-safe-top, 0px); z-index: 5; width: fit-content; max-width: 100%; background: var(--m-ground); padding-inline: 10px; }
+.roll-studio .roll-line :is(h2,h3) { margin: 0; overflow-wrap: anywhere; max-width: 100%; }
+.roll-studio h3, .roll-parts summary { font-size: 1.125rem; font-weight: 600; letter-spacing: -.02em; margin: 14px 0 8px; }
+.roll-parts summary { cursor: pointer; }
+.roll-studio select, .roll-link { font: inherit; cursor: pointer; color: inherit; border: 0; background: transparent; min-height: 36px; padding: 0; }
+.roll-studio select { margin-inline-start: auto; font-size: .875rem; }
+.roll-link { font-weight: 550; text-align: start; overflow-wrap: anywhere; }
+.roll-link:hover { text-decoration: underline; }
+.roll-link:disabled { opacity: .5; }
+.roll-next { height: 2px; }
+.roll-credit { margin: 16px 0; line-height: 1.5; font-size: .75rem; }
+.roll-dots { display: grid; place-content: center; padding: 0; border: none; background: none; color: white; text-shadow: 0 1px 3px #000, 0 0 6px #000; cursor: pointer; letter-spacing: 1px; font-size: 15px; width: 44px; height: 44px; }
+.event-card > .roll-dots, .event-curation-cell > .roll-dots { position: absolute; inset: 0 0 auto auto; }
+.event-curation-cell > .roll-dots { inset: auto 0 0 auto; }
+.roll-dots:focus-visible, .roll-link:focus-visible { outline: 2px solid #fc0fc0; outline-offset: -2px; }
+.roll-choices { position: fixed; inset: auto; margin: 0; background: #202020; color: white; border: 1px solid #444; border-radius: 12px; padding: 5px; width: min(232px, 90vw); max-height: 80vh; box-shadow: 0 6px 24px #0005; }
+.roll-choices::backdrop { background: transparent; }
+.roll-choices button { display: block; padding: 9px 12px; width: 100%; text-align: start; border: 0; background: none; color: inherit; border-radius: 7px; font: 500 .9rem/1.4 var(--font-sans, sans-serif); cursor: pointer; }
+.roll-choices button:is(:hover,:focus-visible) { background: #393939; }
+.roll-studio .roll-actions { align-items: center; inset-inline-start: auto; inset-block-start: 0; inset-inline-end: 0; }
+.roll-studio .roll-actions:has(.roll-dots:first-child) { opacity: 1; pointer-events: auto; }
+.roll-studio .roll-actions:has(.roll-choices[open]) { opacity: 1; pointer-events: auto; }
 .roll-tile { position: relative; }
 .roll-open { display: grid; place-items: center; inline-size: 100%; block-size: 100%; margin: 0; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
 .event-grid[data-wall] .event-card-open { position: relative; display: block; block-size: 100%; }

@@ -882,7 +882,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   const cameraRollTriggerRef = useRef<HTMLElement | null>(null)
   const cameraRollActions = useRef<{ rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null>(null)
   const [rescanBusy, setRescanBusy] = useState(false)
-  const [cameraRollMarks, setCameraRollMarks] = useState(0)
   const [folderBusy, setFolderBusy] = useState(false)
   const closeCameraRoll = () => {
     setCameraRollOpen(false)
@@ -2517,6 +2516,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     }))
     if (!saved) throw new Error('the catalogue could not be saved locally')
     setNotice(`${record.title} added — linked to the Camera Roll.`)
+    setCameraRollOpen(false)
     scrollToGalleryCard(record.id)
     // The record is written — anything from here is a consequence, never a
     // creation failure. A sync rejection must not reach the sheet as
@@ -2551,6 +2551,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     setNotice(copy.failed.length
       ? `${record.title} added with ${copy.copied} photos. ${copy.failed.length} could not be copied.`
       : `${record.title} added with ${copy.copied} photos.`)
+    setCameraRollOpen(false)
     scrollToGalleryCard(record.id)
     void runSync(saved, session)
   }
@@ -5053,20 +5054,23 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 >
                   <FolderIcon />
                 </button>
-                {cameraRollMarks > 0 ? <button type="button" class="admin-button admin-button--solid admin-add-pill lib-create-pill"
-                  onClick={() => cameraRollActions.current?.createFromSelection?.()}
-                >Create gallery ({cameraRollMarks})</button> : <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
+                <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
+                  title="Check the Camera Roll folder for new and changed photographs"
                   onClick={() => {
                     if (!cameraRollActions.current || rescanBusy) return
                     setRescanBusy(true)
                     void cameraRollActions.current.rescan().finally(() => setRescanBusy(false))
-                  }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>}
+                  }}><RefreshIcon /> {rescanBusy ? 'Scanning…' : 'Re-scan'}</button>
               </> : <>
                 <LibraryActions quiet={quiet} onQuiet={onQuiet} onAdd={() => setAddChooserOpen(true)} busy={busy} />
               </>}
             </div>
           </div>
-          {session ? (
+          {cameraRollOpen && !settingsOpen ? <>
+            <div id="roll-destinations"/>
+            <div id="roll-basket"/>
+          </> : null}
+          {session && !cameraRollOpen ? (
             <p class="admin-library-sub">
               You are a manorama <strong>{accountTier === 'pro' ? 'Visionary' : 'Free User'}</strong> hosting{' '}
               <strong>{galleryCount}</strong> {galleryCount === 1 ? 'gallery' : 'galleries'}.
@@ -5108,7 +5112,6 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               owner={accountProfile?.ownerSlug}
               beforeCreate={() => checkCreation(true)}
               actionsRef={cameraRollActions}
-                onSelectionCountChange={setCameraRollMarks}
               navigationRef={navigationRef}
               {...chromeProps}
               onPositionChange={(position) => shellPost({ type: 'position', index: position.index, total: position.total })}

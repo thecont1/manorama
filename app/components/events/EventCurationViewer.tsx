@@ -14,7 +14,10 @@ import type { GalleryImage, GalleryMediaItem } from '../../../packages/core/imag
 import { BROWSE_HINT, loadPickerItemH, PickerSizer, savePickerItemH } from '../viewer/PickerEditor'
 import { useEventAssetWindow, type EventAssetClient, type EventAssetPhoto } from './asset-window'
 import { PhotoWall } from '../ui/PhotoWall'
+import { PhotoChoices, type Explore } from './PhotoChoices'
 import { EventAssetPickerPhoto } from './asset-picker-photo'
+import { leadFrame, wallStacks, type StackIndex } from './roll-stacks'
+import { StackNotice, stackChoices, useStackGesture, type StackEditor } from './StackControls'
 
 export type EventCurationPhoto = EventAssetPhoto
 
@@ -63,19 +66,14 @@ export const eventCurationImages = (
     return image
   })
 
-/** The Camera Roll event experience. The matrix is the event's root view —
- *  exactly the production picker's wrapping matrix, flat across every
- *  constituent cluster, purely navigational. Tapping a cell drills into the
- *  strip viewer with the production chrome pills; both the position pill and
- *  the library pill return to the matrix rather than leaving, because the
- *  strip is the drill-in and the matrix is home. Marking lives in the strip
- *  alone — the matrix's cells stay as clean as the production picker's, and
- *  where Reorder would sit in a gallery's picker the camera roll carries the
- *  communication that opened photographs can be marked into a Local gallery,
- *  which becomes the count and the Create affordance the moment anything is
- *  marked. */
-export default function EventCurationViewer({ onExample, group, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata, onAssetsMutated }: {
-  onExample?: (id: string) => void
+// Event and stack covers open the picker. Individual frames on a wall
+// already have a browsing context: enter the real viewer at that frame.
+export default function EventCurationViewer({ startInViewer, displayTitle, onExample, stackIndex, stackEditor, group, initialIndex, client, scanDimensions, selectedIds, onToggleSelected, onClearSelection, onCreateGallery, createBusy, createError, presentation, onClose, returnFocus, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, readMetadata, onAssetsMutated }: {
+  startInViewer?: boolean
+  displayTitle?: string
+  stackEditor?: StackEditor
+  stackIndex?: StackIndex
+  onExample?: Explore
   group: EventClusterGroup
   initialIndex: number
   client: EventCurationClient
@@ -104,8 +102,20 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
   // picker, it is a detour. The card drills straight into the strip, and
   // every step that would return to the matrix leaves the event instead.
   const singleton = group.itemIds.length === 1
-  const [view, setView] = useState<'matrix' | 'strip'>(singleton ? 'strip' : 'matrix')
+  const [view, setView] = useState<'matrix' | 'strip'>(singleton || startInViewer ? 'strip' : 'matrix')
+  const visitedPicker = useRef(!startInViewer)
   const [current, setCurrent] = useState(initialIndex)
+  const [expanded, setExpanded] = useState(false)
+  const gesture = useStackGesture(stackEditor, group, expanded || !stackIndex)
+  const groups = useMemo(() => wallStacks(group.itemIds, stackIndex), [group.itemIds, stackIndex])
+  const cellsForWall = useMemo(() => {
+    const positions = new Map(group.itemIds.map((id, i) => [id, i]))
+    const visible = expanded ? group.itemIds.map(id => [id]) : groups
+    return visible.map(frames => {
+      const id = leadFrame(frames, stackIndex)
+      return { id, index: positions.get(id)!, frames }
+    })
+  }, [group.itemIds, groups, expanded, stackIndex])
   const [pickerItemH, setPickerItemHState] = useState(loadPickerItemH)
   const setPickerItemH = (height: number) => { savePickerItemH(height); setPickerItemHState(height) }
   const [actionError, setActionError] = useState<string | null>(null)
@@ -123,9 +133,11 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
   onCloseRef.current = onClose
   onViewerOpenChangeRef.current = onViewerOpenChange
 
-  const title = useMemo(() => formatEventDateSpan(group, presentation), [group, presentation])
+  const title = useMemo(() => displayTitle ?? formatEventDateSpan(group, presentation), [displayTitle, group, presentation])
   const settings = useMemo(() => ({
     ...defaultGallerySettings({ slug: group.id, title, caption: '', date: '', images: [] }),
+    // The clicked original, not a neighbour under the strip midpoint,
+    // must own Mark and Reveal even when only its placeholder is ready.
     defaultMode: 'single' as const,
   }), [group.id, title])
   const images = useMemo(() => eventCurationImages(group, photos, scanDimensions), [group, photos, scanDimensions])
@@ -137,10 +149,10 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
     activation.current?.release()
     onCloseRef.current()
   }
-  const openMatrix = () => setView('matrix')
+  const openMatrix = () => { visitedPicker.current = true; setView('matrix') }
   // The strip's way back: the matrix when there is one, the Library when
   // the event never had one.
-  const leaveStrip = () => { if (singleton) closeViewer(); else openMatrix() }
+  const leaveStrip = () => { if (singleton || !visitedPicker.current) closeViewer(); else openMatrix() }
 
   // Escape follows the same hierarchy as the chrome pills: in the strip it
   // steps back to the matrix; in the matrix it leaves the event. The overlay
@@ -150,7 +162,7 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
     if (!host?.isConnected || activation.current || finished.current) return
     const releaseOverlay = pushOverlay({
       host,
-      onEscape: () => { if (viewRef.current === 'strip' && !singleton) setView('matrix'); else closeViewer() },
+      onEscape: () => { if (viewRef.current === 'strip') leaveStrip(); else closeViewer() },
       returnFocus,
     })
     onViewerOpenChangeRef.current?.(true, closeViewer)
@@ -206,7 +218,7 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
     if (!cells.length) return
     const at = Math.max(0, cells.findIndex((el) => el.getAttribute('aria-current') === 'true'))
     const next = key === 'Home' ? 0 : key === 'End' ? cells.length - 1 : (at + (key === 'ArrowRight' ? 1 : -1) + cells.length) % cells.length
-    move(next)
+    move(cellsForWall[next].index)
     cells[next]?.focus()
     cells[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
@@ -264,12 +276,13 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
   }
 
   return <div ref={hostRef} class="event-curation" role="dialog" aria-modal="true" aria-label={`${title} — Camera Roll`} tabIndex={-1}>
+    <StackNotice editor={stackEditor} />
     {view === 'strip' ? <div>
       <GalleryShell settings={settings} mediaCount={{ stills: group.itemIds.length, videos: 0 }} entered landmark={false}>
         <Viewer slug={group.id} galleryTitle={settings.title} images={images} settings={settings}
           allowFullscreen={false} onReturnToGalleries={leaveStrip} initialIndex={currentRef.current}
           navigationRef={navigation} chromeRef={chromeRef} onChromeFocus={onChromeFocus}
-          onOpenGlobalView={leaveStrip} nativePickerOpen={false}
+          onOpenGlobalView={singleton ? closeViewer : openMatrix} nativePickerOpen={false}
           readMetadata={readMetadata ? (image) => readMetadata(image, photoFor(image.id)?.url ?? undefined) : undefined}
           onPositionChange={(position: { imageId: string; index: number }) => {
             move(position.index)
@@ -297,8 +310,7 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
         </div>
         <span class="event-curation-divider" aria-hidden="true" />
         <div class="event-curation-act">
-          {currentId && onExample ? <button type="button" class="event-curation-mark"
-            onClick={() => { closeViewer(); onExample(currentId) }}>Find more like this</button> : null}
+          {currentId && onExample ? <PhotoChoices id={currentId} extra={stackChoices(stackEditor,currentId)} explore={(id,lens)=>{closeViewer(); onExample(id,lens)}}/> : null}
           {currentId && clientRotate ? <button type="button" class="event-curation-rotate" disabled={rotateBusy !== null}
             title="Rotate photograph clockwise"
             onClick={() => rotate(currentId)}>{rotateBusy === currentId ? 'Rotating…' : 'Rotate'}</button> : null}
@@ -322,9 +334,11 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
       </div>
       <div ref={matrixFrameRef} class="viewer-filmstrip-frame">
         <PhotoWall class="viewer-filmstrip-track">
-          {group.itemIds.map((id, index) => (
-            <EventAssetPickerPhoto key={`${id}:${rotationTick[id] ?? 0}`} id={id} active={index === current} client={client}
+          {cellsForWall.map(({ id, index, frames }) => (
+            <EventAssetPickerPhoto key={`${id}:${rotationTick[id] ?? 0}`} id={id} active={frames.includes(currentId)} client={client}
+              frameCount={frames.length} gesture={stackEditor ? gesture : undefined} stackEditor={stackEditor}
               scanDimensions={scanDimensions} maxPixelSize={pickerItemH > 14 ? 1024 : 512}
+              explore={onExample ? (photo,lens)=>{closeViewer(); onExample(photo,lens)} : undefined}
               marked={selectedIds.has(id)} onToggleMark={() => onToggleSelected(id)}
               onRotate={clientRotate ? () => rotate(id) : undefined} rotateBusy={rotateBusy === id}
               onOpen={() => openStrip(index)} />
@@ -337,12 +351,14 @@ export default function EventCurationViewer({ onExample, group, initialIndex, cl
           <span class="viewer-picker-meta">{formatMediaCount({ stills: group.itemIds.length, videos: 0 })}</span>
         </strong>
         <div class="viewer-picker-actions">
+          {groups.length < group.itemIds.length ? <button type="button" class="viewer-picker-end"
+            onClick={() => setExpanded(!expanded)}>{expanded ? 'Group similar photographs' : 'Show every frame'}</button> : null}
           <PickerSizer value={pickerItemH} onChange={setPickerItemH} />
           {selectedIds.size ? <>
             <span class="viewer-picker-meta">{selectedIds.size === 1 ? '1 marked' : `${selectedIds.size} marked`}</span>
             {onCreateGallery ? <button type="button" class="viewer-picker-create" disabled={createBusy}
               onClick={onCreateGallery}>{createBusy ? 'Creating…' : 'Create gallery'}</button> : null}
-          </> : <span class="event-picker-hint">Open a photograph to mark it for a Local gallery</span>}
+          </> : <span class="event-picker-hint">Bookmark photographs for a Local gallery</span>}
           <button type="button" class="viewer-picker-end" onClick={closeViewer}>Close</button>
         </div>
       </footer>

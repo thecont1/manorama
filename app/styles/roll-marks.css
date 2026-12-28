@@ -1,0 +1,41 @@
+/* Selection belongs to the whole roll, not the lens or the sidebar. */
+body .event-curation .m-chrome--bottom { bottom: calc(env(safe-area-inset-bottom, 0px) + 80px); }
+@media (max-width: 640px) {
+  body .event-curation .m-chrome--bottom { bottom: calc(env(safe-area-inset-bottom, 0px) + 120px); }
+}
+.camera-roll-mode .roll-bookmark {
+  position: absolute; z-index: 3; top: 4px; left: 4px;
+  width: 34px; height: 34px; padding: 0; margin: 0;
+  display: grid; place-items: center; cursor: pointer;
+  border: 0; border-radius: 50%; color: white; background: rgb(8 8 8 / .68);
+  opacity: 0; pointer-events: none;
+}
+.camera-roll-mode :is(.event-card, .roll-tile):is(:hover, :focus-within) > .roll-bookmark,
+.camera-roll-mode .roll-bookmark:is(:focus-visible, .is-marked) { opacity: 1; pointer-events: auto; }
+.camera-roll-mode .roll-bookmark.is-marked { color: #fc0fc0; background: #121212; }
+.camera-roll-mode .event-cell-actions:has(.is-marked) { opacity: 1; pointer-events: auto; }
+.camera-roll-mode .roll-bookmark:focus-visible,
+.camera-roll-mode .roll-selection button:focus-visible { outline: 2px solid #fc0fc0; outline-offset: 1px; }
+.camera-roll-mode:has(.roll-selection) { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+.camera-roll-mode .roll-selection {
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  position: fixed; z-index: 48; inset-inline: 0; margin-inline: auto;
+  bottom: calc(16px + env(safe-area-inset-bottom)); width: fit-content;
+  max-width: calc(100% - 16px); padding: 5px; border-radius: 28px;
+  background: #151515; color: #fff; border: 1px solid #ffffff38;
+  font-size: 14px; box-shadow: 0 3px 16px #0005;
+}
+.camera-roll-mode .roll-selection button {
+  font: inherit; font-weight: 550; color: inherit; background: transparent;
+  cursor: pointer; border: 0; border-radius: 22px; padding: 0 13px; min-height: 38px;
+}
+.camera-roll-mode .roll-selection button:hover { background: #ffffff19; }
+.camera-roll-mode .roll-selection .roll-create { color: #110811; background: #ff57cb; font-weight: 650; }
+.camera-roll-mode .roll-selection .roll-create:hover { background: #ff82d9; }
+@media (hover: none) {
+  .camera-roll-mode .roll-bookmark { opacity: 1; pointer-events: auto; width: 44px; height: 44px; }
+  .camera-roll-mode .event-curation-cell .event-cell-actions { display: flex; opacity: 1; pointer-events: auto; }
+  .camera-roll-mode .event-curation-cell .event-cell-action { width: 36px; height: 36px; }
+  .camera-roll-mode .event-curation-cell .event-cell-action:not([aria-pressed]) { display: none; }
+  .camera-roll-mode .roll-selection button { padding-inline: 9px; min-height: 44px; }
+}
