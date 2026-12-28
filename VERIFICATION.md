@@ -276,6 +276,9 @@ eyeballing where hardware is unavailable:
 
 ### Capture matrix status
 
+Every iPhone, iPad, macOS and Android state was retaken on 2026-12-28. A file Git
+shows as unchanged came out byte-for-byte identical to the one before it.
+
 | Surface | Evidence | Status |
 | --- | --- | --- |
 | iPhone 1290×2796 | `demo-captures/ios/` six-state matrix, dark and light | Refreshed 2026-12-28 on an iPhone 16 Plus simulator; the previous set came from the physical phone, which was not connected |
