@@ -302,6 +302,8 @@ body.manorama-desktop {
 .desktop-share-provider { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
 .desktop-share-provider-note, .desktop-share-hint { color: rgba(var(--ink), .52); font-size: 11px; }
 .desktop-share-confirm-actions { display: flex; gap: 8px; }
+.desktop-credential-review { display: grid; justify-items: start; gap: 10px; padding-block: 8px; }
+.desktop-credential-review p { margin: 0; line-height: 1.5; }
 .desktop-share--sheet { margin: 0; padding: 0; border: 0; background: transparent; }
 .desktop-share--sheet .desktop-share-providers,
 .desktop-share--sheet .desktop-share-confirm,

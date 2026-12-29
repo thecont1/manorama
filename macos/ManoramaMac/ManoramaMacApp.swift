@@ -236,6 +236,12 @@ struct NativeCommands: Commands {
                 model.webViewRef?.evaluateJavaScript("window.__manoramaAddFolder && window.__manoramaAddFolder();")
             }
             .keyboardShortcut("o", modifiers: .command)
+            #if CREDENTIAL_PILOT
+            Button("Check a Photo…") {
+                CredentialSheet.pick(in: model.webViewRef?.window)
+            }
+            .disabled(model.webViewRef?.window == nil)
+            #endif
         }
 
         // App Review, Guideline 4: a single-window app whose window closes

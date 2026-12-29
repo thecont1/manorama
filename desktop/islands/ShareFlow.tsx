@@ -5,11 +5,14 @@ import { createDropboxUploadProvider } from '../lib/providers/dropbox'
 import { createDriveUploadProvider } from '../lib/providers/drive'
 import type { UploadProgress, UploadProvider, UploadProviderId } from '../lib/providers/types'
 import { UPLOAD_PROVIDER_IDS } from '../lib/providers/types'
-import { shareLocalGallery } from '../lib/share'
+import { shareLocalGallery, uploadFilesFor } from '../lib/share'
+import { invoke } from '@tauri-apps/api/core'
 import type { DesktopSession } from '../lib/session'
 import { readFileBytes } from '../lib/tauri'
 import { hasMacosShell } from '../lib/shell'
 import { Button } from '../../app/components/ui/Button'
+
+declare const __CREDENTIAL_PILOT__: boolean
 
 /**
  * The share sheet: provider → connect → explicit confirmation → progress →
@@ -55,6 +58,27 @@ export default function ShareFlow({
   const [result, setResult] = useState<{ shareUrl: string; galleryUrl: string; slug: string } | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [pasteUrl, setPasteUrl] = useState('')
+  const [reviewing, setReviewing] = useState(false)
+  const [reviewError, setReviewError] = useState(false)
+  const files = useMemo(() => uploadFilesFor(record), [record])
+  const reviewActive = useRef(false)
+  const pilot = typeof __CREDENTIAL_PILOT__ !== 'undefined' && __CREDENTIAL_PILOT__ &&
+    hasMacosShell() && providerId === 'dropbox'
+  const review = async () => {
+    if (!pilot || reviewActive.current || step !== 'confirm' || !session) return
+    reviewActive.current = true
+    setReviewing(true)
+    setReviewError(false)
+    try {
+      const paths = files.map(file => file.path)
+      if (!paths.length || !await invoke<boolean>('review_credentials', { paths })) setReviewError(true)
+    } catch {
+      setReviewError(true)
+    } finally {
+      reviewActive.current = false
+      setReviewing(false)
+    }
+  }
 
   useEffect(() => {
     onStepChange?.(step)
@@ -134,7 +158,7 @@ export default function ShareFlow({
   }
 
   const confirmShare = () => {
-    if (!provider || !session) return
+    if (!provider || !session || reviewActive.current) return
     setErrorMessage(null)
     setStep('uploading')
     void shareLocalGallery({
@@ -259,13 +283,22 @@ export default function ShareFlow({
       {step === 'confirm' && provider ? (
         <div class="desktop-share-confirm">
           <p>
-            Upload {record.itemCount} {record.itemCount === 1 ? 'original' : 'originals'} to {provider.label} as
+            Upload {files.length} {files.length === 1 ? 'original' : 'originals'} to {provider.label} as
             “manorama/{albumName}”? The bytes upload exactly as they are — never re-encoded — and the folder
             becomes viewable by anyone with the link. Manorama receives only the public link and scans it there.
           </p>
+          {pilot ? (
+            <div class="desktop-credential-review">
+              <p>Originals can reveal where a photo was taken. Check locations and Content Credentials on this Mac before you decide.</p>
+              <Button variant="secondary" disabled={reviewing} onClick={() => void review()}>
+                {reviewing ? 'Reviewing…' : 'Review before sharing'}
+              </Button>
+              {reviewError ? <p role="alert">Couldn’t open the review. Nothing was uploaded.</p> : null}
+            </div>
+          ) : null}
           <div class="desktop-share-confirm-actions">
-            <Button variant="primary" onClick={confirmShare}>
-              Upload and publish
+            <Button variant="primary" disabled={reviewing || !files.length} onClick={confirmShare}>
+              {pilot ? 'Publish originals' : 'Upload and publish'}
             </Button>
             <Button variant="secondary" onClick={() => setStep('choose')}>Back</Button>
           </div>
