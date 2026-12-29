@@ -282,18 +282,22 @@ export default function ShareFlow({
 
       {step === 'confirm' && provider ? (
         <div class="desktop-share-confirm">
-          <p>
+          {pilot ? <p>
+            Publish {files.length} {files.length === 1 ? 'original' : 'originals'} to Dropbox in
+            “manorama/{albumName}”? Anyone with the link can view and save the photos.
+          </p> : <p>
             Upload {files.length} {files.length === 1 ? 'original' : 'originals'} to {provider.label} as
             “manorama/{albumName}”? The bytes upload exactly as they are — never re-encoded — and the folder
             becomes viewable by anyone with the link. Manorama receives only the public link and scans it there.
-          </p>
+          </p>}
           {pilot ? (
             <div class="desktop-credential-review">
-              <p>Originals can reveal where a photo was taken. Check locations and Content Credentials on this Mac before you decide.</p>
+              <p>Originals can reveal where a photo was taken. Review locations and Content Credentials on this Mac.</p>
               <Button variant="secondary" disabled={reviewing} onClick={() => void review()}>
                 {reviewing ? 'Reviewing…' : 'Review before sharing'}
               </Button>
               {reviewError ? <p role="alert">Couldn’t open the review. Nothing was uploaded.</p> : null}
+              <p>Only originals can be published here. Test copies stay on this Mac.</p>
             </div>
           ) : null}
           <div class="desktop-share-confirm-actions">

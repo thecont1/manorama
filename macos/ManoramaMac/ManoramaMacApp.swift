@@ -238,9 +238,13 @@ struct NativeCommands: Commands {
             .keyboardShortcut("o", modifiers: .command)
             #if CREDENTIAL_PILOT
             Button("Check a Photo…") {
-                CredentialSheet.pick(in: model.webViewRef?.window)
+                // webViewRef is observation-ignored and may not exist when the menu is built.
+                if model.webViewRef?.window?.isVisible != true { model.reopenLibrary() }
+                Task { @MainActor in
+                    await Task.yield()
+                    CredentialSheet.pick(in: model.webViewRef?.window ?? NSApp.mainWindow)
+                }
             }
-            .disabled(model.webViewRef?.window == nil)
             #endif
         }
 
