@@ -1,5 +1,41 @@
 # Offline watermark screen
 
+For the current Mac pilot, see [status and limits](../../docs/credentials-mac-pilot.md).
+The following commands are run from the Manorama root. Set VIEWER to an
+absolute c2pa-viewer checkout containing the registry fixtures and models.
+Set PHOTO to an authorised, unsigned, upright 8-bit sRGB JPEG with EXIF
+colour space 1. The integration test uses in-memory test credentials only.
+
+```sh
+bash scripts/credentials/prepare-sdk.sh
+cargo test --release --locked --manifest-path crates/durable/Cargo.toml
+cargo build --release --locked --manifest-path crates/durable/Cargo.toml
+bun scripts/credentials/registry.mjs "$VIEWER" "$PHOTO"
+MANORAMA_CREDENTIAL_PILOT=1 \
+MANORAMA_CREDENTIAL_MODELS="$VIEWER/spikes/trustmark/models" \
+MANORAMA_MACOS_BUILD_DIR="$PWD/.work/credential-pilot" \
+bash scripts/build-macos.sh debug
+```
+
+The optional trial requires the usual Mac signing setup. The flag is ignored
+for release. No keys, models or user photographs are checked in. The SDK
+preparation script checks the published archive digest and patches a separate
+copy under the ignored sdk directory. Recheck binding.patch on any SDK change.
+The separate boundary harness is compiled alongside the two Swift source files:
+
+```sh
+D="$(mktemp -d)/Checks.app/Contents"
+mkdir -p "$D/MacOS" "$D/Resources/CredentialModels"
+cp crates/durable/target/release/manorama-credentials "$D/MacOS/"
+cp "$VIEWER"/spikes/trustmark/models/*_P.onnx "$D/Resources/CredentialModels/"
+xcrun swiftc -DCREDENTIAL_PILOT -target arm64-apple-macosx15.0 \
+  macos/ManoramaMac/Credential*.swift scripts/credentials/ShellChecks.swift \
+  -o "$D/MacOS/Checks"
+"$D/MacOS/Checks" "$VIEWER/fixtures"
+```
+
+## Earlier screening harness
+
 This measures a candidate for [plan 001](../../docs/001-apply-invisible-watermarks.md).
 It does not sign, upload, register or change photos. Use only the indicated
 benchmark archive, not a personal collection. No images, trained weights or

@@ -2,8 +2,11 @@
 
 Manorama plan 001 · 28 December 2026 · baseline 39cb2682. This replaces the
 21 December draft, including its exclusion of signing. It describes proposed
-behaviour, not features in the current app. The imaging gate is blocking:
-[the first screen fell short of the forwarding target](credentials-benchmark.md).
+behaviour, not a release announcement. The owner authorised development of
+the [Mac pilot on 29 December](credentials-mac-pilot.md). Quality takes priority.
+The [initial screen](credentials-benchmark.md) and the later Camera Roll
+measurements have different samples. Keep real forwarding, signature trust,
+fidelity and usability as release gates.
 Companion: [registry plan 002](https://github.com/thecont1/c2pa-viewer/blob/b5c07d015005eac8a1871705904c99feb8fe2af2/docs/REGISTRATION-PLAN.md).
 
 Someone who receives a photograph should be able to find its sharing history
