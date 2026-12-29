@@ -65,6 +65,8 @@ rsync -a --delete \
   --exclude 'ios/build-sim/' \
   --exclude 'ios/App/build/' \
   --exclude 'src-tauri/target/' \
+  --exclude 'crates/durable/target/' \
+  --exclude 'crates/durable/sdk/' \
   "$repo/" "$root/"
 
 # One dependency tree, shared. Nested worktrees may have had their regenerable
