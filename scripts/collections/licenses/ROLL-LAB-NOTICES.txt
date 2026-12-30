@@ -24,6 +24,7 @@ The bundled divisions.mp02 resource is a modified derivative database produced
 from Overture Divisions 2026-12-16.0. It contains city and town points,
 prominent villages, large-city subdivisions, inferred parents, regions and
 countries packed into manorama's MP02 format. No GeoNames join is included.
+The derivative MP02 was created on 2026-12-27.
 
 This derivative database is made available under the Open Data Commons Open
 Database License (ODbL) v1.0. The full licence is included beside this notice
