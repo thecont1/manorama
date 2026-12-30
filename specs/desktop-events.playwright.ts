@@ -1,5 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { resolve } from 'node:path'
 import {
   blockProductionApi,
   bridgePayload,
@@ -15,6 +19,7 @@ import {
   formatEventDateSpan,
   type EventCluster,
   type EventPresentationOptions,
+  type RawDumpFolderStatus,
   type RawDumpStatus,
 } from '../packages/core/event-clustering'
 
@@ -41,6 +46,9 @@ const EVENT_COMMANDS = new Set([
   'scan_raw_dump_events',
   'get_event_asset_image',
   'reveal_event_asset',
+  'set_raw_dump_folder',
+  'remove_raw_dump_folder',
+  'roll_lab',
 ])
 const PRESENTATION = {
   locale: 'en-US',
@@ -86,7 +94,7 @@ const configuredStatus = (clusters: EventCluster[] = EVENTS): RawDumpStatus => (
 
 test.use({ locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1440, height: 900 } })
 
-const watchNetwork = async (page: Page) => {
+const watchNetwork = async (page: Page, origin = desktopOrigin) => {
   const requests: string[] = []
   const unexpected: string[] = []
   const failures: { url: string; reason: string | null }[] = []
@@ -96,7 +104,7 @@ const watchNetwork = async (page: Page) => {
   page.on('download', (download) => downloads.push(download.suggestedFilename()))
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url())
-    if (url.origin === desktopOrigin) return route.continue()
+    if (url.origin === origin) return route.continue()
     if (url.origin === 'https://manorama.xyz' && url.pathname.startsWith('/api/')) return route.continue()
     if (url.origin === 'https://downloads.manorama.xyz') return route.continue()
     if (/^http:\/\/manorama-event\.localhost\/[0-9a-f]{32}$/.test(url.href)) return route.continue()
@@ -123,14 +131,19 @@ const expectNoRealNetwork = (network: NetworkWatch) => {
   for (const lease of network.leases()) expect(lease).toMatch(/^http:\/\/manorama-event\.localhost\/[0-9a-f]{32}$/)
 }
 
-const openFixture = async (page: Page, events: FixtureEvents) => {
-  const network = await watchNetwork(page)
+const openFixture = async (page: Page, events: FixtureEvents, baseUrl = desktopUrl, theme?: 'dark' | 'light') => {
+  const network = await watchNetwork(page, new URL(baseUrl).origin)
   await serveEventLeases(page, events)
   await blockProductionApi(page)
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
+  if (theme) {
+    await page.addInitScript((choice) => {
+      try { localStorage.setItem('manorama:theme', choice) } catch { /* the dark default is enough */ }
+    }, theme)
+  }
   await page.addInitScript(installBridge, { ...bridgePayload, events })
-  await page.goto(desktopUrl, { waitUntil: 'domcontentloaded' })
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
   await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('button', { name: 'Camera Roll', exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
@@ -158,6 +171,22 @@ const releaseEventAssets = (page: Page) => page.evaluate(() => {
 const releaseEventScans = (page: Page) => page.evaluate(() => {
   ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.releaseEventScans()
 })
+const pendingRollPrepare = (page: Page) => page.evaluate(() =>
+  ((window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.pendingRollPrepareCount() ?? -1))
+const pendingRollSearch = (page: Page) => page.evaluate(() =>
+  ((window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.pendingRollSearchCount() ?? -1))
+const releaseRollPrepare = (page: Page) => page.evaluate(() => {
+  ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.releaseRollPrepare()
+})
+const releaseRollSearch = (page: Page) => page.evaluate(() => {
+  ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.releaseRollSearch()
+})
+const setRollSearchIds = (page: Page, ids: string[]) => page.evaluate((next) => {
+  ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.setRollSearchIds(next)
+}, ids)
+const rollActions = async (page: Page) => (await eventCalls(page))
+  .filter((call) => call.command === 'roll_lab')
+  .map((call) => String(call.args?.action ?? ''))
 
 const commandsSince = async (page: Page, previous: EventBridgeCall[]) => {
   const current = await eventCommands(page)
@@ -712,4 +741,296 @@ test('opening Settings retires the controller; a late scan cannot mount events o
 
   await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
+})
+
+test.describe('multi-folder Camera Roll review states', () => {
+  const reviewDir = resolve(process.cwd(), '.work/camera-roll-folders-review')
+  mkdirSync(reviewDir, { recursive: true })
+
+  let labUrl = ''
+  let labServer: ChildProcessWithoutNullStreams | null = null
+  let labServerOutput = ''
+
+  const freePort = async () => {
+    const server = createServer()
+    await new Promise<void>((resolveListen, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => resolveListen())
+    })
+    const address = server.address()
+    const port = typeof address === 'object' && address ? address.port : 0
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    if (!port) throw new Error('No free loopback port')
+    return port
+  }
+
+  test.beforeAll(async () => {
+    const port = await freePort()
+    labServerOutput = ''
+    labServer = spawn('bunx', [
+      'vite', '--config', 'vite.config.desktop.ts', '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock',
+    ], {
+      cwd: process.cwd(),
+      env: { ...process.env, ROLL_LAB: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    labServer.stdout.on('data', (chunk) => { labServerOutput += String(chunk) })
+    labServer.stderr.on('data', (chunk) => { labServerOutput += String(chunk) })
+    const url = `http://127.0.0.1:${port}`
+    const deadline = Date.now() + 30_000
+    for (;;) {
+      if (labServer.exitCode !== null) {
+        throw new Error(`Roll Lab desktop server exited before readiness\n${labServerOutput}`)
+      }
+      try {
+        const response = await fetch(url)
+        if (response.ok) {
+          labUrl = url
+          return
+        }
+      } catch { /* Vite is still binding */ }
+      if (Date.now() > deadline) throw new Error(`Roll Lab desktop server did not become ready\n${labServerOutput}`)
+      await new Promise((resolveWait) => setTimeout(resolveWait, 200))
+    }
+  })
+
+  test.afterAll(async () => {
+    const server = labServer
+    labServer = null
+    if (!server || server.exitCode !== null) return
+    server.kill('SIGTERM')
+    await new Promise<void>((resolveExit) => {
+      const timer = setTimeout(() => {
+        if (server.exitCode === null) server.kill('SIGKILL')
+        resolveExit()
+      }, 2000)
+      server.once('exit', () => {
+        clearTimeout(timer)
+        resolveExit()
+      })
+    })
+  })
+
+  const folderRows: RawDumpFolderStatus[] = [
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      label: 'DCIM',
+      location: '/Volumes/EOS DIGITAL',
+      selected: true,
+      isAvailable: true,
+      needsReselection: false,
+      itemCount: 128,
+    },
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      label: 'DCIM',
+      location: '~/Pictures/Import',
+      selected: false,
+      isAvailable: true,
+      needsReselection: false,
+      itemCount: 87,
+    },
+    {
+      id: '33333333-3333-4333-8333-333333333333',
+      label: 'Archive',
+      location: '/Volumes/Backup',
+      selected: true,
+      isAvailable: false,
+      needsReselection: false,
+      itemCount: 42,
+    },
+  ]
+
+  const folderStatus = (): RawDumpStatus => ({
+    ...configuredStatus(),
+    label: '3 folders',
+    folders: structuredClone(folderRows),
+  })
+
+  const folderEvents = (): FixtureEvents => ({
+    clusters: EVENTS,
+    status: folderStatus(),
+  })
+
+  const searchIds = [TRIP.itemIds[0], TRIP.itemIds[1]]
+
+  const labEvents = (rollLab?: FixtureEvents['rollLab']): FixtureEvents => ({
+    ...folderEvents(),
+    rollLab,
+  })
+
+  const openLabFixture = (page: Page, events: FixtureEvents, theme: 'dark' | 'light') =>
+    openFixture(page, events, labUrl, theme)
+
+  const openMoreLikeThis = async (page: Page) => {
+    await activateCameraRoll(page)
+    await waitForReadyCovers(page)
+    await page.getByRole('button', { name: READY_AFTERNOON_LABEL, exact: true }).click()
+    const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
+    await expect(viewer).toBeVisible()
+    await viewer.getByRole('button', { name: 'Photograph options', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Photograph options', exact: true })
+      .getByRole('button', { name: 'More like this', exact: true }).click()
+    await expect(viewer).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'More like this', exact: true })).toBeVisible()
+  }
+
+  const expectTheme = async (page: Page, theme: 'dark' | 'light') => {
+    expect(await page.locator('html').evaluate((element) => element.classList.contains('light'))).toBe(theme === 'light')
+  }
+
+  const shot = (theme: 'dark' | 'light', name: string) => resolve(reviewDir, `${name}-${theme}.png`)
+
+  for (const theme of ['dark', 'light'] as const) {
+    test(`folder sheet rows, removal focus, accessibility and large text (${theme})`, async ({ page }) => {
+      const { network, errors } = await openLabFixture(page, folderEvents(), theme)
+      await activateCameraRoll(page)
+      await waitForReadyCovers(page)
+      await expectTheme(page, theme)
+
+      await page.getByRole('button', { name: 'Camera Roll folders', exact: true }).click()
+      const sheet = page.getByRole('dialog', { name: 'Camera Roll folders', exact: true })
+      await expect(sheet).toBeVisible()
+      const rows = sheet.locator('.roll-folder-row')
+      await expect(rows).toHaveCount(3)
+      await expect(rows.nth(0)).toContainText('DCIM')
+      await expect(rows.nth(0)).toContainText('/Volumes/EOS DIGITAL')
+      await expect(rows.nth(1)).toContainText('DCIM')
+      await expect(rows.nth(1)).toContainText('~/Pictures/Import')
+      await expect(rows.nth(0).locator('input[type="checkbox"]')).toBeChecked()
+      await expect(rows.nth(1).locator('input[type="checkbox"]')).not.toBeChecked()
+      await expect(rows.nth(2)).toContainText('Not connected')
+      expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+      await page.screenshot({ path: shot(theme, 'folder-sheet'), animations: 'disabled' })
+
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: true })
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true)
+      const targetSizes = await sheet.locator('.roll-folder-choice, .roll-folder-row button, .roll-folder-add button')
+        .evaluateAll((elements) => elements.map((element) => {
+          const box = element.getBoundingClientRect()
+          return { width: box.width, height: box.height }
+        }))
+      expect(targetSizes.length).toBeGreaterThan(0)
+      for (const size of targetSizes) {
+        expect(size.width).toBeGreaterThanOrEqual(44)
+        expect(size.height).toBeGreaterThanOrEqual(44)
+      }
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+      await cdp.send('Emulation.clearDeviceMetricsOverride')
+
+      const removeArchive = rows.nth(2).getByRole('button', { name: 'Remove Archive', exact: true })
+      await removeArchive.click()
+      const cancel = sheet.getByRole('button', { name: 'Cancel', exact: true })
+      await expect(sheet).toContainText('Remove Archive from Camera Roll? The photographs stay where they are.')
+      await expect(cancel).toBeFocused()
+      await page.screenshot({ path: shot(theme, 'folder-sheet-confirm'), animations: 'disabled' })
+      await cancel.click()
+      await expect(removeArchive).toBeFocused()
+      await removeArchive.click()
+      await sheet.getByRole('button', { name: 'Remove', exact: true }).click()
+      await expect(rows).toHaveCount(2)
+      await expect(sheet).not.toContainText('/Volumes/Backup')
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
+      await page.evaluate(() => document.fonts.ready)
+      const overflow = await page.evaluate(() => ({
+        client: document.documentElement.clientWidth,
+        scroll: document.documentElement.scrollWidth,
+      }))
+      expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1)
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`roll search preparation, pause, matches, no matches and large text (${theme})`, async ({ page }) => {
+      const { network, errors } = await openLabFixture(page, labEvents({
+        ready: 0,
+        total: 12,
+        searchIds,
+        holdPrepare: true,
+        holdSearch: true,
+      }), theme)
+      await openMoreLikeThis(page)
+      await expectTheme(page, theme)
+
+      const status = page.locator('.roll-search-status')
+      await expect(status).toBeVisible()
+      await expect(status).toContainText('Getting your photographs ready to search')
+      await expect(status).toContainText('0 of 12')
+      const progress = status.locator('progress.roll-search-progress')
+      await expect(progress).toBeVisible()
+      expect(await progress.evaluate((element) => ({
+        value: (element as HTMLProgressElement).value,
+        max: (element as HTMLProgressElement).max,
+        indeterminate: !(element as HTMLProgressElement).hasAttribute('value'),
+      }))).toEqual({ value: 0, max: 12, indeterminate: false })
+      await expect(status.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'roll-preparing'), animations: 'disabled' })
+
+      await status.getByRole('button', { name: 'Pause', exact: true }).click()
+      await expect(status).toContainText('Paused at 0 of 12.')
+      await expect.poll(() => pendingRollPrepare(page)).toBe(1)
+      await releaseRollPrepare(page)
+      await expect(status).toContainText('Paused at 4 of 12.')
+      await expect.poll(() => pendingRollSearch(page)).toBe(1)
+      await page.screenshot({ path: shot(theme, 'roll-paused'), animations: 'disabled' })
+
+      await status.getByRole('button', { name: 'Continue', exact: true }).click()
+      await releaseRollSearch(page)
+      for (let step = 0; step < 2; step += 1) {
+        await expect.poll(() => pendingRollPrepare(page)).toBe(1)
+        await releaseRollPrepare(page)
+      }
+      await expect(status).toContainText('Looking for matches…')
+      expect(await progress.evaluate((element) => !(element as HTMLProgressElement).hasAttribute('value'))).toBe(true)
+      await page.screenshot({ path: shot(theme, 'roll-searching'), animations: 'disabled' })
+      await expect.poll(() => pendingRollSearch(page)).toBe(1)
+      await releaseRollSearch(page)
+      await expect(status).toContainText('2 matches found.')
+      const actions = await rollActions(page)
+      expect(actions.filter((action) => action === 'prepare')).toHaveLength(3)
+      expect(actions.lastIndexOf('wall')).toBeGreaterThan(actions.lastIndexOf('prepare'))
+      expect(actions.lastIndexOf('search')).toBeGreaterThan(actions.lastIndexOf('wall'))
+
+      await setRollSearchIds(page, [])
+      await page.getByRole('button', { name: 'Refresh matches', exact: true }).click()
+      await expect.poll(() => pendingRollSearch(page)).toBe(1)
+      await releaseRollSearch(page)
+      await expect(status).toContainText('No other photographs look like this one.')
+      await page.screenshot({ path: shot(theme, 'roll-no-matches'), animations: 'disabled' })
+      expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
+      await page.evaluate(() => document.fonts.ready)
+      const overflow = await page.locator('[data-camera-roll-mode]').evaluate((element) => ({
+        client: element.clientWidth,
+        scroll: element.scrollWidth,
+      }))
+      expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1)
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test('reduced motion leaves the indeterminate search progress still', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { network, errors } = await openLabFixture(page, labEvents({
+      ready: 12,
+      total: 12,
+      searchIds,
+      holdSearch: true,
+    }), 'dark')
+    await openMoreLikeThis(page)
+    const progress = page.locator('.roll-search-status progress.roll-search-progress')
+    await expect(progress).toBeVisible()
+    expect(await progress.evaluate((element) => !(element as HTMLProgressElement).hasAttribute('value'))).toBe(true)
+    expect(await progress.evaluate((element) =>
+      element.getAnimations().filter((animation) => animation.playState === 'running').length)).toBe(0)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
 })

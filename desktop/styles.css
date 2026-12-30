@@ -1123,6 +1123,38 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-link { font-weight: 550; text-align: start; overflow-wrap: anywhere; }
 .roll-link:hover { text-decoration: underline; }
 .roll-link:disabled { opacity: .5; }
+.roll-search-status {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px;
+  margin: 2px 0 8px; color: rgba(var(--ink), .72); font-size: .875rem;
+}
+.roll-search-status p { margin: 0; }
+.roll-search-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.roll-search-count { font-variant-numeric: tabular-nums; }
+.roll-search-progress {
+  inline-size: min(180px, 34vw); block-size: 4px; border: 0; border-radius: 2px;
+  appearance: none; -webkit-appearance: none; overflow: hidden; background: rgba(var(--ink), .12);
+}
+.roll-search-progress::-webkit-progress-bar { background: rgba(var(--ink), .12); }
+.roll-search-progress::-webkit-progress-value { border-radius: 2px; background: #ff2d95; }
+.roll-search-progress::-moz-progress-bar { border-radius: 2px; background: #ff2d95; }
+html.light .roll-search-progress::-webkit-progress-value { background: #000; }
+html.light .roll-search-progress::-moz-progress-bar { background: #000; }
+.roll-search-progress:indeterminate {
+  background-image: linear-gradient(90deg, transparent, #ff2d95, transparent);
+  background-repeat: no-repeat; background-size: 34% 100%;
+  animation: roll-search-indeterminate 1.3s ease-in-out infinite;
+}
+html.light .roll-search-progress:indeterminate { background-image: linear-gradient(90deg, transparent, #000, transparent); }
+.roll-search-progress:indeterminate::-webkit-progress-value { background: transparent; }
+.roll-search-progress:indeterminate::-moz-progress-bar { background: transparent; }
+@keyframes roll-search-indeterminate {
+  0% { background-position: -34% 0; }
+  100% { background-position: 134% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .roll-search-progress:indeterminate { animation: none; background-position: 33% 0; }
+}
+@media (hover: none) { .roll-search-status .roll-link { min-height: 44px; } }
 .roll-next { height: 2px; }
 .roll-credit { margin: 16px 0; line-height: 1.5; font-size: .75rem; }
 .roll-dots { display: grid; place-content: center; padding: 0; border: none; background: none; color: white; text-shadow: 0 1px 3px #000, 0 0 6px #000; cursor: pointer; letter-spacing: 1px; font-size: 15px; width: 44px; height: 44px; }

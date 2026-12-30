@@ -32,7 +32,7 @@ export function PhotoChoices({
   const choices: Choices = []
   if (explore) {
     choices.push(
-      ['More like this…', () => explore(subject, 'Example')],
+      ['More like this', () => explore(subject, 'Example')],
       ['Discovery', () => explore(subject, 'Discovery')]
     )
   }

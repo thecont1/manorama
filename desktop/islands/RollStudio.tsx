@@ -85,6 +85,78 @@ const localRoll: typeof invoke = <T,>(command: string, args?: Parameters<typeof 
 }
 const empty = (): Book => ({ id: crypto.randomUUID(), title: '', ids: [], notes: {} })
 
+type SearchStatusState = 'opening' | 'preparing' | 'searching' | 'paused' | 'none' | 'matches' | 'error'
+
+function RollSearchStatus({
+  state,
+  count,
+  total,
+  hasMatches,
+  matchCount,
+  noneText,
+  error,
+  pause,
+  resume,
+  retryFailed,
+}: {
+  state: SearchStatusState
+  count: number
+  total: number
+  hasMatches: boolean
+  matchCount: number
+  noneText: string
+  error: string
+  pause: () => void
+  resume: () => void
+  retryFailed: () => void
+}) {
+  const progressing = state === 'opening' || state === 'preparing' || state === 'searching'
+  const action: [string, () => void] | null =
+    state === 'preparing' ? ['Pause', pause] :
+    state === 'paused' ? ['Continue', resume] :
+    state === 'error' ? ['Try again', retryFailed] : null
+  return (
+    <div class="roll-search-status" data-state={state}>
+      <div class="roll-search-copy" role={state === 'error' ? 'alert' : undefined}>
+        {state === 'opening' ? <p>Opening Camera Roll…</p> : null}
+        {state === 'preparing' ? (
+          <>
+            <p>Getting your photographs ready to search</p>
+            <p class="roll-search-count">
+              {count.toLocaleString()} of {total.toLocaleString()}
+            </p>
+            {hasMatches ? <p>Showing matches found so far.</p> : null}
+          </>
+        ) : null}
+        {state === 'searching' ? <p>Looking for matches…</p> : null}
+        {state === 'paused' ? (
+          <p>
+            Paused at {count.toLocaleString()} of {total.toLocaleString()}.
+          </p>
+        ) : null}
+        {state === 'none' ? <p>{noneText}</p> : null}
+        {state === 'matches' ? <p>{matchCount.toLocaleString()} {matchCount === 1 ? 'match' : 'matches'} found.</p> : null}
+        {state === 'error' ? <p>{error}</p> : null}
+      </div>
+      <progress
+        class="roll-search-progress"
+        aria-label={state === 'preparing' ? 'Photographs prepared for search' : 'Search progress'}
+        value={state === 'preparing' ? count : undefined}
+        max={Math.max(total, 1)}
+        hidden={!progressing || undefined}
+      />
+      <button
+        type="button"
+        class="roll-link"
+        hidden={!action || undefined}
+        onClick={() => action?.[1]()}
+      >
+        {action?.[0] ?? 'Continue'}
+      </button>
+    </div>
+  )
+}
+
 type Dimensions = Readonly<Record<string, { width: number; height: number }>>
 
 /** One photograph on the Library's wall. What it says and what can be done
@@ -225,8 +297,13 @@ export default function RollStudio({
   const [editor, edit] = useState<{ id?: string; text: string } | null>(null)
   const [failed, retry] = useState<Book | null>(null)
   const [message, say] = useState('')
+  const [searchError, setSearchError] = useState('')
+  const [searchRetryAppend, setSearchRetryAppend] = useState(false)
+  const [prepError, setPrepError] = useState('')
   const [busy, setBusy] = useState(false)
   const [running, setRunning] = useState(false)
+  const [pausedBook, setPausedBook] = useState<string | null>(null)
+  const [prepDone, setPrepDone] = useState(0)
   const [limit, setLimit] = useState(24)
   const [lastPass, setLastPass] = useState<string | null>(null)
   const [stackBusy, setStackBusy] = useState(false)
@@ -236,6 +313,14 @@ export default function RollStudio({
   const live = useRef(true),
     run = useRef(false),
     generation = useRef(0)
+  const activeSearch = useRef<number | null>(null)
+  const queuedSearch = useRef<boolean | null>(null)
+  const prepBusy = useRef(false)
+  const pausedFor = useRef<string | null>(null)
+  const preparationBook = useRef<string | null>(null)
+  const firstPreparedSearch = useRef<string | null>(null)
+  const opening = useRef(0)
+  const autoStarted = useRef<number | null>(null)
   const members = useMemo(
     () => new Map(clusters.flatMap((e) => e.itemIds.map((id) => [id, e] as const))),
     [clusters]
@@ -310,10 +395,14 @@ export default function RollStudio({
     preserve.current = []
     ++generation.current
     pending.current = false
+    activeSearch.current = null
+    queuedSearch.current = null
     setBusy(false)
     show([])
     finish(false)
     say('')
+    setSearchError('')
+    setPrepError('')
     edit(null)
     setLastPass(null)
     setLimit(24)
@@ -326,6 +415,11 @@ export default function RollStudio({
     if (next && next.id === book?.id) {
       top.current?.scrollIntoView?.({ block: 'start' })
       return
+    }
+    opening.current += 1
+    if (next?.lens && pausedFor.current && next.id !== pausedFor.current) {
+      pausedFor.current = null
+      setPausedBook(null)
     }
     reset()
     setBook(next)
@@ -357,8 +451,14 @@ export default function RollStudio({
     const e = members.get(ids[0])
     if (!e) return
     const place = session.places?.find((p) => p.ids.includes(ids[0]))?.name ?? captions.get(e.id)
-    const title = [place, formatEventDateSpan(e)].filter(Boolean).join(' · ').slice(0, 120)
+    const baseTitle = [place, formatEventDateSpan(e)].filter(Boolean).join(' · ').slice(0, 120)
     const books = [...drafts.current.values(), ...session.journal.books.filter((b) => !drafts.current.has(b.id))]
+    const titles = new Set(books.map((b) => b.title))
+    let title = baseTitle
+    for (let copy = 2; titles.has(title); copy += 1) {
+      const suffix = ` (${copy})`
+      title = baseTitle.slice(0, 120 - suffix.length) + suffix
+    }
     const same = books.find(
       (b) => b.lens === lens && ids.length === 1 && b.seeds?.length === 1 && b.seeds[0] === ids[0]
     )
@@ -384,85 +484,167 @@ export default function RollStudio({
   const feedback = JSON.stringify([included, book?.excluded])
   const latest = useRef(book)
   latest.current = book
+  const sessionNow = useRef(session)
+  sessionNow.current = session
+  const resultsNow = useRef(results)
+  resultsNow.current = results
+  const present = (ids: string[]) => {
+    resultsNow.current = ids
+    show(ids)
+  }
   async function search(append = false) {
-    if (!session?.ready || !book?.lens || pending.current || missing) return
+    const currentBook = latest.current
+    const currentSession = sessionNow.current
+    if (!currentSession || !currentBook?.lens || pending.current) return
+    const available = currentBook.ids.filter((id) => members.has(id))
+    if (!available.length) return
+    const guidedSearch = currentBook.lens === 'Discovery'
+    const original = (currentBook.seeds ?? available).filter((id) => available.includes(id))
+    const seeds = guidedSearch
+      ? [...new Set([original[0] ?? available[0], ...available.slice(-19)])].filter((id) => members.has(id))
+      : original.slice(0, 20).filter((id) => members.has(id))
+    if (!seeds.length) seeds.push(available[0])
     const ticket = ++generation.current
     pending.current = true
+    activeSearch.current = ticket
     setBusy(true)
-    say('')
-    const original = (book.seeds ?? included).filter((id) => included.includes(id))
-    const seeds = guided
-      ? [...new Set([original[0] ?? included[0], ...included.slice(-19)])]
-      : original.slice(0, 20)
-    const negative = book.excluded ?? []
+    setSearchError('')
+    const negative = (currentBook.excluded ?? []).filter((id) => members.has(id))
     // Only refresh from the point of the decision onwards. Throwing away
     // several pages above the pointer would catapult the reader to the top.
-    const prefix = append ? results : preserve.current.filter(id => !included.includes(id) && !negative.includes(id))
+    const before = resultsNow.current
+    const prefix = (append ? before : preserve.current.filter(id => !available.includes(id) && !negative.includes(id))).filter((id) => members.has(id))
     preserve.current = []
     try {
       const answer = await call<{ ids: string[] }>('search', {
-        seeds: seeds.length ? seeds : [included[0]],
+        seeds,
         engine,
-        area: book.area ?? 'all',
-        negative: guided ? negative : [],
-        kept: guided ? included : [],
-        omit: [...included, ...negative, ...prefix],
+        area: currentBook.area ?? 'all',
+        negative: guidedSearch ? negative : [],
+        kept: guidedSearch ? available : [],
+        omit: [...available, ...negative, ...prefix],
       })
       if (ticket !== generation.current) return
       const current = latest.current
-      if (!current || current.id !== book.id) return
+      if (!current || current.id !== currentBook.id) return
       const ids = answer.ids.filter(
         (id) => members.has(id) && !current.ids.includes(id) && !current.excluded?.includes(id)
       )
       const next = [...new Set([...prefix, ...ids])]
-      show(next)
-      finish(!ids.length || answer.ids.length < 24 || (append && next.length === results.length))
+      present(next)
+      finish(!ids.length || answer.ids.length < 24 || (append && next.length === before.length))
       if (!append) {
         const previews = next.slice(0, 6)
         if (JSON.stringify(previews) !== JSON.stringify(current.previews ?? []))
           store({ ...current, previews })
       }
     } catch {
-      if (ticket === generation.current) {
+      if (ticket === generation.current && live.current && !prepBusy.current) {
         finish(true)
-        say('No matches yet. Check that the original is on this Mac and prepared for search.')
+        setSearchRetryAppend(append)
+        setSearchError('The search could not finish. Check that the original is on this Mac, then try again.')
       }
     } finally {
-      if (ticket === generation.current) {
+      if (activeSearch.current === ticket) {
         pending.current = false
-        setBusy(false)
+        activeSearch.current = null
+        if (live.current) setBusy(false)
+        const again = queuedSearch.current
+        queuedSearch.current = null
+        if (again !== null && live.current) void search(again)
       }
     }
   }
+  function requestSearch(append = false) {
+    if (pending.current) {
+      queuedSearch.current = append
+      ++generation.current
+      return
+    }
+    void search(append)
+  }
+  const requestedSearch = useRef('')
   useEffect(() => {
-    ++generation.current
-    pending.current = false
-    setBusy(false)
+    if (!book?.lens || !session) {
+      requestedSearch.current = ''
+      return
+    }
+    const key = JSON.stringify([book.id, book.lens, book.area ?? 'all', feedback, pass, prepDone, engine, session.token])
+    if (requestedSearch.current === key) return
+    requestedSearch.current = key
     finish(false)
-    if (book?.lens && session?.ready) void search()
-  }, [book?.id, book?.lens, book?.area, feedback, pass, !!session?.ready, running, engine, session?.stacks])
+    const incomplete = session.ready + (session.skipped ?? 0) < session.total
+    if (!incomplete || session.ready > 0) requestSearch(false)
+  }, [book?.id, book?.lens, book?.area, feedback, pass, prepDone, engine, session?.token])
+  useEffect(() => {
+    if (!book?.lens || !session || !included.length) return
+    if (session.ready + (session.skipped ?? 0) >= session.total) return
+    if (pausedFor.current === book.id) return
+    if (autoStarted.current === opening.current) return
+    autoStarted.current = opening.current
+    preparationBook.current = book.id
+    void prepare()
+  }, [book?.id, book?.lens, session?.token, session?.ready, session?.skipped, session?.total])
   async function prepare() {
-    if (run.current) return
+    if (prepBusy.current) {
+      run.current = true
+      if (live.current) setRunning(true)
+      return
+    }
+    prepBusy.current = true
     run.current = true
     setRunning(true)
-    say('')
+    setPrepError('')
+    let complete = false
     try {
       while (run.current && live.current) {
-        const c = await call<Counts>('prepare', { seeds: latest.current?.ids.slice(0, 20) ?? [] })
+        if (latest.current?.lens) preparationBook.current = latest.current.id
+        const c = await call<Counts>('prepare', { seeds: (latest.current?.ids ?? []).filter((id) => members.has(id)).slice(0, 20) })
         if (!live.current) break
         setSession((s) => s && { ...s, ...c })
-        if (c.ready + (c.skipped ?? 0) >= c.total) break
+        const currentBook = latest.current
+        if (currentBook?.lens && firstPreparedSearch.current !== currentBook.id) {
+          firstPreparedSearch.current = currentBook.id
+          requestSearch(false)
+        }
+        if (c.ready + (c.skipped ?? 0) >= c.total) {
+          complete = true
+          break
+        }
       }
       if (live.current) {
         const wall = await call<Wall>('wall')
         if (live.current) setSession((s) => s && { ...s, ...wall })
       }
+      if (complete && live.current) setPrepDone((n) => n + 1)
     } catch {
-      say('Preparation stopped. Check Vault space and rescan to retry.')
+      if (live.current) setPrepError('Preparation stopped. Check Vault space, then try again.')
     } finally {
       run.current = false
+      prepBusy.current = false
       if (live.current) setRunning(false)
     }
+  }
+  function pausePreparation() {
+    run.current = false
+    const id = book?.id ?? preparationBook.current
+    if (!id) return
+    pausedFor.current = id
+    setPausedBook(id)
+  }
+  function continuePreparation() {
+    pausedFor.current = null
+    setPausedBook(null)
+    setPrepError('')
+    void prepare()
+  }
+  function retryFailure() {
+    if (prepError) {
+      continuePreparation()
+      return
+    }
+    setSearchError('')
+    requestSearch(searchRetryAppend)
   }
   function view(ids: string[], id: string, expanded = false, title?: string) {
     const e = members.get(id)
@@ -629,9 +811,77 @@ export default function RollStudio({
       {label}
     </button>
   )
+  const preparedCount = session ? session.ready + (session.skipped ?? 0) : 0
+  const needsPreparation = !!(session && book?.lens && included.length && preparedCount < session.total)
+  const pausedForBook = !!book && pausedBook === book.id
+  const preparing = !!(
+    session && book?.lens && included.length && !pausedForBook && !prepError && (running || needsPreparation)
+  )
+  const searching = !!(
+    book?.lens && included.length && !pausedForBook && !preparing && !prepError && !searchError &&
+    (busy || (!end && !results.length))
+  )
+  const noneFound = !!(
+    book?.lens && end && !results.length && !searchError && !prepError && !preparing && !pausedForBook
+  )
+  const seedSource = book?.seeds?.length ? book.seeds : included
+  const seedCount = seedSource.filter((id) => included.includes(id)).length
+  const noneText = seedCount > 1
+    ? 'No other photographs look like these.'
+    : book?.area === 'near'
+    ? 'No similar photographs nearby.'
+    : book?.area === 'trip'
+    ? 'No similar photographs from this trip.'
+    : 'No other photographs look like this one.'
+  const statusError = prepError || searchError
+  const statusState: SearchStatusState | null = !book?.lens || !included.length
+    ? null
+    : statusError
+    ? 'error'
+    : pausedForBook
+    ? 'paused'
+    : preparing
+    ? 'preparing'
+    : searching
+    ? 'searching'
+    : noneFound
+    ? 'none'
+    : results.length
+    ? 'matches'
+    : null
+  const liveText = !book?.lens
+    ? ''
+    : pausedForBook
+    ? 'Preparation paused'
+    : statusError
+    ? ''
+    : results.length
+    ? `${results.length} ${results.length === 1 ? 'match' : 'matches'} found`
+    : preparing
+    ? 'Preparing photographs for search'
+    : searching
+    ? 'Looking for matches'
+    : noneFound
+    ? 'No matches found'
+    : ''
   return (
     <div ref={top} class="roll-studio">
       <StackNotice editor={controls} />
+      <p class="visually-hidden" role="status">{liveText}</p>
+      {!session && example && !message ? (
+        <RollSearchStatus
+          state="opening"
+          count={0}
+          total={1}
+          hasMatches={false}
+          matchCount={0}
+          noneText=""
+          error=""
+          pause={() => {}}
+          resume={() => {}}
+          retryFailed={() => {}}
+        />
+      ) : null}
       {rail ? createPortal(navigation, rail) : navigation}
       {rail ? (
         <div class="roll-compact-nav">
@@ -653,14 +903,13 @@ export default function RollStudio({
       ) : null}
       {message ? <p role="status">{message}</p> : null}
       {session &&
-      (running || ((book?.lens || destination === 'Photographs') && session.ready < session.total)) ? (
+      !book?.lens &&
+      (running || (destination === 'Photographs' && session.ready < session.total)) ? (
         <div class="roll-line m-note">
           {session.ready.toLocaleString()} of {session.total.toLocaleString()} searchable
           {session.skipped ? ', ' + session.skipped + ' unavailable' : ''}
           {running
-            ? text('Pause', () => {
-                run.current = false
-              })
+            ? text('Pause', pausePreparation)
             : text('Prepare on this Mac', () => void prepare())}
         </div>
       ) : null}
@@ -669,7 +918,7 @@ export default function RollStudio({
           <div class="roll-line roll-return">
             {text('‹ Camera Roll', () => openBook(null))}
             <span class="m-note">{book.lens ?? 'Collection'}</span>
-            {book.lens && !missing ? text('Refresh matches', () => refine(n => n + 1), busy) : null}
+            {book.lens && included.length ? text('Refresh matches', () => refine(n => n + 1), busy) : null}
             {lastPass ? text('Undo dismissal', () => {
               store({ ...book, excluded: book.excluded?.filter(id => id !== lastPass) })
               setLastPass(null)
@@ -679,11 +928,11 @@ export default function RollStudio({
             <div class="roll-line">
               <h2 class="lib-section-title">{book.title}</h2>
               <PhotoChoices
-                id={included[0]}
+                id={included[0] ?? book.ids[0]}
                 title="Collection options"
                 extra={[
                   ['Rename…', () => edit({ text: book.title })],
-                  ...(included.length
+                  ...(included.length && !missing
                     ? ([
                         ['Start a variation', () => begin(included, 'Discovery', true)],
                         [
@@ -737,7 +986,7 @@ export default function RollStudio({
                                       store({
                                         ...book,
                                         notes,
-                                        ids: included.filter((x) => x !== id),
+                                        ids: book.ids.filter((x) => x !== id),
                                         seeds: book.seeds?.filter((x) => x !== id),
                                       })
                                     },
@@ -753,9 +1002,15 @@ export default function RollStudio({
               )}
             </PhotoWall>
           </div>
-          {missing ? <p role="alert">Reconnect the missing originals to edit this collection.</p> : null}
+          {missing ? <p role="alert">
+            Some photographs in this collection are in a folder that is switched off, removed or not connected.
+            {included.length ? <> {text('Remove them from this collection', () => {
+              const notes = Object.fromEntries(Object.entries(book.notes).filter(([id]) => included.includes(id)))
+              store({ ...book, notes, ids: included, seeds: book.seeds?.filter((id) => included.includes(id)), previews: book.previews?.filter((id) => included.includes(id)) })
+            })}</> : null}
+          </p> : null}
           <Next more={limit < kept.length} advance={() => setLimit((n) => n + 36)} />
-          {book.lens && !missing ? (
+          {book.lens && included.length ? (
             <>
               <div class="roll-line">
                 <h3>{guided ? 'Following your choices' : 'More like this'}</h3>
@@ -783,6 +1038,20 @@ export default function RollStudio({
                   <option value="trip">This trip</option>
                 </select>
               </div>
+              {statusState ? (
+                <RollSearchStatus
+                  state={statusState}
+                  count={preparedCount}
+                  total={session?.total ?? 1}
+                  hasMatches={!!results.length}
+                  matchCount={results.length}
+                  noneText={noneText}
+                  error={statusError}
+                  pause={pausePreparation}
+                  resume={continuePreparation}
+                  retryFailed={retryFailure}
+                />
+              ) : null}
               <PhotoWall class="roll-wall" role="list">
                 {matches.map((id) => {
                   const kept = included.includes(id),
@@ -800,7 +1069,7 @@ export default function RollStudio({
                         <>
                           {action('Keep', () => {
                             preserve.current = results.slice(0, results.indexOf(id))
-                            store({ ...book, ids: [...included, id] })
+                            store({ ...book, ids: [...new Set([...book.ids, id])] })
                           })}
                           {action('Not this', () => {
                             preserve.current = results.slice(0, results.indexOf(id))
@@ -822,13 +1091,7 @@ export default function RollStudio({
                   )
                 })}
               </PhotoWall>
-              {busy ? (
-                <p class="m-note" role="status">
-                  Looking through your photographs…
-                </p>
-              ) : null}
-              {end && !results.length && !message ? <p class="m-note">No other matches here.</p> : null}
-              <Next more={!!results.length && !end && !busy} advance={() => void search(true)} />
+              <Next more={!!results.length && !end && !busy} advance={() => requestSearch(true)} />
             </>
           ) : null}
           {editor ? (
@@ -934,7 +1197,7 @@ export default function RollStudio({
             </section>
           ) : null}
           {destination === 'Collections' && !books.length ? (
-            <p>Choose “More like this…” on a photograph to start a collection.</p>
+            <p>Choose “More like this” on a photograph to start a collection.</p>
           ) : null}
           {session && destination === 'Places' ? (
             <section>
@@ -954,7 +1217,7 @@ export default function RollStudio({
             <section>
               <div class="roll-line">
                 <h2 class="lib-section-title">Photographs</h2>
-                {marked.length && session ? text('More like these…', () => begin(marked, 'Example')) : null}
+                {marked.length && session ? text('More like these', () => begin(marked, 'Example')) : null}
               </div>
               {
                 <ExploreContext.Provider value={session ? explore : undefined}>
