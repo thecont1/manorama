@@ -113,6 +113,27 @@ import CryptoKit
     precondition(sealed.starts(with:Data("MNV1".utf8)) && sealed.range(of:Data("Test note".utf8))==nil)
     var wrong=RollVault(root:vaultRoot,scope:scope,key:SymmetricKey(size:.bits256),room:0)
     do { _ = try wrong.read("journal",as:RollLab.Journal.self); fatalError("wrong key accepted") } catch {}
+    let stableScopeKey = String(repeating: "a", count: 64)
+    let legacyScopeKey = String(repeating: "b", count: 64)
+    let emptyResolution = try RollScopeStore.resolve(store: store, stableKey: stableScopeKey, legacyKey: legacyScopeKey) { _ in false }
+    precondition(emptyResolution == stableScopeKey)
+    let adoptedResolution = try RollScopeStore.resolve(store: store, stableKey: stableScopeKey, legacyKey: legacyScopeKey) { $0 == legacyScopeKey }
+    precondition(adoptedResolution == legacyScopeKey)
+    let mappedResolution = try RollScopeStore.resolve(store: store, stableKey: stableScopeKey, legacyKey: nil) { _ in false }
+    precondition(mappedResolution == legacyScopeKey)
+    let occupiedScopeKey = String(repeating: "c", count: 64)
+    let otherLegacyScopeKey = String(repeating: "d", count: 64)
+    let occupiedResolution = try RollScopeStore.resolve(store: store, stableKey: occupiedScopeKey, legacyKey: otherLegacyScopeKey) { _ in true }
+    precondition(occupiedResolution == occupiedScopeKey)
+    let invalidScopeKey = String(repeating: "e", count: 64)
+    let scopeDirectory = store.indexURL.deletingLastPathComponent().appendingPathComponent("RollLab/scopes", isDirectory: true)
+    try FileManager.default.createDirectory(at: scopeDirectory, withIntermediateDirectories: true)
+    try "not-a-scope".write(to: scopeDirectory.appendingPathComponent(invalidScopeKey), atomically: true, encoding: .utf8)
+    do {
+      _ = try RollScopeStore.resolve(store: store, stableKey: invalidScopeKey, legacyKey: nil) { _ in false }
+      fatalError("invalid scope mapping accepted")
+    } catch SearchError.invalid {}
+    print("Vault sealing, scope adoption and invalid scope mapping checks passed")
     let reopened = try command("open")
     let journal = reopened["journal"] as! [String: Any]
     let restored = (journal["books"] as! [[String: Any]])[0]
@@ -190,6 +211,7 @@ import CryptoKit
     let print1 = Signature(engine: "dino-s14+vision2", revision: "1", preprocessing: "fit512-224", width: 1152)
     try PrintStore(directory: old).save(Checkpoint(source: RollVault.identity(root,"probe","roll","probe"),
       signature: print1, rows: rows), changed: nil)
+    try JSONEncoder().encode(RollLab.Journal()).write(to: old.appendingPathComponent("journal.json"), options: .atomic)
     try fm.removeItem(at: vaultRoot)
     try fm.createDirectory(at: vaultRoot, withIntermediateDirectories: true)
     try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
@@ -201,13 +223,20 @@ import CryptoKit
     vault.room = 256*1024*1024
     let retried = try command("open")
     precondition(retried["ready"] as? Int == ready)
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("visual.sqlite").path))
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("journal.json").path))
     let counted = Dictionary(uniqueKeysWithValues: vault.records.map { (vault.url($0.key).lastPathComponent,$0.value) })
     let present = try files()
     precondition(present == counted)
 
     // An import interrupted before its marker, followed by a Vault clear.
     try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
+    try PrintStore(directory: old).save(Checkpoint(source: RollVault.identity(root,"probe","roll","probe"),
+      signature: print1, rows: rows), changed: nil)
+    try JSONEncoder().encode(RollLab.Journal()).write(to: old.appendingPathComponent("journal.json"), options: .atomic)
     try RollLab.retireImport(store)
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("visual.sqlite").path))
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("journal.json").path))
     try fm.removeItem(at: vaultRoot)
     vault.records = [:]
     let erased = try command("open")

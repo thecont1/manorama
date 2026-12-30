@@ -371,19 +371,22 @@ describe('Camera Roll controls', () => {
     globals.__ROLL_LAB__ = true
     const groups = [[second.coverItemId, first.coverItemId]]
     let opens = 0
+    const openArgs: Record<string, unknown>[] = []
     let fail: ((reason: Error) => void) | undefined
-    ;(dom as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: async (command: string) => {
+    ;(dom as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: async (command: string, args?: unknown) => {
       if (command === 'vault_list') return []
       if (command !== 'roll_lab') return null
       if (++opens > 1) return new Promise((_, reject) => { fail = reject })
+      openArgs.push(args as Record<string, unknown>)
       return { vaultScope: 'camera-roll:' + 'a'.repeat(64), token: 's', ready: 0, total: 3, places: [], visits: [],
         stacks: [], journal: { books: [], labels: {}, eventGroups: groups } }
     } }
     try {
       const deps = fake()
       const actionsRef = { current: null } as NonNullable<Parameters<typeof CameraRoll>[0]['actionsRef']>
-      await mountMode(deps, { owner: 'test', actionsRef })
+      await mountMode(deps, { owner: 'account-id', legacyOwner: 'owner-slug', actionsRef })
       await until(() => root.querySelectorAll('.event-card').length === 1)
+      expect(openArgs[0]).toMatchObject({ action: 'open', owner: 'account-id', legacyOwner: 'owner-slug' })
       void actionsRef.current!.rescan()
       await until(() => opens === 2)
       expect(root.querySelectorAll('.event-card').length).toBe(1)

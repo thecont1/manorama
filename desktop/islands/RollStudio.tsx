@@ -184,6 +184,7 @@ function WallPhoto({
 
 export default function RollStudio({
   owner,
+  legacyOwner,
   client,
   clusters,
   eventCount = clusters.length,
@@ -199,6 +200,7 @@ export default function RollStudio({
 }: {
   send?: typeof invoke
   owner: string
+  legacyOwner?: string
   client: EventClusteringClient
   clusters: EventCluster[]
   eventCount?: number
@@ -241,7 +243,7 @@ export default function RollStudio({
   useEffect(() => {
     live.current = true
     setRail(document.getElementById('roll-destinations'))
-    void send<Session>('roll_lab', { action: 'open', owner })
+    void send<Session>('roll_lab', { action: 'open', owner, ...(legacyOwner ? { legacyOwner } : {}) })
       .then((s) => {
         if (!live.current) return
         const previous = position?.current

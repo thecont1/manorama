@@ -59,6 +59,42 @@
     }
   }
 
+  struct RollScopeStore {
+    static func validKey(_ key: String) -> Bool {
+      key.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+    }
+    private static func file(_ store: RawDumpEventStore, _ stableKey: String) -> URL {
+      store.indexURL.deletingLastPathComponent()
+        .appendingPathComponent("RollLab/scopes", isDirectory: true)
+        .appendingPathComponent(stableKey)
+    }
+    static func resolve(
+      store: RawDumpEventStore, stableKey: String, legacyKey: String?,
+      keyExists: (String) throws -> Bool
+    ) throws -> String {
+      guard validKey(stableKey) else { throw SearchError.invalid }
+      let mapping = file(store, stableKey)
+      let fm = FileManager.default
+      if fm.fileExists(atPath: mapping.path) {
+        let text = try String(contentsOf: mapping, encoding: .utf8)
+        let prefix = "camera-roll:"
+        guard text.hasPrefix(prefix) else { throw SearchError.invalid }
+        let key = String(text.dropFirst(prefix.count))
+        guard validKey(key) else { throw SearchError.invalid }
+        return key
+      }
+      if try keyExists(stableKey) { return stableKey }
+      if let legacyKey, legacyKey != stableKey, validKey(legacyKey), try keyExists(legacyKey) {
+        let directory = mapping.deletingLastPathComponent()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ("camera-roll:" + legacyKey).write(to: mapping, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: mapping.path)
+        return legacyKey
+      }
+      return stableKey
+    }
+  }
+
   // Same MNV1 record, associated data, filename and Keychain namespace as
   // EncryptedVault. Shards bound a 12-photo preparation write. No raw print
   // or plaintext staging file is sent through the renderer.
@@ -175,6 +211,7 @@
       let prediction: Bool?
     }
     private var automatic = [[String]]()
+    private var retiringImportedFiles = [URL]()
     private var covers = Set<String>()
     private var shadow = [Float]()
     private var disagreements = 0
@@ -198,8 +235,14 @@
       lock.lock()
       defer { lock.unlock() }
       vault.begin()
-      do { return try execute(args, root: root, store: store, device: device, id: id, vault: &vault) }
-      catch {
+      retiringImportedFiles.removeAll()
+      do {
+        let reply = try execute(args, root: root, store: store, device: device, id: id, vault: &vault)
+        for file in retiringImportedFiles { try? FileManager.default.removeItem(at: file) }
+        retiringImportedFiles.removeAll()
+        return reply
+      } catch {
+        retiringImportedFiles.removeAll()
         vault.rollback()
         throw error
       }
@@ -211,8 +254,17 @@
     }
     static func retireImport(_ store: RawDumpEventStore) throws {
       let file = cleared(store)
-      try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      let fm = FileManager.default
+      try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
       try Data().write(to: file, options: .atomic)
+      let root = file.deletingLastPathComponent()
+      for child in try fm.contentsOfDirectory(atPath: root.path) {
+        let directory = root.appendingPathComponent(child)
+        for name in ["visual.sqlite", "visual.sqlite-journal", "visual.sqlite-shm", "visual.sqlite-wal", "journal.json"] {
+          let imported = directory.appendingPathComponent(name)
+          if fm.fileExists(atPath: imported.path) { try fm.removeItem(at: imported) }
+        }
+      }
     }
     private func execute(
       _ args: [String: Any], root: EventAssetSupport.VerifiedRoot, store: RawDumpEventStore,
@@ -221,8 +273,8 @@
       guard let action = args["action"] as? String, let owner = args["owner"] as? String,
         !owner.isEmpty, owner.count <= 200, root.isStillCurrent()
       else { throw SearchError.invalid }
-      let key = RollVault.identity(root,device,id,owner)
-      guard vault.scope == "camera-roll:" + key else { throw SearchError.stale }
+      let key = args["scopeKey"] as? String ?? RollVault.identity(root,device,id,owner)
+      guard RollScopeStore.validKey(key), vault.scope == "camera-roll:" + key else { throw SearchError.stale }
       let directory = store.indexURL.deletingLastPathComponent().appendingPathComponent(
         "RollLab/" + key)
       let marker = directory.appendingPathComponent("vault-imported")
@@ -279,6 +331,12 @@
           try vault.write(journal,"journal")
           try fm.createDirectory(at:directory,withIntermediateDirectories:true)
           try Data().write(to:marker,options:.atomic)
+        }
+        if fm.fileExists(atPath: marker.path) {
+          for name in ["visual.sqlite", "visual.sqlite-journal", "visual.sqlite-shm", "visual.sqlite-wal", "journal.json"] {
+            let imported = directory.appendingPathComponent(name)
+            if fm.fileExists(atPath: imported.path) { retiringImportedFiles.append(imported) }
+          }
         }
         checkpoint = cp
         regroup()

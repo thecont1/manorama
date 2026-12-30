@@ -352,8 +352,9 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ owner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+export default function CameraRoll({ owner, legacyOwner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
   owner?: string
+  legacyOwner?: string
   beforeCreate: () => Promise<void>
   /** The host row's action wiring: the mode registers what its chrome can
    *  do here, because the scan controller lives inside the mode while the
@@ -547,7 +548,7 @@ export default function CameraRoll({ owner, client, native, presentation, action
         <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
       </div>
       : lab && owner && events.scan ?
-        <RollStudio key={owner+':'+events.sourceRevision} owner={owner} client={events.client}
+        <RollStudio key={owner+':'+events.sourceRevision} owner={owner} legacyOwner={legacyOwner} client={events.client}
           clusters={events.scan.clusters} eventCount={groups.length} marked={chosen} dimensions={events.scan.dimensions}
           position={position} onEditor={receiveEditor} onOpen={(group, index, expanded, direct, title) => openEvent(group, index, undefined, expanded, direct, title)}
           example={example?.revision===events.sourceRevision ? example : null}

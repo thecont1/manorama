@@ -875,7 +875,20 @@ final class NativeBridge {
             let device = try stableDeviceId()
             let id = source.entry.id.uuidString
             guard let owner=args["owner"] as? String, !owner.isEmpty, owner.count<=200 else { throw SearchError.invalid }
-            let scope="camera-roll:" + RollVault.identity(source.root,device,id,owner)
+            let stableKey = RollVault.identity(source.root,device,id,owner)
+            var key = stableKey
+            var legacyKey: String?
+            if args["action"] as? String == "open",
+               let legacyOwner = args["legacyOwner"] as? String,
+               !legacyOwner.isEmpty, legacyOwner.count<=200, legacyOwner != owner {
+                legacyKey = RollVault.identity(source.root,device,id,legacyOwner)
+            }
+            key = try RollScopeStore.resolve(store: rawDumpStore, stableKey: stableKey, legacyKey: legacyKey) { candidate in
+                let scope = "camera-roll:" + candidate
+                let account = "manorama-vault-key-v1:" + RollVault.encode(scope)
+                return try keychainGet(account) != nil
+            }
+            let scope="camera-roll:" + key
             let account="manorama-vault-key-v1:" + RollVault.encode(scope)
             let secret: SymmetricKey
             if let existing = try keychainGet(account) {
@@ -889,9 +902,11 @@ final class NativeBridge {
                 try keychainSet(account,secret.withUnsafeBytes { Data($0).base64EncodedString() })
             }
             let storage = vaultRoot
+            var labArgs = args
+            labArgs["scopeKey"] = key
             let result = try await offMain {
                 var vault=RollVault(root:storage,scope:scope,key:secret,room:args["room"] as? Int ?? Int.max)
-                var reply = try self.rollLab.perform(args, root: source.root, store: self.rawDumpStore, device: device, id: id,vault:&vault)
+                var reply = try self.rollLab.perform(labArgs, root: source.root, store: self.rawDumpStore, device: device, id: id,vault:&vault)
                 reply["vaultScope"]=scope
                 reply["records"]=vault.records
                 return reply

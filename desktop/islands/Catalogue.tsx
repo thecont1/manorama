@@ -1163,6 +1163,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // session verification. Reconciliation only ever runs while this is known
   // to match the enrolled record's immutable account.
   const verifiedOfflineAccountRef = useRef<string | null>(null)
+  const [verifiedOfflineAccount, setVerifiedOfflineAccount] = useState<string | null>(null)
   const [offlineSecurityOpen, setOfflineSecurityOpen] = useState(false)
   const [offlineDisableOpen, setOfflineDisableOpen] = useState(false)
   const [offlineActionBusy, setOfflineActionBusy] = useState(false)
@@ -1960,6 +1961,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     const run = ++sessionVerificationRun.current
     sessionRef.current = null
     verifiedOfflineAccountRef.current = null
+    setVerifiedOfflineAccount(null)
     setSession(null)
     setSessionVerification('checking')
     setAuthError(null)
@@ -2008,6 +2010,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       const offlineProof = await offlineSessionProofFromToken(base, candidate.token, proof.ownerSlug)
         .catch(() => null)
       verifiedOfflineAccountRef.current = offlineProof?.account ?? null
+      setVerifiedOfflineAccount(offlineProof?.account ?? null)
       if (offlineProof) {
         try {
           await syncDesktopOfflineLibrarySession({ session: offlineProof })
@@ -5109,7 +5112,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
         <section class={quietActive ? 'gallery-list lib-quiet' : 'gallery-list'} aria-labelledby="galleries-heading" hidden={settingsOpen || undefined}>
           {cameraRollOpen && cameraRollAllowed && !settingsOpen && !settingsClosing ? (
             <CameraRoll
-              owner={accountProfile?.ownerSlug}
+              owner={verifiedOfflineAccount ?? undefined}
+              legacyOwner={accountProfile?.ownerSlug}
               beforeCreate={() => checkCreation(true)}
               actionsRef={cameraRollActions}
               navigationRef={navigationRef}
