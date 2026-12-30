@@ -161,6 +161,23 @@ describe('handleDownloads', () => {
     expect(body).toContain('latest')
   })
 
+  test('latest release offers installers but never support artifacts', async () => {
+    const env = envWith({
+      'latest.json': objects['latest.json'],
+      'history.json': fakeObject('history.json', JSON.stringify(HISTORY), 'application/json'),
+      'v0.3.0/manorama_0.3.0_aarch64.dmg': objects['v0.3.0/manorama_0.3.0_aarch64.dmg'],
+      'v0.3.0/manorama_0.3.0_x64-setup.exe': fakeObject('v0.3.0/manorama_0.3.0_x64-setup.exe', 'exe', 'application/octet-stream'),
+      'v0.3.0/roll-lab-overture-divisions.mp02.gz': fakeObject('v0.3.0/roll-lab-overture-divisions.mp02.gz', 'derivative', 'application/gzip'),
+    })
+    const body = await (await handleDownloads(req('/'), env)).text()
+    expect(body).toContain('/v0.3.0/manorama_0.3.0_aarch64.dmg')
+    expect(body).toContain('/v0.3.0/manorama_0.3.0_x64-setup.exe')
+    expect(body).not.toContain('/v0.3.0/roll-lab-overture-divisions.mp02.gz')
+    const direct = await handleDownloads(req('/v0.3.0/roll-lab-overture-divisions.mp02.gz'), env)
+    expect(direct.status).toBe(200)
+    expect(await direct.text()).toBe('derivative')
+  })
+
   test('history notes render commits and highlight links', async () => {
     const env = envWith({
       'latest.json': objects['latest.json'],

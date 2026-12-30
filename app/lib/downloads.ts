@@ -49,6 +49,7 @@ type HistoryManifest = { releases: HistoryRelease[] }
 
 const PLATFORMS = new Set(['mac', 'windows', 'linux'])
 const OBJECT_KEY = /^v\d+\.\d+\.\d+\/[\w.-]+$/
+const INSTALLER_KEY = /\.(?:dmg|exe|msi|deb|apk|appimage)$/i
 const ASSET_KEY = /^assets\/[\w-]+\/[\w.-]+$/
 const MANIFEST_PATHS = new Set(['latest.json', 'history.json'])
 
@@ -426,7 +427,7 @@ const listReleases = async (env: DownloadsEnv): Promise<BucketRelease[]> => {
       const { objects } = await listPrefix(env.DOWNLOADS!, { prefix })
       const version = prefix.replace(/^v/, '').replace(/\/$/, '')
       const assets = objects
-        .filter((object) => OBJECT_KEY.test(object.key))
+        .filter((object) => OBJECT_KEY.test(object.key) && INSTALLER_KEY.test(object.key))
         .map((object) => ({
           key: object.key,
           name: object.key.split('/').pop() ?? object.key,
