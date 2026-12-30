@@ -29,10 +29,10 @@ const HISTORY = {
   ],
 }
 
-const fakeObject = (key: string, body: string, contentType = 'application/octet-stream') => ({
+const fakeObject = (key: string, body: string, contentType = 'application/octet-stream', httpEtag = '"etag"') => ({
   key,
   size: body.length,
-  httpEtag: '"etag"',
+  httpEtag,
   body: new Response(body).body!,
   httpMetadata: { contentType },
   writeHttpMetadata(headers: Headers) {
@@ -46,6 +46,7 @@ const fakeObject = (key: string, body: string, contentType = 'application/octet-
 const fakeBucket = (objects: Record<string, ReturnType<typeof fakeObject>>) =>
   ({
     get: async (key: string) => objects[key] ?? null,
+    head: async (key: string) => objects[key] ?? null,
     list: async ({ prefix = '', delimiter }: { prefix?: string; delimiter?: string } = {}) => {
       const keys = Object.keys(objects).filter((key) => key.startsWith(prefix))
       if (delimiter) {
@@ -140,7 +141,7 @@ describe('handleDownloads', () => {
     expect(res.headers.get('content-type')).toContain('text/html')
     const body = await res.text()
     expect(body).toContain('0.3.0')
-    expect(body).toContain('/v0.3.0/manorama_0.3.0_aarch64.dmg')
+    expect(body).toContain('/v0.3.0/manorama_0.3.0_aarch64.dmg?etag=etag')
   })
 
   test('index page keeps the full release history, newest first', async () => {
@@ -170,8 +171,8 @@ describe('handleDownloads', () => {
       'v0.3.0/roll-lab-overture-divisions.mp02.gz': fakeObject('v0.3.0/roll-lab-overture-divisions.mp02.gz', 'derivative', 'application/gzip'),
     })
     const body = await (await handleDownloads(req('/'), env)).text()
-    expect(body).toContain('/v0.3.0/manorama_0.3.0_aarch64.dmg')
-    expect(body).toContain('/v0.3.0/manorama_0.3.0_x64-setup.exe')
+    expect(body).toContain('/v0.3.0/manorama_0.3.0_aarch64.dmg?etag=etag')
+    expect(body).toContain('/v0.3.0/manorama_0.3.0_x64-setup.exe?etag=etag')
     expect(body).not.toContain('/v0.3.0/roll-lab-overture-divisions.mp02.gz')
     const direct = await handleDownloads(req('/v0.3.0/roll-lab-overture-divisions.mp02.gz'), env)
     expect(direct.status).toBe(200)
@@ -210,7 +211,9 @@ describe('handleDownloads', () => {
   })
 
   test('the page carries the homepage chrome', async () => {
-    const body = await (await handleDownloads(req('/'), env)).text()
+    const res = await handleDownloads(req('/'), env)
+    expect(res.headers.get('cache-control')).toBe('no-cache')
+    const body = await res.text()
     expect(body).toContain('https://manorama.xyz/manorama-merged-logo.png')
     expect(body).toContain('https://manorama.xyz/privacy')
     expect(body).toContain('data-theme-toggle')
@@ -235,20 +238,40 @@ describe('handleDownloads', () => {
     expect(history.headers.get('cache-control')).toBe('public, max-age=300')
   })
 
-  test('platform shortcuts redirect to the latest asset', async () => {
+  test('platform shortcuts redirect to content-keyed installer URLs', async () => {
+    const redirectEnv = envWith({
+      'latest.json': objects['latest.json'],
+      'v0.3.0/manorama_0.3.0_aarch64.dmg': objects['v0.3.0/manorama_0.3.0_aarch64.dmg'],
+      'v0.3.0/manorama_0.3.0_x64-setup.exe': fakeObject('v0.3.0/manorama_0.3.0_x64-setup.exe', 'exe', 'application/octet-stream'),
+      'v0.3.0/manorama_0.3.0_amd64.AppImage': fakeObject('v0.3.0/manorama_0.3.0_amd64.AppImage', 'appimage', 'application/octet-stream'),
+    })
     for (const [platform, key] of [
       ['mac', 'v0.3.0/manorama_0.3.0_aarch64.dmg'],
       ['windows', 'v0.3.0/manorama_0.3.0_x64-setup.exe'],
       ['linux', 'v0.3.0/manorama_0.3.0_amd64.AppImage'],
     ] as const) {
-      const res = await handleDownloads(req(`/${platform}`), envWith({
-        'latest.json': objects['latest.json'],
-      }))
-      // windows/linux keys are absent from `objects`, but the redirect only
-      // needs the manifest — the target 404s on follow, which is fine here.
+      const res = await handleDownloads(req(`/${platform}`), redirectEnv)
       expect(res.status).toBe(302)
-      expect(res.headers.get('location')).toBe(`https://downloads.manorama.xyz/${key}`)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('location')).toBe(`https://downloads.manorama.xyz/${key}?etag=etag`)
     }
+  })
+
+  test('an overwritten installer earns a fresh object cache key', async () => {
+    const overwritten = envWith({
+      'latest.json': objects['latest.json'],
+      'v0.3.0/manorama_0.3.0_aarch64.dmg': fakeObject(
+        'v0.3.0/manorama_0.3.0_aarch64.dmg',
+        'replacement',
+        'application/x-apple-diskimage',
+        '"replacement-hash"',
+      ),
+    })
+    const res = await handleDownloads(req('/mac'), overwritten)
+    expect(res.headers.get('location')).toBe('https://downloads.manorama.xyz/v0.3.0/manorama_0.3.0_aarch64.dmg?etag=replacement-hash')
+    const direct = await handleDownloads(req('/v0.3.0/manorama_0.3.0_aarch64.dmg?etag=replacement-hash'), overwritten)
+    expect(direct.status).toBe(200)
+    expect(await direct.text()).toBe('replacement')
   })
 
   test('a mobile-only manifest renders without desktop assets', async () => {
