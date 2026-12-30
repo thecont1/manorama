@@ -18,21 +18,28 @@ these boundaries sit where they do.
 
 ## 1. What is being grouped, and by whom
 
-Event clustering runs on exactly **one user-declared raw dump per device**:
+Event clustering runs on user-declared raw dump folders: **several security-scoped folders on macOS**, and exactly one source on the other shells:
 
 | Platform | Source | Item id |
 | :--- | :--- | :--- |
-| macOS | one security-scoped folder (a Drive/Proton/iCloud camera backup) | path relative to that folder, e.g. `2026/03/IMG_4821.jpg` |
+| macOS | one or more security-scoped folders (Drive/Proton/iCloud camera backups, internal or external) | path relative to the original bare folder, or `<namespace>/<relative path>` for another folder |
 | Windows / Linux (Tauri) | one picker-approved folder | path relative to that folder |
 | iOS / iPadOS | the system Photos library | `PHAsset.localIdentifier` |
 | Android | MediaStore selection | MediaStore id |
+
+On macOS the original folder owns the empty namespace, so existing item ids,
+event ids, collections and Vault scopes are byte-for-byte stable. Every later
+folder uses its lowercase FolderStore UUID as its namespace. Resolution checks
+whether the first path component is a declared namespace; otherwise the id is
+bare. A declaration can be switched off without losing its index rows, or
+removed separately. Removal never touches files on disk.
 
 Normal curated galleries are never re-grouped. Gallery roots scan only their
 top level. The user-declared raw dump alone recurses, on every platform: all
 images beneath the chosen folder form one flat set, and no folder boundary
 changes how they are grouped or shown. Its subfolders are never published. A folder cannot be both a gallery root and the dump. Declaring
 either while the other exists is rejected, including canonical and symlink
-aliases resolving to the same folder.
+aliases resolving to the same folder. On macOS a new dump folder is also rejected when it is inside a declared dump folder or contains one.
 
 Everything below is computed on-device. No timestamp, coordinate, thumbnail,
 folder path or item id is sent to a server. The `/api/*` surface gains no route
@@ -50,9 +57,11 @@ change event identity.
 In the opt-in macOS Camera Roll lab, `roll_lab` opens a session on the
 current verified scan and signed-in owner namespace. Subsequent calls require
 its opaque token. Only member ids, visit labels, counts and owner-authored
-collection data cross the boundary. Preparation is explicitly started,
-bounded and resumable. Search never uses location except for explicit scope
-filters. Journal notes and edit decisions are not gallery metadata.
+collection data cross the boundary. Opening a More like this or Discovery
+search explicitly starts preparation; preparation is visible, pausable,
+bounded and resumable, and browsing never starts it. Search never uses
+location except for explicit scope filters. Journal notes and edit decisions
+are not gallery metadata.
 The lab remains compile-time gated and platform-specific: macOS release
 builds include it only when the pinned resources, notices and licences are
 verified and bundled.
@@ -94,7 +103,7 @@ representative selection, or Discovery.
 ### Library presentation
 
 The ordinary Library contains no event cards and performs no event scan.
-Library Settings owns one compact Camera Roll folder declaration/clear action.
+Library Settings owns the compact Camera Roll folder action. On macOS it opens the folder list when at least one folder is declared; other shells keep the single declaration/clear action.
 A capability-gated **Camera Roll** pill sits beside **Add Gallery**. Activating
 it mounts the event controller and replaces only the gallery-list contents
 with event cards; the brand/control rail remains. Opening Settings unmounts the
@@ -134,14 +143,28 @@ type EventCluster = {
   subDays?: EventDayGroup[] | null
 }
 
+type RawDumpFolderStatus = {
+  id: string
+  label: string
+  /** Display-only parent or volume hint; never a media grant. */
+  location: string
+  selected: boolean
+  isAvailable: boolean
+  needsReselection: boolean
+  itemCount: number
+}
+
 type RawDumpStatus = {
   configured: boolean
+  /** One folder's name, or `N folders` on macOS. */
   label: string | null
-  /** Configured and reachable: an unmounted drive is configured, not available. */
+  /** At least one declared folder is selected and reachable. */
   isAvailable: boolean
   /** Epoch ms, or null when never indexed. */
   lastIndexedAt: number | null
   eventCount: number
+  /** macOS only; absent on one-folder shells. */
+  folders?: RawDumpFolderStatus[]
 }
 
 type RawDumpScanResult = {
@@ -149,6 +172,8 @@ type RawDumpScanResult = {
   screenshotCount: number
   /** Diagnostic source information only; never a media URL or filesystem grant. */
   rootPath: string | null
+  /** macOS: active roots by namespace, for linked-gallery serving only. */
+  roots?: Record<string, string>
 }
 
 type RawDumpPick = {
@@ -177,7 +202,30 @@ type EventAssetProgress = { id: string; fraction: number }
 
 `rootPath` is diagnostic only. The renderer must never join it to an item id,
 construct an original-file URL from it, or treat it as a grant. Event media URLs
-come only from a validated `get_event_asset_image` reply.
+come only from a validated `get_event_asset_image` reply. `roots` has the same
+restriction inside the live scan; a scan-referenced Library record may persist
+non-bare namespace roots as creation-time serving hints, never as authority.
+
+### macOS scan membership, parked rows and remounts
+
+All active macOS folders produce one combined `events-index.json` and one
+timeline: photographs from different folders cluster together. Headers for
+declared folders that are switched off or offline move to optional `parked`
+rows. Parked rows are membership memory only: they do not count in events,
+Places, preparation totals, search, wall or grouping. Reactivating a folder
+moves its unchanged rows back without rereading headers. Files that vanish
+are pruned only in folders actually walked by that scan. Removing a folder
+prunes its active and parked rows under the scan lock.
+
+A declared external folder is recognized across a device-id-changing remount
+only when the directory inode is unchanged and the current volume UUID equals
+the stored volume UUID; then its pinned identity is re-pinned. Any other
+identity mismatch means that folder needs reselection. Neither case deletes
+the combined index or blocks other folders. Bookmark resolution for status
+never mounts a volume. Mount and unmount notifications resynchronize the
+multi-root watcher and emit the raw-dump change event with reason `volumes`;
+ordinary filesystem changes use reason `filesystem`.
+
 
 ---
 
@@ -185,10 +233,12 @@ come only from a validated `get_event_asset_image` reply.
 
 | Command | Arguments | Returns | Errors |
 | :--- | :--- | :--- | :--- |
-| `pick_raw_dump_root` | `{}` | `RawDumpPick \| null` (null = cancelled) | native failure only |
+| `pick_raw_dump_root` | `{}` | `RawDumpPick \| null` (null = cancelled) | native failure only; on macOS adds a folder or re-pins the picked declaration |
 | `get_raw_dump_status` | `{}` | `RawDumpStatus` | never throws for "not configured" — answers `configured: false` |
-| `scan_raw_dump_events` | `{ force?: boolean }` | `RawDumpScanResult` | throws when unconfigured, unavailable or indexing fails |
-| `clear_raw_dump_root` | `{}` | `null` | native failure only |
+| `scan_raw_dump_events` | `{ force?: boolean }` | `RawDumpScanResult` | throws when unconfigured, no folder is active, or indexing fails |
+| `set_raw_dump_folder` | `{ id: string, selected: boolean }` | `null` | macOS only: unknown or undeclared id |
+| `remove_raw_dump_folder` | `{ id: string }` | `null` | macOS only: unknown or undeclared id |
+| `clear_raw_dump_root` | `{}` | `null` | native failure only; on macOS clears every declaration |
 | `get_event_asset_image` / Capacitor `getEventAssetImage` | `{ ids: string[], purpose: 'thumbnail' \| 'viewer', maxPixelSize?: number, allowNetwork?: boolean }` | `{ items: EventAssetImage[] }` | invalid arguments; no declaration or media grant |
 | `reveal_event_asset` | `{ id: string }` | `null` | desktop only: invalid id, missing member or reveal failure |
 
