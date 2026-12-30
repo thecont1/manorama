@@ -2,8 +2,9 @@
 
 ## Integrated Mac experiment
 
-Build with `MANORAMA_ROLL_LAB=1 scripts/build-macos.sh debug` and the existing
-local signing configuration. The flag is ignored for release. The owner must
+Build with `MANORAMA_ROLL_LAB=1 scripts/build-macos.sh debug` for iteration,
+or the same flag with `scripts/build-macos.sh release` for the signed macOS
+artifact. The owner must
 connect a folder under Camera Roll and start preparation. This build uses the
 compiled DINOv2-S model and Vision revision 2, not the review archive or its
 Python environment. It needs `encoder.mlpackage` and the pinned `overture-a.bin`
@@ -43,10 +44,13 @@ filters decisions without changing the query; Discovery also learns from
 them. Refresh matches in the collection bar reruns the full query without
 a folder scan. Stack training is separate and observational only.
 
-Owner, device and folder identity partition the encrypted on-device Vault.
-Print pages count against the storage budget; the collection journal is
-protected from routine eviction. Successful migration marks the old SQLite
-cache and JSON journal as imported, not deleted. The marker prevents a
+Owner account, device and folder identity partition the encrypted on-device
+Vault. The account part is the verified immutable account id, not the mutable
+owner URL; a validated mapping can adopt the pre-release owner-scoped lane
+when its key is still present. Print pages count against the storage budget;
+the collection journal is protected from routine eviction. Successful
+migration marks the old SQLite cache and JSON journal as imported, then retires
+those plaintext inputs after the encrypted write completes. The marker prevents a
 later Vault clear from repopulating it from those old files. A clear also
 retires those files before it deletes anything, so an import interrupted
 before its marker cannot restore them. A failed import removes what it wrote. Names,
@@ -54,8 +58,6 @@ notes, membership, scope, example ids and dismissals persist on each choice.
 Each collection is a saved search: the strip can preview suggestions, but
 only examples and kept photographs are marked for a gallery. Notes do not
 populate gallery metadata. Starting a variation retains the original.
-Account renames, legacy file retention and interrupted migrations need
-production hardening before rollout.
 
 Visits use one vote per tagged minute. A known city requires 10 days across
 three months. A smaller area needs two days and at least half the visit.
@@ -74,14 +76,16 @@ Data: modified [Overture Divisions](https://docs.overturemaps.org/attribution/)
 geoBoundaries, Esri Community Maps contributors and LINZ under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). City and town
 points, prominent villages, large-city subdivisions, inferred parents,
-regions and countries are packed into MP02. No GeoNames join. Before public
-distribution provide the actual derivative under ODbL without restrictions,
-including the required notices, licence and access offer. Include the
+regions and countries are packed into MP02. No GeoNames join. Public macOS
+distribution carries the required notices, ODbL 1.0, CC BY 4.0 and the
 [DINOv2 model licence](https://github.com/facebookresearch/dinov2/blob/main/LICENSE)
-and verify the resources for distribution. No publishing is part of this build.
+in `Contents/Resources/RollLabLicenses`; the build verifies the pinned model
+and places-resource hashes. The actual derivative is offered without further
+restrictions at
+<https://downloads.manorama.xyz/v0.9.0/roll-lab-overture-divisions.mp02.gz>.
 
-Developer-only Mac experiment. No application imports, network inference, deployment or
-automatic scan. Stop for owner review before C2. The original journal request is about
+The journal evaluation harness remains developer-only: no application imports,
+network inference, deployment or automatic scan. The original journal request is about
 **interesting trees**, not a catalogue of everything that resembles a tree. Ask two
 different questions: did we find the subject, and would the photographer keep it?
 

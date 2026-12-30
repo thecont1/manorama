@@ -18,7 +18,7 @@ cd "$(dirname "$0")/.."
 CONFIG="${1:-debug}"
 EXPERIMENT=()
 export ROLL_LAB=0
-if [[ "$CONFIG" == debug && "${MANORAMA_ROLL_LAB:-0}" == 1 ]]; then
+if [[ "${MANORAMA_ROLL_LAB:-0}" == 1 ]]; then
   export ROLL_LAB=1
   EXPERIMENT=(-DROLL_LAB native/CollectionSearch/Sources/CollectionSearch/*.swift)
 fi
@@ -153,8 +153,15 @@ if [[ "$ROLL_LAB" == 1 ]]; then
   CACHE="$HOME/.cache/manorama-c1"
   RES="$APP_BUNDLE/Contents/Resources"
   [[ "$(shasum -a 256 "$CACHE/overture-a.bin" | cut -d' ' -f1)" == fdb53951ae3a8d5d4772cf6832b2fc0646eecf56d15fe980cc1bbd78236d6438 ]]
+  [[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Manifest.json" | cut -d' ' -f1)" == 1f458a493d3f57c6cc62998e73371d706b2865876be66da1c4883e523c8b8da1 ]]
+  [[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Data/com.apple.CoreML/model.mlmodel" | cut -d' ' -f1)" == dee687641a6af29b3ec5ed562dc19286bde4b6e4bf9724fb9dc78355b27af2a3 ]]
+  [[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin" | cut -d' ' -f1)" == 8e79f262355bdfa4e5ee7f7f09f82b2c6fb8a94d82e616fb222e7389c9595337 ]]
   gzip -dc "$CACHE/overture-a.bin" > "$RES/divisions.mp02"
+  [[ "$(shasum -a 256 "$RES/divisions.mp02" | cut -d' ' -f1)" == ac932443f7c7e76e17dc99d2ca07347147d249e7fbfea4a09cbc998ef7d5473b ]]
   xcrun coremlcompiler compile "$CACHE/encoder.mlpackage" "$RES"
+  [[ -d "$RES/encoder.mlmodelc" ]] || { echo "FATAL: CoreML compilation produced no encoder.mlmodelc" >&2; exit 1; }
+  mkdir -p "$RES/RollLabLicenses"
+  cp scripts/collections/licenses/*.txt "$RES/RollLabLicenses/"
 fi
 # RevenueCat's resource bundle (the privacy manifest and any lookup tables
 # the SDK resolves through Bundle.module). Static linking still compiles the

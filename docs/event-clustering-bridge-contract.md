@@ -42,8 +42,10 @@ The macOS boundary probe can compare transient Vision feature prints.
 Collections may separately evaluate local visual fingerprints for retrieval,
 never classification. No vectors, raw coordinates or model inputs cross
 the bridge. Evaluation exports are developer-only, not app dependencies.
-No model has been selected for release. Places may resolve embedded GPS
-against bundled data offline; display names must not change event identity.
+The macOS direct-download lane uses the bundled DINOv2-Small CoreML
+encoder and Vision revision 2; no mobile or Tauri model is selected. Places
+may resolve embedded GPS against bundled data offline; display names must not
+change event identity.
 
 In the opt-in macOS Camera Roll lab, `roll_lab` opens a session on the
 current verified scan and signed-in owner namespace. Subsequent calls require
@@ -51,7 +53,9 @@ its opaque token. Only member ids, visit labels, counts and owner-authored
 collection data cross the boundary. Preparation is explicitly started,
 bounded and resumable. Search never uses location except for explicit scope
 filters. Journal notes and edit decisions are not gallery metadata.
-The lab is excluded from release builds.
+The lab remains compile-time gated and platform-specific: macOS release
+builds include it only when the pinned resources, notices and licences are
+verified and bundled.
 
 The Mac experiment opens on the reverse-chronological event wall labelled
 Photographs. Places, event pickers and collection walls group bursts within
