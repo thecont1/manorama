@@ -297,6 +297,8 @@ final class NativeBridge {
 
     /// The label this Mac reports to the account.
     private let deviceLabel: String
+    /// The device identity a test run supplies instead of touching the Keychain.
+    private let seededDeviceId: String?
     /// The folder a test run hands back instead of asking for one.
     private var seededPickPath: String?
     /// Whether this launch was seeded with `--seed-folder`.
@@ -316,10 +318,33 @@ final class NativeBridge {
     let eventAssetRegistry = EventAssetRegistry()
     /// The filesystem watch on the dump root. A nudge, never a scan.
     private let rawDumpWatcher = RawDumpWatcher()
+    private let rawDumpRevisionLock = NSLock()
+    private var rawDumpConfigurationRevision = 0
+    private var rawDumpResolvedPaths: [UUID: String] = [:]
+    private var volumeObservers: [NSObjectProtocol] = []
     private(set) var libraryOnline = false
     private struct EventAssetSource {
         let entry: FolderStore.Entry
         let root: EventAssetSupport.VerifiedRoot
+        var namespace: String { entry.rawDumpNamespace ?? "" }
+    }
+    private struct ActiveRawDumpSources {
+        let sources: [EventAssetSource]
+        let declaredNamespaces: Set<String>
+
+        var activeNamespaces: Set<String> { Set(sources.map(\.namespace)) }
+
+        func resolve(_ id: String) -> (source: EventAssetSource, relativeID: String)? {
+            guard let first = id.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first else { return nil }
+            let namespace = String(first)
+            if declaredNamespaces.contains(namespace) {
+                guard let source = sources.first(where: { $0.namespace == namespace }),
+                      id.count > namespace.count + 1 else { return nil }
+                return (source, String(id.dropFirst(namespace.count + 1)))
+            }
+            guard let source = sources.first(where: { $0.namespace == "" }) else { return nil }
+            return (source, id)
+        }
     }
     /// The folder a test run hands back instead of asking for a dump root,
     /// consumed once — the same seam `seededPickPath` is for the gallery
@@ -438,6 +463,7 @@ final class NativeBridge {
         configDir: URL? = nil,
         seededFolder: String? = nil,
         seededRawDumpPath: String? = nil,
+        seededDeviceId: String? = nil,
         authWebsiteDataStore: WKWebsiteDataStore? = nil,
         legacyWebsiteDataStore: WKWebsiteDataStore? = nil
     ) {
@@ -447,6 +473,7 @@ final class NativeBridge {
         self.configDir = resolved
         self.vaultRoot = resolved.appendingPathComponent(Self.vaultDirName, isDirectory: true)
         self.deviceLabel = Self.resolveDeviceLabel()
+        self.seededDeviceId = seededDeviceId
         self.rawDumpStore = RawDumpEventStore(configDir: resolved)
         self.authWebsiteDataStore = authWebsiteDataStore ?? AuthWebsiteData.persistentStore()
         self.legacyWebsiteDataStore = legacyWebsiteDataStore ?? WKWebsiteDataStore.default()
@@ -497,15 +524,31 @@ final class NativeBridge {
         // folder in the library.
         if let seeded = seededRawDump {
             let url = URL(fileURLWithPath: seeded)
-            if (try? requireRawDumpRoot(url)) != nil,
+            if (try? validateRawDumpCandidate(url)) != nil,
                let pickedRoot = try? EventAssetSupport.openRoot(url, expected: nil),
                let entry = folderStore.add(folder: url),
                let scopedURL = folderStore.startAccess(entry),
                let scopedRoot = try? EventAssetSupport.openRoot(scopedURL, expected: pickedRoot.identity),
-               folderStore.markRawDump(entry.id, identity: scopedRoot.identity) {
+               folderStore.markRawDump(entry.id, identity: scopedRoot.identity, volume: volumeUUID(for: scopedURL)) {
                 recordGalleryRoot(url.path)
             }
         }
+        for entry in folderStore.rawDumpEntries {
+            if let url = folderStore.resolve(entry)?.standardizedFileURL {
+                rawDumpResolvedPaths[entry.id] = url.path
+            }
+        }
+        let volumeCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.willUnmountNotification] {
+            volumeObservers.append(volumeCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                MainActor.assumeIsolated { self?.rawDumpVolumeNotification(notification) }
+            })
+        }
+    }
+
+
+    deinit {
+        for observer in volumeObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
     }
 
     /// Matches `src-tauri/src/lib.rs` `device_label()`:
@@ -815,7 +858,7 @@ final class NativeBridge {
             if !libraryOnline {
                 releaseAllPendingDrops()
                 rawDumpWatcher.stop()
-                if let source = folderStore.rawDumpEntry { eventAssetRegistry.revokeSource(source.id) }
+                for entry in folderStore.rawDumpEntries { eventAssetRegistry.revokeSource(entry.id) }
                 grantedRoots.replace([])
             } else if wasOffline, seededDropPaths?.isEmpty == false {
                 // The seeded drop waited out the locked surface — now that
@@ -871,17 +914,20 @@ final class NativeBridge {
             try RollLab.retireImport(rawDumpStore)
             return nil
         case "roll_lab":
-            let source = try eventAssetRoot()
+            let active = try activeRawDumpSources()
+            guard !active.sources.isEmpty else { throw SearchError.stale }
             let device = try stableDeviceId()
-            let id = source.entry.id.uuidString
+            guard let anchor = folderStore.rawDumpAnchor ?? folderStore.rawDumpEntries.first,
+                  let scopeIdentity = anchor.rollScopeIdentity ?? anchor.rawDumpRootIdentity else { throw SearchError.stale }
+            let id = anchor.id.uuidString
             guard let owner=args["owner"] as? String, !owner.isEmpty, owner.count<=200 else { throw SearchError.invalid }
-            let stableKey = RollVault.identity(source.root,device,id,owner)
+            let stableKey = RollVault.identity(scopeIdentity,device,id,owner)
             var key = stableKey
             var legacyKey: String?
             if args["action"] as? String == "open",
                let legacyOwner = args["legacyOwner"] as? String,
                !legacyOwner.isEmpty, legacyOwner.count<=200, legacyOwner != owner {
-                legacyKey = RollVault.identity(source.root,device,id,legacyOwner)
+                legacyKey = RollVault.identity(scopeIdentity,device,id,legacyOwner)
             }
             key = try RollScopeStore.resolve(store: rawDumpStore, stableKey: stableKey, legacyKey: legacyKey) { candidate in
                 let scope = "camera-roll:" + candidate
@@ -906,16 +952,24 @@ final class NativeBridge {
             labArgs["scopeKey"] = key
             let result = try await offMain {
                 var vault=RollVault(root:storage,scope:scope,key:secret,room:args["room"] as? Int ?? Int.max)
-                var reply = try self.rollLab.perform(labArgs, root: source.root, store: self.rawDumpStore, device: device, id: id,vault:&vault)
+                var reply = try self.rollLab.perform(labArgs, resolve: { fullID in active.resolve(fullID).map { (root: $0.source.root, relativeID: $0.relativeID) } }, store: self.rawDumpStore, device: device, id: id,vault:&vault)
                 reply["vaultScope"]=scope
                 reply["records"]=vault.records
                 return reply
             }
-            try confirmEventAssetRoot(source)
+            if args["action"] as? String == "prepare" {
+                try confirmEventAssetSources(active)
+            }
             return result
         #endif
+        case "set_raw_dump_folder":
+            try setRawDumpFolder(args)
+            return nil
+        case "remove_raw_dump_folder":
+            try await removeRawDumpFolder(args)
+            return nil
         case "clear_raw_dump_root":
-            clearRawDumpRoot()
+            await clearRawDumpRoot()
             return nil
         case "get_event_asset_image":
             return try await getEventAssetImage(args)
@@ -1454,9 +1508,12 @@ final class NativeBridge {
     }
 
     private func requireGalleryRoot(_ url: URL) throws {
-        guard let entry = folderStore.entries.first(where: \.isRawDump), let dump = folderStore.resolve(entry) else { return }
-        if url.resolvingExistingSymlinksInPath().path == dump.resolvingExistingSymlinksInPath().path {
-            throw BridgeError.failed("that folder is the camera-roll dump; clear it before adding it as a gallery")
+        let wanted = url.resolvingExistingSymlinksInPath().standardizedFileURL.path
+        for entry in folderStore.entries where entry.isRawDump {
+            guard let dump = folderStore.resolve(entry) else { continue }
+            if wanted == dump.resolvingExistingSymlinksInPath().standardizedFileURL.path {
+                throw BridgeError.failed("that folder is the camera-roll dump; remove it before adding it as a gallery")
+            }
         }
     }
 
@@ -1792,12 +1849,41 @@ final class NativeBridge {
      * network.
      */
 
-    /// Ask for the dump folder.
+    private func canonicalComponents(_ url: URL) -> [String] {
+        url.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+    }
+
+    private func volumeUUID(for url: URL) -> String? {
+        (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
+    }
+
+    private func validateRawDumpCandidate(_ url: URL) throws {
+        try requireRawDumpRoot(url)
+        let candidate = canonicalComponents(url)
+        for entry in folderStore.rawDumpEntries {
+            guard let existing = folderStore.resolve(entry),
+                  existing.standardizedFileURL != url.standardizedFileURL else { continue }
+            let parts = canonicalComponents(existing)
+            if parts == candidate {
+                throw BridgeError.failed("that folder is already included in \(entry.name)")
+            }
+            if candidate.count > parts.count, candidate.starts(with: parts) {
+                throw BridgeError.failed("that folder is already included in \(entry.name)")
+            }
+            if parts.count > candidate.count, parts.starts(with: candidate) {
+                throw BridgeError.failed("that folder contains \(entry.name); remove it first")
+            }
+        }
+    }
+
+    /// Ask for another dump folder.
     ///
-    /// The count comes back with the grant because the page shows it in
-    /// the same breath — "Found 41,902 photographs" — and a page that had
-    /// to scan to know what it had just picked would have to show a
-    /// spinner in the middle of a picker's own confirmation.
+    /// Picking one already declared re-pins it; picking a new one adds it
+    /// rather than replacing the roll. The count comes back with the grant
+    /// because the page shows it in the same breath — "Found 41,902
+    /// photographs" — and a page that had to scan to know what it had just
+    /// picked would have to show a spinner in the middle of a picker's own
+    /// confirmation.
     private func pickRawDumpRoot() async throws -> [String: Any]? {
         let picked: URL?
         if let seeded = seededRawDumpPickPath {
@@ -1813,11 +1899,11 @@ final class NativeBridge {
             panel.canChooseDirectories = true
             panel.allowsMultipleSelection = false
             panel.prompt = "Choose"
-            panel.message = "Choose the folder your camera roll backs up into. Manorama groups it into events on this Mac only: nothing is uploaded, and no photograph is copied or re-encoded."
+            panel.message = "Choose a folder of photographs for Camera Roll. Manorama groups it into events on this Mac only: nothing is uploaded, and no photograph is copied or re-encoded."
             picked = panel.runModal() == .OK ? panel.url : nil
         }
-        guard let url = picked else { return nil }   // null = the user cancelled
-        try requireRawDumpRoot(url)
+        guard let url = picked else { return nil }
+        try validateRawDumpCandidate(url)
         let pickedRoot: EventAssetSupport.VerifiedRoot
         do {
             pickedRoot = try EventAssetSupport.openRoot(url, expected: nil)
@@ -1827,10 +1913,8 @@ final class NativeBridge {
         guard let entry = folderStore.add(folder: url) else {
             throw BridgeError.failed("that folder could not be remembered for access")
         }
-        let previousDump = folderStore.entries.first(where: \.isRawDump)
-        let previousIdentity = previousDump?.rawDumpRootIdentity
         guard let scopedURL = folderStore.startAccess(entry) else {
-            throw BridgeError.failed("that folder could not be pinned as the raw dump")
+            throw BridgeError.failed("that folder could not be pinned as a Camera Roll folder")
         }
         let scopedRoot: EventAssetSupport.VerifiedRoot
         do {
@@ -1838,32 +1922,15 @@ final class NativeBridge {
         } catch let error as EventAssetSupportError {
             throw eventAssetBridgeError(error)
         }
-        guard folderStore.markRawDump(entry.id, identity: scopedRoot.identity) else {
-            throw BridgeError.failed("that folder could not be pinned as the raw dump")
+        guard folderStore.markRawDump(entry.id, identity: scopedRoot.identity, volume: volumeUUID(for: scopedURL)) else {
+            throw BridgeError.failed("that folder could not be pinned as a Camera Roll folder")
         }
-        let selectedIdentity = folderStore.rawDumpEntry?.rawDumpRootIdentity
-        // The bookmark deduplicates by path, so picking a replacement at the
-        // same path returns the same entry. Its new identity must retire the
-        // old source's cache and capabilities just like a different entry.
-        let replacedAnotherDump = previousDump.map {
-            $0.id != entry.id || previousIdentity != selectedIdentity
-        } ?? false
-        if let previousDump, replacedAnotherDump {
-            eventAssetRegistry.revokeSource(previousDump.id)
-            rawDumpWatcher.stop()
-        }
+        bumpRawDumpConfiguration()
         // The path is the catalogue's record of what the user chose; the
         // grant itself is the bookmark, which only this binary can resolve.
         recordGalleryRoot(url.path)
-        // Replacing a different or legacy dump retires its cache immediately.
-        if replacedAnotherDump {
-            rawDumpStore.deleteIndex()
-        }
-        let source: EventAssetSource
-        do {
-            source = try eventAssetRoot()
-        } catch let error as EventAssetSupportError {
-            throw eventAssetBridgeError(error)
+        guard let source = try openRawDumpSource(entry.id) else {
+            throw BridgeError.failed("that folder could not be opened as a Camera Roll folder")
         }
         // Enumerating a whole backup is filesystem work with a directory
         // walk's appetite, and it has no business on the main actor.
@@ -1872,111 +1939,258 @@ final class NativeBridge {
             count = try await offMain { try FolderDumpScanner.countImages(root: source.root) }
             try confirmEventAssetRoot(source)
         } catch let error as EventAssetSupportError {
-            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
             throw eventAssetBridgeError(error)
         }
-        startRawDumpWatch(source: source)
+        syncRawDumpWatch()
         return RawDumpWire.pick(label: entry.name, itemCount: count, rootPath: url.path)
     }
 
-    /// The cheap question: does a dump exist, can it be reached, and what
-    /// was last learned about it.
-    ///
-    /// It never throws for "not configured" — that is a state the page has
-    /// to render, not a failure — and it opens no photograph, so it is
-    /// safe to call on every mount. The summary is memoised against the
-    /// index file's size and date; the read that could take a frame is the
-    /// one that decodes a multi-megabyte cache, and it happens once.
-    private func rawDumpStatus() async -> [String: Any] {
-        guard let entry = folderStore.rawDumpEntry else {
-            return RawDumpWire.status(.notConfigured)
-        }
-        func unavailable() -> [String: Any] {
-            RawDumpWire.status(RawDumpStatus(
-                configured: true,
-                label: entry.name,
-                isAvailable: false,
-                lastIndexedAt: nil,
-                eventCount: 0
-            ))
-        }
-        let source: EventAssetSource
-        do {
-            source = try eventAssetRoot()
-        } catch {
-            if isRootReplacement(error) { invalidateRawDump(entry.id) }
-            return unavailable()
-        }
-        let summary = try? await offMain { self.rawDumpSummary() }
-        do {
-            try confirmEventAssetRoot(source)
-        } catch {
-            return unavailable()
-        }
-        let status = RawDumpStatus(
-            configured: true,
-            label: entry.name,
-            isAvailable: true,
-            lastIndexedAt: summary?.lastIndexedAt,
-            eventCount: summary?.eventCount ?? 0
-        )
-        return RawDumpWire.status(status)
+    private func displayLocation(for entry: FolderStore.Entry) -> String {
+        guard let url = folderStore.resolve(entry) else { return entry.name }
+        let parent = url.deletingLastPathComponent().path
+        let home = getpwuid(getuid()).pointee.pw_dir.map { String(cString: $0) } ?? NSHomeDirectory()
+        if parent == home { return "~" }
+        if parent.hasPrefix(home + "/") { return "~" + parent.dropFirst(home.count) }
+        return parent
     }
 
-    /// Group the dump into events.
+    private func rawDumpItemCounts() -> [String: Int] {
+        rawDumpStore.itemCountsByNamespace(
+            knownNamespaces: Set(folderStore.rawDumpEntries.compactMap(\.rawDumpNamespace)))
+    }
+
+    /// The cheap question: what is declared, switched on, reachable, and
+    /// last learned.
     ///
-    /// The identity that fingerprints the cache is resolved *before* the
+    /// It never throws for "not configured" — that is a state the page has
+    /// to render, not a failure — and it opens no photograph, so it is safe
+    /// to call on every mount. Opening one bad folder never hides the
+    /// others. The summary is memoised against the index file's size and
+    /// date; the read that could take a frame is the one that decodes a
+    /// multi-megabyte cache, and it happens once.
+    private func rawDumpStatus() async -> [String: Any] {
+        let declared = folderStore.rawDumpEntries
+        guard !declared.isEmpty else {
+            return RawDumpWire.status(RawDumpStatus(
+                configured: false,
+                label: nil,
+                isAvailable: false,
+                lastIndexedAt: nil,
+                eventCount: 0,
+                folders: []
+            ))
+        }
+        let counts = (try? await offMain { self.rawDumpItemCounts() }) ?? [:]
+        var folders: [RawDumpFolderStatus] = []
+        var anyActive = false
+        for entry in declared {
+            var available = false
+            var reselection = false
+            if entry.rawDumpRootIdentity != nil {
+                do {
+                    if try openRawDumpSource(entry.id) != nil {
+                        available = true
+                    }
+                } catch let error as EventAssetSupportError {
+                    if case .reselectionRequired = error { reselection = true }
+                } catch {}
+            } else {
+                reselection = true
+            }
+            if available && entry.rawDumpSelected { anyActive = true }
+            let namespace = entry.rawDumpNamespace ?? ""
+            folders.append(RawDumpFolderStatus(
+                id: entry.id.uuidString,
+                label: entry.name,
+                location: displayLocation(for: entry),
+                selected: entry.rawDumpSelected,
+                isAvailable: available,
+                needsReselection: reselection,
+                itemCount: counts[namespace] ?? 0
+            ))
+        }
+        let summary = try? await offMain { self.rawDumpSummary() }
+        let label = declared.count == 1 ? declared[0].name : "\(declared.count) folders"
+        return RawDumpWire.status(RawDumpStatus(
+            configured: true,
+            label: label,
+            isAvailable: anyActive,
+            lastIndexedAt: summary?.lastIndexedAt,
+            eventCount: summary?.eventCount ?? 0,
+            folders: folders
+        ))
+    }
+
+    /// Group every active dump folder into one timeline.
+    ///
+    /// The identities that fingerprint the cache are resolved *before* the
     /// walk, on the main actor, in front of the user's Keychain: a denied
     /// keychain must fail the command plainly rather than write a cache
     /// under an identity the next launch cannot reproduce.
     private func scanRawDumpEvents(_ args: [String: Any]) async throws -> [String: Any] {
-        guard let entry = folderStore.rawDumpEntry else {
+        let declared = folderStore.rawDumpEntries
+        guard !declared.isEmpty else {
             throw BridgeError.failed("no raw dump folder is configured")
         }
-        let source: EventAssetSource
-        do {
-            source = try eventAssetRoot()
-        } catch let error as EventAssetSupportError {
-            throw eventAssetBridgeError(error)
+        let active = try activeRawDumpSources()
+        guard !active.sources.isEmpty else {
+            throw BridgeError.failed("no Camera Roll folders are switched on and connected")
         }
         let deviceId = try stableDeviceId()
-        let sourceId = entry.id.uuidString
-        let label = entry.name
+        guard let sourceEntry = folderStore.rawDumpAnchor ?? declared.first else {
+            throw BridgeError.failed("no raw dump folder is configured")
+        }
+        let sourceId = sourceEntry.id.uuidString
+        let label = declared.count == 1 ? declared[0].name : "\(declared.count) folders"
         let force = (args["force"] as? Bool) ?? false
+        let revision = rawDumpRevision()
+        let scanSources = active.sources.map {
+            RawDumpScanSource(entryId: $0.entry.id, namespace: $0.namespace, root: $0.root, label: $0.entry.name)
+        }
+        let declaredNamespaces = active.declaredNamespaces
         let outcome: RawDumpScanOutcome
         do {
             outcome = try await offMain {
-                try self.rawDumpScan(root: source.root, deviceId: deviceId, sourceId: sourceId, label: label, force: force)
+                try self.rawDumpScan(
+                    sources: scanSources,
+                    declaredNamespaces: declaredNamespaces,
+                    deviceId: deviceId,
+                    sourceId: sourceId,
+                    label: label,
+                    force: force,
+                    validate: {
+                        // A clear, removal or retoggle during the walk must
+                        // not hand the old configuration's members back as a
+                        // finished scan.
+                        if self.rawDumpRevision() != revision {
+                            throw BridgeError.failed("Camera Roll folders changed during the scan")
+                        }
+                    }
+                )
             }
-            try confirmEventAssetRoot(source)
+            try confirmEventAssetSources(active)
         } catch let error as EventAssetSupportError {
-            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
             throw eventAssetBridgeError(error)
         }
         // A scan run without a pick — a relaunch, a folder re-mounted — is
         // the second chance the shell gets to notice it should be watching.
-        startRawDumpWatch(source: source)
+        syncRawDumpWatch()
         return RawDumpWire.scan(outcome)
     }
 
-    /// Clearing the dump declaration retires its cache, not its folder grant.
-    private func clearRawDumpRoot() {
-        let sourceID = folderStore.entries.first(where: \.isRawDump)?.id
+    private func rawDumpRevision() -> Int {
+        rawDumpRevisionLock.lock()
+        defer { rawDumpRevisionLock.unlock() }
+        return rawDumpConfigurationRevision
+    }
+
+    private func bumpRawDumpConfiguration() {
+        rawDumpRevisionLock.lock()
+        rawDumpConfigurationRevision += 1
+        rawDumpRevisionLock.unlock()
+    }
+
+    private func setRawDumpFolder(_ args: [String: Any]) throws {
+        guard let raw = args["id"] as? String, let id = UUID(uuidString: raw),
+              let selected = args["selected"] as? Bool else {
+            throw BridgeError.badArguments("set_raw_dump_folder needs id and selected")
+        }
+        guard folderStore.rawDumpEntries.contains(where: { $0.id == id }) else {
+            throw BridgeError.badArguments("set_raw_dump_folder id is not a declared Camera Roll folder")
+        }
+        folderStore.setRawDumpSelected(id, selected: selected)
+        bumpRawDumpConfiguration()
+        if !selected { eventAssetRegistry.revokeSource(id) }
+        syncRawDumpWatch()
+    }
+
+    private func removeRawDumpFolder(_ args: [String: Any]) async throws {
+        guard let raw = args["id"] as? String, let id = UUID(uuidString: raw) else {
+            throw BridgeError.badArguments("remove_raw_dump_folder needs id")
+        }
+        guard let entry = folderStore.rawDumpEntries.first(where: { $0.id == id }) else {
+            throw BridgeError.badArguments("remove_raw_dump_folder id is not a declared Camera Roll folder")
+        }
+        folderStore.clearRawDumpMark(id)
+        bumpRawDumpConfiguration()
+        eventAssetRegistry.revokeSource(id)
+        let remaining = folderStore.rawDumpEntries
+        let namespace = entry.rawDumpNamespace ?? ""
+        let known = Set(remaining.compactMap(\.rawDumpNamespace))
+        try await offMain {
+            if remaining.isEmpty {
+                self.rawDumpStore.deleteIndex()
+            } else {
+                self.rawDumpStore.pruneNamespaces([namespace], known: known)
+            }
+        }
+        syncRawDumpWatch()
+    }
+
+    /// Clearing every declaration retires the combined cache, not the folder grants.
+    private func clearRawDumpRoot() async {
+        let entries = folderStore.rawDumpEntries
         folderStore.clearRawDumpMark()
-        if let sourceID { eventAssetRegistry.revokeSource(sourceID) }
-        rawDumpStore.deleteIndex()
+        bumpRawDumpConfiguration()
+        for entry in entries { eventAssetRegistry.revokeSource(entry.id) }
+        try? await offMain { self.rawDumpStore.deleteIndex() }
         rawDumpWatcher.stop()
     }
 
     /// The store call, out of the main actor's way.
     nonisolated private func rawDumpScan(
-        root: EventAssetSupport.VerifiedRoot,
+        sources: [RawDumpScanSource],
+        declaredNamespaces: Set<String>,
         deviceId: String,
         sourceId: String,
         label: String,
-        force: Bool
+        force: Bool,
+        validate: @escaping () throws -> Void
     ) throws -> RawDumpScanOutcome {
-        try rawDumpStore.scan(root: root, deviceId: deviceId, sourceId: sourceId, label: label, force: force)
+        try rawDumpStore.scan(
+            sources: sources,
+            declaredNamespaces: declaredNamespaces,
+            deviceId: deviceId,
+            sourceId: sourceId,
+            label: label,
+            force: force,
+            validate: validate
+        )
+    }
+
+    private func openRawDumpSource(_ id: UUID) throws -> EventAssetSource? {
+        guard let entry = folderStore.entries.first(where: { $0.id == id && $0.isRawDump }),
+              let expected = entry.rawDumpRootIdentity else { return nil }
+        guard let url = folderStore.startAccess(entry) else { return nil }
+        rawDumpResolvedPaths[entry.id] = url.standardizedFileURL.path
+        do {
+            let root = try EventAssetSupport.openRoot(url, expected: expected)
+            if entry.rawDumpVolume == nil, let volume = volumeUUID(for: url) {
+                folderStore.repinRawDump(entry.id, identity: expected, volume: volume)
+            }
+            guard let current = folderStore.entries.first(where: { $0.id == entry.id }) else { return nil }
+            return EventAssetSource(entry: current, root: root)
+        } catch let error as EventAssetSupportError {
+            guard case .reselectionRequired = error else { throw error }
+            guard let currentIdentity = NativeFileIdentity(directoryAt: url.resolvingSymlinksInPath()),
+                  currentIdentity.inode == expected.inode,
+                  let volume = volumeUUID(for: url),
+                  volume == entry.rawDumpVolume else { throw error }
+            folderStore.repinRawDump(entry.id, identity: currentIdentity, volume: volume)
+            let root = try EventAssetSupport.openRoot(url, expected: currentIdentity)
+            guard let current = folderStore.entries.first(where: { $0.id == entry.id }) else { return nil }
+            return EventAssetSource(entry: current, root: root)
+        }
+    }
+
+    private func activeRawDumpSources() throws -> ActiveRawDumpSources {
+        let declared = folderStore.rawDumpEntries
+        let namespaces = Set(declared.compactMap(\.rawDumpNamespace))
+        var sources: [EventAssetSource] = []
+        for entry in declared where entry.rawDumpSelected {
+            if let source = try? openRawDumpSource(entry.id) { sources.append(source) }
+        }
+        return ActiveRawDumpSources(sources: sources, declaredNamespaces: namespaces)
     }
 
     /// The status read, out of the main actor's way.
@@ -1984,9 +2198,10 @@ final class NativeBridge {
         rawDumpStore.summary()
     }
 
-    /// Opaque capabilities for event originals. The renderer supplies relative
-    /// ids, never paths; each URL retains a verified native member and the
-    /// dump declaration and its bookmark remain the source authority.
+    /// Opaque capabilities for event originals. The renderer supplies scan
+    /// ids, never paths; each URL retains a verified native member, leases
+    /// are issued under the folder that owns each id, and the declarations
+    /// and their bookmarks remain the source authority.
     private func getEventAssetImage(_ args: [String: Any]) async throws -> [String: Any] {
         let request: EventAssetSupport.Request
         do {
@@ -1996,33 +2211,61 @@ final class NativeBridge {
         } catch let error as EventAssetSupportError {
             throw eventAssetBridgeError(error)
         }
-        let source: EventAssetSource
-        do {
-            source = try eventAssetRoot()
-        } catch let error as EventAssetSupportError {
-            throw eventAssetBridgeError(error)
-        }
-        let root = source.root
-        let sourceID = source.entry.id
-        let items: [EventAssetSupport.Item]
-        do {
-            items = try await offMain {
-                try EventAssetSupport.items(
-                    root: root,
-                    request: request,
-                    pixelsAreLocal: FolderDumpScanner.pixelsAreLocal(at:),
-                    registry: self.eventAssetRegistry,
-                    sourceID: sourceID
-                )
+        let active = try activeRawDumpSources()
+        var grouped: [UUID: (source: EventAssetSource, pairs: [(full: String, relative: String)])] = [:]
+        var states: [String: EventAssetSupport.Item] = [:]
+        for id in request.ids {
+            guard let resolved = active.resolve(id) else {
+                states[id] = EventAssetSupport.Item(id: id, url: nil, width: 0, height: 0, state: .missing)
+                continue
             }
-        } catch let error as EventAssetSupportError {
-            if isRootReplacement(error) { invalidateRawDump(sourceID) }
-            throw eventAssetBridgeError(error)
+            grouped[resolved.source.entry.id, default: (resolved.source, [])].pairs.append((id, resolved.relativeID))
         }
-        // A clear or replacement during the reads must not hand the old
-        // source's members back under the newly declared dump.
-        try confirmEventAssetRoot(source)
-        return ["items": items.map(\.wireValue)]
+        try? await offMain {
+            for group in grouped.values {
+                do {
+                    let inner = EventAssetSupport.Request(
+                        ids: group.pairs.map(\.relative),
+                        purpose: request.purpose,
+                        imageExtensions: request.imageExtensions
+                    )
+                    let found = try EventAssetSupport.items(
+                        root: group.source.root,
+                        request: inner,
+                        pixelsAreLocal: FolderDumpScanner.pixelsAreLocal(at:),
+                        registry: self.eventAssetRegistry,
+                        sourceID: group.source.entry.id
+                    )
+                    for (pair, item) in zip(group.pairs, found) {
+                        states[pair.full] = EventAssetSupport.Item(
+                            id: pair.full,
+                            url: item.url,
+                            width: item.width,
+                            height: item.height,
+                            state: item.state
+                        )
+                    }
+                } catch {
+                    for pair in group.pairs {
+                        states[pair.full] = EventAssetSupport.Item(id: pair.full, url: nil, width: 0, height: 0, state: .missing)
+                    }
+                }
+            }
+        }
+        // A clear, removal or replacement during the reads must not hand
+        // the old source's members back under the changed declaration. A
+        // source that fails that check answers missing for its own ids;
+        // the other folders' matches remain usable.
+        for group in grouped.values {
+            do {
+                try confirmEventAssetRoot(group.source)
+            } catch {
+                for pair in group.pairs {
+                    states[pair.full] = EventAssetSupport.Item(id: pair.full, url: nil, width: 0, height: 0, state: .missing)
+                }
+            }
+        }
+        return ["items": request.ids.compactMap { states[$0]?.wireValue }]
     }
 
     /// Reveal only a declared dump member. Placeholders are metadata and may
@@ -2036,19 +2279,16 @@ final class NativeBridge {
         } catch let error as EventAssetSupportError {
             throw eventAssetBridgeError(error)
         }
-        let source: EventAssetSource
-        do {
-            source = try eventAssetRoot()
-        } catch let error as EventAssetSupportError {
-            throw eventAssetBridgeError(error)
+        let active = try activeRawDumpSources()
+        guard let resolved = active.resolve(id) else {
+            throw BridgeError.failed("the photograph is in a Camera Roll folder that is not connected")
         }
-        let root = source.root
         let member: EventAssetSupport.VerifiedMember
         do {
             member = try await offMain {
                 try EventAssetSupport.reveal(
-                    root: root,
-                    id: id,
+                    root: resolved.source.root,
+                    id: resolved.relativeID,
                     imageExtensions: FolderDumpScanner.imageExtensions
                 )
             }
@@ -2057,12 +2297,11 @@ final class NativeBridge {
         }
         do {
             try EventAssetSupport.reveal(member, confirmSource: {
-                try self.confirmEventAssetRoot(source)
+                try self.confirmEventAssetRoot(resolved.source)
             }, select: { path, parent in
                 NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: parent)
             })
         } catch let error as EventAssetSupportError {
-            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
             throw eventAssetBridgeError(error)
         }
         return nil
@@ -2084,19 +2323,20 @@ final class NativeBridge {
         guard rawDumpStore.containsIndexedItems([id]) else {
             throw BridgeError.failed("rotate_event_asset id is outside the scan index")
         }
-        let source: EventAssetSource
-        do {
-            source = try eventAssetRoot()
-        } catch let error as EventAssetSupportError {
-            throw eventAssetBridgeError(error)
+        let active = try activeRawDumpSources()
+        guard let resolved = active.resolve(id) else {
+            throw BridgeError.failed("the photograph is in a Camera Roll folder that is not connected")
         }
         do {
             try await offMain {
-                try EventAssetSupport.rotate(root: source.root, id: id, imageExtensions: FolderDumpScanner.imageExtensions)
+                try EventAssetSupport.rotate(
+                    root: resolved.source.root,
+                    id: resolved.relativeID,
+                    imageExtensions: FolderDumpScanner.imageExtensions
+                )
             }
-            try confirmEventAssetRoot(source)
+            try confirmEventAssetRoot(resolved.source)
         } catch let error as EventAssetSupportError {
-            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
             throw eventAssetBridgeError(error)
         }
         return ["rotated": true]
@@ -2119,38 +2359,50 @@ final class NativeBridge {
         guard rawDumpStore.containsIndexedItems(ids) else {
             throw BridgeError.failed("copy_event_assets id is outside the scan index")
         }
-        let source: EventAssetSource
-        do {
-            source = try eventAssetRoot()
-        } catch let error as EventAssetSupportError {
-            throw eventAssetBridgeError(error)
+        let active = try activeRawDumpSources()
+        guard ids.allSatisfy({ active.resolve($0) != nil }) else {
+            throw BridgeError.failed("copy_event_assets id is in a Camera Roll folder that is not connected")
         }
         // The destination parent must be a root the user actually granted —
         // paths are lookup keys, bookmarks are grants.
         guard let parentURL = folderStore.grantIfKnown(parentPath) else {
             throw BridgeError.failed("the destination folder is not a granted library folder")
         }
-        // Extraction leaves the haystack byte-for-byte untouched. A
-        // destination at or inside the dump would make the copy itself a
-        // source mutation and contaminate the next scan.
+        // Extraction leaves every haystack byte-for-byte untouched. A
+        // destination at or inside a declared dump would make the copy itself
+        // a source mutation and contaminate the next scan.
         let canonicalParent = parentURL.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
-        let canonicalDump = source.root.canonicalPath
-        if canonicalParent == canonicalDump || canonicalParent.hasPrefix(canonicalDump + "/") {
-            throw BridgeError.failed("the destination folder cannot be inside the Camera Roll")
+        for entry in folderStore.rawDumpEntries {
+            guard let url = folderStore.resolve(entry) else { continue }
+            let canonicalDump = url.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
+            if canonicalParent == canonicalDump || canonicalParent.hasPrefix(canonicalDump + "/") {
+                throw BridgeError.failed("the destination folder cannot be inside a Camera Roll folder")
+            }
+        }
+        guard let first = active.sources.first else {
+            throw BridgeError.failed("no Camera Roll folders are switched on and connected")
         }
         let outcome: EventAssetSupport.CopyOutcome
         do {
             outcome = try await offMain {
                 try EventAssetSupport.copy(
-                    root: source.root,
+                    root: first.root,
                     ids: ids,
                     imageExtensions: FolderDumpScanner.imageExtensions,
                     destinationParent: parentURL,
-                    folderName: folderName
+                    folderName: folderName,
+                    authorizeMember: { fullID in
+                        guard let resolved = active.resolve(fullID) else { throw EventAssetSupportError.missing }
+                        return try EventAssetSupport.reveal(
+                            root: resolved.source.root,
+                            id: resolved.relativeID,
+                            imageExtensions: FolderDumpScanner.imageExtensions
+                        )
+                    }
                 )
             }
             do {
-                try confirmEventAssetRoot(source)
+                try confirmEventAssetSources(active)
             } catch {
                 // The copy cannot be vouched for against a root that moved:
                 // the gallery this operation owned leaves with the failure.
@@ -2158,7 +2410,6 @@ final class NativeBridge {
                 throw error
             }
         } catch let error as EventAssetSupportError {
-            if isRootReplacement(error) { invalidateRawDump(source.entry.id) }
             throw eventAssetBridgeError(error)
         }
         return [
@@ -2169,33 +2420,21 @@ final class NativeBridge {
         ]
     }
 
-    private func eventAssetRoot() throws -> EventAssetSource {
-        guard let entry = folderStore.rawDumpEntry, let identity = entry.rawDumpRootIdentity else {
-            throw BridgeError.failed("no raw dump folder is configured")
-        }
-        guard let url = folderStore.startAccess(entry) else {
-            throw EventAssetSupportError.unavailable("the raw dump folder could not be reached")
-        }
-        return EventAssetSource(
-            entry: entry,
-            root: try EventAssetSupport.openRoot(url, expected: identity)
-        )
-    }
-
     private func confirmEventAssetRoot(_ source: EventAssetSource) throws {
-        guard let current = folderStore.rawDumpEntry,
-              current.id == source.entry.id,
+        guard let current = folderStore.entries.first(where: { $0.id == source.entry.id && $0.isRawDump }),
               current.rawDumpRootIdentity == source.root.identity,
               source.root.isStillCurrent() else {
-            invalidateRawDump(source.entry.id)
-            throw BridgeError.failed("Raw dump changed during asset read")
+            throw BridgeError.failed("A Camera Roll folder changed during asset read")
         }
+    }
+
+    private func confirmEventAssetSources(_ active: ActiveRawDumpSources) throws {
+        for source in active.sources { try confirmEventAssetRoot(source) }
     }
 
     private func invalidateRawDump(_ sourceID: UUID) {
         eventAssetRegistry.revokeSource(sourceID)
-        rawDumpStore.deleteIndex()
-        rawDumpWatcher.stop()
+        syncRawDumpWatch()
     }
 
     private func isRootReplacement(_ error: Error) -> Bool {
@@ -2211,72 +2450,87 @@ final class NativeBridge {
         }
     }
 
-    /// Point the watch at `root`, if it is not already there.
-    ///
-    /// Called wherever the shell learns the dump is in use — a pick, a
-    /// scan, the root list settling at launch — and stopped only by a
-    /// clear. An unmounted root keeps its stream: watching a path that is
-    /// not there costs nothing, and it is how the page hears the drive come
-    /// back without the user reopening anything.
-    private func startRawDumpWatch(source: EventAssetSource) {
+    private func rawDumpEntry(_ entry: FolderStore.Entry, onVolume volumeURL: URL) -> Bool {
+        let volumePath = volumeURL.standardizedFileURL.path
+        if let url = folderStore.resolve(entry)?.standardizedFileURL {
+            let path = url.path
+            if path == volumePath || path.hasPrefix(volumePath + "/") {
+                rawDumpResolvedPaths[entry.id] = path
+                return true
+            }
+        }
+        guard let path = rawDumpResolvedPaths[entry.id] else { return false }
+        return path == volumePath || path.hasPrefix(volumePath + "/")
+    }
+
+    /// Bring the watch in line with what the store says, from the places the
+    /// shell notices its folders changed: launch, a pick, a scan, a volume
+    /// event, a toggle or a removal. Going through here rather than only
+    /// through the dump's own commands means a folder that leaves the roll
+    /// cannot leave a stream running against it behind.
+    private func syncRawDumpWatch(excludingVolume volumeURL: URL? = nil) {
         // Signed out means no watcher at all — checked before anything
         // about the source, so neither a scan completion nor a roots sync
         // can restart a stream against the locked surface.
-        guard libraryOnline else { return }
-        let sourceID = source.entry.id
-        let root = source.root
-        guard let current = folderStore.rawDumpEntry,
-              current.id == sourceID,
-              current.rawDumpRootIdentity == root.identity,
-              root.isStillCurrent() else {
-            invalidateRawDump(sourceID)
-            return
+        guard libraryOnline else { rawDumpWatcher.stop(); return }
+        let urls: [URL] = folderStore.rawDumpEntries.filter(\.rawDumpSelected).compactMap { entry in
+            if let volumeURL, rawDumpEntry(entry, onVolume: volumeURL) { return nil }
+            if !entry.isAvailable { return nil }
+            guard let url = folderStore.resolve(entry)?.standardizedFileURL else { return nil }
+            rawDumpResolvedPaths[entry.id] = url.path
+            return url
         }
-        rawDumpWatcher.start(root: root.url) { [weak self] in
+        guard !urls.isEmpty else { rawDumpWatcher.stop(); return }
+        rawDumpWatcher.start(roots: urls) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                guard let current = self.folderStore.rawDumpEntry,
-                      current.id == sourceID,
-                      current.rawDumpRootIdentity == root.identity,
-                      root.isStillCurrent() else {
-                    self.invalidateRawDump(sourceID)
-                    return
-                }
-                self.rawDumpChanged()
+                self?.rawDumpChanged(reason: "filesystem")
             }
         }
     }
 
-    /// Bring the watch in line with what the store says, from the one
-    /// place the shell notices its roots changed: launch, a pick, a drop
-    /// committed, a folder refreshed. Going through here rather than only
-    /// through the dump's own commands means a root that left the library
-    /// cannot leave a stream running against it behind.
-    private func syncRawDumpWatch() {
-        do {
-            startRawDumpWatch(source: try eventAssetRoot())
-        } catch let error as EventAssetSupportError {
-            if isRootReplacement(error), let entry = folderStore.rawDumpEntry {
-                invalidateRawDump(entry.id)
-            } else {
-                rawDumpWatcher.stop()
+    private func rawDumpVolumeNotification(_ notification: Notification) {
+        let volumeURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+        if notification.name == NSWorkspace.willUnmountNotification {
+            guard let volumeURL else { return }
+            for entry in folderStore.rawDumpEntries where rawDumpEntry(entry, onVolume: volumeURL) {
+                eventAssetRegistry.revokeSource(entry.id)
+                folderStore.stopAccess(entry.id)
             }
-        } catch {
-            rawDumpWatcher.stop()
+            syncRawDumpWatch(excludingVolume: volumeURL)
+            return
         }
+        rawDumpVolumesChanged(volumeURL: volumeURL, unmounting: notification.name == NSWorkspace.didUnmountNotification)
+    }
+
+    private func rawDumpVolumesChanged(volumeURL: URL?, unmounting: Bool) {
+        let declared = folderStore.rawDumpEntries
+        guard !declared.isEmpty else { return }
+        let before = Dictionary(uniqueKeysWithValues: declared.map { ($0.id, $0.isAvailable) })
+        folderStore.refreshAvailability()
+        let current = folderStore.rawDumpEntries
+        let availabilityChanged = current.contains { before[$0.id] != $0.isAvailable }
+        let volumeEntries = volumeURL.map { url in current.filter { rawDumpEntry($0, onVolume: url) } } ?? []
+        guard availabilityChanged || !volumeEntries.isEmpty else { return }
+        if unmounting {
+            for entry in volumeEntries {
+                eventAssetRegistry.revokeSource(entry.id)
+                folderStore.stopAccess(entry.id)
+            }
+        }
+        syncRawDumpWatch(excludingVolume: unmounting ? volumeURL : nil)
+        rawDumpChanged(reason: "volumes")
     }
 
     /// The watcher's nudge. It scans nothing and decides nothing: it says
-    /// the folder is no longer what the cache describes, and the page
-    /// chooses whether to offer a re-scan.
+    /// the folders are no longer necessarily what the cache describes, and
+    /// the page chooses whether to refresh.
     ///
     /// The retry shape is the drop events', and what it waits for is not.
-    /// `emitFolderEvent` polls a flag the drop subscription sets; an events
-    /// page has no reason ever to set that flag, so a nudge gated on it
-    /// would time out on exactly the page that needs it. This one waits for
-    /// a listener under the event's own name, which the page's `listen`
-    /// call reports.
-    private func rawDumpChanged() {
+    /// An events page has no reason ever to set the drop flag, so a nudge
+    /// gated on it would time out on exactly the page that needs it. This
+    /// one waits for a listener under the event's own name, which the page's
+    /// `listen` call reports.
+    private func rawDumpChanged(reason: String = "filesystem") {
         guard webView != nil else { return }
         guard pageListeners[Self.rawDumpChangedEvent, default: 0] > 0 else {
             Trace.log("raw dump changed, page not subscribed — dropped")
@@ -2284,16 +2538,20 @@ final class NativeBridge {
         }
         // The gate above is the readiness test, so the emitter is all that
         // is left to wait for.
-        emitShellEvent(Self.rawDumpChangedEvent, ["reason": "filesystem"], armed: "true")
+        emitShellEvent(Self.rawDumpChangedEvent, ["reason": reason], armed: "true")
     }
 
-    /// The root the dump watch is armed on, or nil.
+    /// The first root the dump watch is armed on, kept for existing tests.
     ///
     /// Not used by the app: it exists so the boundary suite can prove a
     /// `clear_raw_dump_root` stopped watching, which is a promise this file
     /// makes and nothing else can check.
     var rawDumpWatchedRoot: String? {
         rawDumpWatcher.watchedRoot
+    }
+
+    var rawDumpWatchedRoots: [String] {
+        rawDumpWatcher.watchedRoots
     }
 
     /// Open a granted root in Finder ("Open folder" on a gallery card).
@@ -2705,6 +2963,7 @@ final class NativeBridge {
     fileprivate nonisolated static let deviceIdAccount = "device-id"
 
     private func stableDeviceId() throws -> String {
+        if let seededDeviceId, !seededDeviceId.isEmpty { return seededDeviceId }
         if let existing = try keychainGet(Self.deviceIdAccount) {
             guard !existing.isEmpty else { throw BridgeError.failed("Invalid device identity") }
             return existing

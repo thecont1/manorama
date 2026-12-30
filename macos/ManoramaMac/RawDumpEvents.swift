@@ -33,6 +33,7 @@ struct RawDumpIndexSummary {
 struct RawDumpScanOutcome {
     let report: RawDumpScanReport
     let rootPath: String
+    let roots: [String: String]
     let label: String
     /// Displayed-pixel dimensions keyed by member id, projected from the
     /// same cache the events were clustered from. Ids whose headers never
@@ -41,6 +42,32 @@ struct RawDumpScanOutcome {
     let dimensions: [String: (width: UInt32, height: UInt32)]
     /// Original byte lengths keyed by member id, for truthful copy sizing.
     let byteSizes: [String: UInt64]
+}
+
+/// One folder taking part in a scan, with the namespace its item ids carry.
+struct RawDumpScanSource {
+    let entryId: UUID
+    let namespace: String
+    let root: EventAssetSupport.VerifiedRoot
+    let label: String
+
+    func fullID(_ relativePath: String) -> String {
+        namespace.isEmpty ? relativePath : namespace + "/" + relativePath
+    }
+
+    static func namespace(of id: String, known: Set<String>) -> String {
+        guard let slash = id.firstIndex(of: "/") else { return "" }
+        let first = String(id[..<slash])
+        return known.contains(first) ? first : ""
+    }
+
+    static func relativeID(_ id: String, known: Set<String>) -> String? {
+        guard let slash = id.firstIndex(of: "/") else { return id }
+        let namespace = String(id[..<slash])
+        guard known.contains(namespace) else { return id }
+        guard namespace != "", id.count > namespace.count + 1 else { return nil }
+        return String(id.dropFirst(namespace.count + 1))
+    }
 }
 
 /// The shell's memory of the raw dump: `events-index.json`.
@@ -132,6 +159,22 @@ final class RawDumpEventStore: @unchecked Sendable {
     }
 
 
+    /// Per-folder membership counts for the macOS status answer, memoised by
+    /// the same file stamp as the summary. Several folders make the counts
+    /// necessary; they must not turn the status poll back into a decode.
+    func itemCountsByNamespace(knownNamespaces: Set<String>) -> [String: Int] {
+        _ = summary()
+        guard let index = cachedIndex() else { return [:] }
+        var counts: [String: Int] = [:]
+        for id in index.itemCache.keys {
+            counts[RawDumpScanSource.namespace(of: id, known: knownNamespaces), default: 0] += 1
+        }
+        for id in (index.parked ?? [:]).keys {
+            counts[RawDumpScanSource.namespace(of: id, known: knownNamespaces), default: 0] += 1
+        }
+        return counts
+    }
+
     /// Whether every id is a member of the persisted scan index. Copying is
     /// the one place where syntactic validity is not enough: a renderer may
     /// never turn a well-formed path into authority the scan did not grant.
@@ -182,6 +225,12 @@ final class RawDumpEventStore: @unchecked Sendable {
     /// a timeline of someone's old dump in the app's private directory
     /// because the user changed their mind is not a thing this app does.
     func deleteIndex() {
+        scanLock.lock()
+        defer { scanLock.unlock() }
+        deleteIndexLocked()
+    }
+
+    private func deleteIndexLocked() {
         if FileManager.default.fileExists(atPath: indexURL.path) {
             try? FileManager.default.removeItem(at: indexURL)
         }
@@ -192,14 +241,9 @@ final class RawDumpEventStore: @unchecked Sendable {
 
     // MARK: Scanning
 
-    /// Walk the dump, read what has changed, cluster the whole timeline.
-    ///
-    /// Serialised: a page that refreshes twice — a watcher nudge and a
-    /// click — must not decode the dump twice, and must not write the cache
-    /// in whichever order the two walks happened to finish.
-    ///
-    /// - Throws: when the root cannot be opened, or the cache cannot be
-    ///   saved. A walk failure is never swallowed into an empty timeline.
+    /// Walk the active dump folders, read what has changed, and cluster one
+    /// combined timeline. Serialised: watcher nudges and clicks must not
+    /// decode or write the cache in completion order.
     func scan(
         root: URL,
         deviceId: String,
@@ -226,14 +270,70 @@ final class RawDumpEventStore: @unchecked Sendable {
         force: Bool,
         config: ClusteringConfig = ClusteringConfig()
     ) throws -> RawDumpScanOutcome {
+        let entryId = UUID(uuidString: sourceId) ?? UUID()
+        return try scan(
+            sources: [RawDumpScanSource(entryId: entryId, namespace: "", root: root, label: label)],
+            declaredNamespaces: [""],
+            deviceId: deviceId,
+            sourceId: sourceId,
+            label: label,
+            force: force,
+            config: config
+        )
+    }
+
+    /// Walk the active dump folders, read what has changed, and cluster one
+    /// combined timeline.
+    ///
+    /// Serialised: a page that refreshes twice — a watcher nudge and a
+    /// click — must not decode the dumps twice, and must not write the cache
+    /// in whichever order the two walks happened to finish.
+    ///
+    /// - Throws: when an active root cannot be opened, or the cache cannot be
+    ///   saved. A walk failure is never swallowed into an empty timeline.
+    func scan(
+        sources: [RawDumpScanSource],
+        declaredNamespaces: Set<String>,
+        deviceId: String,
+        sourceId: String,
+        label: String,
+        force: Bool,
+        config: ClusteringConfig = ClusteringConfig(),
+        validate: (() throws -> Void)? = nil
+    ) throws -> RawDumpScanOutcome {
         scanLock.lock()
         defer { scanLock.unlock() }
-        guard root.isStillCurrent() else { throw EventAssetSupportError.reselectionRequired }
-        let files = try FolderDumpScanner.enumerate(root: root)
+        guard !sources.isEmpty else { throw BridgeError.failed("no Camera Roll folders are switched on") }
+        for source in sources where !source.root.isStillCurrent() {
+            throw EventAssetSupportError.reselectionRequired
+        }
+        var files: [DumpedFile] = []
+        var roots: [String: String] = [:]
+        for source in sources {
+            let found = try FolderDumpScanner.enumerate(root: source.root)
+            roots[source.namespace] = source.root.url.path
+            if source.namespace.isEmpty {
+                files.append(contentsOf: found)
+            } else {
+                files.append(contentsOf: found.map { file in
+                    DumpedFile(
+                        url: file.url,
+                        relativePath: source.fullID(file.relativePath),
+                        modificationDate: file.modificationDate,
+                        creationDate: file.creationDate,
+                        pixelsAreLocal: file.pixelsAreLocal,
+                        byteSize: file.byteSize
+                    )
+                })
+            }
+        }
+        if sources.count > 1 {
+            files.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        }
         let indexedAt = Date()
         let existing = cachedIndex() ?? readIndex()
         // A fingerprint mismatch is a rebuild, not a merge. The frames in
-        // such a cache were read for another device, another folder, or
+        // such a cache were read for another device, another anchor, or
         // under a schema that no longer means what it says, and mixing a
         // foreign timeline into this one would produce events about a
         // camera roll nobody has here.
@@ -257,21 +357,57 @@ final class RawDumpEventStore: @unchecked Sendable {
         // the sentence beside a boundary stays true even if the defaults
         // move under a future build.
         base.config = config
-        // The folder may have been renamed since the last scan.
+        // A folder may have been renamed since the last scan.
         base.source.label = label
         base.groupingVersion = EventClusterer.groupingVersion
-        let previous = reusable ? base.itemCache : [:]
+        var previous = reusable ? base.itemCache : [:]
+        var parked = reusable ? (base.parked ?? [:]) : [:]
+        let activeNamespaces = Set(sources.map(\.namespace))
+        let inactiveNamespaces = declaredNamespaces.subtracting(activeNamespaces)
+        var membershipMoved = false
 
-        // A vanished file leaves the cache and the screenshot list, in the
-        // core's own words; events are rebuilt below rather than edited by
-        // hand.
+        for (id, item) in parked {
+            let namespace = RawDumpScanSource.namespace(of: id, known: declaredNamespaces)
+            if activeNamespaces.contains(namespace) {
+                previous[id] = item
+                parked.removeValue(forKey: id)
+                membershipMoved = true
+            } else if !declaredNamespaces.contains(namespace) {
+                parked.removeValue(forKey: id)
+                membershipMoved = true
+            }
+        }
+        for (id, item) in previous {
+            let namespace = RawDumpScanSource.namespace(of: id, known: declaredNamespaces)
+            if inactiveNamespaces.contains(namespace) {
+                parked[id] = item
+                previous.removeValue(forKey: id)
+                membershipMoved = true
+            } else if !declaredNamespaces.contains(namespace) {
+                previous.removeValue(forKey: id)
+                membershipMoved = true
+            }
+        }
+
+        // A vanished file leaves the cache and the screenshot list, but only
+        // when its owning folder was actually walked; parked rows are memory,
+        // not evidence that an offline drive is empty.
         let present = Set(files.map(\.relativePath))
-        let hasAbsent = previous.keys.contains { !present.contains($0) }
+        let absent = previous.keys.filter { !present.contains($0) }
+        if !absent.isEmpty {
+            for id in absent { previous.removeValue(forKey: id) }
+            membershipMoved = true
+        }
         var cache = previous
-        if hasAbsent { cache = cache.filter { present.contains($0.key) } }
-        if force { cache = [:] }
+        if force {
+            cache = [:]
+            membershipMoved = true
+        }
+        var metadataBase = base
+        metadataBase.itemCache = cache
         let pending = files.filter { file in
-            force || base.needsMetadataRead(id: file.relativePath, fileModTime: file.modificationDate?.timeIntervalSince1970)
+            force || cache[file.relativePath] == nil
+                || metadataBase.needsMetadataRead(id: file.relativePath, fileModTime: file.modificationDate?.timeIntervalSince1970)
         }
         let records = FolderDumpScanner.ingestMany(pending)
         var headersRead = 0
@@ -285,6 +421,15 @@ final class RawDumpEventStore: @unchecked Sendable {
                 cache.removeValue(forKey: file.relativePath)
             }
         }
+        for (id, item) in cache {
+            let namespace = RawDumpScanSource.namespace(of: id, known: declaredNamespaces)
+            if inactiveNamespaces.contains(namespace) {
+                parked[id] = item
+                cache.removeValue(forKey: id)
+                membershipMoved = true
+            }
+        }
+        if parked.isEmpty { parked = [:] }
 
         func outcome(for index: EventIndex, reads: Int) -> RawDumpScanOutcome {
             var dimensions: [String: (width: UInt32, height: UInt32)] = [:]
@@ -295,6 +440,8 @@ final class RawDumpEventStore: @unchecked Sendable {
                 }
                 if let size = item.byteSize { byteSizes[id] = size }
             }
+            let bare = roots[""]
+            let rootPath = bare ?? sources.first.map { roots[$0.namespace] ?? $0.root.url.path } ?? ""
             return RawDumpScanOutcome(
                 report: RawDumpScanReport(
                     clusters: index.events,
@@ -303,39 +450,95 @@ final class RawDumpEventStore: @unchecked Sendable {
                     eventCount: index.events.count,
                     lastIndexedAt: index.source.lastIndexedAt
                 ),
-                rootPath: root.url.path,
+                rootPath: rootPath,
+                roots: roots,
                 label: label,
                 dimensions: dimensions,
                 byteSizes: byteSizes
             )
         }
-        let changed = force || !reusable || configChanged || labelChanged || regroup || hasAbsent || !pending.isEmpty
+        let changed = force || !reusable || configChanged || labelChanged || regroup || membershipMoved || !pending.isEmpty
         if !changed, let existing {
-            guard root.isStillCurrent() else { throw EventAssetSupportError.reselectionRequired }
+            for source in sources where !source.root.isStillCurrent() {
+                throw EventAssetSupportError.reselectionRequired
+            }
+            try validate?()
             return outcome(for: existing, reads: 0)
         }
 
-        // Clustering always runs over the whole cached timeline. Half a
-        // walk's frames cannot say whether a session ended, and the pass is
+        // Clustering always runs over the whole active cached timeline. Half
+        // a walk's frames cannot say whether a session ended, and the pass is
         // microseconds for tens of thousands of rows.
+        let resolvers = Dictionary(uniqueKeysWithValues: sources.map { ($0.namespace, $0.root.url) })
         let result = EventClusterer(
             sourceId: sourceId,
             config: config,
-            probe: VisionBoundaryProbe(root: root.url)
+            probe: VisionBoundaryProbe { id in
+                let namespace = RawDumpScanSource.namespace(of: id, known: declaredNamespaces)
+                guard let root = resolvers[namespace],
+                      let relative = RawDumpScanSource.relativeID(id, known: declaredNamespaces) else { return nil }
+                return root.appendingPathComponent(relative)
+            }
         ).cluster(Array(cache.values))
-        guard root.isStillCurrent() else {
-            deleteIndex()
+        for source in sources where !source.root.isStillCurrent() {
             throw EventAssetSupportError.reselectionRequired
         }
-        let next = base.applying(result, itemCache: cache, indexedAt: indexedAt)
+        try validate?()
+        var next = base.applying(result, itemCache: cache, indexedAt: indexedAt)
+        next.parked = parked.isEmpty ? nil : parked
         try write(next)
-        guard root.isStillCurrent() else {
-            deleteIndex()
-            throw EventAssetSupportError.reselectionRequired
+        do {
+            for source in sources where !source.root.isStillCurrent() {
+                throw EventAssetSupportError.reselectionRequired
+            }
+        } catch {
+            deleteIndexLocked()
+            throw error
         }
         remember(next)
         return outcome(for: next, reads: headersRead)
     }
+
+    /// Remove one folder's active and parked rows inside the scan lock, so a
+    /// walk already in flight cannot finish later and restore them.
+    func pruneNamespaces(_ namespaces: Set<String>, known: Set<String>) {
+        scanLock.lock()
+        defer { scanLock.unlock() }
+        guard var index = cachedIndex() ?? readIndex() else { return }
+        func owner(of id: String) -> String {
+            guard let slash = id.firstIndex(of: "/") else { return "" }
+            let first = String(id[..<slash])
+            return known.contains(first) || namespaces.contains(first) ? first : ""
+        }
+        index.itemCache = index.itemCache.filter { !namespaces.contains(owner(of: $0.key)) }
+        if var parked = index.parked {
+            parked = parked.filter { !namespaces.contains(owner(of: $0.key)) }
+            index.parked = parked.isEmpty ? nil : parked
+        }
+        index.screenshotItemIds = index.screenshotItemIds.filter { !namespaces.contains(owner(of: $0)) }
+        index.events = index.events.compactMap { event in
+            let itemIds = event.itemIds.filter { !namespaces.contains(owner(of: $0)) }
+            guard !itemIds.isEmpty else { return nil }
+            let subDays = event.subDays?.compactMap { day -> EventDayGroup? in
+                let dayIds = day.itemIds.filter { !namespaces.contains(owner(of: $0)) }
+                guard !dayIds.isEmpty else { return nil }
+                return EventDayGroup(id: day.id, date: day.date, itemIds: dayIds)
+            }
+            return EventCluster(
+                id: event.id,
+                startDate: event.startDate,
+                endDate: event.endDate,
+                isMultiDay: event.isMultiDay,
+                coverItemId: itemIds.contains(event.coverItemId) ? event.coverItemId : itemIds[0],
+                itemIds: itemIds,
+                subDays: subDays?.isEmpty == false ? subDays : nil
+            )
+        }
+        index.groupingVersion = nil
+        try? write(index)
+        remember(index)
+    }
+
 }
 
 // MARK: - The wire
@@ -356,13 +559,27 @@ enum RawDumpWire {
     }
 
     static func status(_ status: RawDumpStatus) -> [String: Any] {
-        [
+        var reply: [String: Any] = [
             "configured": status.configured,
             "label": status.label ?? NSNull(),
             "isAvailable": status.isAvailable,
             "lastIndexedAt": status.lastIndexedAt.map(millis) ?? NSNull(),
             "eventCount": status.eventCount,
         ]
+        if let folders = status.folders {
+            reply["folders"] = folders.map { folder in
+                [
+                    "id": folder.id,
+                    "label": folder.label,
+                    "location": folder.location,
+                    "selected": folder.selected,
+                    "isAvailable": folder.isAvailable,
+                    "needsReselection": folder.needsReselection,
+                    "itemCount": folder.itemCount,
+                ]
+            }
+        }
+        return reply
     }
 
     static func scan(_ outcome: RawDumpScanOutcome) -> [String: Any] {
@@ -379,6 +596,7 @@ enum RawDumpWire {
             // root to ask the shell's own media handler for an original,
             // and the handler re-checks every request against the grant.
             "rootPath": outcome.rootPath,
+            "roots": outcome.roots,
             "dimensions": dimensions,
             "byteSizes": byteSizes,
         ]
@@ -421,7 +639,7 @@ enum RawDumpWire {
 /// its own pixels — are not in play here: a model input is neither the
 /// user's photograph nor a rendered one.
 final class VisionBoundaryProbe: VisualBoundaryProbe, @unchecked Sendable {
-    private let root: URL
+    private let urlForID: (String) -> URL?
     private let lock = NSLock()
     /// Per scan, keyed by item id, held by the instance the scan owns. The
     /// same boundary frame is asked about twice — it is the second half of
@@ -435,7 +653,11 @@ final class VisionBoundaryProbe: VisualBoundaryProbe, @unchecked Sendable {
     private var prints: [String: VNFeaturePrintObservation?] = [:]
 
     init(root: URL) {
-        self.root = root
+        self.urlForID = { root.appendingPathComponent($0) }
+    }
+
+    init(urlForID: @escaping (String) -> URL?) {
+        self.urlForID = urlForID
     }
 
     func visualDistance(between first: MediaMetadataItem, and second: MediaMetadataItem) -> Double? {
@@ -463,7 +685,7 @@ final class VisionBoundaryProbe: VisualBoundaryProbe, @unchecked Sendable {
     }
 
     private func compute(_ item: MediaMetadataItem) -> VNFeaturePrintObservation? {
-        let url = root.appendingPathComponent(item.id)
+        guard let url = urlForID(item.id) else { return nil }
         guard FolderDumpScanner.pixelsAreLocal(at: url) else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, FolderDumpScanner.headerOnlyOptions) else { return nil }
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, Self.thumbnailOptions) else { return nil }
@@ -531,7 +753,7 @@ final class RawDumpWatcher: @unchecked Sendable {
     /// The context the stream was created with — a +1 on this object, and
     /// the reason the trampoline's pointer is still valid when it fires.
     private var streamInfo: UnsafeMutableRawPointer?
-    private var watchedPath: String?
+    private var watchedPaths: [String] = []
     private var onChange: (@Sendable () -> Void)?
     private var nudge: DispatchWorkItem?
 
@@ -544,7 +766,11 @@ final class RawDumpWatcher: @unchecked Sendable {
     /// The root under watch, or nil. Read through the queue so the boundary
     /// suite can see what the last `start` or `stop` actually did.
     var watchedRoot: String? {
-        queue.sync { watchedPath }
+        queue.sync { watchedPaths.first }
+    }
+
+    var watchedRoots: [String] {
+        queue.sync { watchedPaths }
     }
 
     /// Watch `root`, replacing any previous root. Asking twice about the
@@ -552,9 +778,13 @@ final class RawDumpWatcher: @unchecked Sendable {
     /// re-pick that lands on the same folder with a new page behind it
     /// still nudges the new page.
     func start(root: URL, onChange: @escaping @Sendable () -> Void) {
-        let path = root.standardizedFileURL.path
+        start(roots: [root], onChange: onChange)
+    }
+
+    func start(roots: [URL], onChange: @escaping @Sendable () -> Void) {
+        let paths = roots.map { $0.standardizedFileURL.path }
         queue.sync {
-            if watchedPath == path, stream != nil {
+            if watchedPaths == paths, stream != nil {
                 self.onChange = onChange
                 return
             }
@@ -571,7 +801,7 @@ final class RawDumpWatcher: @unchecked Sendable {
                 kCFAllocatorDefault,
                 rawDumpStreamCallback,
                 &context,
-                [path] as CFArray,
+                paths as CFArray,
                 FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
                 coalescing,
                 FSEventStreamCreateFlags(kFSEventStreamCreateFlagNone)
@@ -588,7 +818,7 @@ final class RawDumpWatcher: @unchecked Sendable {
             }
             self.stream = stream
             self.streamInfo = info
-            self.watchedPath = path
+            self.watchedPaths = paths
             self.onChange = onChange
         }
     }
@@ -606,7 +836,7 @@ final class RawDumpWatcher: @unchecked Sendable {
         nudge?.cancel()
         nudge = nil
         onChange = nil
-        watchedPath = nil
+        watchedPaths = []
         if let stream {
             FSEventStreamStop(stream)
             // Detaching the queue blocks until any callback in flight has

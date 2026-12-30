@@ -629,7 +629,8 @@ enum EventAssetSupport {
         ids: [String],
         imageExtensions: Set<String>,
         destinationParent: URL,
-        folderName: String
+        folderName: String,
+        authorizeMember: ((String) throws -> VerifiedMember)? = nil
     ) throws -> CopyOutcome {
         let manager = FileManager.default
 
@@ -652,8 +653,13 @@ enum EventAssetSupport {
 
         for id in ids {
             do {
-                let member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
-                guard !member.isDataless, member.isStillCurrent(), let bytes = member.byteCount else {
+                let member: VerifiedMember
+                if let authorizeMember {
+                    member = try authorizeMember(id)
+                } else {
+                    member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
+                }
+                guard !member.isDataless, member.pinForReading(), member.isStillCurrent(), let bytes = member.byteCount else {
                     failed.append(id)
                     continue
                 }
@@ -959,7 +965,7 @@ enum EventAssetSupport {
 
         /// Open only after the metadata-only placeholder checks have passed.
         /// The descriptor is then retained for every registry read.
-        private func pinForReading() -> Bool {
+        fileprivate func pinForReading() -> Bool {
             if fileFD != nil { return isStillCurrent() }
             guard !isDataless, isStillCurrent() else { return false }
             let openedFD = leaf.withCString { openat(directoryFD, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }

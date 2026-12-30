@@ -418,10 +418,15 @@ final class EventAssetSupportTests {
               legacyStore.entries.count == 1 && legacyStore.entries[0].isRawDump
                   && legacyStore.entries[0].rawDumpRootIdentity == nil
                   && legacyStore.rawDumpEntry == nil)
+        check("legacy declaration migrates into the bare namespace",
+              legacyStore.entries[0].rawDumpNamespace == "")
         if let legacyEntry = legacyStore.entries.first {
             check("legacy declaration requires a fresh identity-bearing mark",
                   legacyStore.markRawDump(legacyEntry.id, identity: rootIdentity)
                       && legacyStore.rawDumpEntry?.rawDumpRootIdentity == rootIdentity)
+            check("the first mark fixes the roll scope identity once",
+                  legacyStore.rawDumpEntry?.rollScopeIdentity == rootIdentity
+                      && legacyStore.rawDumpEntry?.rawDumpNamespace == "")
             let reloaded = FolderStore(fileURL: legacyStoreURL, configDir: temporary)
             check("a reselected legacy root reloads as trusted",
                   reloaded.rawDumpEntry?.id == legacyEntry.id
@@ -765,6 +770,96 @@ final class EventAssetSupportTests {
         } else {
             check("header read is capped at 4 MiB", false, "open failed")
         }
+
+
+        // --- Multi-folder scan identity, parking and pruning ----------------
+        let multiA = temporary.appendingPathComponent("multi-a", isDirectory: true)
+        let multiB = temporary.appendingPathComponent("multi-b", isDirectory: true)
+        try FileManager.default.createDirectory(at: multiA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: multiB, withIntermediateDirectories: true)
+        _ = try writeJPEG(to: multiA.appendingPathComponent("same/photo.jpg"), width: 160, height: 120, orientation: 1)
+        _ = try writeJPEG(to: multiA.appendingPathComponent("active.jpg"), width: 160, height: 120, orientation: 1)
+        _ = try writeJPEG(to: multiB.appendingPathComponent("same/photo.jpg"), width: 160, height: 120, orientation: 1)
+        _ = try writeJPEG(to: multiB.appendingPathComponent("parked.jpg"), width: 160, height: 120, orientation: 1)
+        let multiRootA = try EventAssetSupport.openRoot(multiA, expected: nil)
+        let multiRootB = try EventAssetSupport.openRoot(multiB, expected: nil)
+        let multiNamespace = UUID().uuidString.lowercased()
+        let multiConfig = temporary.appendingPathComponent("multi-config", isDirectory: true)
+        let multiStore = RawDumpEventStore(configDir: multiConfig)
+        let sourceA = RawDumpScanSource(entryId: UUID(), namespace: "", root: multiRootA, label: "A")
+        let sourceB = RawDumpScanSource(entryId: UUID(), namespace: multiNamespace, root: multiRootB, label: "B")
+        let combined = try multiStore.scan(
+            sources: [sourceA, sourceB], declaredNamespaces: ["", multiNamespace],
+            deviceId: "multi-device", sourceId: "multi-source", label: "Two folders", force: true)
+        let namespacedSame = multiNamespace + "/same/photo.jpg"
+        let combinedIndex = multiStore.readIndex()
+        check("two folders with the same relative filename are both indexed",
+              combinedIndex?.itemCache["same/photo.jpg"] != nil
+                  && combinedIndex?.itemCache[namespacedSame] != nil)
+        check("cross-folder photographs cluster into one timeline",
+              combined.report.clusters.contains { $0.itemIds.contains("same/photo.jpg") && $0.itemIds.contains(namespacedSame) })
+        check("the scan reports every active root by namespace",
+              combined.roots[""] == multiRootA.url.path && combined.roots[multiNamespace] == multiRootB.url.path
+                  && combined.rootPath == multiRootA.url.path)
+        let activeOnlyScan = try multiStore.scan(
+            sources: [sourceA], declaredNamespaces: ["", multiNamespace],
+            deviceId: "multi-device", sourceId: "multi-source", label: "Two folders", force: false)
+        let parkedIndex = multiStore.readIndex()
+        check("deselecting one folder parks its rows without reading them again",
+              activeOnlyScan.report.metadataReadCount == 0
+                  && parkedIndex?.itemCache[namespacedSame] == nil
+                  && parkedIndex?.parked?[namespacedSame] != nil
+                  && parkedIndex?.parked?[multiNamespace + "/parked.jpg"] != nil)
+        check("an inactive folder's rows leave the active event timeline",
+              !activeOnlyScan.report.clusters.flatMap(\.itemIds).contains(namespacedSame))
+        let reselectedScan = try multiStore.scan(
+            sources: [sourceA, sourceB], declaredNamespaces: ["", multiNamespace],
+            deviceId: "multi-device", sourceId: "multi-source", label: "Two folders", force: false)
+        let reselectedIndex = multiStore.readIndex()
+        check("reselecting a folder restores parked rows without reading headers",
+              reselectedScan.report.metadataReadCount == 0
+                  && reselectedIndex?.itemCache[namespacedSame] != nil
+                  && (reselectedIndex?.parked?.isEmpty ?? true))
+        multiStore.pruneNamespaces([multiNamespace], known: [""])
+        let prunedIndex = multiStore.readIndex()
+        check("removing one folder prunes exactly its active and parked rows",
+              prunedIndex?.itemCache["same/photo.jpg"] != nil
+                  && prunedIndex?.itemCache[namespacedSame] == nil
+                  && prunedIndex?.itemCache[multiNamespace + "/parked.jpg"] == nil)
+        check("removing one folder leaves its files on disk",
+              FileManager.default.fileExists(atPath: multiB.appendingPathComponent("same/photo.jpg").path)
+                  && FileManager.default.fileExists(atPath: multiB.appendingPathComponent("parked.jpg").path))
+
+        _ = try multiStore.scan(
+            sources: [sourceA, sourceB], declaredNamespaces: ["", multiNamespace],
+            deviceId: "multi-device", sourceId: "multi-source", label: "Two folders", force: true)
+        let scanStarted = DispatchSemaphore(value: 0)
+        let removalStarted = DispatchSemaphore(value: 0)
+        let scanFinished = DispatchSemaphore(value: 0)
+        let removalFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { scanFinished.signal() }
+            _ = try? multiStore.scan(
+                sources: [sourceA, sourceB], declaredNamespaces: ["", multiNamespace],
+                deviceId: "multi-device", sourceId: "multi-source", label: "Two folders", force: true,
+                validate: {
+                    scanStarted.signal()
+                    _ = removalStarted.wait(timeout: .now() + 2)
+                })
+        }
+        check("a racing scan reaches its validation point", scanStarted.wait(timeout: .now() + 5) == .success)
+        DispatchQueue.global().async {
+            removalStarted.signal()
+            multiStore.pruneNamespaces([multiNamespace], known: [""])
+            removalFinished.signal()
+        }
+        check("removal racing a scan completes under the scan lock", removalFinished.wait(timeout: .now() + 5) == .success)
+        _ = scanFinished.wait(timeout: .now() + 5)
+        let racedIndex = multiStore.readIndex()
+        check("a late scan cannot restore rows removed underneath it",
+              racedIndex?.itemCache[namespacedSame] == nil
+                  && racedIndex?.parked?[namespacedSame] == nil
+                  && racedIndex?.itemCache["same/photo.jpg"] != nil)
 
         print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
         exit(failures == 0 ? 0 : 1)
