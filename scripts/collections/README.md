@@ -74,7 +74,8 @@ Data: modified [Overture Divisions](https://docs.overturemaps.org/attribution/)
 2026-12-16.0, © OpenStreetMap contributors, Overture Maps Foundation,
 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Includes
 geoBoundaries, Esri Community Maps contributors and LINZ under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). City and town
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); upstream attribution
+also identifies © Microsoft - Maps Entity Variant Names under ODbL. City and town
 points, prominent villages, large-city subdivisions, inferred parents,
 regions and countries are packed into MP02. No GeoNames join. Public macOS
 distribution carries the required notices, ODbL 1.0, CC BY 4.0 and the

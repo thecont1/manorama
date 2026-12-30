@@ -30,9 +30,15 @@ This derivative database is made available under the Open Data Commons Open
 Database License (ODbL) v1.0. The full licence is included beside this notice
 as ODbL-1.0.txt.
 
-Attribution: contains information © OpenStreetMap contributors and Overture
-Maps Foundation. Includes data from geoBoundaries, Esri Community Maps
-contributors, and LINZ under Creative Commons Attribution 4.0 International.
+Attribution: © OpenStreetMap contributors, Overture Maps Foundation.
+
+The upstream Overture Divisions attribution identifies these sources:
+
+  geoBoundaries — https://www.geoboundaries.org/ — CC BY 4.0
+  Esri Community Maps contributors — https://communitymaps.arcgis.com/home/ — CC BY 4.0
+  Land Information New Zealand (LINZ) — https://www.linz.govt.nz/ — CC BY 4.0
+  © Microsoft - Maps Entity Variant Names — Open Database License
+
 The CC BY 4.0 licence is included beside this notice as CC-BY-4.0.txt.
 
 Machine-readable access offer: the complete derivative database distributed
