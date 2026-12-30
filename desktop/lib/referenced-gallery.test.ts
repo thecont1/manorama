@@ -7,6 +7,7 @@ import {
   isReferencedRecord,
   referencedServingItems,
   scanMemberIds,
+  scanReferenceAvailable,
   validateReferencedRecord,
 } from './referenced-gallery'
 
@@ -73,6 +74,22 @@ describe('buildReferencedRecord', () => {
     expect(built.reference).toEqual({ kind: 'event-scan' })
     expect(built.addedAt).toBe(NOW)
     expect(built.lastSeenAt).toBe(NOW)
+  })
+
+  test('non-bare scan roots are captured without the compatibility root', () => {
+    const roots = { '': '/Volumes/One', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb': '/Volumes/Two' }
+    const built = buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'x',
+      entries: entries(['2026/10/IMG_1.jpg']),
+      scan: scan({ roots }),
+      rootPath: '/Volumes/One',
+      now: NOW,
+    })!
+    expect(built.reference).toEqual({
+      kind: 'event-scan',
+      roots: { 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb': '/Volumes/Two' },
+    })
   })
 
   test('the item path is the scan id verbatim — never a filesystem path', () => {
@@ -242,9 +259,44 @@ describe('referencedServingItems', () => {
     expect(joined[0].path).toBe('2026/10/IMG_1.jpg')
   })
 
+  test('a namespaced id joins its own root and a bare id keeps the compatibility root', () => {
+    const namespace = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const base = record()
+    const rooted: LocalGalleryRecord = {
+      ...base,
+      reference: { kind: 'event-scan', roots: { [namespace]: '/Volumes/Two/' } },
+      items: [
+        { id: `${namespace}/2026/10/IMG_9.jpg`, name: 'IMG_9.jpg', path: `${namespace}/2026/10/IMG_9.jpg` },
+        { id: '2026/10/IMG_1.jpg', name: 'IMG_1.jpg', path: '2026/10/IMG_1.jpg' },
+      ],
+    }
+    expect(referencedServingItems(rooted).map((item) => item.path)).toEqual([
+      '/Volumes/Two/2026/10/IMG_9.jpg',
+      '/Volumes/DUMP/2026/10/IMG_1.jpg',
+    ])
+  })
+
+  test('roots survive the catalogue codec byte-for-byte', () => {
+    const namespace = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const base = { ...record(), reference: { kind: 'event-scan' as const, roots: { [namespace]: '/Volumes/Two' } } }
+    const cat = { ...newCatalogue(DEVICE_ID, 'This Mac'), galleries: [base] }
+    expect(deserializeLocalCatalogue(serializeLocalCatalogue(cat))).toEqual(cat)
+  })
+
   test('the join never mutates the record itself', () => {
     const original = record()
     referencedServingItems(original)
     expect(original.items[0].path).toBe('2026/10/IMG_1.jpg')
+  })
+})
+
+describe('scanReferenceAvailable', () => {
+  test('folder rows mean any declared reachable folder, selected or not', () => {
+    expect(scanReferenceAvailable({ configured: true, isAvailable: false, folders: [
+      { isAvailable: false }, { isAvailable: true },
+    ] })).toBe(true)
+    expect(scanReferenceAvailable({ configured: true, isAvailable: false, folders: [{ isAvailable: false }] })).toBe(false)
+    expect(scanReferenceAvailable({ configured: true, isAvailable: true })).toBe(true)
+    expect(scanReferenceAvailable({ configured: false, isAvailable: false, folders: [] })).toBe(false)
   })
 })

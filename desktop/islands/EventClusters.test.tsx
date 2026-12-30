@@ -8,7 +8,7 @@ import type { EventAssetRequest, EventCluster, RawDumpStatus } from '../../packa
 import { createEventClustering, type RawDumpBridge } from '../lib/event-clustering'
 import CameraRoll, { CameraRollFolderAction, LibraryPlaces } from './EventClusters'
 import EventCurationViewer, { eventCurationImages } from '../../app/components/events/EventCurationViewer'
-import { eventClusterGroups } from '../../packages/core/event-clustering'
+import { eventClusterGroups, formatEventDateSpan } from '../../packages/core/event-clustering'
 import RollStudio from './RollStudio'
 import { PhotoChoices } from '../../app/components/events/PhotoChoices'
 import { indexStacks, leadFrame, wallStacks } from '../../app/components/events/roll-stacks'
@@ -55,26 +55,47 @@ type FakeOptions = {
   configured?: boolean
   available?: boolean
   scan?: EventCluster[]
+  folders?: RawDumpStatus['folders']
+  scanRoots?: Record<string, string>
+  pickError?: string
+  pickErrorAddsFolder?: boolean
   asset?: (request: EventAssetRequest) => Promise<unknown>
 }
 
 const fake = (options: FakeOptions = {}) => {
   let configured = options.configured ?? true
   let available = options.available ?? true
+  let folders = options.folders?.map((folder) => ({ ...folder }))
   const calls: Call[] = []
   const listeners = new Set<(payload: unknown) => void>()
   const bridge: RawDumpBridge = {
     invoke: async (command, args) => {
       calls.push({ command, args })
-      if (command === 'get_raw_dump_status') return statusFor(configured, available)
+      if (command === 'get_raw_dump_status') return { ...statusFor(configured, available), ...(folders ? { folders } : {}) }
       if (command === 'pick_raw_dump_root') {
+        if (options.pickError) {
+          if (options.pickErrorAddsFolder) {
+            folders = [...(folders ?? []), { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', label: 'Late', location: '/Volumes/Late', selected: true, isAvailable: true, needsReselection: false, itemCount: 0 }]
+            configured = true
+          }
+          throw new Error(options.pickError)
+        }
         configured = true
         available = true
         return { label: 'Photos Backup', itemCount: 3, rootPath: '/Users/example/Photos Backup' }
       }
-      if (command === 'clear_raw_dump_root') { configured = false; return null }
+      if (command === 'clear_raw_dump_root') { configured = false; folders = folders?.map((folder) => ({ ...folder, selected: true })) ?? folders; return null }
+      if (command === 'set_raw_dump_folder') {
+        folders = folders?.map((folder) => folder.id === args?.id ? { ...folder, selected: args.selected === true } : folder)
+        return null
+      }
+      if (command === 'remove_raw_dump_folder') {
+        folders = folders?.filter((folder) => folder.id !== args?.id)
+        configured = !!folders?.length
+        return null
+      }
       if (command === 'scan_raw_dump_events') {
-        return { clusters: options.scan ?? [first, second], screenshotCount: 0, rootPath: '/Users/example/Photos Backup' }
+        return { clusters: options.scan ?? [first, second], screenshotCount: 0, rootPath: '/Users/example/Photos Backup', ...(options.scanRoots ? { roots: options.scanRoots } : {}) }
       }
       if (command === 'get_event_asset_image') {
         if (options.asset) return options.asset(args as unknown as EventAssetRequest)
@@ -99,7 +120,7 @@ const fake = (options: FakeOptions = {}) => {
     client: createEventClustering(bridge),
     calls,
     commands: () => calls.map((call) => call.command),
-    emitChanged: () => { for (const listener of listeners) listener({}) },
+    emitChanged: (payload: unknown = {}) => { for (const listener of listeners) listener(payload) },
     configure(value: boolean) { configured = value },
     availability(value: boolean) { available = value },
   }
@@ -582,6 +603,535 @@ describe('Camera Roll controls', () => {
     expect(commands[0]).toBe('get_raw_dump_status')
     expect(commands).toContain('pick_raw_dump_root')
     expect(commands.indexOf('scan_raw_dump_events')).toBeGreaterThan(commands.indexOf('pick_raw_dump_root'))
+  })
+})
+
+
+describe('multi-folder Camera Roll controls', () => {
+  const folderRows = (): RawDumpStatus['folders'] => [
+    { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', label: 'DCIM', location: '/Volumes/One', selected: true, isAvailable: true, needsReselection: false, itemCount: 12 },
+    { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', label: 'DCIM', location: '~/Pictures', selected: true, isAvailable: true, needsReselection: false, itemCount: 8 },
+  ]
+  const checkbox = (name: string) => [...root.querySelectorAll<HTMLInputElement>('.roll-folder-choice input')]
+    .find((input) => input.closest('.roll-folder-row')?.textContent?.includes(name))
+  const change = (input: HTMLInputElement | undefined, checked: boolean) => {
+    expect(input).toBeTruthy()
+    if (input!.checked !== checked) input!.click()
+    if (input!.checked !== checked) {
+      input!.checked = checked
+      input!.dispatchEvent(new dom.Event('change', { bubbles: true }) as unknown as Event)
+    }
+  }
+
+  test('the settings folder sheet opens with heading focus, saves a toggle immediately, and never scans', async () => {
+    const deps = fake({ folders: folderRows() })
+    render(<CameraRollFolderAction client={deps.client} native />, root)
+    await until(() => !!row('Folders'))
+    click(row('Folders'))
+    await until(() => root.textContent?.includes('Camera Roll folders') ?? false)
+    expect(document.activeElement?.textContent).toBe('Camera Roll folders')
+    expect(root.textContent).toContain('/Volumes/One')
+    expect(root.textContent).toContain('12 photographs')
+    change(checkbox('DCIM'), false)
+    await until(() => deps.commands().includes('set_raw_dump_folder'))
+    await settle()
+    expect(deps.commands()).not.toContain('scan_raw_dump_events')
+    click(labelledButton('Close'))
+    await settle()
+    expect(deps.commands()).not.toContain('scan_raw_dump_events')
+  })
+
+  test('an unscanned folder omits a zero count, and reselection is not also called disconnected', async () => {
+    const rows = folderRows()!
+    rows[0] = { ...rows[0]!, itemCount: 0 }
+    rows[1] = { ...rows[1]!, isAvailable: false, needsReselection: true }
+    const deps = fake({ folders: rows })
+    render(<CameraRollFolderAction client={deps.client} native />, root)
+    await until(() => !!row('Folders'))
+    click(row('Folders'))
+    await until(() => !!button('Add folder…'))
+    expect(root.textContent).not.toContain('0 photographs')
+    const reselectRow = [...root.querySelectorAll('.roll-folder-row')].find((node) => node.textContent?.includes('Choose this folder again'))
+    expect(reselectRow?.textContent).toContain('Choose this folder again')
+    expect(reselectRow?.textContent).not.toContain('Not connected')
+  })
+
+  test('a failed add reloads declarations that changed before the error and counts as a change', async () => {
+    const deps = fake({ folders: folderRows(), pickError: 'that folder is already included in DCIM', pickErrorAddsFolder: true })
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null } = { current: null }
+    await mountMode(deps, { actionsRef })
+    await until(() => !!root.querySelector('.event-card-open'))
+    const scansAtOpen = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    await actionsRef.current!.chooseFolder()
+    await until(() => !!button('Add folder…'))
+    click(button('Add folder…'))
+    await until(() => root.querySelector('[role="alert"]')?.textContent === 'that folder is already included in DCIM')
+    await until(() => root.textContent?.includes('/Volumes/Late') ?? false)
+    click(labelledButton('Close'))
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length === scansAtOpen + 1)
+  })
+
+  test('an add refusal is shown as the native message in the sheet', async () => {
+    const deps = fake({ folders: folderRows(), pickError: 'that folder is already included in DCIM' })
+    render(<CameraRollFolderAction client={deps.client} native />, root)
+    await until(() => !!row('Folders'))
+    click(row('Folders'))
+    await until(() => !!button('Add folder…'))
+    click(button('Add folder…'))
+    await until(() => root.querySelector('[role="alert"]')?.textContent === 'that folder is already included in DCIM')
+  })
+
+  test('removal confirms inline, moves focus to Cancel, returns it, and removing focuses the next row', async () => {
+    const deps = fake({ folders: folderRows() })
+    render(<CameraRollFolderAction client={deps.client} native />, root)
+    await until(() => !!row('Folders'))
+    click(row('Folders'))
+    await until(() => !!labelledButton('Remove DCIM'))
+    const remove = labelledButton('Remove DCIM')
+    click(remove)
+    await until(() => root.textContent?.includes('Remove DCIM from Camera Roll? The photographs stay where they are.') ?? false)
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    click(button('Cancel'))
+    await until(() => !root.textContent?.includes('The photographs stay where they are.'))
+    await settle()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Remove DCIM')
+    click(remove)
+    await until(() => root.textContent?.includes('The photographs stay where they are.') ?? false)
+    click(button('Remove'))
+    await until(() => deps.commands().includes('remove_raw_dump_folder'))
+    await settle()
+    expect(root.textContent).not.toContain('/Volumes/One')
+    await until(() => document.activeElement === checkbox('~/Pictures') || document.activeElement?.textContent === 'Add folder…')
+    click(labelledButton('Close'))
+    await settle()
+    expect(deps.commands()).not.toContain('scan_raw_dump_events')
+  })
+
+  test('closing the Camera Roll folder sheet rescans once and keeps marks in remaining folders', async () => {
+    const deps = fake({ folders: folderRows() })
+    const counts: number[] = []
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null } = { current: null }
+    await mountMode(deps, { actionsRef, onSelectionCountChange: (count) => counts.push(count) })
+    await until(() => root.querySelectorAll('.event-card .roll-bookmark').length === 2)
+    click(root.querySelector(`[data-event-card="${first.id}"] .roll-bookmark`))
+    await until(() => counts.at(-1) === 1)
+    const scansAtOpen = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    await actionsRef.current!.chooseFolder()
+    await until(() => !!button('Add folder…'))
+    change(checkbox('~/Pictures'), false)
+    await until(() => deps.commands().includes('set_raw_dump_folder'))
+    await settle()
+    click(labelledButton('Close'))
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length > scansAtOpen)
+    await settle()
+    expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(scansAtOpen + 1)
+    expect(counts.at(-1)).toBe(1)
+  })
+
+  test('a volumes nudge runs a non-forced refresh instead of raising the stale banner', async () => {
+    const deps = fake()
+    await mountMode(deps)
+    await until(() => !!root.querySelector('.event-card-open'))
+    const scans = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    deps.emitChanged({ reason: 'volumes' })
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length > scans)
+    const scanCall = deps.calls.filter((call) => call.command === 'scan_raw_dump_events').at(-1)
+    expect(scanCall?.args).toEqual({})
+    expect(root.textContent).not.toContain('The folder changed')
+  })
+
+  test('all folders off and all selected folders offline use their own recovery copy', async () => {
+    const off = fake({
+      available: false,
+      folders: folderRows()?.map((folder) => ({ ...folder, selected: false })),
+    })
+    await mountMode(off)
+    await until(() => root.textContent?.includes('No folders are switched on') ?? false)
+    expect(button('Camera Roll folders')).toBeTruthy()
+
+    render(null, root)
+    await settle()
+    const offline = fake({
+      available: false,
+      folders: folderRows()?.map((folder) => ({ ...folder, isAvailable: false })),
+    })
+    await mountMode(offline)
+    await until(() => root.textContent?.includes('Your Camera Roll folders are not connected') ?? false)
+    expect(button('Try again')).toBeTruthy()
+  })
+})
+
+
+describe('Camera Roll search feedback', () => {
+  type Send = NonNullable<Parameters<typeof RollStudio>[0]['send']>
+  type Args = Record<string, unknown>
+  const baseSession = (ready: number, total: number, books: unknown[] = [], places: unknown[] = []) => ({
+    token: 's', journal: { books, labels: {} }, ready, total, places, visits: [], stacks: [],
+  })
+  const mountRoll = (send: Send, example: { id: string; lens?: 'Example' | 'Discovery' } | null = { id: first.coverItemId }) =>
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={example} marked={[]} onOpen={()=>{}} onMark={()=>{}}>
+      <span>Events</span>
+    </RollStudio>,root)
+
+  test('opening a search starts preparation and shows matches after the first batch', async () => {
+    const calls: Args[] = []
+    let prepareCalls = 0
+    let releaseSecond: ((value: { ready: number; total: number }) => void) | undefined
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      calls.push(args)
+      if (args.action === 'open') return baseSession(0, 3) as T
+      if (args.action === 'prepare') {
+        prepareCalls += 1
+        if (prepareCalls === 1) return { ready: 1, total: 3 } as T
+        return new Promise<T>((resolve) => {
+          releaseSecond = (value) => resolve(value as T)
+        })
+      }
+      if (args.action === 'search') return { ids: [second.coverItemId] } as T
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => prepareCalls > 0)
+    expect(root.textContent).toContain('Getting your photographs ready to search')
+    expect(button('Prepare on this Mac')).toBeFalsy()
+    await until(() => root.textContent?.includes('1 of 3') ?? false)
+    const progress = root.querySelector('progress')
+    expect(progress?.getAttribute('aria-label')).toBe('Photographs prepared for search')
+    await until(() => !!button('Keep'))
+    expect(root.textContent).toContain('Showing matches found so far.')
+    const live = root.querySelector('.visually-hidden[role="status"]')
+    expect(live?.textContent).not.toContain('1 of 3')
+    expect(live?.textContent).toContain('match found')
+    releaseSecond?.({ ready: 3, total: 3 })
+    await settle()
+    expect(calls.filter((args) => args.action === 'prepare').length).toBeGreaterThan(0)
+    const actions = calls.map((args) => args.action)
+    expect(actions.lastIndexOf('wall')).toBeLessThan(actions.lastIndexOf('search'))
+  })
+
+  test('a seed missing from a partial index is not an error while preparation continues', async () => {
+    let searchCalls = 0
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(1, 3) as T
+      if (args.action === 'prepare') return { ready: 3, total: 3 } as T
+      if (args.action === 'search') {
+        searchCalls += 1
+        if (searchCalls === 1) throw new Error('seed is not indexed')
+        return { ids: [second.coverItemId] } as T
+      }
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => !!button('Keep'))
+    expect(searchCalls).toBeGreaterThan(1)
+    expect(root.textContent).not.toContain('The search could not finish. Check that the original is on this Mac, then try again.')
+    expect(root.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  test('Pause stays paused across renders and Continue resumes from the same button element', async () => {
+    let prepareCalls = 0
+    const releases: ((value: { ready: number; total: number }) => void)[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(0, 3) as T
+      if (args.action === 'prepare') {
+        prepareCalls += 1
+        if (prepareCalls === 1) return { ready: 1, total: 3 } as T
+        return new Promise<T>((resolve) => {
+          releases.push((value) => resolve(value as T))
+        })
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => !!button('Pause') && releases.length === 1)
+    const pauseButton = button('Pause')
+    click(pauseButton)
+    releases[0]({ ready: 2, total: 3 })
+    await until(() => !!button('Continue'))
+    expect(button('Continue')).toBe(pauseButton)
+    expect(root.textContent).toContain('Paused at 2 of 3.')
+    expect(prepareCalls).toBe(2)
+    await settle()
+    expect(prepareCalls).toBe(2)
+    click(button('Continue'))
+    await until(() => prepareCalls === 3)
+    releases[1]?.({ ready: 3, total: 3 })
+    await settle()
+  })
+
+  test('searching, empty results, and a failed search all have visible states and Try again retries', async () => {
+    const searches: { resolve: (value: { ids: string[] }) => void; reject: (error: Error) => void }[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3) as T
+      if (args.action === 'search') {
+        return new Promise<T>((resolve, reject) => {
+          searches.push({ resolve: (value) => resolve(value as T), reject })
+        })
+      }
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => searches.length === 1)
+    expect(root.textContent).toContain('Looking for matches…')
+    expect(root.querySelector('progress')?.hasAttribute('value')).toBe(false)
+    searches[0].resolve({ ids: [] })
+    await until(() => root.textContent?.includes('No other photographs look like this one.') ?? false)
+    click(button('Refresh matches'))
+    await until(() => searches.length === 2)
+    expect(root.textContent).toContain('Looking for matches…')
+    searches[1].reject(new Error('search failed'))
+    await until(() => root.querySelector('[role="alert"]')?.textContent?.includes('The search could not finish. Check that the original is on this Mac, then try again.') ?? false)
+    click(button('Try again'))
+    await until(() => searches.length === 3)
+    searches[2].resolve({ ids: [] })
+    await until(() => root.textContent?.includes('No other photographs look like this one.') ?? false)
+  })
+
+  test('a preparation failure is an alert, never auto-restarts, and Try again resumes', async () => {
+    let prepareCalls = 0
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(0, 3) as T
+      if (args.action === 'prepare') {
+        prepareCalls += 1
+        if (prepareCalls === 1) throw new Error('vault full')
+        return { ready: 3, total: 3 } as T
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => root.querySelector('[role="alert"]')?.textContent?.includes('Preparation stopped.') ?? false)
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Vault space')
+    expect(prepareCalls).toBe(1)
+    await settle()
+    expect(prepareCalls).toBe(1)
+    click(button('Try again'))
+    await until(() => prepareCalls === 2)
+  })
+
+  test('browsing Photographs with an unprepared index never starts preparation', async () => {
+    const calls: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      calls.push(args)
+      if (args.action === 'open') return baseSession(0, 3) as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Prepare on this Mac'))
+    await settle()
+    expect(calls.filter((args) => args.action === 'prepare')).toHaveLength(0)
+  })
+
+  test('a second search with the same generated title receives the first free numeric suffix', async () => {
+    const baseTitle = `Bengaluru · ${formatEventDateSpan(first)}`
+    const existing = {
+      id: '11111111-1111-4111-8111-111111111111', title: baseTitle, lens: 'Example',
+      ids: [first.itemIds[1]], seeds: [first.itemIds[1]], notes: {},
+    }
+    const saved: Args[] = []
+    const places = [{ key: 1, name: 'Bengaluru', ids: first.itemIds, children: [] }]
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [existing], places) as T
+      if (args.action === 'save') {
+        if (args.book) saved.push(args.book as Args)
+        return { journal: { books: [existing, ...saved], labels: {} } } as T
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => saved.length === 1)
+    expect(saved[0].title).toBe(`${baseTitle} (2)`)
+    expect(String(saved[0].title).length).toBeLessThanOrEqual(120)
+  })
+
+  test('a search whose saved seeds are unavailable falls back to an available member', async () => {
+    const inactive = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/2026/offline.jpg'
+    const book = {
+      id: '44444444-4444-4444-8444-444444444444', title: 'Fallback', lens: 'Example',
+      ids: [first.coverItemId, inactive], seeds: [inactive], notes: {},
+    }
+    const searches: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'search') {
+        searches.push(args)
+        return { ids: [second.coverItemId] } as T
+      }
+      if (args.action === 'save') return { journal: { books: [args.book ?? book], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Fallback'))
+    click(button('Fallback'))
+    await until(() => searches.length === 1)
+    expect(searches[0].seeds).toEqual([first.coverItemId])
+    await until(() => !!button('Keep'))
+    expect(root.textContent).not.toContain('Looking for matches…')
+  })
+
+  test('a partially available collection shows preparation and searching progress', async () => {
+    const inactive = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/2026/offline.jpg'
+    const book = {
+      id: '55555555-5555-4555-8555-555555555555', title: 'Partial progress', lens: 'Example',
+      ids: [first.coverItemId, inactive], seeds: [first.coverItemId], notes: {},
+    }
+    let prepareCalls = 0
+    let releasePreparation: ((value: { ready: number; total: number }) => void) | undefined
+    const searches: { resolve: (value: { ids: string[] }) => void }[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(0, 3, [book]) as T
+      if (args.action === 'prepare') {
+        prepareCalls += 1
+        if (prepareCalls === 1) return { ready: 1, total: 3 } as T
+        return new Promise<T>((resolve) => {
+          releasePreparation = (value) => resolve(value as T)
+        })
+      }
+      if (args.action === 'search') {
+        return new Promise<T>((resolve) => {
+          searches.push({ resolve: (value) => resolve(value as T) })
+        })
+      }
+      if (args.action === 'wall') return { stacks: [] } as T
+      if (args.action === 'save') return { journal: { books: [args.book ?? book], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Partial progress'))
+    click(button('Partial progress'))
+    await until(() => prepareCalls > 0)
+    expect(root.textContent).toContain('Getting your photographs ready to search')
+    expect(root.textContent).toContain('1 of 3')
+    await until(() => !!releasePreparation && searches.length === 1)
+    releasePreparation?.({ ready: 3, total: 3 })
+    await until(() => root.textContent?.includes('Looking for matches…') ?? false)
+    for (const pending of searches) pending.resolve({ ids: [] })
+    await settle()
+  })
+
+  test('a collection with no available members renders its warning without crashing', async () => {
+    const inactive = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/2026/offline.jpg'
+    const book = {
+      id: '66666666-6666-4666-8666-666666666666', title: 'Offline only', lens: 'Example',
+      ids: [inactive], seeds: [inactive], notes: {},
+    }
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') return { journal: { books: [args.book ?? book], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Offline only'))
+    click(button('Offline only'))
+    await until(() => root.textContent?.includes('Some photographs in this collection are in a folder that is switched off, removed or not connected.') ?? false)
+    expect(root.textContent).not.toContain('Looking for matches…')
+    expect(root.textContent).not.toContain('Remove them from this collection')
+  })
+
+  test('a partially available collection searches active members without dropping unavailable ids', async () => {
+    const inactive = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/2026/offline.jpg'
+    const book = {
+      id: '22222222-2222-4222-8222-222222222222', title: 'Partial', lens: 'Example',
+      ids: [first.coverItemId, inactive], seeds: [first.coverItemId, inactive],
+      excluded: [inactive], notes: { [inactive]: 'offline note' }, previews: [],
+    }
+    const searches: Args[] = []
+    const saved: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'search') {
+        searches.push(args)
+        return { ids: [second.coverItemId] } as T
+      }
+      if (args.action === 'save') {
+        if (args.book) saved.push(args.book as Args)
+        return { journal: { books: [args.book ?? book], labels: {} } } as T
+      }
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Partial'))
+    click(button('Partial'))
+    await until(() => searches.length === 1)
+    expect(searches[0].seeds).toEqual([first.coverItemId])
+    expect(searches[0].negative).toEqual([])
+    expect(searches[0].omit).toEqual([first.coverItemId])
+    expect(searches[0].kept).toEqual([])
+    expect(root.textContent).toContain('Some photographs in this collection are in a folder that is switched off, removed or not connected.')
+    await until(() => saved.length > 0)
+    expect(saved.at(-1)?.ids).toEqual([first.coverItemId, inactive])
+    await until(() => !!button('Keep'))
+    click(button('Keep'))
+    await until(() => (saved.at(-1)?.ids as string[] | undefined)?.includes(second.coverItemId) ?? false)
+    expect(saved.at(-1)?.ids).toEqual([first.coverItemId, inactive, second.coverItemId])
+    click(button('Remove them from this collection'))
+    await until(() => (saved.at(-1)?.ids as string[] | undefined)?.length === 2)
+    expect(saved.at(-1)?.ids).toEqual([first.coverItemId, second.coverItemId])
+    expect(saved.at(-1)?.notes).toEqual({})
+  })
+
+  test('a collection with no available members renders its warning without crashing', async () => {
+    const inactive = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/2026/offline.jpg'
+    const book = {
+      id: '33333333-3333-4333-8333-333333333333', title: 'Offline only', lens: 'Example',
+      ids: [inactive], seeds: [inactive], notes: {},
+    }
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') return { journal: { books: [book], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Offline only'))
+    click(button('Offline only'))
+    await until(() => root.textContent?.includes('Some photographs in this collection are in a folder that is switched off, removed or not connected.') ?? false)
+    expect(root.textContent).not.toContain('Remove them from this collection')
+  })
+
+  test('an example requested before the session opens shows an opening state', async () => {
+    let openResolve: ((value: unknown) => void) | undefined
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') {
+        return new Promise<T>((resolve) => {
+          openResolve = (value) => resolve(value as T)
+        })
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => root.textContent?.includes('Opening Camera Roll…') ?? false)
+    expect(root.querySelector('progress')).toBeTruthy()
+    await until(() => !!openResolve)
+    openResolve?.(baseSession(3, 3))
+    await until(() => root.textContent?.includes('More like this') ?? false)
   })
 })
 

@@ -31,6 +31,7 @@ import {
 import { useEventClustering, type EventClusteringController } from '../lib/event-clustering-state'
 import { hasMacosShell } from '../lib/shell'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
+import CameraRollFoldersSheet from './CameraRollFoldersSheet'
 import RollStudio, { VisitCaptions, ExploreContext, CaptionOptions, enginePreference } from './RollStudio'
 import type { RollEditor, RollPosition } from './RollStudio'
 import { PhotoChoices } from '../../app/components/events/PhotoChoices'
@@ -94,6 +95,7 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
   const [status, setStatus] = useState<Awaited<ReturnType<EventClusteringClient['status']>>>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [foldersOpen, setFoldersOpen] = useState(false)
   const generation = useRef(0)
   const mounted = useRef(false)
   useEffect(() => {
@@ -140,7 +142,10 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
   }
 
   return <ActionGroup label="Camera Roll" class="camera-roll-settings">
-    <ActionRow label="Folder" value={status.configured ? status.label || 'Folder set' : 'Choose folder'} onClick={() => { void choose() }} disabled={busy} />
+    <ActionRow label={status.folders ? 'Folders' : 'Folder'} value={status.configured ? status.label || 'Folder set' : 'Choose folder'} onClick={() => {
+      if (status.folders && status.configured) setFoldersOpen(true)
+      else void choose()
+    }} disabled={busy} />
     {typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ ? <ActionRow label="Visual search" control={
       <select aria-label="Visual search engine" value={enginePreference()}
         onChange={e => localStorage.setItem('roll.engine', (e.target as HTMLSelectElement).value)}>
@@ -148,8 +153,15 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
         <option value="dino">DINOv2</option>
         <option value="vision">Apple Vision</option>
       </select>}/> : null}
-    {status.configured ? <ActionRow label="Clear folder" tone="destructive" onClick={() => { void clear() }} disabled={busy} /> : null}
+    {status.configured && !status.folders ? <ActionRow label="Clear folder" tone="destructive" onClick={() => { void clear() }} disabled={busy} /> : null}
     {error ? <p class="m-note m-panel-note" role="alert">{error}</p> : null}
+    {status.folders ? <CameraRollFoldersSheet open={foldersOpen} status={status} client={bridge} onClose={(changed) => {
+      setFoldersOpen(false)
+      void bridge.status().then((next) => {
+        setStatus(next)
+        if (changed) onDeclarationChanged?.()
+      })
+    }} /> : null}
   </ActionGroup>
 }
 
@@ -422,6 +434,7 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
     && events.status?.configured === true && events.status.isAvailable
   useEffect(() => { if (selected && !validSelection) setSelected(null) }, [validSelection])
   const [folderBusy, setFolderBusy] = useState(false)
+  const [foldersOpen, setFoldersOpen] = useState(false)
   const groups = useMemo(
     // Recency-first is the Camera Roll's product rule: the scan projection
     // sorts ascending because chronology is the clustering's own contract,
@@ -456,9 +469,19 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
     } catch { /* the controller surfaces read failures in its own error state */ }
     finally { setFolderBusy(false) }
   }
+  const folderAction = async () => {
+    if (events.status?.folders && events.status.configured) setFoldersOpen(true)
+    else await chooseFolder()
+  }
+  const closeFolders = (changed: boolean) => {
+    setFoldersOpen(false)
+    if (!changed) return
+    setCreateOpen(false)
+    void events.refresh()
+  }
   if (actionsRef) actionsRef.current = {
     rescan: async () => { await events.refresh(true) },
-    chooseFolder: async () => { await chooseFolder() },
+    chooseFolder: folderAction,
     createFromSelection: () => { if (selectedIds.size && onRegisterCreatedGallery) openCreate() },
   }
   if (!nativeGate(native)) return null
@@ -544,8 +567,16 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
         <button type="button" class="admin-button admin-button--solid" disabled={folderBusy} onClick={() => { void chooseFolder() }}>Choose folder</button>
       </div>
       : !events.status.isAvailable ? <div class="lib-empty">
-        <p class="m-note">Camera Roll is unavailable</p>
-        <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
+        {events.status.folders?.length && events.status.folders.every((folder) => !folder.selected) ? <>
+          <p class="m-note">No folders are switched on</p>
+          <button type="button" class="admin-button admin-button--solid" onClick={() => setFoldersOpen(true)}>Camera Roll folders</button>
+        </> : events.status.folders?.length && events.status.folders.some((folder) => folder.selected) && events.status.folders.every((folder) => !folder.isAvailable || !folder.selected) ? <>
+          <p class="m-note">Your Camera Roll folders are not connected</p>
+          <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
+        </> : <>
+          <p class="m-note">Camera Roll is unavailable</p>
+          <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
+        </>}
       </div>
       : lab && owner && events.scan ?
         <RollStudio key={owner+':'+events.sourceRevision} owner={owner} legacyOwner={legacyOwner} client={events.client}
@@ -597,5 +628,10 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
       canConfirm={chosen.length > 0 && (createOutcome !== 'linked' || Boolean(onRegisterReferencedGallery))}
       onCancel={() => setCreateOpen(false)}
       onConfirm={() => { void confirmCreate() }} /> : null}
+    {events.status?.folders ? <CameraRollFoldersSheet
+      open={foldersOpen}
+      status={events.status}
+      client={events.client}
+      onClose={closeFolders} /> : null}
   </section>
 }

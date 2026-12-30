@@ -1510,3 +1510,62 @@ html.light .library-lock-brand { filter: brightness(0); }
 .m-password-eye:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 1px; color: var(--m-ink); }
 .m-password-eye[aria-pressed="true"] { color: var(--m-ink); }
 .m-password-eye:disabled { opacity: 0.4; cursor: default; }
+
+.roll-folder-list {
+  display: grid;
+  gap: 14px;
+}
+
+.roll-folder-row {
+  display: grid;
+  gap: 6px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.roll-folder-row:last-child {
+  border-block-end: 0;
+}
+
+.roll-folder-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 650;
+}
+
+.roll-folder-choice input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--m-accent, #d7006d);
+}
+
+.roll-folder-meta {
+  color: var(--m-muted, color-mix(in srgb, currentColor 62%, transparent));
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.roll-folder-actions,
+.roll-folder-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.roll-folder-confirm > span:first-child {
+  flex-basis: 100%;
+}
+
+.roll-folder-add {
+  margin-block-start: 16px;
+}
+
+@media (hover: none) {
+  .roll-folder-row button,
+  .roll-folder-add button,
+  .roll-folder-choice {
+    min-height: 44px;
+  }
+}

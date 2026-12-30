@@ -41,8 +41,12 @@ export const useEventClustering = (client: EventClusteringClient, enabled = true
     if (!enabled) return
     mounted.current = true
     let listener: (() => void) | undefined
-    void client.changes(() => {
+    void client.changes((reason) => {
       if (!mounted.current) return
+      if (reason === 'volumes') {
+        void refresh()
+        return
+      }
       generation.current++
       setSourceRevision((value) => value + 1)
       setStale(true)
@@ -61,7 +65,13 @@ export const useEventClustering = (client: EventClusteringClient, enabled = true
     }
   }, [client, enabled])
 
-  return { client, status, scan, busy, error, stale, sourceRevision, refresh }
+  const refreshStatus = async () => {
+    const next = await client.status()
+    if (mounted.current) setStatus(next)
+    return next
+  }
+
+  return { client, status, scan, busy, error, stale, sourceRevision, refresh, refreshStatus }
 }
 
 export type EventClusteringController = ReturnType<typeof useEventClustering>

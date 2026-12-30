@@ -39,6 +39,16 @@ export type EventCluster = {
   subDays?: EventDayGroup[] | null
 }
 
+export type RawDumpFolderStatus = {
+  id: string
+  label: string
+  location: string
+  selected: boolean
+  isAvailable: boolean
+  needsReselection: boolean
+  itemCount: number
+}
+
 export type RawDumpStatus = {
   configured: boolean
   label: string | null
@@ -50,6 +60,7 @@ export type RawDumpStatus = {
   authorization?: EventPhotosAuthorization
   selectedPhotoCount?: number | null
   downloadCloudOnOpen?: boolean
+  folders?: RawDumpFolderStatus[]
 }
 
 export type EventPhotosAuthorization = 'notDetermined' | 'denied' | 'restricted' | 'limited' | 'authorized'
@@ -145,6 +156,8 @@ export type RawDumpScanResult = {
   screenshotCount: number
   /** Diagnostic source information only; never a media URL or filesystem grant. */
   rootPath: string | null
+  /** Active scan roots by namespace. Empty/absent on older or non-macOS shells. */
+  roots?: Record<string, string>
   /** Intrinsic displayed-pixel dimensions keyed by scan member id. Empty on
    *  older shells; the viewer heals those frames when real pixels decode. */
   dimensions?: Record<string, EventAssetDimensions>
@@ -330,6 +343,33 @@ export const parseEventClusters = (value: unknown): EventCluster[] => {
 }
 
 /**
+ * The folder rows in the cheap command's answer. One malformed row discards
+ * the list rather than guessing at half of it: the page must not present a
+ * partial set of folders as the whole Camera Roll declaration.
+ */
+const asFolderStatuses = (value: unknown): RawDumpFolderStatus[] | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const folders: RawDumpFolderStatus[] = []
+  for (const entry of value) {
+    const body = asObject(entry)
+    if (!body || typeof body.id !== 'string' || !body.id || body.id.length > 64) return undefined
+    const label = asLabel(body.label)
+    const location = asPath(body.location)
+    if (!label || !location) return undefined
+    folders.push({
+      id: body.id,
+      label,
+      location,
+      selected: body.selected === true,
+      isAvailable: body.isAvailable === true,
+      needsReselection: body.needsReselection === true,
+      itemCount: asCount(body.itemCount),
+    })
+  }
+  return folders
+}
+
+/**
  * The cheap command's answer, safe to read on every mount. Unknown keys are
  * ignored rather than rejected — unlike a request the server accepts, this is
  * a reply from a shell that may gain a field before this bundle is rebuilt,
@@ -339,7 +379,7 @@ export const parseEventClusters = (value: unknown): EventCluster[] => {
  * Null means the shell did not answer the command at all — no object, a
  * rejection, or a build from before the feature. That is a different fact
  * from "configured: false", which is an answer: only the second one is a
- * user who has a folder to declare, so only the second may show a control.
+ * user who has folders to declare, so only the second may show a control.
  * Invariant 7's rule, applied to the desktop's own older shells.
  */
 export const parseRawDumpStatus = (value: unknown): RawDumpStatus | null => {
@@ -351,9 +391,11 @@ export const parseRawDumpStatus = (value: unknown): RawDumpStatus | null => {
         selectedPhotoCount: typeof body.selectedPhotoCount === 'number' && Number.isInteger(body.selectedPhotoCount) && body.selectedPhotoCount >= 0 ? body.selectedPhotoCount : null,
         downloadCloudOnOpen: body.downloadCloudOnOpen === true,
       } : {}
-  if (body.configured !== true) return Object.keys(photos).length ? { ...RAW_DUMP_NOT_CONFIGURED, ...photos } : RAW_DUMP_NOT_CONFIGURED
+  const folders = asFolderStatuses(body.folders)
+  if (body.configured !== true) return Object.keys(photos).length || folders ? { ...RAW_DUMP_NOT_CONFIGURED, ...photos, ...(folders ? { folders } : {}) } : RAW_DUMP_NOT_CONFIGURED
   return {
     ...photos,
+    ...(folders ? { folders } : {}),
     configured: true,
     label: asLabel(body.label),
     // Availability is only ever claimed for something configured. A reply
@@ -397,6 +439,16 @@ export const parseRawDumpScanResult = (value: unknown): RawDumpScanResult => {
     clusters: parseEventClusters(body.clusters),
     screenshotCount: asCount(body.screenshotCount),
     rootPath: asPath(body.rootPath),
+    ...(() => {
+      const raw = asObject(body.roots)
+      if (!raw) return {}
+      const roots: Record<string, string> = {}
+      for (const [namespace, path] of Object.entries(raw)) {
+        const clean = asPath(path)
+        if (namespace.length <= 64 && !/[\u0000-\u001f\\:]/.test(namespace) && clean) roots[namespace] = clean
+      }
+      return Object.keys(roots).length ? { roots } : {}
+    })(),
     dimensions: asDimensions(body.dimensions),
     byteSizes: asByteSizes(body.byteSizes),
   }

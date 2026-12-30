@@ -53,7 +53,7 @@ import {
   toggleSelection,
   type DroppedFolderCandidate,
 } from '../lib/folder-drop'
-import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath } from '../lib/referenced-gallery'
+import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath, scanReferenceAvailable } from '../lib/referenced-gallery'
 import { graduateReferencedRecord } from '../lib/event-graduation'
 import { galleryFolderNameForTitle } from '../../packages/core/event-clustering'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
@@ -2252,7 +2252,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       // when the Camera Roll it points into can still be reached.
       if (next.galleries.some((gallery) => isReferencedRecord(gallery))) {
         const status = await getRawDumpStatus().catch(() => null)
-        const scanUp = Boolean(status?.configured && status.isAvailable)
+        const scanUp = scanReferenceAvailable(status)
         for (const gallery of next.galleries) {
           if (isReferencedRecord(gallery)) avail[gallery.id] = scanUp ? 'available' : 'unavailable'
         }
@@ -5046,8 +5046,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 <button
                   type="button"
                   class="admin-button admin-settings-pill"
-                  aria-label="Change the Camera Roll folder"
-                  title="Change the Camera Roll folder"
+                  aria-label="Camera Roll folders"
+                  title="Camera Roll folders"
                   disabled={folderBusy}
                   onClick={() => {
                     if (!cameraRollActions.current || folderBusy) return
@@ -5058,7 +5058,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                   <FolderIcon />
                 </button>
                 <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
-                  title="Check the Camera Roll folder for new and changed photographs"
+                  title="Check Camera Roll for new and changed photographs"
                   onClick={() => {
                     if (!cameraRollActions.current || rescanBusy) return
                     setRescanBusy(true)

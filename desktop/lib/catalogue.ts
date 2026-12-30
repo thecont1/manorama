@@ -77,7 +77,7 @@ export type LocalGalleryRecord = {
    *  mobile, where no filesystem root exists) that serving never reads.
    *  `isReferencedRecord` in `referenced-gallery.ts` is the one question
    *  every path-interpreting consumer asks first. */
-  reference?: { kind: 'event-scan' }
+  reference?: { kind: 'event-scan'; roots?: Record<string, string> }
   /** The owner's manual rank inside the Library section the record is
    *  arranged in — for a pinned record that is the strip section alone;
    *  home sections ignore it and keep arrival order, mirroring the cloud
@@ -142,11 +142,20 @@ const parseRecord = (value: unknown): LocalGalleryRecord | null => {
   // this build cannot interpret must never be served as something it is
   // not, and the catalogue's defensive strictness treats it like any
   // other corruption.
-  let reference: { kind: 'event-scan' } | undefined
+  let reference: { kind: 'event-scan'; roots?: Record<string, string> } | undefined
   if (record.reference !== undefined) {
     const marker = record.reference as Record<string, unknown> | null
     if (!marker || typeof marker !== 'object' || Array.isArray(marker) || marker.kind !== 'event-scan') return null
-    reference = { kind: 'event-scan' }
+    const roots: Record<string, string> = {}
+    if (marker.roots !== undefined) {
+      if (!marker.roots || typeof marker.roots !== 'object' || Array.isArray(marker.roots)) return null
+      for (const [namespace, path] of Object.entries(marker.roots as Record<string, unknown>)) {
+        if (!namespace || namespace.length > 64 || /[\u0000-\u001f\\:]/.test(namespace)
+          || typeof path !== 'string' || !path || path.length > 4096 || /[\u0000-\u001f]/.test(path)) return null
+        roots[namespace] = path
+      }
+    }
+    reference = { kind: 'event-scan', ...(Object.keys(roots).length ? { roots } : {}) }
   }
   if (typeof record.rootPath !== 'string' || (!reference && !record.rootPath)) return null
   if (record.sourceKind !== 'folder' && record.sourceKind !== 'card') return null

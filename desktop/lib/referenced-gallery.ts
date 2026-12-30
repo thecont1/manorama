@@ -25,6 +25,7 @@ export const EVENT_SCAN_REFERENCE_KIND = 'event-scan' as const
 
 export type EventScanReference = {
   kind: typeof EVENT_SCAN_REFERENCE_KIND
+  roots?: Record<string, string>
 }
 
 /** True when the record is scan-referenced — the one question every
@@ -108,7 +109,14 @@ export const buildReferencedRecord = (options: {
     sourceKind: 'folder',
     itemCount: items.length,
     items,
-    reference: { kind: EVENT_SCAN_REFERENCE_KIND },
+    reference: {
+      kind: EVENT_SCAN_REFERENCE_KIND,
+      ...(options.scan.roots && Object.keys(options.scan.roots).some((namespace) => namespace !== '')
+        ? {
+            roots: Object.fromEntries(Object.entries(options.scan.roots).filter(([namespace]) => namespace !== '')),
+          }
+        : {}),
+    },
     creationSource: 'camera-roll',
     addedAt: options.now,
     lastSeenAt: options.now,
@@ -131,18 +139,29 @@ export const buildReferencedRecord = (options: {
  * no rootPath — mobile-created, where no filesystem root exists — joins
  * to nothing and the lease-backed viewer remains its serving path.
  */
-export const referencedServingItems = (record: LocalGalleryRecord): LocalGalleryItem[] => {
+const referencedItemPath = (record: LocalGalleryRecord, id: string, fallback: string): string => {
+  const roots = record.reference?.roots ?? {}
+  const slash = id.indexOf('/')
+  if (slash > 0) {
+    const namespace = id.slice(0, slash)
+    const root = roots[namespace]?.replace(/\/+$/, '')
+    if (root) return `${root}/${id.slice(slash + 1)}`
+  }
   const root = record.rootPath.replace(/\/+$/, '')
-  if (!root) return record.items
-  return record.items.map((item) => ({ ...item, path: `${root}/${item.id}` }))
+  return root ? `${root}/${id}` : fallback
 }
+
+export const referencedServingItems = (record: LocalGalleryRecord): LocalGalleryItem[] =>
+  record.items.map((item) => ({ ...item, path: referencedItemPath(record, item.id, item.path) }))
 
 /** The one-item form of the serving join — card covers, strip frames and
  *  preview slots that hold a single item rather than the list. */
-export const referencedServingPath = (record: LocalGalleryRecord, item: LocalGalleryItem): string => {
-  const root = record.rootPath.replace(/\/+$/, '')
-  return root ? `${root}/${item.id}` : item.path
-}
+export const referencedServingPath = (record: LocalGalleryRecord, item: LocalGalleryItem): string =>
+  referencedItemPath(record, item.id, item.path)
+
+
+export const scanReferenceAvailable = (status: { configured: boolean; isAvailable: boolean; folders?: { isAvailable: boolean }[] } | null): boolean =>
+  status?.folders ? status.folders.some((folder) => folder.isAvailable) : Boolean(status?.configured && status.isAvailable)
 
 export type ReferencedValidation = {
   /** Ids the current scan still knows, in record order. */
