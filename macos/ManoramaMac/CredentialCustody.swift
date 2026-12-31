@@ -2,13 +2,17 @@
 import Foundation
 import CryptoKit
 import Security
+import Synchronization
 
-@MainActor
+/// Keychain Services are synchronous round-trips to securityd and safe to
+/// call from any thread; isolating them to the main actor would pin file
+/// and derivation work to the UI thread for no benefit. The closures are
+/// `Sendable` so the store they serve can run on any lane.
 struct CredentialKeychain {
     typealias Query = [String: Any]
 
-    let read: @MainActor (Query) -> (OSStatus, Data?)
-    let add: @MainActor (Query) -> OSStatus
+    let read: @Sendable (Query) -> (OSStatus, Data?)
+    let add: @Sendable (Query) -> OSStatus
 
     static let system = CredentialKeychain(read: { query in
         var item: CFTypeRef?
@@ -64,20 +68,24 @@ struct CredentialKeychain {
     }
 }
 
-@MainActor
-final class CredentialCustody {
-    private let activeAccount: @MainActor () -> String?
+/// Session custody is a tiny piece of mutable state — the active token —
+/// guarded by a Mutex so the synchronous validation inside every key access
+/// stays honest no matter which lane the store runs on. `unchecked Sendable`
+/// is justified exactly by that guard: every read and write of `session`
+/// goes through the Mutex, and the remaining properties are immutable.
+final class CredentialCustody: @unchecked Sendable {
+    private let activeAccount: @Sendable () -> String?
     private let keys: CredentialKeychain
     private let root: URL
-    private var session: UUID?
+    private let session = Mutex<UUID?>(nil)
 
-    init(root: URL, activeAccount: @escaping @MainActor () -> String?, keys: CredentialKeychain = .system) {
+    init(root: URL, activeAccount: @escaping @Sendable () -> String?, keys: CredentialKeychain = .system) {
         self.root = root
         self.activeAccount = activeAccount
         self.keys = keys
     }
 
-    static func local(activeAccount: @escaping @MainActor () -> String?) throws -> CredentialCustody {
+    static func local(activeAccount: @escaping @Sendable () -> String?) throws -> CredentialCustody {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
@@ -91,7 +99,7 @@ final class CredentialCustody {
     }
 
     func unlock() throws -> CredentialStore {
-        session = nil
+        session.withLock { $0 = nil }
         guard let account = activeAccount(), !account.isEmpty else {
             throw CredentialStore.Problem.invalid
         }
@@ -100,7 +108,7 @@ final class CredentialCustody {
             .map { String(format: "%02x", $0) }.joined()
         let directory = try prepareDirectory(root.appendingPathComponent(accountHash, isDirectory: true))
         let token = UUID()
-        session = token
+        session.withLock { $0 = token }
 
         return CredentialStore(
             directory: directory,
@@ -122,13 +130,13 @@ final class CredentialCustody {
     }
 
     func lock() {
-        session = nil
+        session.withLock { $0 = nil }
     }
 
     private func validate(token: UUID, account: String) throws {
-        guard session == token else { throw CredentialStore.Problem.unavailable }
+        guard session.withLock({ $0 }) == token else { throw CredentialStore.Problem.unavailable }
         guard activeAccount() == account else {
-            session = nil
+            session.withLock { $0 = nil }
             throw CredentialStore.Problem.unavailable
         }
     }

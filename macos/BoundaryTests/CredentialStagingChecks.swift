@@ -2,7 +2,6 @@
 import Foundation
 import CryptoKit
 
-@MainActor
 private func stagingBytes(_ seed: Int, count: Int = 32) -> Data {
     var output = Data()
     var state = UInt64(bitPattern: Int64(seed))
@@ -13,8 +12,7 @@ private func stagingBytes(_ seed: Int, count: Int = 32) -> Data {
     return Data(output.prefix(count))
 }
 
-@MainActor
-private func expectStagingInvalid(_ label: String, _ operation: @MainActor () throws -> Void) {
+private func expectStagingInvalid(_ label: String, _ operation: () throws -> Void) {
     do {
         try operation()
         CredentialStoreChecks.check(label, false, "unexpected success")
@@ -25,8 +23,7 @@ private func expectStagingInvalid(_ label: String, _ operation: @MainActor () th
     }
 }
 
-@MainActor
-private func expectStagingDamaged(_ label: String, _ operation: @MainActor () throws -> Void) {
+private func expectStagingDamaged(_ label: String, _ operation: () throws -> Void) {
     do {
         try operation()
         CredentialStoreChecks.check(label, false, "unexpected success")
@@ -37,8 +34,7 @@ private func expectStagingDamaged(_ label: String, _ operation: @MainActor () th
     }
 }
 
-@MainActor
-private func expectStagingExists(_ label: String, _ operation: @MainActor () throws -> Void) {
+private func expectStagingExists(_ label: String, _ operation: () throws -> Void) {
     do {
         try operation()
         CredentialStoreChecks.check(label, false, "unexpected success")
@@ -49,8 +45,8 @@ private func expectStagingExists(_ label: String, _ operation: @MainActor () thr
     }
 }
 
-@MainActor
-private final class StagingFixture {
+// unchecked: the harness is single-lane — every access is serialized test orchestration.
+private final class StagingFixture: @unchecked Sendable {
     let root: URL
     let account: String
     let key: SymmetricKey
@@ -129,7 +125,6 @@ private final class StagingFixture {
     }
 }
 
-@MainActor
 enum CredentialStagingChecks {
     static func run() throws {
         try writePreconditionChecks()
@@ -552,7 +547,6 @@ enum CredentialStagingChecks {
 /// A deliberate-crash child for staging crash windows. The parent spawns it
 /// with a target step; it builds the deterministic lifecycle, then `_exit`s
 /// without cleanup at exactly the crash point — simulating power loss.
-@MainActor
 enum CredentialStagingCrashChild {
     static let fixedKeyData = Data(repeating: 0x53, count: 32)
     static let fixedEdition = UUID(uuidString: "C0FFEE00-0000-4000-8000-000000000002")!

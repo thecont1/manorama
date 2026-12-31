@@ -17,7 +17,7 @@ bash scripts/test-credential-lifecycle.sh
 The script owns a temporary output directory, compiles the custody, store,
 lifecycle, backup, staging and boundary-check sources with `xcrun swiftc
 -swift-version 6 -DCREDENTIAL_PILOT -DCREDENTIAL_STORE_CHECKS`, runs the
-resulting binary and removes the temporary output. Latest result: **773 PASS
+resulting binary and removes the temporary output. Latest result: **785 PASS
 lines, 0 failures, `ALL PASS`, exit 0, no compiler warnings**. The suite is
 also invoked at the end of `scripts/test-macos-boundary.sh` so the normal
 macOS boundary lane cannot bypass it. The production compile is separately
@@ -25,7 +25,7 @@ typechecked with test hooks disabled:
 
 ```sh
 xcrun swiftc -swift-version 6 -DCREDENTIAL_PILOT -typecheck \
-  macos/ManoramaMac/Credential{Store,Custody,Lifecycle,Backup,Staging}.swift
+  macos/ManoramaMac/Credential{Store,Custody,Lifecycle,Backup,Staging,StoreLane}.swift
 ```
 
 Latest result: **exit 0, no diagnostics**.
@@ -146,10 +146,28 @@ empty, restore may use the store's guarded create-capable key path; existing
 or damaged entries keep it read-only.
 
 The KDF parameters and portable envelope need independent cryptographic
-review before production. Because this slice is `@MainActor`-isolated and
-performs file and PBKDF work synchronously, integration must move expensive
-I/O and derivation off the UI-critical path without weakening custody or
-atomicity before any UI uses it.
+review before production.
+
+## Lane isolation implemented
+
+The custody core is nonisolated: the store is a value type with no in-memory
+mutable state, every operation one synchronous transaction over the locked
+directory, and custody's single mutable token guarded by a Mutex so the
+synchronous validation inside every key access stays honest on any thread.
+Production callers never touch a store directly. `CredentialStoreLane` — an
+actor — owns one account directory and runs every operation on the
+cooperative executor, serialized, off the main thread. Operation bodies
+never suspend, so actor reentrancy cannot interleave half-transactions; the
+store's nonblocking directory lock remains as the fail-closed guard against
+anything the lane cannot serialize, in or out of process. Lane checks prove
+the happy path end to end, that no key access — the innermost point of every
+operation — ever executes on the main thread, that concurrent prepares and
+reads through one lane all succeed rather than failing spuriously on the
+lock, and that the backup envelope round-trips through the lane onto a fresh
+profile as recovery-only. The UI-integration requirement is discharged:
+expensive I/O and derivation are off the UI-critical path by construction,
+with custody and atomicity unchanged — the same synchronous core, the same
+transaction boundaries, the same 773 serialized checks.
 
 ## Staging contract implemented
 

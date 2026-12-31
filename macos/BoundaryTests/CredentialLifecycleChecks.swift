@@ -3,13 +3,11 @@ import Foundation
 import CryptoKit
 import Darwin
 
-@MainActor
 private func lifecycleBytes(_ seed: Int, count: Int = 32) -> Data {
     Data((0..<count).map { UInt8((seed + $0) % 251) })
 }
 
-@MainActor
-private func expectLifecycleInvalid(_ label: String, _ operation: @MainActor () throws -> Void) {
+private func expectLifecycleInvalid(_ label: String, _ operation: () throws -> Void) {
     do {
         try operation()
         CredentialStoreChecks.check(label, false, "unexpected success")
@@ -20,8 +18,7 @@ private func expectLifecycleInvalid(_ label: String, _ operation: @MainActor () 
     }
 }
 
-@MainActor
-private func expectLifecycleUnavailable(_ label: String, _ operation: @MainActor () throws -> Void) {
+private func expectLifecycleUnavailable(_ label: String, _ operation: () throws -> Void) {
     do {
         try operation()
         CredentialStoreChecks.check(label, false, "unexpected success")
@@ -32,8 +29,7 @@ private func expectLifecycleUnavailable(_ label: String, _ operation: @MainActor
     }
 }
 
-@MainActor
-private func expectLifecycleDamaged(_ label: String, _ operation: @MainActor () throws -> Void) {
+private func expectLifecycleDamaged(_ label: String, _ operation: () throws -> Void) {
     do {
         try operation()
         CredentialStoreChecks.check(label, false, "unexpected success")
@@ -44,8 +40,7 @@ private func expectLifecycleDamaged(_ label: String, _ operation: @MainActor () 
     }
 }
 
-@MainActor
-private func expectLifecycleExists(_ label: String, _ operation: @MainActor () throws -> Void) {
+private func expectLifecycleExists(_ label: String, _ operation: () throws -> Void) {
     do {
         try operation()
         CredentialStoreChecks.check(label, false, "unexpected success")
@@ -56,8 +51,8 @@ private func expectLifecycleExists(_ label: String, _ operation: @MainActor () t
     }
 }
 
-@MainActor
-private final class LifecycleFixture {
+// unchecked: the harness is single-lane — every access is serialized test orchestration.
+private final class LifecycleFixture: @unchecked Sendable {
     let root: URL
     let account: String
     let key: SymmetricKey
@@ -224,7 +219,6 @@ private final class LifecycleFixture {
     }
 }
 
-@MainActor
 enum CredentialLifecycleChecks {
     static func run() throws {
         try happyPathBackupAndWithdrawal()
@@ -625,22 +619,23 @@ enum CredentialLifecycleChecks {
         try FileManager.default.createDirectory(at: bootstrapRoot, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: bootstrapRoot) }
-        var mintedKey: SymmetricKey?
+        final class MintedKeyBox: @unchecked Sendable { var key: SymmetricKey? }
+        let mintedKey = MintedKeyBox()
         let bootstrap = CredentialStore(
             directory: bootstrapRoot,
             account: missing.account,
             loadKey: {
-                guard let mintedKey else { throw CredentialStore.Problem.unavailable }
-                return mintedKey
+                guard let key = mintedKey.key else { throw CredentialStore.Problem.unavailable }
+                return key
             },
             createKey: {
                 let key = SymmetricKey(size: .bits256)
-                mintedKey = key
+                mintedKey.key = key
                 return key
             }
         )
         CredentialStoreChecks.check("empty-device backup restore can provision a guarded key",
-              try bootstrap.restore(missingBackup, passphrase: "restore passphrase") == missing.edition && mintedKey != nil)
+              try bootstrap.restore(missingBackup, passphrase: "restore passphrase") == missing.edition && mintedKey.key != nil)
         CredentialStoreChecks.check("empty-device restore opens with the new guarded key",
               try bootstrap.publication(edition: missing.edition).recoveryMayHaveRemoteEffects == true)
     }
@@ -1064,7 +1059,6 @@ enum CredentialLifecycleChecks {
         close(descriptor)
     }
 }
-@MainActor
 enum CredentialCrashChild {
     static let fixedKeyData = Data(repeating: 0x43, count: 32)
     static let fixedEdition = UUID(uuidString: "C0FFEE00-0000-4000-8000-000000000001")!

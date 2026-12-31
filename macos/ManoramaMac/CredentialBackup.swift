@@ -9,7 +9,6 @@ private struct CredentialBackupPayload: Codable {
     let publication: CredentialStore.Publication
 }
 
-@MainActor
 extension CredentialStore {
     private static let backupIterations: UInt32 = 600_000
     private static let backupSaltLength = 16

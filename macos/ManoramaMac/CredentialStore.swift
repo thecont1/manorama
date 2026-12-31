@@ -4,10 +4,12 @@ import CryptoKit
 import Darwin
 
 #if CREDENTIAL_STORE_CHECKS
-@MainActor
+// Compile-gated fault injection for the boundary harness. `nonisolated(unsafe)`
+// is sound here exactly because the harness is single-lane: every write and
+// read of these flags happens from serialized test operations, never concurrently.
 enum CredentialStoreTestHooks {
-    static var beforeInstallWriteFailure = false
-    static var afterRenameInterruption = false
+    nonisolated(unsafe) static var beforeInstallWriteFailure = false
+    nonisolated(unsafe) static var afterRenameInterruption = false
 }
 #endif
 
@@ -15,7 +17,11 @@ private func credentialPOSIXRead(_ descriptor: Int32, _ buffer: UnsafeMutableRaw
     read(descriptor, buffer, count)
 }
 
-@MainActor
+/// The store is a value type with immutable storage and no in-memory mutable
+/// state at all: every operation is one synchronous transaction over the
+/// locked directory. That makes it safe to run on any lane — serialization
+/// for production callers is the lane actor's job, and the nonblocking
+/// directory lock fails closed against everything else, in or out of process.
 struct CredentialStore {
     enum Problem: Error { case invalid, unavailable, damaged, exists }
 
@@ -29,14 +35,14 @@ struct CredentialStore {
 
     let directory: URL
     let account: String
-    private let loadKey: @MainActor () throws -> SymmetricKey
-    private let createKey: (@MainActor () throws -> SymmetricKey)?
+    private let loadKey: @Sendable () throws -> SymmetricKey
+    private let createKey: (@Sendable () throws -> SymmetricKey)?
 
     init(
         directory: URL,
         account: String,
-        loadKey: @escaping @MainActor () throws -> SymmetricKey,
-        createKey: (@MainActor () throws -> SymmetricKey)? = nil
+        loadKey: @escaping @Sendable () throws -> SymmetricKey,
+        createKey: (@Sendable () throws -> SymmetricKey)? = nil
     ) {
         self.directory = directory
         self.account = account

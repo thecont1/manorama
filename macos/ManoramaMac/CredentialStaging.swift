@@ -2,7 +2,6 @@
 import Foundation
 import CryptoKit
 
-@MainActor
 extension CredentialStore {
     /// Plaintext cap for one staged copy: comfortably above any quality-98
     /// sharing copy of a supported source photograph, small enough that the

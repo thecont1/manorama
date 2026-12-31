@@ -6,14 +6,14 @@ import Security
 private enum HarnessProblem: Error { case locked }
 
 
-@MainActor
-private final class FakeCredentialKeychain {
+// unchecked: the harness is single-lane — every access is serialized test orchestration.
+private final class FakeCredentialKeychain: @unchecked Sendable {
     var rows: [String: Data] = [:]
     var readQueries: [CredentialKeychain.Query] = []
     var addQueries: [CredentialKeychain.Query] = []
     var locked = false
     var failInsert = false
-    var onAdd: (@MainActor () -> Void)?
+    var onAdd: (() -> Void)?
 
     func make() -> CredentialKeychain {
         CredentialKeychain(read: { query in
@@ -35,8 +35,8 @@ private final class FakeCredentialKeychain {
     }
 }
 
-@MainActor
-private final class MutableAccount {
+// unchecked: the harness is single-lane — every access is serialized test orchestration.
+private final class MutableAccount: @unchecked Sendable {
     var value: String?
 
     init(_ value: String?) {
@@ -45,11 +45,11 @@ private final class MutableAccount {
 }
 
 @main
-@MainActor
 enum CredentialStoreChecks {
-    private static var failures = 0
+    // nonisolated(unsafe): the harness is single-lane; every mutation is serialized.
+    nonisolated(unsafe) private static var failures = 0
 
-    static func main() {
+    static func main() async {
         let arguments = CommandLine.arguments
         if let flag = arguments.firstIndex(of: "--crash-child"), arguments.count >= flag + 4 {
             CredentialCrashChild.run(
@@ -69,7 +69,7 @@ enum CredentialStoreChecks {
             .appendingPathComponent("manorama-credential-checks-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try run(in: root)
+            try await run(in: root)
         } catch {
             check("harness initialises in a temporary directory", false, "\(error)")
         }
@@ -78,10 +78,10 @@ enum CredentialStoreChecks {
         exit(failures == 0 ? 0 : 1)
     }
 
-    private static func run(in root: URL) throws {
+    private static func run(in root: URL) async throws {
         let account = "boundary-account-\(UUID().uuidString)"
         let key = SymmetricKey(size: .bits256)
-        let provider: @MainActor () throws -> SymmetricKey = { key }
+        let provider: @Sendable () throws -> SymmetricKey = { key }
         let store = CredentialStore(directory: root, account: account, loadKey: provider)
         let edition = UUID()
 
@@ -253,6 +253,12 @@ enum CredentialStoreChecks {
             try CredentialStagingChecks.run()
         } catch {
             check("staging harness completes", false, "\(error)")
+        }
+
+        do {
+            try await CredentialLaneChecks.run()
+        } catch {
+            check("lane harness completes", false, "\(error)")
         }
 
         let files = try entries(in: root)
@@ -498,7 +504,7 @@ enum CredentialStoreChecks {
         SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func expectUnavailable(_ label: String, _ operation: @MainActor () throws -> Void) {
+    private static func expectUnavailable(_ label: String, _ operation: () throws -> Void) {
         do {
             try operation()
             check(label, false, "unexpected success")
@@ -509,7 +515,7 @@ enum CredentialStoreChecks {
         }
     }
 
-    private static func expectDamaged(_ label: String, _ operation: @MainActor () throws -> Void) {
+    private static func expectDamaged(_ label: String, _ operation: () throws -> Void) {
         do {
             try operation()
             check(label, false, "unexpected success")
@@ -520,7 +526,7 @@ enum CredentialStoreChecks {
         }
     }
 
-    private static func expectInvalid(_ label: String, _ operation: @MainActor () throws -> Void) {
+    private static func expectInvalid(_ label: String, _ operation: () throws -> Void) {
         do {
             try operation()
             check(label, false, "unexpected success")

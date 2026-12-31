@@ -3,7 +3,6 @@ import Foundation
 import CryptoKit
 import Darwin
 
-@MainActor
 extension CredentialStore {
     enum Stage: String, Codable {
         case prepared, approved, signed, sealed, registered, uploaded, linked, published
