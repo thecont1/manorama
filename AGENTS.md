@@ -264,12 +264,13 @@ actions of their own.
 **Cover-fit exception to the exception (owner amendment, 2026-12-31):** within the
 Collections square wall alone, the wall covers its square completely. A photograph
 may flow past the square's boundary to achieve that — the only place in the product
-where a photograph is ever presented cropped — and all four edges of every square
-carry the blurred-edge treatment: the picture dissolving into blur the way an
-ellipsis dissolves a sentence, so the crop is always acknowledged, never hidden.
-The treatment is uniform rather than only where a photograph happens to cross,
-because a partial dissolve reads as a fault with the picture; a consistent frame
-reads as the design (owner refinement, 2026-12-31). The
+where a photograph is ever presented cropped — and a photograph the boundary
+actually cuts fades out at the edge it crosses, the way an ellipsis ends a
+sentence: the picture dissolving into the wall behind it, so the crop is always
+acknowledged, never hidden. Nothing else carries a treatment — an uncropped
+photograph is untouched, and an edge no photograph crosses stays clean, because
+a dissolve where nothing is cropped reads as a fault with the picture (owner
+refinement, 2026-12-31). The
 layout may scale up only within the honest bitmap budget — a bitmap is still never
 rendered larger than its own pixels (invariant 13 stands), nothing is stretched, and
 the wall stays centred so the visible slice is the heart of each photograph. This
