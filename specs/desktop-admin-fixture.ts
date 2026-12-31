@@ -316,6 +316,10 @@ export const installBridge = (payload: BridgePayload) => {
       if (cmd === 'register_saved_gallery_roots') return null
       if (cmd === 'pick_gallery_root') return null
       if (cmd === 'roll_lab_retire_import') return null
+      // The real macOS shell pops a native NSMenu here; a browser fixture has
+      // no native menu to show, so it answers the way an unimplementing shell
+      // does — a rejection — and every menu test exercises the web fallback.
+      if (cmd === 'show_choice_menu') throw Error('show_choice_menu is not implemented in the fixture shell')
       if (fixtureEvents) {
         const eventCommand = [
           'get_raw_dump_status',

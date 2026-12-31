@@ -1,8 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { createServer } from 'node:net'
 import { resolve } from 'node:path'
 import {
   blockProductionApi,
@@ -307,6 +305,24 @@ test('Library and Settings only probe, declare and clear; activation alone scans
   await expect(page.getByRole('button', { name: 'Library', exact: true })).toBeFocused()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
   await expectQuietEventCommands(page)
+  expectNoRealNetwork(network)
+  expect(errors).toEqual([])
+})
+
+test('without the Mac shell stamp the studio stays off and never calls roll_lab', async ({ page }) => {
+  // The fixture would answer roll_lab if asked — the proof is that nothing
+  // asks, because the studio is gated on the shell at runtime, not build.
+  const { network, errors } = await openFixture(page, {
+    clusters: EVENTS,
+    status: configuredStatus(),
+    rollLab: { ready: 0, total: 12, searchIds: [] },
+  })
+  await activateCameraRoll(page)
+  await waitForReadyCovers(page)
+  await page.locator('.event-card-open').first().click()
+  await expect(page.getByRole('dialog', { name: /— Camera Roll$/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(await rollActions(page)).toEqual([])
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 })
@@ -747,70 +763,6 @@ test.describe('multi-folder Camera Roll review states', () => {
   const reviewDir = resolve(process.cwd(), '.work/camera-roll-folders-review')
   mkdirSync(reviewDir, { recursive: true })
 
-  let labUrl = ''
-  let labServer: ChildProcessWithoutNullStreams | null = null
-  let labServerOutput = ''
-
-  const freePort = async () => {
-    const server = createServer()
-    await new Promise<void>((resolveListen, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => resolveListen())
-    })
-    const address = server.address()
-    const port = typeof address === 'object' && address ? address.port : 0
-    await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
-    if (!port) throw new Error('No free loopback port')
-    return port
-  }
-
-  test.beforeAll(async () => {
-    const port = await freePort()
-    labServerOutput = ''
-    labServer = spawn('bunx', [
-      'vite', '--config', 'vite.config.desktop.ts', '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock',
-    ], {
-      cwd: process.cwd(),
-      env: { ...process.env, ROLL_LAB: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    labServer.stdout.on('data', (chunk) => { labServerOutput += String(chunk) })
-    labServer.stderr.on('data', (chunk) => { labServerOutput += String(chunk) })
-    const url = `http://127.0.0.1:${port}`
-    const deadline = Date.now() + 30_000
-    for (;;) {
-      if (labServer.exitCode !== null) {
-        throw new Error(`Roll Lab desktop server exited before readiness\n${labServerOutput}`)
-      }
-      try {
-        const response = await fetch(url)
-        if (response.ok) {
-          labUrl = url
-          return
-        }
-      } catch { /* Vite is still binding */ }
-      if (Date.now() > deadline) throw new Error(`Roll Lab desktop server did not become ready\n${labServerOutput}`)
-      await new Promise((resolveWait) => setTimeout(resolveWait, 200))
-    }
-  })
-
-  test.afterAll(async () => {
-    const server = labServer
-    labServer = null
-    if (!server || server.exitCode !== null) return
-    server.kill('SIGTERM')
-    await new Promise<void>((resolveExit) => {
-      const timer = setTimeout(() => {
-        if (server.exitCode === null) server.kill('SIGKILL')
-        resolveExit()
-      }, 2000)
-      server.once('exit', () => {
-        clearTimeout(timer)
-        resolveExit()
-      })
-    })
-  })
-
   const folderRows: RawDumpFolderStatus[] = [
     {
       id: '11111111-1111-4111-8111-111111111111',
@@ -862,8 +814,24 @@ test.describe('multi-folder Camera Roll review states', () => {
     rollLab,
   })
 
-  const openLabFixture = (page: Page, events: FixtureEvents, theme: 'dark' | 'light') =>
-    openFixture(page, events, labUrl, theme)
+  // The studio is runtime-gated on the Mac shell stamp, so these fixtures
+  // present as the Mac shell against the same desktop bundle every other
+  // spec uses — no second server, no build-time flag.
+  const openLabFixture = async (page: Page, events: FixtureEvents, theme: 'dark' | 'light') => {
+    // Init scripts run before parsing starts, when documentElement is still
+    // null — stamp as soon as the root element exists instead. Module scripts
+    // only execute once parsing completes, so the studio gate still reads the
+    // stamp before the bundle's first render.
+    await page.addInitScript(() => {
+      new MutationObserver((_, observer) => {
+        if (document.documentElement) {
+          document.documentElement.dataset.macosShell = '1'
+          observer.disconnect()
+        }
+      }).observe(document, { childList: true })
+    })
+    return openFixture(page, events, desktopUrl, theme)
+  }
 
   const openMoreLikeThis = async (page: Page) => {
     await activateCameraRoll(page)

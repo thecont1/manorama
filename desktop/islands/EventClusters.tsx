@@ -30,7 +30,7 @@ import {
   type EventPhoto,
 } from '../lib/event-clustering'
 import { useEventClustering, type EventClusteringController } from '../lib/event-clustering-state'
-import { hasMacosShell } from '../lib/shell'
+import { hasCameraRollStudio, hasMacosShell } from '../lib/shell'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
 import CameraRollFoldersSheet from './CameraRollFoldersSheet'
 import ScanProgress from './ScanProgress'
@@ -39,7 +39,6 @@ import type { RollEditor, RollPosition } from './RollStudio'
 import { PhotoChoices } from '../../app/components/events/PhotoChoices'
 import { GalleryMark, GalleryMarks, markedGroup } from '../../app/components/events/GalleryMarks'
 import { GalleryBasket, useBasketShortcut } from './GalleryBasket'
-declare const __ROLL_LAB__: boolean
 import { LibraryPlacesNav, type LibraryPlace } from '../../app/components/library/LibraryPlaces'
 import { LibraryTitle } from './LibraryRail'
 import { isDesktopRuntime, pickGalleryFolder } from '../lib/tauri'
@@ -148,7 +147,7 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
       if (status.folders && status.configured) setFoldersOpen(true)
       else void choose()
     }} disabled={busy} />
-    {typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ ? <ActionRow label="Visual search" control={
+    {hasCameraRollStudio() ? <ActionRow label="Visual search" control={
       <select aria-label="Visual search engine" value={enginePreference()}
         onChange={e => localStorage.setItem('roll.engine', (e.target as HTMLSelectElement).value)}>
         <option value="hybrid">Hybrid (default)</option>
@@ -402,7 +401,7 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
     onStatusChange?.(events.status)
   }, [events.status])
   const [example, setExample] = useState<{ id:string; lens:'Example'|'Discovery'; revision:number } | null>(null)
-  const experiment = typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ && !!owner
+  const experiment = hasCameraRollStudio() && !!owner
   const lab = experiment && events.scan && !events.busy && !events.stale
   const [editor, setEditor] = useState<RollEditor>()
   // The studio unmounts for every re-scan. Keep what it last said, so saved

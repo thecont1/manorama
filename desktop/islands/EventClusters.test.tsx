@@ -438,8 +438,8 @@ describe('Camera Roll controls', () => {
   })
 
   test('saved event groups survive a re-scan, and a merge made before the index opens says so', async () => {
-    const wasLab = globals.__ROLL_LAB__
-    globals.__ROLL_LAB__ = true
+    const wasMacShell = dom.document.documentElement.dataset.macosShell
+    dom.document.documentElement.dataset.macosShell = '1'
     const groups = [[second.coverItemId, first.coverItemId]]
     let opens = 0
     const openArgs: Record<string, unknown>[] = []
@@ -470,7 +470,8 @@ describe('Camera Roll controls', () => {
       // command would hold up whichever file runs next.
       fail?.(new Error('closed'))
       await settle()
-      globals.__ROLL_LAB__ = wasLab
+      if (wasMacShell === undefined) delete dom.document.documentElement.dataset.macosShell
+      else dom.document.documentElement.dataset.macosShell = wasMacShell
     }
   })
   test('reopening a collection keeps its matches and a note still being saved', async () => {

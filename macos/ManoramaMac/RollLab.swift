@@ -1,4 +1,3 @@
-#if ROLL_LAB
   import Foundation
   import CoreML
   import Vision
@@ -813,4 +812,3 @@
         { seen.insert(bursts[$0]!).inserted }.prefix(24))
     }
   }
-#endif

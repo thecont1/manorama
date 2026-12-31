@@ -16,12 +16,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG="${1:-debug}"
-EXPERIMENT=()
-export ROLL_LAB=0
-if [[ "${MANORAMA_ROLL_LAB:-0}" == 1 ]]; then
-  export ROLL_LAB=1
-  EXPERIMENT=(-DROLL_LAB native/CollectionSearch/Sources/CollectionSearch/*.swift)
-fi
+# The Camera Roll studio is part of the shell, not an experiment: its
+# sources compile unconditionally and its assets are required below.
+COLLECTION_SEARCH=(native/CollectionSearch/Sources/CollectionSearch/*.swift)
 case "$CONFIG" in
   # debug compiles without optimisation — the shell is thin enough that the
   # faster build is the better iteration loop; release stays -O for the
@@ -63,6 +60,12 @@ echo "==> staging the viewer bundle into the app resources"
 rm -rf "$APP/Resources/ViewerBundle"
 mkdir -p "$APP/Resources/ViewerBundle"
 cp -R desktop/dist/. "$APP/Resources/ViewerBundle/"
+
+echo "==> fetching the Camera Roll studio assets"
+# The studio's assets are required, pinned and fetched ahead of any use:
+# a build without them is not a smaller build, it is a broken one — and
+# the failure belongs here, before a long compile, not at assembly time.
+scripts/fetch-camera-roll-assets.sh
 
 echo "==> compiling the Swift app"
 # The app is assembled as a plain .app bundle rather than through an Xcode
@@ -125,7 +128,7 @@ fi
   -I "macos/Billing/.build/release" \
   -o "$BUILD_DIR/manorama" \
   "macos/Billing/.build/release/RevenueCat.o" \
-  "$APP"/*.swift "$CORE"/*.swift ${EXPERIMENT[@]+"${EXPERIMENT[@]}"}
+  "$APP"/*.swift "$CORE"/*.swift "${COLLECTION_SEARCH[@]}"
 
 # The Mach-O headers are the truth about what the compiler emitted: the
 # build fails if the minimum-OS version or the SDK it linked against does
@@ -149,20 +152,32 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/manorama" "$APP_BUNDLE/Contents/MacOS/manorama"
 cp -R "$APP/Resources/ViewerBundle" "$APP_BUNDLE/Contents/Resources/ViewerBundle"
-if [[ "$ROLL_LAB" == 1 ]]; then
-  CACHE="$HOME/.cache/manorama-c1"
-  RES="$APP_BUNDLE/Contents/Resources"
-  [[ "$(shasum -a 256 "$CACHE/overture-a.bin" | cut -d' ' -f1)" == fdb53951ae3a8d5d4772cf6832b2fc0646eecf56d15fe980cc1bbd78236d6438 ]]
-  [[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Manifest.json" | cut -d' ' -f1)" == 1f458a493d3f57c6cc62998e73371d706b2865876be66da1c4883e523c8b8da1 ]]
-  [[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Data/com.apple.CoreML/model.mlmodel" | cut -d' ' -f1)" == dee687641a6af29b3ec5ed562dc19286bde4b6e4bf9724fb9dc78355b27af2a3 ]]
-  [[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin" | cut -d' ' -f1)" == 8e79f262355bdfa4e5ee7f7f09f82b2c6fb8a94d82e616fb222e7389c9595337 ]]
-  gzip -dc "$CACHE/overture-a.bin" > "$RES/divisions.mp02"
-  [[ "$(shasum -a 256 "$RES/divisions.mp02" | cut -d' ' -f1)" == ac932443f7c7e76e17dc99d2ca07347147d249e7fbfea4a09cbc998ef7d5473b ]]
-  xcrun coremlcompiler compile "$CACHE/encoder.mlpackage" "$RES"
-  [[ -d "$RES/encoder.mlmodelc" ]] || { echo "FATAL: CoreML compilation produced no encoder.mlmodelc" >&2; exit 1; }
-  mkdir -p "$RES/RollLabLicenses"
-  cp scripts/collections/licenses/*.txt "$RES/RollLabLicenses/"
-fi
+CACHE="${MANORAMA_C1_CACHE:-$HOME/.cache/manorama-c1}"
+RES="$APP_BUNDLE/Contents/Resources"
+[[ "$(shasum -a 256 "$CACHE/overture-a.bin" | cut -d' ' -f1)" == fdb53951ae3a8d5d4772cf6832b2fc0646eecf56d15fe980cc1bbd78236d6438 ]]
+[[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Manifest.json" | cut -d' ' -f1)" == 1f458a493d3f57c6cc62998e73371d706b2865876be66da1c4883e523c8b8da1 ]]
+[[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Data/com.apple.CoreML/model.mlmodel" | cut -d' ' -f1)" == dee687641a6af29b3ec5ed562dc19286bde4b6e4bf9724fb9dc78355b27af2a3 ]]
+[[ "$(shasum -a 256 "$CACHE/encoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin" | cut -d' ' -f1)" == 8e79f262355bdfa4e5ee7f7f09f82b2c6fb8a94d82e616fb222e7389c9595337 ]]
+gzip -dc "$CACHE/overture-a.bin" > "$RES/divisions.mp02"
+[[ "$(shasum -a 256 "$RES/divisions.mp02" | cut -d' ' -f1)" == ac932443f7c7e76e17dc99d2ca07347147d249e7fbfea4a09cbc998ef7d5473b ]]
+xcrun coremlcompiler compile "$CACHE/encoder.mlpackage" "$RES"
+[[ -d "$RES/encoder.mlmodelc" ]] || { echo "FATAL: CoreML compilation produced no encoder.mlmodelc" >&2; exit 1; }
+mkdir -p "$RES/RollLabLicenses"
+cp scripts/collections/licenses/*.txt "$RES/RollLabLicenses/"
+# The bundle is not the shell without the studio: fail noisily rather than
+# ship a Camera Roll that silently cannot search.
+for required in encoder.mlmodelc divisions.mp02; do
+  [[ -e "$RES/$required" ]] || { echo "FATAL: the bundle is missing $required" >&2; exit 1; }
+done
+[[ -d "$RES/RollLabLicenses" ]] || { echo "FATAL: the bundle is missing RollLabLicenses" >&2; exit 1; }
+ls "$RES/RollLabLicenses/"*.txt >/dev/null 2>&1 || { echo "FATAL: RollLabLicenses holds no licence texts" >&2; exit 1; }
+# strings(1) on a Mach-O is brittle for one symbol, but roll_lab is a
+# command string the bridge matches literally — it survives as data in
+# every build, which is exactly what makes it a robust presence check.
+# grep without -q, output discarded: -q exits on the first match, and
+# under `set -o pipefail` the writer's SIGPIPE becomes a spurious failure.
+strings "$APP_BUNDLE/Contents/MacOS/manorama" | grep '^roll_lab$' >/dev/null \
+  || { echo "FATAL: the binary does not contain the roll_lab command" >&2; exit 1; }
 # RevenueCat's resource bundle (the privacy manifest and any lookup tables
 # the SDK resolves through Bundle.module). Static linking still compiles the
 # SPM-generated accessor into the object, and it searches the main bundle's

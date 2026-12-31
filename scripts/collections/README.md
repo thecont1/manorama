@@ -2,9 +2,9 @@
 
 ## Integrated Mac experiment
 
-Build with `MANORAMA_ROLL_LAB=1 scripts/build-macos.sh debug` for iteration,
-or the same flag with `scripts/build-macos.sh release` for the signed macOS
-artifact. The owner must
+Build with `scripts/build-macos.sh debug` for iteration, or
+`scripts/build-macos.sh release` for the signed macOS artifact — the studio
+is part of the shell in every build. The owner must
 connect a folder under Camera Roll; opening a More like this or Discovery
 search starts preparation. This build uses the
 compiled DINOv2-S model and Vision revision 2, not the review archive or its

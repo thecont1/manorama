@@ -54,7 +54,7 @@ encoder and Vision revision 2; no mobile or Tauri model is selected. Places
 may resolve embedded GPS against bundled data offline; display names must not
 change event identity.
 
-In the opt-in macOS Camera Roll lab, `roll_lab` opens a session on the
+In the macOS Camera Roll studio, `roll_lab` opens a session on the
 current verified scan and signed-in owner namespace. Subsequent calls require
 its opaque token. Only member ids, visit labels, counts and owner-authored
 collection data cross the boundary. Preparation starts itself: adding a folder or opening
@@ -64,9 +64,10 @@ pausable, bounded and resumable, and an explicit pause is the only thing
 that holds it back. Search never uses
 location except for explicit scope filters. Journal notes and edit decisions
 are not gallery metadata.
-The lab remains compile-time gated and platform-specific: macOS release
-builds include it only when the pinned resources, notices and licences are
-verified and bundled.
+The studio is platform-specific, never build-gated: macOS builds compile
+it unconditionally and fail unless the pinned resources, notices and
+licences are verified and bundled; other platforms never see it because
+the studio is a runtime no-op without the macOS shell.
 
 The Mac experiment opens on the reverse-chronological event wall labelled
 Photographs. Places, event pickers and collection walls group bursts within
