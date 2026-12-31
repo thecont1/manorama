@@ -243,7 +243,10 @@ final class FolderStore: ObservableObject {
     /// Stale bookmarks are renewed by `renewStaleBookmarks()`.
     func resolve(_ entry: Entry) -> URL? {
         guard let data = Data(base64Encoded: entry.bookmark) else { return nil }
-        guard let (url, _) = ScopedFolder.resolve(data, withoutMounting: true) else { return nil }
+        // A raw dump answers its own availability question, so resolving
+        // one must never spin a drive up for it; a gallery keeps the older
+        // behaviour of letting the system mount what the owner asked to see.
+        guard let (url, _) = ScopedFolder.resolve(data, withoutMounting: entry.isRawDump) else { return nil }
         return url
     }
 
@@ -256,7 +259,7 @@ final class FolderStore: ObservableObject {
         var changed = false
         for index in entries.indices {
             guard let data = Data(base64Encoded: entries[index].bookmark),
-                  let (url, stale) = ScopedFolder.resolve(data, withoutMounting: true),
+                  let (url, stale) = ScopedFolder.resolve(data, withoutMounting: entries[index].isRawDump),
                   stale,
                   let fresh = try? ScopedFolder.makeBookmark(for: url) else { continue }
             entries[index].bookmark = fresh.base64EncodedString()

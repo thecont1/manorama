@@ -337,7 +337,8 @@ final class RawDumpEventStore: @unchecked Sendable {
         // under a schema that no longer means what it says, and mixing a
         // foreign timeline into this one would produce events about a
         // camera roll nobody has here.
-        let reusable = !force && (existing?.matches(deviceId: deviceId, sourceId: sourceId) ?? false)
+        let compatible = existing?.matches(deviceId: deviceId, sourceId: sourceId) ?? false
+        let reusable = !force && compatible
         let configChanged = existing.map { reusable && $0.config != config } ?? false
         let labelChanged = existing.map { reusable && $0.source.label != label } ?? false
         // Events grouped under older rules are regrouped from the headers
@@ -360,8 +361,14 @@ final class RawDumpEventStore: @unchecked Sendable {
         // A folder may have been renamed since the last scan.
         base.source.label = label
         base.groupingVersion = EventClusterer.groupingVersion
-        var previous = reusable ? base.itemCache : [:]
-        var parked = reusable ? (base.parked ?? [:]) : [:]
+        // A forced walk rebuilds the active rows from disk, but it says
+        // nothing about a folder the walk cannot see: the cached rows are
+        // only ever wrong when the cache itself belongs to another device
+        // or anchor, which is what compatible already answers. Seeding
+        // both sides from it is also what lets a folder switched off since
+        // the last scan park its rows instead of losing them.
+        var previous = compatible ? (existing?.itemCache ?? [:]) : [:]
+        var parked = compatible ? (existing?.parked ?? [:]) : [:]
         let activeNamespaces = Set(sources.map(\.namespace))
         let inactiveNamespaces = declaredNamespaces.subtracting(activeNamespaces)
         var membershipMoved = false
@@ -492,7 +499,15 @@ final class RawDumpEventStore: @unchecked Sendable {
                 throw EventAssetSupportError.reselectionRequired
             }
         } catch {
-            deleteIndexLocked()
+            // The walk's answer cannot be trusted against a root that moved
+            // underneath it, but the answer that was here before it can:
+            // put it back rather than throwing every folder's cache away
+            // with the partial write.
+            if let existing {
+                try? write(existing)
+            } else {
+                deleteIndexLocked()
+            }
             throw error
         }
         remember(next)
@@ -568,7 +583,7 @@ enum RawDumpWire {
         ]
         if let folders = status.folders {
             reply["folders"] = folders.map { folder in
-                [
+                var row: [String: Any] = [
                     "id": folder.id,
                     "label": folder.label,
                     "location": folder.location,
@@ -577,6 +592,9 @@ enum RawDumpWire {
                     "needsReselection": folder.needsReselection,
                     "itemCount": folder.itemCount,
                 ]
+                if let namespace = folder.namespace { row["namespace"] = namespace }
+                if let path = folder.path { row["path"] = path }
+                return row
             }
         }
         return reply

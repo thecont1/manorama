@@ -204,8 +204,12 @@ public struct RawDumpFolderStatus: Codable, Sendable {
     public let isAvailable: Bool
     public let needsReselection: Bool
     public let itemCount: Int
+    /// The id namespace this folder owns — empty for the original bare one.
+    public let namespace: String?
+    /// Where the folder resolves right now; nil while it cannot be reached.
+    public let path: String?
 
-    public init(id: String, label: String, location: String, selected: Bool, isAvailable: Bool, needsReselection: Bool, itemCount: Int) {
+    public init(id: String, label: String, location: String, selected: Bool, isAvailable: Bool, needsReselection: Bool, itemCount: Int, namespace: String? = nil, path: String? = nil) {
         self.id = id
         self.label = label
         self.location = location
@@ -213,6 +217,8 @@ public struct RawDumpFolderStatus: Codable, Sendable {
         self.isAvailable = isAvailable
         self.needsReselection = needsReselection
         self.itemCount = itemCount
+        self.namespace = namespace
+        self.path = path
     }
 }
 

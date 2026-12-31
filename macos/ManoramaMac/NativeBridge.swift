@@ -1913,6 +1913,7 @@ final class NativeBridge {
         guard let entry = folderStore.add(folder: url) else {
             throw BridgeError.failed("that folder could not be remembered for access")
         }
+        let priorIdentity = entry.rawDumpRootIdentity
         guard let scopedURL = folderStore.startAccess(entry) else {
             throw BridgeError.failed("that folder could not be pinned as a Camera Roll folder")
         }
@@ -1924,6 +1925,17 @@ final class NativeBridge {
         }
         guard folderStore.markRawDump(entry.id, identity: scopedRoot.identity, volume: volumeUUID(for: scopedURL)) else {
             throw BridgeError.failed("that folder could not be pinned as a Camera Roll folder")
+        }
+        // A re-picked folder answering to a different identity is a
+        // different folder: rows cached under its namespace describe the
+        // one that was, and reusing them would dress strangers in its ids.
+        if let priorIdentity, priorIdentity != scopedRoot.identity,
+           // A folder with a prior identity was marked before, and marking
+           // is what assigns the namespace — so it is never nil here, and
+           // guessing the bare one would prune another folder's rows.
+           let namespace = entry.rawDumpNamespace {
+            let known = Set(folderStore.rawDumpEntries.compactMap(\.rawDumpNamespace))
+            try await offMain { self.rawDumpStore.pruneNamespaces([namespace], known: known) }
         }
         bumpRawDumpConfiguration()
         // The path is the catalogue's record of what the user chose; the
@@ -1954,11 +1966,6 @@ final class NativeBridge {
         return parent
     }
 
-    private func rawDumpItemCounts() -> [String: Int] {
-        rawDumpStore.itemCountsByNamespace(
-            knownNamespaces: Set(folderStore.rawDumpEntries.compactMap(\.rawDumpNamespace)))
-    }
-
     /// The cheap question: what is declared, switched on, reachable, and
     /// last learned.
     ///
@@ -1980,16 +1987,21 @@ final class NativeBridge {
                 folders: []
             ))
         }
-        let counts = (try? await offMain { self.rawDumpItemCounts() }) ?? [:]
+        // FolderStore is main-actor state: the count pass reads the
+        // namespaces captured here, not the store itself, off the actor.
+        let namespaces = Set(declared.compactMap(\.rawDumpNamespace))
+        let counts = (try? await offMain { self.rawDumpStore.itemCountsByNamespace(knownNamespaces: namespaces) }) ?? [:]
         var folders: [RawDumpFolderStatus] = []
         var anyActive = false
         for entry in declared {
             var available = false
             var reselection = false
+            var currentPath: String?
             if entry.rawDumpRootIdentity != nil {
                 do {
-                    if try openRawDumpSource(entry.id) != nil {
+                    if let source = try openRawDumpSource(entry.id) {
                         available = true
+                        currentPath = source.root.url.path
                     }
                 } catch let error as EventAssetSupportError {
                     if case .reselectionRequired = error { reselection = true }
@@ -2006,7 +2018,9 @@ final class NativeBridge {
                 selected: entry.rawDumpSelected,
                 isAvailable: available,
                 needsReselection: reselection,
-                itemCount: counts[namespace] ?? 0
+                itemCount: counts[namespace] ?? 0,
+                namespace: namespace,
+                path: currentPath
             ))
         }
         let summary = try? await offMain { self.rawDumpSummary() }
@@ -2134,7 +2148,9 @@ final class NativeBridge {
         bumpRawDumpConfiguration()
         for entry in entries { eventAssetRegistry.revokeSource(entry.id) }
         try? await offMain { self.rawDumpStore.deleteIndex() }
-        rawDumpWatcher.stop()
+        // A folder picked while the deletion was off the actor is a live
+        // declaration now — reconcile rather than blindly standing down.
+        syncRawDumpWatch()
     }
 
     /// The store call, out of the main actor's way.
@@ -2363,6 +2379,9 @@ final class NativeBridge {
         guard ids.allSatisfy({ active.resolve($0) != nil }) else {
             throw BridgeError.failed("copy_event_assets id is in a Camera Roll folder that is not connected")
         }
+        // Only the folders these ids came from answer for the copy: an
+        // unrelated drive leaving mid-copy must not fail it.
+        let usedSources = Set(ids.compactMap { active.resolve($0)?.source.entry.id })
         // The destination parent must be a root the user actually granted —
         // paths are lookup keys, bookmarks are grants.
         guard let parentURL = folderStore.grantIfKnown(parentPath) else {
@@ -2402,7 +2421,9 @@ final class NativeBridge {
                 )
             }
             do {
-                try confirmEventAssetSources(active)
+                for source in active.sources where usedSources.contains(source.entry.id) {
+                    try confirmEventAssetRoot(source)
+                }
             } catch {
                 // The copy cannot be vouched for against a root that moved:
                 // the gallery this operation owned leaves with the failure.
@@ -2422,6 +2443,7 @@ final class NativeBridge {
 
     private func confirmEventAssetRoot(_ source: EventAssetSource) throws {
         guard let current = folderStore.entries.first(where: { $0.id == source.entry.id && $0.isRawDump }),
+              current.rawDumpSelected,
               current.rawDumpRootIdentity == source.root.identity,
               source.root.isStillCurrent() else {
             throw BridgeError.failed("A Camera Roll folder changed during asset read")
