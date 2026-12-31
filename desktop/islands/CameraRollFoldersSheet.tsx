@@ -157,6 +157,10 @@ export default function CameraRollFoldersSheet({ open, status, client, onClose, 
   return <Sheet
     open={open}
     onClose={close}
+    // A close mid-mutation would report the pre-change state and skip the
+    // parent's refresh; busy clears in `run`'s finally, so dismissal is
+    // only ever held for the operation itself.
+    dismissible={!busy}
     title="Camera Roll folders"
     footer={<>
       <div class="roll-folder-add">

@@ -242,8 +242,12 @@ function CollectionSquare({
     if (!(side > 0)) return null
     // The scale-up cap keeps every frame inside the honest pixels of the
     // 2048px thumbnails — a bitmap is never rendered larger than itself.
+    // The floor is 1: rows are laid out exactly the square's width, so a
+    // cap below it is unsatisfiable rather than careful, and the solver
+    // answers null — a blank square over a populated collection. Scale 1
+    // is the cover-fill floor; the cap only ever binds above it.
     const honest = 2048 / (window.devicePixelRatio || 1)
-    return layoutSquareWall(aspects, side, 2, Math.min(2, honest / side))
+    return layoutSquareWall(aspects, side, 2, Math.min(2, Math.max(1, honest / side)))
   }, [side, aspectsKey])
   return (
     <span ref={node} class="roll-squarewall-wall">
@@ -563,6 +567,13 @@ export default function RollStudio({
     if (next?.lens && pausedFor.current && next.id !== pausedFor.current) {
       pausedFor.current = null
       setPausedBook(null)
+      // Opening another collection lifts the pause, but a run still
+      // winding down from that pause would otherwise end preparation with
+      // it: the effect that would restart the work fires while prepBusy
+      // is still set and never fires again. This is the same signal a
+      // Continue landing mid-run sends, and the finally honours it the
+      // same way.
+      if (prepBusy.current) continueRequested.current = true
     }
     reset()
     setBook(next)
@@ -1124,7 +1135,7 @@ export default function RollStudio({
   const prepTotal = session?.total ?? 0
   const prepReady = session?.ready ?? 0
   const prepIncomplete = session ? prepReady + (session.skipped ?? 0) < prepTotal : false
-  const prepLine = session && !book?.lens && (running || prepIncomplete || prepError) ? (
+  const prepLine = session && (!book?.lens || !included.length) && (running || prepIncomplete || prepError) ? (
     prepError ? (
       <p role="alert" class="roll-prep-alert">
         {prepError} {text('Try again', continuePreparation)}

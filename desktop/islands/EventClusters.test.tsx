@@ -1168,6 +1168,42 @@ describe('Camera Roll search feedback', () => {
     await settle()
   })
 
+  test('opening another collection while the paused run is still winding down restarts preparation', async () => {
+    const otherBook = {
+      id: '99999999-9999-4999-8999-999999999998', title: 'Other search', lens: 'Example',
+      ids: [second.coverItemId], seeds: [second.coverItemId], notes: {},
+    }
+    let prepareCalls = 0
+    const releases: ((value: { ready: number; total: number }) => void)[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(0, 3, [otherBook]) as T
+      if (args.action === 'prepare') {
+        prepareCalls += 1
+        if (prepareCalls === 1) return { ready: 1, total: 3 } as T
+        return new Promise<T>((resolve) => releases.push((value) => resolve(value as T)))
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      if (args.action === 'save') return { journal: { books: args.book && (args.book as { id?: string }).id !== otherBook.id ? [otherBook, args.book] : [otherBook], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => !!button('Pause') && releases.length === 1)
+    click(button('Pause'))
+    // The book opens while the winding-down run is still busy — the exact
+    // ordering that used to stall preparation for good.
+    click(button('Other search'))
+    // Let the book-open effect flush while the winding-down run is still
+    // busy — the ordering the browser produces, where the pause-clearing
+    // render lands long before the pending batch reply.
+    await settle()
+    releases[0]({ ready: 1, total: 3 })
+    await until(() => prepareCalls === 3)
+    releases[1]?.({ ready: 3, total: 3 })
+    await settle()
+  })
+
   test('searching, empty results, and a failed search all have visible states and Try again retries', async () => {
     const searches: { resolve: (value: { ids: string[] }) => void; reject: (error: Error) => void }[] = []
     const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {

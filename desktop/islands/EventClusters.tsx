@@ -447,6 +447,16 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   const validSelection = selected !== null && selected.revision === events.sourceRevision
     && events.status?.configured === true && events.status.isAvailable
   useEffect(() => { if (selected && !validSelection) setSelected(null) }, [validSelection])
+  // A volumes refresh deliberately keeps the revision so an open viewer
+  // survives a drive coming and going — but only while the drive takes
+  // none of the viewer's members with it. A group still listing
+  // photographs the scan no longer holds is navigation into reads that
+  // can only fail, so the viewer closes exactly when its members leave.
+  useEffect(() => {
+    if (!selected || !events.scan) return
+    const present = new Set(events.scan.clusters.flatMap((cluster) => cluster.itemIds as string[]))
+    if ((selected.cluster.itemIds as string[]).some((id) => !present.has(id))) setSelected(null)
+  }, [events.scan])
   const [folderBusy, setFolderBusy] = useState(false)
   const [foldersOpen, setFoldersOpen] = useState(false)
   const groups = useMemo(

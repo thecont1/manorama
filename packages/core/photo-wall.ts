@@ -295,7 +295,13 @@ export const layoutSquareWall = (
       // render, so a wall too short to scale into the square costs its
       // uncapped ratio and never wins by accident.
       const cost = Math.max(total / side, side / total)
-      const scale = Math.min(maxScale, Math.max(1, side / total))
+      // The seams keep their own width at every scale, so the scaling
+      // budget is the square less the seams, divided across the
+      // photographs alone — scaling by side/total would grow the frames
+      // as though the seams grew too, and the wall would always fall a
+      // few pixels short of the fill it solved for.
+      const seams = (rows.length - 1) * gap
+      const scale = Math.min(maxScale, Math.max(1, (side - seams) / (total - seams)))
       const heights = rows.map((row) => row.height * scale)
       candidates.push({
         rows,
@@ -336,7 +342,8 @@ export const layoutSquareWall = (
     }
   }
 
-  const scale = Math.min(maxScale, Math.max(1, side / best.total))
+  const bestSeams = (best.rows.length - 1) * gap
+  const scale = Math.min(maxScale, Math.max(1, (side - bestSeams) / (best.total - bestSeams)))
   // The scale grows the photographs; the seam keeps its own width throughout.
   const boxes: WallBox[] = []
   let y = 0
