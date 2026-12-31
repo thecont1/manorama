@@ -238,6 +238,21 @@ describe('handleDownloads', () => {
     expect(history.headers.get('cache-control')).toBe('public, max-age=300')
   })
 
+  test('camera-roll studio assets serve short-cached, nested paths stay refused', async () => {
+    const env = envWith({
+      'camera-roll/encoder-v1.mlpackage.tar.gz': fakeObject('camera-roll/encoder-v1.mlpackage.tar.gz', 'encoder', 'application/gzip'),
+    })
+    const encoder = await handleDownloads(req('/camera-roll/encoder-v1.mlpackage.tar.gz'), env)
+    expect(encoder.status).toBe(200)
+    expect(encoder.headers.get('cache-control')).toBe('public, max-age=300')
+    expect(await encoder.text()).toBe('encoder')
+    // The allowlist is one flat segment: a nested path is not an asset key.
+    const nested = await handleDownloads(req('/camera-roll/nested/encoder.tar.gz'), env)
+    expect(nested.status).toBe(404)
+    const missing = await handleDownloads(req('/camera-roll/not-there.tar.gz'), env)
+    expect(missing.status).toBe(404)
+  })
+
   test('platform shortcuts redirect to content-keyed installer URLs', async () => {
     const redirectEnv = envWith({
       'latest.json': objects['latest.json'],
