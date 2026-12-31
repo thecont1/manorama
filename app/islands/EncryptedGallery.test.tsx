@@ -24,6 +24,7 @@ let previousHTMLElement: unknown
 let previousMutationObserver: unknown
 let previousRaf: unknown
 let previousCaf: unknown
+let previousSvgElement: unknown
 
 type Frame = { id: number; callback: FrameRequestCallback }
 let frames: Frame[] = []
@@ -76,6 +77,7 @@ beforeAll(() => {
   previousMutationObserver = globals.MutationObserver
   previousRaf = globals.requestAnimationFrame
   previousCaf = globals.cancelAnimationFrame
+  previousSvgElement = globals.SVGElement
 })
 
 afterAll(() => {
@@ -88,6 +90,7 @@ afterAll(() => {
   globals.MutationObserver = previousMutationObserver
   globals.requestAnimationFrame = previousRaf
   globals.cancelAnimationFrame = previousCaf
+  globals.SVGElement = previousSvgElement
 })
 
 const freshDom = () => {
@@ -97,6 +100,7 @@ const freshDom = () => {
   globals.localStorage = dom.localStorage
   globals.sessionStorage = dom.sessionStorage
   globals.HTMLElement = dom.HTMLElement
+  globals.SVGElement = dom.SVGElement
   globals.MutationObserver = dom.MutationObserver
   globals.requestAnimationFrame = ((callback: FrameRequestCallback) => {
     const id = nextFrameId++
