@@ -78,6 +78,15 @@ encoder_ok() {
 if [[ -e "$ENCODER" ]]; then
   encoder_ok || fatal "$ENCODER is present but its contents do not match the pins — refusing to overwrite it; move it aside or correct it by hand"
 else
+  # The check above and the install below must be one critical section:
+  # two concurrent runs both pass it, and the loser's mv would nest its
+  # package inside the winner's directory. mkdir is the atomic primitive.
+  lockdir="$CACHE/.encoder-install.lock"
+  while ! mkdir "$lockdir" 2>/dev/null; do sleep 1; done
+  # Every fatal and exit inside the section must still drop the lock, or
+  # one failed download deadlocks every later run.
+  release_encoder_lock() { rm -rf "$lockdir"; }
+  trap release_encoder_lock EXIT
   stage_dir="$(mktemp -d "$CACHE/.encoder-fetch.XXXXXX")"
   if ! curl -fsSL --no-progress-meter -o "$stage_dir/encoder.tar.gz" "$BASE/camera-roll/encoder-v1.mlpackage.tar.gz"; then
     rm -rf "$stage_dir"
@@ -106,8 +115,20 @@ else
     rm -rf "$stage_dir"
     exit 1
   fi
-  mv "$stage_dir/encoder.mlpackage" "$ENCODER"
-  rm -rf "$stage_dir"
+  # A run that waited out the lock finds the winner's package already in
+  # place: the pins are the same for every run, so that package is this
+  # package — discard the staging copy rather than move anything.
+  if [[ -e "$ENCODER" ]]; then
+    rm -rf "$stage_dir"
+    encoder_ok || fatal "$ENCODER is present but its contents do not match the pins — refusing to overwrite it; move it aside or correct it by hand"
+  elif mv "$stage_dir/encoder.mlpackage" "$ENCODER" 2>/dev/null; then
+    rm -rf "$stage_dir"
+  else
+    rm -rf "$stage_dir"
+    fatal "the verified encoder package could not be installed to $ENCODER"
+  fi
+  rm -rf "$lockdir"
+  trap - EXIT
 fi
 
 echo "camera roll assets verified in $CACHE"
