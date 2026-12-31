@@ -171,13 +171,16 @@ for required in encoder.mlmodelc divisions.mp02; do
 done
 [[ -d "$RES/RollLabLicenses" ]] || { echo "FATAL: the bundle is missing RollLabLicenses" >&2; exit 1; }
 ls "$RES/RollLabLicenses/"*.txt >/dev/null 2>&1 || { echo "FATAL: RollLabLicenses holds no licence texts" >&2; exit 1; }
-# strings(1) on a Mach-O is brittle for one symbol, but roll_lab is a
-# command string the bridge matches literally — it survives as data in
-# every build, which is exactly what makes it a robust presence check.
-# grep without -q, output discarded: -q exits on the first match, and
-# under `set -o pipefail` the writer's SIGPIPE becomes a spurious failure.
-strings "$APP_BUNDLE/Contents/MacOS/manorama" | grep '^roll_lab$' >/dev/null \
-  || { echo "FATAL: the binary does not contain the roll_lab command" >&2; exit 1; }
+# The presence check watches the studio's engine identifier rather than the
+# roll_lab command string: Swift strings are length-delimited, so the linker
+# lawfully merges the command's bytes into the prefix of
+# roll_lab_retire_import and an anchored match fails on a healthy binary.
+# Substring search survives merging — the bytes either exist contiguously or
+# the feature is genuinely absent. grep without -q, output discarded: -q
+# exits on the first match, and under `set -o pipefail` the writer's SIGPIPE
+# becomes a spurious failure.
+strings "$APP_BUNDLE/Contents/MacOS/manorama" | grep -F 'dino-s14+vision2' >/dev/null \
+  || { echo "FATAL: the binary does not contain the Camera Roll studio" >&2; exit 1; }
 # RevenueCat's resource bundle (the privacy manifest and any lookup tables
 # the SDK resolves through Bundle.module). Static linking still compiles the
 # SPM-generated accessor into the object, and it searches the main bundle's
