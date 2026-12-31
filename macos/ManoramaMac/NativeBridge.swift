@@ -1965,7 +1965,7 @@ final class NativeBridge {
            // guessing the bare one would prune another folder's rows.
            let namespace = entry.rawDumpNamespace {
             let known = Set(folderStore.rawDumpEntries.compactMap(\.rawDumpNamespace))
-            try await offMain { self.rawDumpStore.pruneNamespaces([namespace], known: known) }
+            try await offMain { try self.rawDumpStore.pruneNamespaces([namespace], known: known) }
         }
         bumpRawDumpConfiguration()
         // The path is the catalogue's record of what the user chose; the
