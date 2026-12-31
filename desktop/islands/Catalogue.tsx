@@ -2536,6 +2536,34 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     })
   }
 
+  // The CameraRoll surface forwards its status while it is mounted, but a
+  // drive does not wait for the surface: unplugging and replugging while
+  // the Library is showing must re-point the linked records all the same,
+  // or a gallery opened in that window serves from a path the drive no
+  // longer answers to. The listener is the catalogue's own — volume
+  // events are the shell's broadcast, and the re-pointing is idempotent,
+  // so both paths firing together costs nothing.
+  const refreshReferencedRootsRef = useRef(refreshReferencedRoots)
+  refreshReferencedRootsRef.current = refreshReferencedRoots
+  useEffect(() => {
+    if (!session) return
+    let active = true
+    let off: (() => void) | undefined
+    void eventClusteringClient().changes((reason) => {
+      if (!active || reason !== 'volumes') return
+      void getRawDumpStatus()
+        .then((status) => { if (active) refreshReferencedRootsRef.current(status) })
+        .catch(() => {})
+    }).then((unsub) => {
+      if (!active) { unsub(); return }
+      off = unsub
+    }).catch(() => {})
+    return () => {
+      active = false
+      off?.()
+    }
+  }, [session])
+
   /** Registration tail for a linked Camera Roll creation. Nothing copies:
    *  the record is the frozen selection itself, and serving resolves the
    *  scan ids through the lease window when the gallery opens. */
