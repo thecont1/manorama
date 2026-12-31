@@ -301,9 +301,11 @@ publish a cancelled copy.
 
 Semantics shared by the shells:
 
-* **`pick_raw_dump_root`** replaces any previous raw dump. macOS opens the
-  `NSOpenPanel`, marks one `FolderStore.Entry` as the dump, clears the flag on
-  every other entry and persists a security-scoped bookmark. Tauri accepts only
+* **`pick_raw_dump_root`** on macOS adds one dump declaration — or re-pins an
+  existing one — and leaves the other declarations unchanged; only shells
+  without multi-folder support replace the previous dump. macOS opens the
+  `NSOpenPanel`, marks one `FolderStore.Entry` as a dump and persists a
+  security-scoped bookmark. Tauri accepts only
   a directory returned by its native picker, rejects gallery roots and aliases
   before committing, and stores a Rust-only declaration plus separate dump
   approval provenance. That provenance never enters the gallery `roots.json`
