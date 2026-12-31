@@ -217,6 +217,36 @@ enum OfflineSnapshotValidator {
     }
 }
 
+/// Rate limiting for scan progress emissions. The final count always gets
+/// through; intermediate chunks are capped at roughly ten a second.
+private final class ScanProgressGate {
+    private let lock = NSLock()
+    private var last = Date.distantPast
+
+    func emit(done: Int, total: Int, send: (Int, Int) -> Void) {
+        lock.lock()
+        let now = Date()
+        if done != total && now.timeIntervalSince(last) < 0.1 {
+            lock.unlock()
+            return
+        }
+        last = now
+        lock.unlock()
+        send(done, total)
+    }
+}
+
+/// The target one contextual choice menu needs while `popUp` is blocking:
+/// the chosen row is known by the time the call returns, with no delegate
+/// or run-loop state escaping the menu.
+private final class ChoiceMenuSelection: NSObject {
+    var chosen: Int?
+
+    @objc func choose(_ sender: NSMenuItem) {
+        chosen = sender.tag
+    }
+}
+
 /// - the private files are a fixed allowlist, not a general write primitive.
 ///
 /// The vault's storage and its keys live here rather than in JavaScript:
@@ -1022,6 +1052,9 @@ final class NativeBridge {
 
         case "share_post":
             return try sharePost(args)
+
+        case "show_choice_menu":
+            return try await showChoiceMenu(args)
 
         case "plugin:deep-link|get_current":
             // installDesktopAuth awaits both deep-link subscriptions before
@@ -1834,6 +1867,7 @@ final class NativeBridge {
     /// The event name the page subscribes to for "the dump changed".
     /// Emitted by the filesystem watcher; nothing else emits it.
     static let rawDumpChangedEvent = "manorama://raw-dump-changed"
+    static let rawDumpProgressEvent = "manorama://raw-dump-progress"
 
     /*
      * The four commands the events page is built on.
@@ -1959,11 +1993,15 @@ final class NativeBridge {
 
     private func displayLocation(for entry: FolderStore.Entry) -> String {
         guard let url = folderStore.resolve(entry) else { return entry.name }
-        let parent = url.deletingLastPathComponent().path
+        // The folder's own path, not its parent: "Camera Roll — ~/Desktop"
+        // reads as though Desktop itself were the dump, because the name
+        // does not obviously complete the path. The owner misread it that
+        // way on the first real add, so the row spells the folder out.
+        let path = url.path
         let home = getpwuid(getuid()).pointee.pw_dir.map { String(cString: $0) } ?? NSHomeDirectory()
-        if parent == home { return "~" }
-        if parent.hasPrefix(home + "/") { return "~" + parent.dropFirst(home.count) }
-        return parent
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
     }
 
     /// The cheap question: what is declared, switched on, reachable, and
@@ -2062,6 +2100,7 @@ final class NativeBridge {
             RawDumpScanSource(entryId: $0.entry.id, namespace: $0.namespace, root: $0.root, label: $0.entry.name)
         }
         let declaredNamespaces = active.declaredNamespaces
+        let progressGate = ScanProgressGate()
         let outcome: RawDumpScanOutcome
         do {
             outcome = try await offMain {
@@ -2079,7 +2118,16 @@ final class NativeBridge {
                         if self.rawDumpRevision() != revision {
                             throw BridgeError.failed("Camera Roll folders changed during the scan")
                         }
-                    }
+                    },
+                    onProgress: { done, total in
+                        guard total > 0 else { return }
+                        progressGate.emit(done: done, total: total) { done, total in
+                            Task { @MainActor [self] in
+                                self.emitRawDumpProgress(done: done, total: total)
+                            }
+                        }
+                    },
+                    shouldContinue: { self.rawDumpRevision() == revision }
                 )
             }
             try confirmEventAssetSources(active)
@@ -2161,7 +2209,9 @@ final class NativeBridge {
         sourceId: String,
         label: String,
         force: Bool,
-        validate: @escaping () throws -> Void
+        validate: @escaping () throws -> Void,
+        onProgress: ((Int, Int) -> Void)? = nil,
+        shouldContinue: (() -> Bool)? = nil
     ) throws -> RawDumpScanOutcome {
         try rawDumpStore.scan(
             sources: sources,
@@ -2170,7 +2220,9 @@ final class NativeBridge {
             sourceId: sourceId,
             label: label,
             force: force,
-            validate: validate
+            validate: validate,
+            onProgress: onProgress,
+            shouldContinue: shouldContinue
         )
     }
 
@@ -2543,6 +2595,14 @@ final class NativeBridge {
         rawDumpChanged(reason: "volumes")
     }
 
+    /// Scan progress is a transient progress report, not a filesystem-change
+    /// nudge: only a page already listening for it receives the count.
+    private func emitRawDumpProgress(done: Int, total: Int) {
+        guard webView != nil else { return }
+        guard pageListeners[Self.rawDumpProgressEvent, default: 0] > 0 else { return }
+        emitShellEvent(Self.rawDumpProgressEvent, ["done": done, "total": total], armed: "true")
+    }
+
     /// The watcher's nudge. It scans nothing and decides nothing: it says
     /// the folders are no longer necessarily what the cache describes, and
     /// the page chooses whether to refresh.
@@ -2574,6 +2634,70 @@ final class NativeBridge {
 
     var rawDumpWatchedRoots: [String] {
         rawDumpWatcher.watchedRoots
+    }
+
+    /// Pop the shared choice menu as a real Mac menu. The page speaks CSS
+    /// pixels; the web view speaks points scaled by pageZoom × magnification.
+    static func choiceMenuPoint(cssX x: Double, cssY y: Double, scale: CGFloat, boundsHeight: CGFloat, isFlipped: Bool) -> NSPoint {
+        // WKWebView is flipped, so its y axis already runs top-down like the
+        // DOM's; only an unflipped host would need the inversion.
+        NSPoint(
+            x: CGFloat(x) * scale,
+            y: isFlipped ? CGFloat(y) * scale : boundsHeight - CGFloat(y) * scale
+        )
+    }
+
+    private func showChoiceMenu(_ args: [String: Any]) async throws -> Int? {
+        guard let rawItems = args["items"] as? [Any], (1...40).contains(rawItems.count),
+              let x = args["x"] as? Double, x.isFinite,
+              let y = args["y"] as? Double, y.isFinite else {
+            throw BridgeError.badArguments("show_choice_menu needs items, x and y")
+        }
+        var labels: [String?] = []
+        var selectable = 0
+        for raw in rawItems {
+            if raw is NSNull {
+                labels.append(nil)
+                continue
+            }
+            guard let label = raw as? String, label.count <= 200 else {
+                throw BridgeError.badArguments("show_choice_menu items must be labels or separators")
+            }
+            labels.append(label)
+            selectable += 1
+        }
+        guard selectable > 0 else {
+            throw BridgeError.badArguments("show_choice_menu needs a selectable item")
+        }
+        guard let view = webView else { return nil }
+        let scale = max(view.pageZoom * view.magnification, 0.01)
+        let point = NativeBridge.choiceMenuPoint(
+            cssX: x, cssY: y, scale: scale,
+            boundsHeight: view.bounds.height, isFlipped: view.isFlipped
+        )
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { [weak self] in
+                guard self != nil, let view = self?.webView, view.window != nil else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let menu = NSMenu()
+                menu.autoenablesItems = false
+                let target = ChoiceMenuSelection()
+                for (index, label) in labels.enumerated() {
+                    if let label {
+                        let item = NSMenuItem(title: label, action: #selector(ChoiceMenuSelection.choose(_:)), keyEquivalent: "")
+                        item.target = target
+                        item.tag = index
+                        menu.addItem(item)
+                    } else {
+                        menu.addItem(.separator())
+                    }
+                }
+                menu.popUp(positioning: nil, at: point, in: view)
+                continuation.resume(returning: target.chosen)
+            }
+        }
     }
 
     /// Open a granted root in Finder ("Open folder" on a gallery card).

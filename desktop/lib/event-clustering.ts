@@ -22,6 +22,7 @@ export type RawDumpBridge = {
 }
 
 export const RAW_DUMP_CHANGED_EVENT = 'manorama://raw-dump-changed'
+export const RAW_DUMP_PROGRESS_EVENT = 'manorama://raw-dump-progress'
 
 const tauriBridge = (): RawDumpBridge => ({
   invoke: async (command, args) => {
@@ -143,6 +144,26 @@ export const onRawDumpChanged = async (
   }
 }
 
+export const onRawDumpProgress = async (
+  handler: (progress: { done: number; total: number }) => void,
+  bridge: RawDumpBridge = tauriBridge(),
+): Promise<() => void> => {
+  if (!bridge.listen) return () => {}
+  try {
+    const unlisten = await bridge.listen(RAW_DUMP_PROGRESS_EVENT, (payload) => {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+      const done = (payload as { done?: unknown }).done
+      const total = (payload as { total?: unknown }).total
+      if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total)
+        || (done as number) < 0 || (total as number) <= 0 || (done as number) > (total as number)) return
+      handler({ done: done as number, total: total as number })
+    })
+    return () => { try { unlisten() } catch { /* a dead emitter must not stall teardown */ } }
+  } catch {
+    return () => {}
+  }
+}
+
 export const eventAssetSrc = (url: string | null): string | null =>
   isEventAssetLeaseUrl(url) ? url : null
 
@@ -203,6 +224,7 @@ export const createEventClustering = (
       await bridge.invoke('rotate_event_asset', { id })
     },
     async changes(listener: (reason: string) => void) { return onRawDumpChanged(listener, bridge) },
+    async progress(listener: (progress: { done: number; total: number }) => void) { return onRawDumpProgress(listener, bridge) },
     close() { generation++ },
   }
 }

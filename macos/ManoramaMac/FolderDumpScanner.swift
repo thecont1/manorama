@@ -211,22 +211,50 @@ enum FolderDumpScanner {
     }
 
     /// Chunked reads keep ImageIO memory bounded while preserving the walk's deterministic order.
-    static func ingestMany(_ files: [DumpedFile]) -> [DumpIngest] {
+    static func ingestMany(
+        _ files: [DumpedFile],
+        onProgress: ((Int, Int) -> Void)? = nil,
+        shouldContinue: (() -> Bool)? = nil
+    ) throws -> [DumpIngest] {
         let chunkSize = 128
-        guard files.count > chunkSize else { return autoreleasepool { files.map(ingest) } }
+        guard files.count > chunkSize else {
+            guard shouldContinue?() != false else {
+                throw BridgeError.failed("Camera Roll folders changed during the scan")
+            }
+            let values = autoreleasepool { files.map(ingest) }
+            if !files.isEmpty { onProgress?(files.count, files.count) }
+            guard shouldContinue?() != false else {
+                throw BridgeError.failed("Camera Roll folders changed during the scan")
+            }
+            return values
+        }
         let chunkCount = (files.count + chunkSize - 1) / chunkSize
         let workerCount = min(8, ProcessInfo.processInfo.activeProcessorCount, chunkCount)
         var chunks = [[DumpIngest]?](repeating: nil, count: chunkCount)
         let lock = NSLock()
+        var completed = 0
+        var stopped = false
         DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
             for chunk in stride(from: worker, to: chunkCount, by: workerCount) {
+                lock.lock()
+                let stop = stopped || shouldContinue?() == false
+                if stop { stopped = true }
+                lock.unlock()
+                if stop { continue }
                 let start = chunk * chunkSize
                 let end = min(start + chunkSize, files.count)
                 let values = autoreleasepool { files[start..<end].map(ingest) }
                 lock.lock()
                 chunks[chunk] = values
+                completed += 1
+                let done = min(completed * chunkSize, files.count)
+                if shouldContinue?() == false { stopped = true }
+                onProgress?(done, files.count)
                 lock.unlock()
             }
+        }
+        guard !stopped, shouldContinue?() != false else {
+            throw BridgeError.failed("Camera Roll folders changed during the scan")
         }
         return chunks.flatMap { $0 ?? [] }
     }

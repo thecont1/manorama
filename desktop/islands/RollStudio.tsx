@@ -11,7 +11,7 @@ import type { EventClusteringClient, EventPhoto } from '../lib/event-clustering'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
 import { GalleryMark } from '../../app/components/events/GalleryMarks'
 
-import { PhotoChoices, type Explore } from '../../app/components/events/PhotoChoices'
+import { PhotoChoices, useChoiceMenu, type Choices, type Explore } from '../../app/components/events/PhotoChoices'
 import { Sheet } from '../../app/components/ui/Sheet'
 
 import { indexStacks, leadFrame, wallStacks, type StackIndex } from '../../app/components/events/roll-stacks'
@@ -294,7 +294,7 @@ export default function RollStudio({
   const [showKeptFrames, setShowKeptFrames] = useState(false)
   const [rail, setRail] = useState<HTMLElement | null>(null)
   const [pass, refine] = useState(0)
-  const [editor, edit] = useState<{ id?: string; text: string } | null>(null)
+  const [editor, edit] = useState<{ book: Book; id?: string; text: string } | null>(null)
   const [failed, retry] = useState<Book | null>(null)
   const [message, say] = useState('')
   const [searchError, setSearchError] = useState('')
@@ -308,6 +308,7 @@ export default function RollStudio({
   const [lastPass, setLastPass] = useState<string | null>(null)
   const [stackBusy, setStackBusy] = useState(false)
   const [notice, notify] = useState('')
+  const [draftVersion, setDraftVersion] = useState(0)
   const editing = useRef(false)
   const preserve = useRef<string[]>([])
   const live = useRef(true),
@@ -317,12 +318,13 @@ export default function RollStudio({
   const queuedSearch = useRef<boolean | null>(null)
   const searchNow = useRef<((append: boolean) => Promise<void>) | undefined>(undefined)
   const prepBusy = useRef(false)
+  const prepDoneKey = useRef('')
+  const prepFailed = useRef(false)
   const continueRequested = useRef(false)
   const pausedFor = useRef<string | null>(null)
   const preparationBook = useRef<string | null>(null)
   const firstPreparedSearch = useRef<string | null>(null)
   const opening = useRef(0)
-  const autoStarted = useRef<number | null>(null)
   const members = useMemo(
     () => new Map(clusters.flatMap((e) => e.itemIds.map((id) => [id, e] as const))),
     [clusters]
@@ -405,6 +407,9 @@ export default function RollStudio({
     say('')
     setSearchError('')
     setPrepError('')
+    // A failure latches only for the view that saw it: navigating away and
+    // back retries preparation once instead of saying "preparing" forever.
+    prepFailed.current = false
     edit(null)
     setLastPass(null)
     setLimit(24)
@@ -434,7 +439,8 @@ export default function RollStudio({
   }
   function store(next: Book) {
     drafts.current.set(next.id, next)
-    setBook(next)
+    if (book?.id === next.id) setBook(next)
+    setDraftVersion((n) => n + 1)
     writes.current = writes.current.then(async () => {
       try {
         const { journal } = await call<{ journal: Journal }>('save', { book: next })
@@ -584,15 +590,20 @@ export default function RollStudio({
     const incomplete = session.ready + (session.skipped ?? 0) < session.total
     if (!incomplete || session.ready > 0) requestSearch(false)
   }, [book?.id, book?.lens, book?.area, feedback, pass, prepDone, engine, session?.token])
+  // Preparation is not a decision the owner should have to make: adding a
+  // folder starts it, opening the roll continues it, and only an explicit
+  // Pause says otherwise. A failure still waits for its own retry rather
+  // than looping, and a busy run is left alone rather than re-entered.
   useEffect(() => {
-    if (!book?.lens || !session || !included.length) return
+    if (!session) return
     if (session.ready + (session.skipped ?? 0) >= session.total) return
-    if (pausedFor.current === book.id) return
-    if (autoStarted.current === opening.current) return
-    autoStarted.current = opening.current
-    preparationBook.current = book.id
+    // The completion marker is synchronous: a render still carrying the
+    // pre-completion counts must not start a second run while the first
+    // one's final state update is on its way.
+    if (prepDoneKey.current === `${session.token}:${session.total}`) return
+    if (pausedFor.current || prepBusy.current || prepError || prepFailed.current) return
     void prepare()
-  }, [book?.id, book?.lens, session?.token, session?.ready, session?.skipped, session?.total])
+  }, [book?.id, pausedBook, session?.token, session?.ready, session?.skipped, session?.total, prepError])
   async function prepare() {
     if (prepBusy.current) {
       // A Continue landing while the first run waits on its wall reply
@@ -610,6 +621,11 @@ export default function RollStudio({
     let complete = false
     try {
       while (run.current && live.current) {
+        const settled = sessionNow.current
+        if (settled && prepDoneKey.current === `${settled.token}:${settled.total}`) {
+          complete = true
+          break
+        }
         if (latest.current?.lens) preparationBook.current = latest.current.id
         const c = await call<Counts>('prepare', { seeds: (latest.current?.ids ?? []).filter((id) => members.has(id)).slice(0, 20) })
         if (!live.current) break
@@ -620,6 +636,7 @@ export default function RollStudio({
           requestSearch(false)
         }
         if (c.ready + (c.skipped ?? 0) >= c.total) {
+          prepDoneKey.current = `${settled?.token ?? ''}:${c.total}`
           complete = true
           break
         }
@@ -630,6 +647,7 @@ export default function RollStudio({
       }
       if (complete && live.current) setPrepDone((n) => n + 1)
     } catch {
+      prepFailed.current = true
       if (live.current) setPrepError('Preparation stopped. Check Vault space, then try again.')
     } finally {
       run.current = false
@@ -643,12 +661,14 @@ export default function RollStudio({
   }
   function pausePreparation() {
     run.current = false
-    const id = book?.id ?? preparationBook.current
-    if (!id) return
+    // Away from any search the pause still needs a key — 'roll' is the
+    // whole-library preparation the owner is looking at.
+    const id = book?.id ?? preparationBook.current ?? 'roll'
     pausedFor.current = id
     setPausedBook(id)
   }
   function continuePreparation() {
+    prepFailed.current = false
     pausedFor.current = null
     setPausedBook(null)
     setPrepError('')
@@ -738,7 +758,7 @@ export default function RollStudio({
       geoBoundaries, Esri Community Maps contributors and LINZ (CC BY 4.0).
     </p>
   )
-  const books = session?.journal.books ?? []
+  const books = useMemo(() => session?.journal.books.map((b) => drafts.current.get(b.id) ?? b) ?? [], [session?.journal.books, draftVersion])
   const roots = session?.places ?? []
   const stackIndex = useMemo(() => indexStacks(session?.stacks, session?.covers), [session?.stacks, session?.covers])
   useEffect(() => {
@@ -784,6 +804,62 @@ export default function RollStudio({
   const resultGesture = useStackGesture(controls, results)
   const keptGroups = useMemo(() => wallStacks(included, stackIndex), [included, stackIndex])
   const kept = showKeptFrames ? included : keptGroups.map(group => leadFrame(group, stackIndex))
+  const collectionMenu = useChoiceMenu('Collection options')
+  const [menuBook, setMenuBook] = useState<string | null>(null)
+  function bookChoices(source: Book): Choices {
+    const current = drafts.current.get(source.id) ?? source
+    const available = current.ids.filter((id) => members.has(id))
+    const missingMembers = available.length !== current.ids.length
+    const choices: Choices = []
+    if (book?.id !== current.id) choices.push(['Open collection', () => openBook(current)])
+    choices.push(null, ['Rename…', () => edit({ book: current, text: current.title })], null)
+    if (available.length && !missingMembers) {
+      const discovery = current.lens === 'Discovery'
+      const switchLens = () => {
+        show([])
+        // Store before opening: openBook reads drafts.current, and a
+        // store after it would leave the old lens open through a stale
+        // book?.id closure.
+        store({ ...current, lens: discovery ? 'Example' : 'Discovery' })
+        if (book?.id !== current.id) openBook(drafts.current.get(current.id) ?? current)
+      }
+      choices.push(
+        ['Start a variation', () => begin(available, 'Discovery', true)],
+        [discovery ? 'Follow the original example' : 'Discovery', switchLens],
+        null,
+        ['Mark collection for gallery', () => onMark([...new Set([...marked, ...available])])]
+      )
+      if (marked.length) choices.push(['Add marked', () => store({ ...current, ids: [...new Set([...current.ids, ...marked])] })])
+    }
+    return choices
+  }
+  function openCollectionChoices(current: Book, event: { type?: string; clientX?: number; clientY?: number; preventDefault: () => void; stopPropagation?: () => void; currentTarget: EventTarget | null }, trigger?: HTMLElement) {
+    event.preventDefault()
+    event.stopPropagation?.()
+    const source = drafts.current.get(current.id) ?? current
+    const control = trigger ?? (event.currentTarget as HTMLElement | null)
+    const rect = control?.getBoundingClientRect()
+    // Only a contextmenu gesture owns the pointer: a click on the dots
+    // also carries clientX, and its menu belongs below the button.
+    const pointer = event.type === 'contextmenu' && !!(event.clientX || event.clientY)
+    setMenuBook(source.id)
+    collectionMenu.open(bookChoices(source), {
+      x: pointer ? event.clientX! : rect?.left ?? 0,
+      y: pointer ? event.clientY! : rect?.bottom ?? 0,
+      flip: pointer ? event.clientY! : rect?.top ?? 0,
+      webX: pointer ? event.clientX! : rect?.left ?? 0,
+    }, control ?? undefined)
+  }
+  function finishEditor() {
+    if (!editor) return
+    const current = drafts.current.get(editor.book.id) ?? books.find((b) => b.id === editor.book.id) ?? editor.book
+    store(
+      editor.id
+        ? { ...current, notes: { ...current.notes, [editor.id]: editor.text } }
+        : { ...current, title: editor.text.trim() }
+    )
+    edit(null)
+  }
   const navigation = (
     <nav class="roll-destinations" aria-label="Browse Camera Roll">
       {destinationsList.map((name) => (
@@ -809,9 +885,11 @@ export default function RollStudio({
         <button
           key={b.id}
           type="button"
-          class="roll-book-link"
+          class={'roll-book-link' + (collectionMenu.isOpen && menuBook === b.id ? ' is-menu-open' : '')}
           aria-current={book?.id === b.id ? 'page' : undefined}
+          aria-haspopup="menu"
           onClick={() => openBook(b)}
+          onContextMenu={(e) => openCollectionChoices(b, e, e.currentTarget as HTMLElement)}
         >
           {b.title}
         </button>
@@ -880,6 +958,46 @@ export default function RollStudio({
     : noneFound
     ? 'No matches found'
     : ''
+  // Visual-search preparation, spelled out as what it is: the roll is being
+  // read on this Mac so matches can be found. It renders BELOW a section
+  // title — never above one — because a title that jumps when the count
+  // appears is a title the owner cannot trust to stay put.
+  const prepTotal = session?.total ?? 0
+  const prepReady = session?.ready ?? 0
+  const prepIncomplete = session ? prepReady + (session.skipped ?? 0) < prepTotal : false
+  const prepLine = session && !book?.lens && (running || prepIncomplete || prepError) ? (
+    prepError ? (
+      <p role="alert" class="roll-prep-alert">
+        {prepError} {text('Try again', continuePreparation)}
+      </p>
+    ) : (
+    <div class="roll-prep">
+      {prepTotal ? (
+        <div class="m-meter roll-prep-meter">
+          <div
+            class="m-meter-track"
+            role="progressbar"
+            aria-label="Visual search preparation"
+            aria-valuemin={0}
+            aria-valuemax={prepTotal}
+            aria-valuenow={prepReady}
+            aria-valuetext={`${prepReady.toLocaleString()} of ${prepTotal.toLocaleString()}`}
+          >
+            <div class="m-meter-fill" style={`width:${Math.min(100, (prepReady / prepTotal) * 100)}%`} />
+          </div>
+        </div>
+      ) : null}
+      <span class="roll-prep-copy">
+        {pausedBook ? 'Visual search preparation paused — ' : 'Preparing visual search on this Mac — '}
+        {prepReady.toLocaleString()} of {prepTotal.toLocaleString()}
+        {session.skipped ? `, ${session.skipped} unavailable` : ''}
+      </span>
+      {!pausedBook && running
+        ? text('Pause', pausePreparation)
+        : text('Resume', continuePreparation)}
+    </div>
+    )
+  ) : null
   return (
     <div ref={top} class="roll-studio">
       <StackNotice editor={controls} />
@@ -918,20 +1036,10 @@ export default function RollStudio({
         </p>
       ) : null}
       {message ? <p role="status">{message}</p> : null}
-      {session &&
-      !book?.lens &&
-      (running || prepError || (destination === 'Photographs' && session.ready < session.total)) ? (
-        <div class="roll-line m-note">
-          {session.ready.toLocaleString()} of {session.total.toLocaleString()} searchable
-          {session.skipped ? ', ' + session.skipped + ' unavailable' : ''}
-          {running
-            ? text('Pause', pausePreparation)
-            : text('Prepare on this Mac', () => void prepare())}
-        </div>
-      ) : null}
-      {!book?.lens && prepError ? (
-        // Away from a search nothing else carries this sentence, and a
-        // silent stop is exactly the failure the status line exists to avoid.
+      {book && !book.lens && prepError ? (
+        // An open collection has no title slot to carry this sentence, and
+        // a silent stop is exactly the failure the status line exists to
+        // avoid; everywhere else the slot below the section title shows it.
         <p role="alert">
           {prepError} {text('Try again', continuePreparation)}
         </p>
@@ -950,34 +1058,15 @@ export default function RollStudio({
           <div class={included.length === 1 ? 'roll-intro roll-intro-single' : 'roll-intro'}>
             <div class="roll-line">
               <h2 class="lib-section-title">{book.title}</h2>
-              <PhotoChoices
-                id={included[0] ?? book.ids[0]}
-                title="Collection options"
-                extra={[
-                  ['Rename…', () => edit({ text: book.title })],
-                  ...(included.length && !missing
-                    ? ([
-                        ['Start a variation', () => begin(included, 'Discovery', true)],
-                        [
-                          guided ? 'Follow the original example' : 'Discovery',
-                          () => {
-                            show([])
-                            store({ ...book, lens: guided ? 'Example' : 'Discovery' })
-                          },
-                        ],
-                        ['Mark collection for gallery', () => onMark([...new Set([...marked, ...included])])],
-                        ...(marked.length
-                          ? [
-                              [
-                                'Add marked',
-                                () => store({ ...book, ids: [...new Set([...book.ids, ...marked])] }),
-                              ],
-                            ]
-                          : []),
-                      ] as [string, () => void][])
-                    : []),
-                ]}
-              />
+              <button
+                type="button"
+                class="roll-dots roll-book-options"
+                aria-label={`Options for ${book.title}`}
+                aria-haspopup="menu"
+                onClick={(e) => openCollectionChoices(book, e, e.currentTarget as HTMLElement)}
+              >
+                •••
+              </button>
             </div>
             {keptGroups.length < included.length
               ? text(showKeptFrames ? 'Group similar photographs' : 'Show every frame', () => setShowKeptFrames(!showKeptFrames))
@@ -997,7 +1086,7 @@ export default function RollStudio({
                             ...stackChoices(controls, id),
                             [
                               book.notes[id] ? 'Edit note' : 'Add note',
-                              () => edit({ id, text: book.notes[id] ?? '' }),
+                              () => edit({ book, id, text: book.notes[id] ?? '' }),
                             ],
                             ...(included.length > 1
                               ? [
@@ -1117,31 +1206,6 @@ export default function RollStudio({
               <Next more={!!results.length && !end && !busy} advance={() => requestSearch(true)} />
             </>
           ) : null}
-          {editor ? (
-            <Sheet open title={editor.id ? 'Private note' : 'Rename collection'} onClose={() => edit(null)}>
-              <label class="event-create-field">
-                {editor.id ? 'Note' : 'Name'}
-                <textarea
-                  rows={editor.id ? 5 : 1}
-                  maxLength={editor.id ? 5000 : 120}
-                  value={editor.text}
-                  onInput={(e) => edit({ ...editor, text: (e.target as HTMLTextAreaElement).value })}
-                />
-              </label>
-              {text(
-                'Done',
-                () => {
-                  store(
-                    editor.id
-                      ? { ...book, notes: { ...book.notes, [editor.id]: editor.text } }
-                      : { ...book, title: editor.text.trim() }
-                  )
-                  edit(null)
-                },
-                !editor.id && !editor.text.trim()
-              )}
-            </Sheet>
-          ) : null}
         </>
       ) : place ? (
         <>
@@ -1160,6 +1224,7 @@ export default function RollStudio({
           <h2 class="lib-section-title">
             {place.name} <span class="lib-hidden-count">({all.length.toLocaleString()})</span>
           </h2>
+          {prepLine}
           {place.children.length ? (
             <>
               <details class="roll-parts" open>
@@ -1190,6 +1255,7 @@ export default function RollStudio({
           {destination === 'Collections' && books.length ? (
             <section>
               <h2 class="lib-section-title">Collections</h2>
+              {prepLine}
               {books.map((b) => {
                 const strip = wallStacks(
                   [...new Set([...b.ids, ...(b.previews ?? []).filter((id) => !b.excluded?.includes(id))])]
@@ -1197,7 +1263,25 @@ export default function RollStudio({
                 ).slice(0, 6).map(group => leadFrame(group, stackIndex))
                 return (
                   <div key={b.id} class="roll-book">
-                    {text(b.title, () => openBook(b))}
+                    <div class="roll-line roll-book-heading">
+                      <button
+                        type="button"
+                        class="roll-link roll-book-title"
+                        onClick={() => openBook(b)}
+                        onContextMenu={(e) => openCollectionChoices(b, e, e.currentTarget as HTMLElement)}
+                      >
+                        {b.title}
+                      </button>
+                      <button
+                        type="button"
+                        class="roll-dots roll-book-options"
+                        aria-label={`Options for ${b.title}`}
+                        aria-haspopup="menu"
+                        onClick={(e) => openCollectionChoices(b, e, e.currentTarget as HTMLElement)}
+                      >
+                        •••
+                      </button>
+                    </div>
                     <PhotoWall class="roll-wall roll-strip" role="list">
                       {strip.map((id) =>
                         tile(
@@ -1220,11 +1304,15 @@ export default function RollStudio({
             </section>
           ) : null}
           {destination === 'Collections' && !books.length ? (
-            <p>Choose “More like this” on a photograph to start a collection.</p>
+            <>
+              {prepLine}
+              <p>Choose “More like this” on a photograph to start a collection.</p>
+            </>
           ) : null}
           {session && destination === 'Places' ? (
             <section>
               <h2 class="lib-section-title">Places</h2>
+              {prepLine}
               <>
                 {roots.length ? (
                   destinations(roots)
@@ -1242,6 +1330,7 @@ export default function RollStudio({
                 <h2 class="lib-section-title">Photographs</h2>
                 {marked.length && session ? text('More like these', () => begin(marked, 'Example')) : null}
               </div>
+              {prepLine}
               {
                 <ExploreContext.Provider value={session ? explore : undefined}>
                   <CaptionOptions.Provider value={captionOptions}>
@@ -1253,6 +1342,37 @@ export default function RollStudio({
           ) : null}
         </>
       )}
+      {editor ? (
+        <Sheet open title={editor.id ? 'Private note' : 'Rename collection'} onClose={() => edit(null)}>
+          <label class="event-create-field">
+            {editor.id ? 'Note' : 'Name'}
+            {editor.id ? (
+              <textarea
+                rows={5}
+                maxLength={5000}
+                value={editor.text}
+                onInput={(e) => edit({ ...editor, text: (e.target as HTMLTextAreaElement).value })}
+              />
+            ) : (
+              <input
+                type="text"
+                maxLength={120}
+                value={editor.text}
+                onInput={(e) => edit({ ...editor, text: (e.target as HTMLInputElement).value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && editor.text.trim()) {
+                    e.preventDefault()
+                    finishEditor()
+                  }
+                  if (e.key === 'Escape') edit(null)
+                }}
+              />
+            )}
+          </label>
+          {text('Done', finishEditor, !editor.id && !editor.text.trim())}
+        </Sheet>
+      ) : null}
+      {collectionMenu.dialog}
     </div>
   )
 }

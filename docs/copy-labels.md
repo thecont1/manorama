@@ -14,6 +14,8 @@ platform quirk.
 | Publish / share a local gallery | `Publish` while unpublished, `Share link` once a public link exists | — |
 | Viewer chrome | one-word controls (`Display`, `Info`, `Share`) | the one-word rule applies to viewer chrome only — legal text and explanatory forms are exempt |
 | Privacy destinations | `Privacy Policy`, `Terms` | `Terms of Use` on the native paywall — the App Store EULA row names Apple's document |
+| Camera Roll collection menu | `Open collection`, `Rename…`, `Start a variation`, `Discovery` / `Follow the original example`, `Mark collection for gallery`, `Add marked` | `Open collection` is absent from the already-open collection; availability follows the collection's available members |
+| Camera Roll scan progress | `Reading new photographs — 1,204 of 8,806`; before counts arrive, `Looking through your folders…` | Counts are examples of shape, not fixed copy |
 
 ## Touch targets
 

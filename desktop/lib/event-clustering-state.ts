@@ -9,13 +9,17 @@ export const useEventClustering = (client: EventClusteringClient, enabled = true
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
   const [sourceRevision, setSourceRevision] = useState(0)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const generation = useRef(0)
   const mounted = useRef(false)
+  const scanning = useRef(false)
 
   const refresh = async (force = false) => {
     if (force) setSourceRevision((value) => value + 1)
     const token = ++generation.current
     setBusy(true)
+    scanning.current = true
+    setProgress(null)
     setError(null)
     try {
       const next = await client.status()
@@ -33,7 +37,11 @@ export const useEventClustering = (client: EventClusteringClient, enabled = true
         setError('Events could not be read. Try again.')
       }
     } finally {
-      if (mounted.current && token === generation.current) setBusy(false)
+      if (token === generation.current) scanning.current = false
+      if (mounted.current && token === generation.current) {
+        setBusy(false)
+        setProgress(null)
+      }
     }
   }
 
@@ -41,6 +49,14 @@ export const useEventClustering = (client: EventClusteringClient, enabled = true
     if (!enabled) return
     mounted.current = true
     let listener: (() => void) | undefined
+    let progressListener: (() => void) | undefined
+    void client.progress((next) => {
+      if (!mounted.current || !scanning.current) return
+      setProgress(next)
+    }).then((off) => {
+      if (!mounted.current) { off(); return }
+      progressListener = off
+    }).catch(() => {})
     void client.changes((reason) => {
       if (!mounted.current) return
       if (reason === 'volumes') {
@@ -61,6 +77,7 @@ export const useEventClustering = (client: EventClusteringClient, enabled = true
       mounted.current = false
       generation.current++
       listener?.()
+      progressListener?.()
       client.close()
     }
   }, [client, enabled])
@@ -71,7 +88,7 @@ export const useEventClustering = (client: EventClusteringClient, enabled = true
     return next
   }
 
-  return { client, status, scan, busy, error, stale, sourceRevision, refresh, refreshStatus }
+  return { client, status, scan, busy, error, stale, sourceRevision, progress, refresh, refreshStatus }
 }
 
 export type EventClusteringController = ReturnType<typeof useEventClustering>

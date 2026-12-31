@@ -57,9 +57,11 @@ change event identity.
 In the opt-in macOS Camera Roll lab, `roll_lab` opens a session on the
 current verified scan and signed-in owner namespace. Subsequent calls require
 its opaque token. Only member ids, visit labels, counts and owner-authored
-collection data cross the boundary. Opening a More like this or Discovery
-search explicitly starts preparation; preparation is visible, pausable,
-bounded and resumable, and browsing never starts it. Search never uses
+collection data cross the boundary. Preparation starts itself: adding a folder or opening
+the studio with unprepared photographs begins it, because that is what an
+owner expects — there is no separate start action. Preparation is visible,
+pausable, bounded and resumable, and an explicit pause is the only thing
+that holds it back. Search never uses
 location except for explicit scope filters. Journal notes and edit decisions
 are not gallery metadata.
 The lab remains compile-time gated and platform-specific: macOS release
@@ -146,7 +148,7 @@ type EventCluster = {
 type RawDumpFolderStatus = {
   id: string
   label: string
-  /** Display-only parent or volume hint; never a media grant. */
+  /** Display-only path of the folder itself (~-abbreviated); never a media grant. */
   location: string
   selected: boolean
   isAvailable: boolean
@@ -242,6 +244,13 @@ ordinary filesystem changes use reason `filesystem`.
 | `get_event_asset_image` / Capacitor `getEventAssetImage` | `{ ids: string[], purpose: 'thumbnail' \| 'viewer', maxPixelSize?: number, allowNetwork?: boolean }` | `{ items: EventAssetImage[] }` | invalid arguments; no declaration or media grant |
 | `reveal_event_asset` | `{ id: string }` | `null` | desktop only: invalid id, missing member or reveal failure |
 
+The macOS shell also exposes the presentation-only `show_choice_menu` command
+(`{ items: (string | null)[], x: number, y: number }` → chosen item index or
+`null`) for the shared web choice-menu fallback. Null items are separators,
+coordinates are CSS pixels in the web view, and the command refuses malformed
+lists or coordinates. It carries no Camera Roll data and is not part of the
+cross-platform event contract.
+
 `EventAssetImage` is `{ id, url: string | null, width, height, state }`, where
 `state` is `ready | cloudOnly | downloading | failed | missing`. At most 64
 unique opaque source ids per request; ids are nonempty, at most 4096 characters,
@@ -321,6 +330,11 @@ Semantics shared by the shells:
 * **`scan_raw_dump_events`** runs off the main thread. Incremental by default:
   it re-reads headers only for files whose metadata requires it. `force: true`
   rebuilds the metadata cache. Clustering always covers the whole timeline.
+  While a scan with pending files is active, macOS emits
+  `manorama://raw-dump-progress` as `{ done, total }` integer counts with
+  `0 <= done <= total` and `total > 0`. Emissions are throttled to about ten a
+  second except the final count. A configuration change cancels the walk; a
+  cancelled scan writes no index rows.
 * **`clear_raw_dump_root`** removes the declaration and `events-index.json`,
   stops its watcher or observer and leaves provider grants and source files
   alone. The same folder may become a gallery only after the declaration is

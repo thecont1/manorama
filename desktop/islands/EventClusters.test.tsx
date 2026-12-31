@@ -11,6 +11,8 @@ import EventCurationViewer, { eventCurationImages } from '../../app/components/e
 import { eventClusterGroups, formatEventDateSpan } from '../../packages/core/event-clustering'
 import RollStudio from './RollStudio'
 import { PhotoChoices } from '../../app/components/events/PhotoChoices'
+import { setChoicePresenter } from '../../app/lib/choice-menu'
+import ScanProgress from './ScanProgress'
 import { indexStacks, leadFrame, wallStacks } from '../../app/components/events/roll-stacks'
 import { useStackGesture, type StackEditor } from '../../app/components/events/StackControls'
 import { LibraryRail } from './LibraryRail'
@@ -60,6 +62,7 @@ type FakeOptions = {
   pickError?: string
   pickErrorAddsFolder?: boolean
   statusNullAfterMutation?: boolean
+  scanDelay?: boolean
   asset?: (request: EventAssetRequest) => Promise<unknown>
 }
 
@@ -68,7 +71,7 @@ const fake = (options: FakeOptions = {}) => {
   let available = options.available ?? true
   let folders = options.folders?.map((folder) => ({ ...folder }))
   const calls: Call[] = []
-  const listeners = new Set<(payload: unknown) => void>()
+  const listeners = new Map<string, Set<(payload: unknown) => void>>()
   let mutated = false
   const bridge: RawDumpBridge = {
     invoke: async (command, args) => {
@@ -101,7 +104,12 @@ const fake = (options: FakeOptions = {}) => {
         return null
       }
       if (command === 'scan_raw_dump_events') {
-        return { clusters: options.scan ?? [first, second], screenshotCount: 0, rootPath: '/Users/example/Photos Backup', ...(options.scanRoots ? { roots: options.scanRoots } : {}) }
+        const result = { clusters: options.scan ?? [first, second], screenshotCount: 0, rootPath: '/Users/example/Photos Backup', ...(options.scanRoots ? { roots: options.scanRoots } : {}) }
+        if (options.scanDelay) {
+          for (const listener of listeners.get('manorama://raw-dump-progress') ?? []) listener({ done: 5, total: 10 })
+          return new Promise((resolve) => setTimeout(() => resolve(result), 25))
+        }
+        return result
       }
       if (command === 'get_event_asset_image') {
         if (options.asset) return options.asset(args as unknown as EventAssetRequest)
@@ -117,16 +125,17 @@ const fake = (options: FakeOptions = {}) => {
       if (command === 'reveal_event_asset') return null
       return null
     },
-    listen: async (_event, handler) => {
-      listeners.add(handler)
-      return () => listeners.delete(handler)
+    listen: async (event, handler) => {
+      if (!listeners.has(event)) listeners.set(event, new Set())
+      listeners.get(event)!.add(handler)
+      return () => listeners.get(event)?.delete(handler)
     },
   }
   return {
     client: createEventClustering(bridge),
     calls,
     commands: () => calls.map((call) => call.command),
-    emitChanged: (payload: unknown = {}) => { for (const listener of listeners) listener(payload) },
+    emitChanged: (payload: unknown = {}) => { for (const listener of listeners.get('manorama://raw-dump-changed') ?? []) listener(payload) },
     configure(value: boolean) { configured = value },
     availability(value: boolean) { available = value },
     replaceFolders(rows: RawDumpStatus['folders']) { folders = rows?.map((row) => ({ ...row })) },
@@ -188,6 +197,7 @@ beforeEach(() => {
 afterEach(async () => {
   render(null, root)
   await settle()
+  setChoicePresenter(undefined)
   releaseAllOverlays()
   expect(overlayDepth()).toBe(0)
   for (const [key, value] of Object.entries(previous)) globals[key] = value
@@ -394,6 +404,39 @@ describe('Camera Roll controls', () => {
     click(button('Ungroup'))
     expect(acted).toEqual(['side','current'])
   })
+  test('a registered choice presenter receives compact separators and runs the indexed action', async () => {
+    const acted: string[] = []
+    let labels: (string | null)[] = []
+    setChoicePresenter(async (next) => {
+      labels = next
+      return 2
+    })
+    render(<PhotoChoices id="current" extra={[
+      ['One', () => acted.push('one')], null, null, ['Two', () => acted.push('two')], null,
+    ]} />, root)
+    await settle()
+    click(root.querySelector('.roll-dots'))
+    await until(() => acted.length === 1)
+    expect(labels).toEqual(['One', null, 'Two'])
+    expect(acted).toEqual(['two'])
+    expect(root.querySelector('.roll-choices[open]')).toBeNull()
+  })
+
+  test('a rejecting choice presenter falls back to the web dialog with separators', async () => {
+    const acted: string[] = []
+    setChoicePresenter(async () => { throw new Error('native menu unavailable') })
+    render(<PhotoChoices id="current" extra={[
+      ['One', () => acted.push('one')], null, null, ['Two', () => acted.push('two')], null,
+    ]} />, root)
+    await settle()
+    click(root.querySelector('.roll-dots'))
+    await until(() => !!root.querySelector('.roll-choices[open]'))
+    expect(root.querySelectorAll('.roll-choices[open] hr')).toHaveLength(1)
+    click(button('Two'))
+    await settle()
+    expect(acted).toEqual(['two'])
+  })
+
   test('saved event groups survive a re-scan, and a merge made before the index opens says so', async () => {
     const wasLab = globals.__ROLL_LAB__
     globals.__ROLL_LAB__ = true
@@ -493,11 +536,15 @@ describe('Camera Roll controls', () => {
     expect(calls.filter(c=>c.action==='search').at(-1)?.negative).toEqual([])
     click(button('Undo dismissal'))
     await until(()=>!!button('Not this'))
+    click(root.querySelector('.roll-intro .roll-book-options'))
+    await settle()
     click(button('Discovery'))
     await settle()
     click(button('Not this'))
     await settle()
     expect(calls.filter(c=>c.action==='search').at(-1)?.negative).toEqual([second.coverItemId])
+    click(root.querySelector('.roll-kept .roll-dots'))
+    await settle()
     click(button('Add note'))
     await settle()
     const field=root.querySelector<HTMLTextAreaElement>('textarea')!
@@ -619,15 +666,11 @@ describe('multi-folder Camera Roll controls', () => {
     { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', label: 'DCIM', location: '/Volumes/One', selected: true, isAvailable: true, needsReselection: false, itemCount: 12 },
     { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', label: 'DCIM', location: '~/Pictures', selected: true, isAvailable: true, needsReselection: false, itemCount: 8 },
   ]
-  const checkbox = (name: string) => [...root.querySelectorAll<HTMLInputElement>('.roll-folder-choice input')]
-    .find((input) => input.closest('.roll-folder-row')?.textContent?.includes(name))
-  const change = (input: HTMLInputElement | undefined, checked: boolean) => {
-    expect(input).toBeTruthy()
-    if (input!.checked !== checked) input!.click()
-    if (input!.checked !== checked) {
-      input!.checked = checked
-      input!.dispatchEvent(new dom.Event('change', { bubbles: true }) as unknown as Event)
-    }
+  const switchControl = (name: string) => [...root.querySelectorAll<HTMLElement>('[role="switch"]')]
+    .find((control) => control.closest('.roll-folder-row')?.textContent?.includes(name))
+  const change = (control: HTMLElement | undefined, checked: boolean) => {
+    expect(control).toBeTruthy()
+    if ((control!.getAttribute('aria-checked') === 'true') !== checked) control!.click()
   }
 
   test('the settings folder sheet opens with heading focus, saves a toggle immediately, and never scans', async () => {
@@ -639,7 +682,7 @@ describe('multi-folder Camera Roll controls', () => {
     expect(document.activeElement?.textContent).toBe('Camera Roll folders')
     expect(root.textContent).toContain('/Volumes/One')
     expect(root.textContent).toContain('12 photographs')
-    change(checkbox('DCIM'), false)
+    change(switchControl('DCIM'), false)
     await until(() => deps.commands().includes('set_raw_dump_folder'))
     await settle()
     expect(deps.commands()).not.toContain('scan_raw_dump_events')
@@ -655,7 +698,7 @@ describe('multi-folder Camera Roll controls', () => {
     await until(() => !!row('Folders'))
     click(row('Folders'))
     await until(() => root.textContent?.includes('/Volumes/One') ?? false)
-    change(checkbox('DCIM'), false)
+    change(switchControl('DCIM'), false)
     await until(() => deps.commands().includes('set_raw_dump_folder'))
     await settle()
     // The reload answered null — a bridge failure — and the rows stay
@@ -732,7 +775,7 @@ describe('multi-folder Camera Roll controls', () => {
     await until(() => deps.commands().includes('remove_raw_dump_folder'))
     await settle()
     expect(root.textContent).not.toContain('/Volumes/One')
-    await until(() => document.activeElement === checkbox('~/Pictures') || document.activeElement?.textContent === 'Add folder…')
+    await until(() => document.activeElement === switchControl('~/Pictures') || document.activeElement?.textContent === 'Add folder…')
     click(labelledButton('Close'))
     await settle()
     expect(deps.commands()).not.toContain('scan_raw_dump_events')
@@ -749,7 +792,7 @@ describe('multi-folder Camera Roll controls', () => {
     const scansAtOpen = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
     await actionsRef.current!.chooseFolder()
     await until(() => !!button('Add folder…'))
-    change(checkbox('~/Pictures'), false)
+    change(switchControl('~/Pictures'), false)
     await until(() => deps.commands().includes('set_raw_dump_folder'))
     await settle()
     click(labelledButton('Close'))
@@ -757,6 +800,82 @@ describe('multi-folder Camera Roll controls', () => {
     await settle()
     expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(scansAtOpen + 1)
     expect(counts.at(-1)).toBe(1)
+  })
+
+  test('folder strips load only while the sheet is open, falling back to the newest owned member', async () => {
+    const owned = {
+      id: 'evt_cccc567890abcdef0123', startDate: at(2026, 4, 2, 8), endDate: at(2026, 4, 2, 20), isMultiDay: false,
+      coverItemId: '2026/04/cover.jpg',
+      itemIds: ['2026/04/cover.jpg', 'bbbb/2026/04/x.jpg', 'bbbb/2026/04/y.jpg'],
+      subDays: [],
+    }
+    const rows: RawDumpStatus['folders'] = [
+      { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', label: 'Main', location: '~/Pictures', selected: true, isAvailable: true, needsReselection: false, itemCount: 12, namespace: '' },
+      { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', label: 'Card', location: '/Volumes/One', selected: true, isAvailable: true, needsReselection: false, itemCount: 8, namespace: 'bbbb' },
+      { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', label: 'Empty', location: '/Volumes/Two', selected: true, isAvailable: true, needsReselection: false, itemCount: 3, namespace: 'cccc' },
+    ]
+    const deps = fake({ folders: rows, scan: [owned] })
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null } = { current: null }
+    await mountMode(deps, { actionsRef })
+    await until(() => !!root.querySelector('.event-card-open'))
+    const stripRequests = () => deps.calls.filter((call) => call.command === 'get_event_asset_image'
+      && String((call.args as Record<string, unknown> | undefined)?.ids ?? '').includes('bbbb/'))
+    // The cards settle without a single lease for the strip's members.
+    expect(stripRequests()).toHaveLength(0)
+    await actionsRef.current!.chooseFolder()
+    await until(() => !!button('Add folder…'))
+    await until(() => stripRequests().length > 0)
+    // 'bbbb' owns no cover: its strip falls back to the newest member it
+    // owns in the cluster rather than showing nothing forever.
+    await until(() => {
+      const row = [...root.querySelectorAll('.roll-folder-row')].find((node) => node.textContent?.includes('Card'))
+      return !!row?.querySelector('.roll-folder-strip img')
+    })
+    const cardRow = [...root.querySelectorAll('.roll-folder-row')].find((node) => node.textContent?.includes('Card'))!
+    expect(stripRequests()[0]?.args && String((stripRequests()[0]!.args as Record<string, unknown>).ids)).toContain('bbbb/2026/04/y.jpg')
+    expect(cardRow.querySelectorAll('.roll-folder-strip img').length).toBeGreaterThan(0)
+    // A folder owning nothing in any recent cluster reserves no strip space.
+    const emptyRow = [...root.querySelectorAll('.roll-folder-row')].find((node) => node.textContent?.includes('Empty'))!
+    expect(emptyRow.querySelector('.roll-folder-strip')).toBeNull()
+    click(labelledButton('Close'))
+    await settle()
+  })
+
+  test('adding a folder in Camera Roll scans immediately once, with the sheet still open', async () => {
+    const deps = fake({ folders: folderRows() })
+    const actionsRef: { current: { rescan(): Promise<void>; chooseFolder(): Promise<void>; createFromSelection?(): void } | null } = { current: null }
+    await mountMode(deps, { actionsRef })
+    await until(() => !!root.querySelector('.event-card-open'))
+    const scansAtOpen = deps.commands().filter((command) => command === 'scan_raw_dump_events').length
+    await actionsRef.current!.chooseFolder()
+    await until(() => !!button('Add folder…'))
+    click(button('Add folder…'))
+    await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length === scansAtOpen + 1)
+    expect(root.textContent).toContain('Camera Roll folders')
+    click(labelledButton('Close'))
+    await settle()
+    expect(deps.commands().filter((command) => command === 'scan_raw_dump_events')).toHaveLength(scansAtOpen + 1)
+  })
+
+  test('folder scan progress renders as a determinate count', async () => {
+    const deps = fake({ scanDelay: true })
+    await mountMode(deps)
+    await until(() => root.textContent?.includes('Reading new photographs — 5 of 10') ?? false)
+    const bar = root.querySelector('[role="progressbar"][aria-label="Camera Roll scan"]')
+    expect(bar?.getAttribute('aria-valuenow')).toBe('5')
+    expect(bar?.getAttribute('aria-valuemax')).toBe('10')
+    await until(() => !root.textContent?.includes('Reading new photographs'))
+  })
+
+  test('ScanProgress delays an indeterminate scan and omits aria-valuenow', async () => {
+    render(<ScanProgress busy progress={null} />, root)
+    await settle()
+    expect(root.textContent).not.toContain('Looking through your folders…')
+    await new Promise((resolve) => setTimeout(resolve, 425))
+    await settle()
+    expect(root.textContent).toContain('Looking through your folders…')
+    const bar = root.querySelector('[role="progressbar"]')
+    expect(bar?.hasAttribute('aria-valuenow')).toBe(false)
   })
 
   test('a volumes nudge runs a non-forced refresh instead of raising the stale banner', async () => {
@@ -777,6 +896,7 @@ describe('multi-folder Camera Roll controls', () => {
     await mountMode(deps, { onStatusChange: (status) => seen.push(status ? JSON.parse(JSON.stringify(status)) as RawDumpStatus : null) })
     await until(() => seen.some((status) => status?.configured === true))
     const rows = folderRows()
+    if (!rows) throw new Error('folder fixture missing')
     deps.replaceFolders(rows)
     deps.emitChanged({ reason: 'volumes' })
     await until(() => seen.some((status) => status?.folders?.[0]?.id === rows[0].id))
@@ -914,6 +1034,81 @@ describe('Camera Roll search feedback', () => {
     await settle()
   })
 
+  test('continuing preparation to completion reaches the searching state', async () => {
+    const actions: string[] = []
+    let rollReady = 0
+    const heldPrepares: (() => void)[] = []
+    const heldSearches: (() => void)[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action) actions.push(args.action as string)
+      if (args.action === 'open') return baseSession(0, 12) as T
+      if (args.action === 'prepare') {
+        await new Promise<void>((resolve) => heldPrepares.push(resolve))
+        rollReady = Math.min(12, rollReady + 4)
+        return { ready: rollReady, total: 12 } as T
+      }
+      if (args.action === 'search') {
+        await new Promise<void>((resolve) => heldSearches.push(resolve))
+        return { ids: [second.coverItemId] } as T
+      }
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    const releasePrepare = () => { for (const r of heldPrepares.splice(0)) r() }
+    const releaseSearch = () => { for (const r of heldSearches.splice(0)) r() }
+    mountRoll(send)
+    await until(() => !!button('Pause') && heldPrepares.length === 1)
+    click(button('Pause'))
+    await until(() => root.textContent?.includes('Paused at 0 of 12.') ?? false)
+    releasePrepare()
+    await until(() => root.textContent?.includes('Paused at 4 of 12.') ?? false)
+    await until(() => heldSearches.length === 1)
+    click(button('Continue'))
+    releaseSearch()
+    await settle()
+    for (let step = 0; step < 2; step += 1) {
+      await until(() => heldPrepares.length >= 1)
+      releasePrepare()
+      await settle()
+    }
+    expect(actions.filter((action) => action === 'prepare')).toHaveLength(3)
+    await until(() => root.textContent?.includes('Looking for matches…') ?? false)
+  })
+
+  test('pausing one search does not pause a different collection opened afterwards', async () => {
+    const otherBook = {
+      id: '99999999-9999-4999-8999-999999999998', title: 'Other search', lens: 'Example',
+      ids: [second.coverItemId], seeds: [second.coverItemId], notes: {},
+    }
+    let prepareCalls = 0
+    const releases: ((value: { ready: number; total: number }) => void)[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(0, 3, [otherBook]) as T
+      if (args.action === 'prepare') {
+        prepareCalls += 1
+        if (prepareCalls === 1) return { ready: 1, total: 3 } as T
+        return new Promise<T>((resolve) => releases.push((value) => resolve(value as T)))
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      if (args.action === 'save') return { journal: { books: args.book && (args.book as { id?: string }).id !== otherBook.id ? [otherBook, args.book] : [otherBook], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send)
+    await until(() => !!button('Pause') && releases.length === 1)
+    click(button('Pause'))
+    releases[0]({ ready: 1, total: 3 })
+    await until(() => !!button('Continue'))
+    expect(prepareCalls).toBe(2)
+    click(button('Other search'))
+    await until(() => prepareCalls === 3)
+    releases[1]?.({ ready: 3, total: 3 })
+    await settle()
+  })
+
   test('searching, empty results, and a failed search all have visible states and Try again retries', async () => {
     const searches: { resolve: (value: { ids: string[] }) => void; reject: (error: Error) => void }[] = []
     const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
@@ -969,18 +1164,38 @@ describe('Camera Roll search feedback', () => {
     await until(() => prepareCalls === 2)
   })
 
-  test('browsing Photographs with an unprepared index never starts preparation', async () => {
+  test('browsing Photographs with an unprepared index starts preparation on its own', async () => {
     const calls: Args[] = []
     const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
       const args = (raw ?? {}) as Args
       calls.push(args)
       if (args.action === 'open') return baseSession(0, 3) as T
+      // A hanging first batch keeps the run in flight: the line must be a
+      // progress bar under the section title, not a start button.
+      if (args.action === 'prepare') return new Promise<T>(() => {})
+      if (args.action === 'wall') return { stacks: [] } as T
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Prepare on this Mac'))
+    await until(() => calls.some((args) => args.action === 'prepare'))
+    expect(button('Prepare on this Mac')).toBeFalsy()
+    await until(() => root.querySelector('[role="progressbar"]') !== null)
+    const bar = root.querySelector('[role="progressbar"]')
+    expect(bar?.getAttribute('aria-label')).toBe('Visual search preparation')
+    expect(root.textContent).toContain('Preparing visual search on this Mac')
+    expect(button('Pause')).toBeTruthy()
+  })
+
+  test('a prepared index shows no preparation line at all', async () => {
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3) as T
+      return null as T
+    }
+    mountRoll(send, null)
     await settle()
-    expect(calls.filter((args) => args.action === 'prepare')).toHaveLength(0)
+    expect(root.textContent).not.toContain('Preparing visual search')
+    expect(root.querySelector('[role="progressbar"]')).toBeNull()
   })
 
   test('a second search with the same generated title receives the first free numeric suffix', async () => {
@@ -1136,6 +1351,211 @@ describe('Camera Roll search feedback', () => {
     await until(() => (saved.at(-1)?.ids as string[] | undefined)?.length === 2)
     expect(saved.at(-1)?.ids).toEqual([first.coverItemId, second.coverItemId])
     expect(saved.at(-1)?.notes).toEqual({})
+  })
+
+  test('collection section and rail menus expose the same choices without navigating on right-click', async () => {
+    const book = {
+      id: '77777777-7777-4777-8777-777777777777', title: 'Weekend', ids: [first.coverItemId], notes: {},
+    }
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') return { journal: { books: [args.book ?? book], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-book-options'))
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!root.querySelector('.roll-choices[open]'))
+    const sectionChoices = [...root.querySelectorAll('.roll-choices[open] button')].map((item) => item.textContent)
+    expect(sectionChoices).toEqual(['Open collection', 'Rename…', 'Start a variation', 'Discovery', 'Mark collection for gallery'])
+    root.querySelector('.roll-choices[open]')?.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event)
+    await until(() => !root.querySelector('.roll-choices[open]'))
+    const railBook = root.querySelector('.roll-book-link')!
+    railBook.dispatchEvent(new dom.MouseEvent('contextmenu', { bubbles: true, clientX: 24, clientY: 30 }) as unknown as Event)
+    await until(() => !!root.querySelector('.roll-choices[open]'))
+    const railChoices = [...root.querySelectorAll('.roll-choices[open] button')].map((item) => item.textContent)
+    expect(railChoices).toEqual(sectionChoices)
+    expect(railBook.getAttribute('aria-current')).toBeNull()
+    expect(root.textContent).not.toContain('‹ Camera Roll')
+    expect(railBook.getAttribute('aria-haspopup')).toBe('menu')
+  })
+
+  test('the dots menu opens below the button while right-click opens at the pointer', async () => {
+    const points: { x: number; y: number }[] = []
+    setChoicePresenter(async (_labels, point) => {
+      points.push(point)
+      return null
+    })
+    try {
+      const book = {
+        id: '99999999-9999-4999-8999-999999999999', title: 'Weekend', ids: [first.coverItemId], notes: {},
+      }
+      const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+        const args = (raw ?? {}) as Args
+        if (args.action === 'open') return baseSession(3, 3, [book]) as T
+        if (args.action === 'save') return { journal: { books: [args.book ?? book], labels: {} } } as T
+        return null as T
+      }
+      mountRoll(send, null)
+      await until(() => !!button('Collections (1)'))
+      click(button('Collections (1)'))
+      await until(() => !!root.querySelector('.roll-book-options'))
+      // happy-dom rects are all zero: a pointer position can only come from
+      // the event coordinates, so the two gestures are told apart exactly.
+      root.querySelector('.roll-book-options')!.dispatchEvent(
+        new dom.MouseEvent('click', { bubbles: true, clientX: 24, clientY: 30 }) as unknown as Event)
+      await until(() => points.length === 1)
+      expect(points[0]).toEqual({ x: 0, y: 0 })
+      const railBook = root.querySelector('.roll-book-link')!
+      railBook.dispatchEvent(new dom.MouseEvent('contextmenu', { bubbles: true, clientX: 24, clientY: 30 }) as unknown as Event)
+      await until(() => points.length === 2)
+      expect(points[1]).toEqual({ x: 24, y: 30 })
+    } finally {
+      setChoicePresenter(undefined)
+    }
+  })
+
+  test('switching a collection to Discovery from the list opens it with the new lens and searches', async () => {
+    let book: Args = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', title: 'Weekend', ids: [first.coverItemId], notes: {},
+    }
+    const searches: Args[] = []
+    const saved: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'search') { searches.push(args); return { ids: [] } as T }
+      if (args.action === 'save') {
+        if (args.book) { saved.push(args.book as Args); book = args.book as Args }
+        return { journal: { books: [book], labels: {} } } as T
+      }
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-book-options'))
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Discovery'))
+    click(button('Discovery'))
+    await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
+    await until(() => searches.length > 0)
+    expect(saved.length).toBeGreaterThan(0)
+    expect(saved[0].lens).toBe('Discovery')
+    expect(root.querySelector('.roll-return .m-note')?.textContent).toBe('Discovery')
+  })
+
+  test('starting a variation from the list opens the variation search', async () => {
+    const book = {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Weekend', ids: [first.coverItemId], notes: {},
+    }
+    const searches: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'search') { searches.push(args); return { ids: [] } as T }
+      if (args.action === 'save') return { journal: { books: args.book ? [args.book] : [book], labels: {} } } as T
+      if (args.action === 'wall') return { stacks: [] } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-book-options'))
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Start a variation'))
+    click(button('Start a variation'))
+    await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
+    await until(() => searches.length > 0)
+    expect(root.querySelector('.roll-return .m-note')?.textContent).toBe('Discovery')
+  })
+
+  test('a preparation failure retries once after navigating away, without a hot loop', async () => {
+    let prepareCalls = 0
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(0, 3) as T
+      if (args.action === 'prepare') { prepareCalls += 1; throw new Error('vault full') }
+      if (args.action === 'search') return { ids: [] } as T
+      if (args.action === 'save') return { journal: { books: [], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => root.textContent?.includes('Preparation stopped') ?? false)
+    expect(prepareCalls).toBe(1)
+    click(button('Collections (0)'))
+    await until(() => prepareCalls === 2)
+    await settle()
+    await settle()
+    expect(prepareCalls).toBe(2)
+    await until(() => root.textContent?.includes('Preparation stopped') ?? false)
+  })
+
+  test('a preparation failure replaces the title-slot bar with the alert, including empty Collections', async () => {
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(0, 3) as T
+      if (args.action === 'prepare') throw new Error('vault full')
+      if (args.action === 'search') return { ids: [] } as T
+      if (args.action === 'save') return { journal: { books: [], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    // The mount lands on Photographs; once the failure settles the alert
+    // owns the title slot and the bar is gone.
+    await until(() => (root.textContent?.includes('Preparation stopped') ?? false)
+      && !root.querySelector('[aria-label="Visual search preparation"]'))
+    expect(root.textContent).not.toContain('Preparing visual search on this Mac')
+    const alerts = [...root.querySelectorAll('[role="alert"]')].filter((item) => item.textContent?.includes('Preparation stopped'))
+    expect(alerts.length).toBe(1)
+    click(button('Collections (0)'))
+    await until(() => (root.textContent?.includes('Choose “More like this”') ?? false)
+      && !root.querySelector('[aria-label="Visual search preparation"]'))
+    const collectionsAlerts = [...root.querySelectorAll('[role="alert"]')].filter((item) => item.textContent?.includes('Preparation stopped'))
+    expect(collectionsAlerts.length).toBe(1)
+  })
+
+  test('renaming a collection from the list stays on the list and saves once', async () => {
+    let book = {
+      id: '88888888-8888-4888-8888-888888888888', title: 'Weekend', ids: [first.coverItemId], notes: {},
+    }
+    const saved: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') {
+        if (args.book) {
+          saved.push(args.book as Args)
+          book = args.book as typeof book
+        }
+        return { journal: { books: [book], labels: {} } } as T
+      }
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-book-options'))
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Rename…'))
+    click(button('Rename…'))
+    await until(() => !!root.querySelector('input[type="text"]'))
+    const field = root.querySelector<HTMLInputElement>('input[type="text"]')!
+    field.value = 'Renamed weekend'
+    field.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event)
+    await settle()
+    field.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event)
+    await settle()
+    expect(saved).toHaveLength(1)
+    expect(saved[0].title).toBe('Renamed weekend')
+    expect(root.textContent).toContain('Collections')
+    expect(root.textContent).toContain('Renamed weekend')
+    expect(root.textContent).not.toContain('‹ Camera Roll')
+    expect(root.querySelector('input[type="text"]')).toBeNull()
   })
 
   test('an example requested before the session opens shows an opening state', async () => {

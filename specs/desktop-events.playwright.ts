@@ -820,6 +820,7 @@ test.describe('multi-folder Camera Roll review states', () => {
       isAvailable: true,
       needsReselection: false,
       itemCount: 128,
+      namespace: '',
     },
     {
       id: '22222222-2222-4222-8222-222222222222',
@@ -829,6 +830,7 @@ test.describe('multi-folder Camera Roll review states', () => {
       isAvailable: true,
       needsReselection: false,
       itemCount: 87,
+      namespace: '22222222-2222-4222-8222-222222222222',
     },
     {
       id: '33333333-3333-4333-8333-333333333333',
@@ -838,6 +840,7 @@ test.describe('multi-folder Camera Roll review states', () => {
       isAvailable: false,
       needsReselection: false,
       itemCount: 42,
+      namespace: '33333333-3333-4333-8333-333333333333',
     },
   ]
 
@@ -897,9 +900,12 @@ test.describe('multi-folder Camera Roll review states', () => {
       await expect(rows.nth(0)).toContainText('/Volumes/EOS DIGITAL')
       await expect(rows.nth(1)).toContainText('DCIM')
       await expect(rows.nth(1)).toContainText('~/Pictures/Import')
-      await expect(rows.nth(0).locator('input[type="checkbox"]')).toBeChecked()
-      await expect(rows.nth(1).locator('input[type="checkbox"]')).not.toBeChecked()
-      await expect(rows.nth(2)).toContainText('Not connected')
+      await expect(rows.nth(0).getByRole('switch', { name: 'DCIM', exact: true })).toHaveAttribute('aria-checked', 'true')
+      await expect(rows.nth(1).getByRole('switch', { name: 'DCIM', exact: true })).toHaveAttribute('aria-checked', 'false')
+      await expect(rows.nth(2)).toContainText('Not connected. Its photographs return when the drive does.')
+      await expect(rows.nth(0)).toContainText('128 photographs')
+      await expect(rows.nth(1)).toContainText('Switched off. 87 photographs waiting.')
+      await expect(rows.nth(0).locator('.roll-folder-strip img').first()).toBeVisible()
       expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
       await page.screenshot({ path: shot(theme, 'folder-sheet'), animations: 'disabled' })
 
@@ -907,7 +913,7 @@ test.describe('multi-folder Camera Roll review states', () => {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: true })
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
       expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true)
-      const targetSizes = await sheet.locator('.roll-folder-choice, .roll-folder-row button, .roll-folder-add button')
+      const targetSizes = await sheet.locator('.roll-folder-switch, .roll-folder-row button, .roll-folder-add button')
         .evaluateAll((elements) => elements.map((element) => {
           const box = element.getBoundingClientRect()
           return { width: box.width, height: box.height }
@@ -941,6 +947,62 @@ test.describe('multi-folder Camera Roll review states', () => {
         scroll: document.documentElement.scrollWidth,
       }))
       expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1)
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`folder scan progress is visible below the Camera Roll title (${theme})`, async ({ page }) => {
+      const { network, errors } = await openLabFixture(page, {
+        ...folderEvents(),
+        scanHold: true,
+        scanProgress: { done: 1204, total: 8806 },
+      }, theme)
+      await activateCameraRoll(page)
+      await expectTheme(page, theme)
+      await expect(page.getByText('Reading new photographs — 1,204 of 8,806', { exact: true })).toBeVisible()
+      const copy = page.locator('.scan-progress-copy')
+      const title = page.locator('#camera-roll-title')
+      const copyBox = await copy.boundingBox()
+      const titleBox = await title.boundingBox()
+      expect(copyBox && titleBox ? copyBox.y - (titleBox.y + titleBox.height) : -1).toBeGreaterThanOrEqual(0)
+      const bar = page.locator('.scan-progress [role="progressbar"]')
+      await expect(bar).toHaveAttribute('aria-valuenow', '1204')
+      await page.screenshot({ path: shot(theme, 'scan-progress'), animations: 'disabled' })
+      await releaseEventScans(page)
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`collections list and web fallback menu (${theme})`, async ({ page }) => {
+      const book = {
+        id: '99999999-9999-4999-8999-999999999999',
+        title: 'Weekend in Bangkok',
+        ids: [TRIP.itemIds[0]],
+        notes: {},
+      }
+      const { network, errors } = await openLabFixture(page, labEvents({
+        ready: 12,
+        total: 12,
+        searchIds,
+        books: [book],
+      }), theme)
+      await activateCameraRoll(page)
+      await waitForReadyCovers(page)
+      await expectTheme(page, theme)
+      await page.getByRole('button', { name: /Collections/ }).first().click()
+      await expect(page.getByRole('heading', { name: 'Collections', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Weekend in Bangkok', exact: true }).first()).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'collections-list'), animations: 'disabled' })
+      await page.getByRole('button', { name: 'Options for Weekend in Bangkok', exact: true }).click()
+      const menu = page.getByRole('dialog', { name: 'Collection options', exact: true })
+      await expect(menu).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Open collection', exact: true })).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Rename…', exact: true })).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Start a variation', exact: true })).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Discovery', exact: true })).toBeVisible()
+      expect(await menu.locator('hr').count()).toBe(3)
+      await page.screenshot({ path: shot(theme, 'collections-menu'), animations: 'disabled' })
+      expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
       expectNoRealNetwork(network)
       expect(errors).toEqual([])
     })
@@ -1015,6 +1077,83 @@ test.describe('multi-folder Camera Roll review states', () => {
       expect(errors).toEqual([])
     })
   }
+
+  test('the Photographs section title keeps the Library title y while preparation changes state', async ({ page }) => {
+    const { network, errors } = await openLabFixture(page, labEvents({
+      ready: 0,
+      total: 12,
+      searchIds,
+      holdPrepare: true,
+    }), 'dark')
+    const libraryTitle = page.locator('.gallery-list .lib-section-title').first()
+    await expect(libraryTitle).toBeVisible()
+    const libraryBox = await libraryTitle.boundingBox()
+    expect(libraryBox).toBeTruthy()
+    await activateCameraRoll(page)
+    const title = page.getByRole('heading', { name: 'Photographs', exact: true })
+    await expect(title).toBeVisible()
+    const measure = async () => (await title.boundingBox())?.y ?? -1
+    const preparingY = await measure()
+    expect(Math.abs(preparingY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    await page.locator('.roll-prep').getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(page.locator('.roll-prep')).toContainText('Visual search preparation paused')
+    const pausedY = await measure()
+    expect(Math.abs(pausedY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    await releaseRollPrepare(page)
+    await expect(page.locator('.roll-prep')).toContainText('Visual search preparation paused')
+    await page.locator('.roll-prep').getByRole('button', { name: 'Resume', exact: true }).click()
+    for (let step = 0; step < 2; step += 1) {
+      await expect.poll(() => pendingRollPrepare(page)).toBe(1)
+      await releaseRollPrepare(page)
+    }
+    await expect(page.locator('.roll-prep')).toHaveCount(0)
+    const finishedY = await measure()
+    expect(Math.abs(finishedY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
+
+  test('the Photographs section title keeps the Library title y in the preparation error state', async ({ page }) => {
+    const { network, errors } = await openLabFixture(page, labEvents({
+      ready: 0,
+      total: 12,
+      searchIds,
+      failPrepare: true,
+    }), 'dark')
+    const libraryTitle = page.locator('.gallery-list .lib-section-title').first()
+    await expect(libraryTitle).toBeVisible()
+    const libraryBox = await libraryTitle.boundingBox()
+    expect(libraryBox).toBeTruthy()
+    await activateCameraRoll(page)
+    const title = page.getByRole('heading', { name: 'Photographs', exact: true })
+    await expect(title).toBeVisible()
+    const alert = page.locator('.roll-prep-alert[role="alert"]')
+    await expect(alert).toContainText('Preparation stopped')
+    await expect(alert.getByRole('button', { name: 'Try again', exact: true })).toBeVisible()
+    // The alert owns the title slot: the preparation bar is not alongside it.
+    await expect(page.locator('[aria-label="Visual search preparation"]')).toHaveCount(0)
+    const errorY = (await title.boundingBox())?.y ?? -1
+    expect(Math.abs(errorY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
+
+  test('reduced motion leaves the indeterminate scan progress still', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { network, errors } = await openLabFixture(page, {
+      ...folderEvents(),
+      scanHold: true,
+    }, 'dark')
+    await activateCameraRoll(page)
+    const bar = page.locator('.scan-progress [role="progressbar"]')
+    await expect(bar).toBeVisible()
+    expect(await bar.getAttribute('aria-valuenow')).toBeNull()
+    expect(await bar.evaluate((element) =>
+      element.getAnimations({ subtree: true }).filter((animation) => animation.playState === 'running').length)).toBe(0)
+    await releaseEventScans(page)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
 
   test('reduced motion leaves the indeterminate search progress still', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })

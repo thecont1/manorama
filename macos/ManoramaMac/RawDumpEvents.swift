@@ -250,7 +250,9 @@ final class RawDumpEventStore: @unchecked Sendable {
         sourceId: String,
         label: String,
         force: Bool,
-        config: ClusteringConfig = ClusteringConfig()
+        config: ClusteringConfig = ClusteringConfig(),
+        onProgress: ((Int, Int) -> Void)? = nil,
+        shouldContinue: (() -> Bool)? = nil
     ) throws -> RawDumpScanOutcome {
         try scan(
             root: EventAssetSupport.openRoot(root, expected: nil),
@@ -258,7 +260,9 @@ final class RawDumpEventStore: @unchecked Sendable {
             sourceId: sourceId,
             label: label,
             force: force,
-            config: config
+            config: config,
+            onProgress: onProgress,
+            shouldContinue: shouldContinue
         )
     }
 
@@ -268,7 +272,9 @@ final class RawDumpEventStore: @unchecked Sendable {
         sourceId: String,
         label: String,
         force: Bool,
-        config: ClusteringConfig = ClusteringConfig()
+        config: ClusteringConfig = ClusteringConfig(),
+        onProgress: ((Int, Int) -> Void)? = nil,
+        shouldContinue: (() -> Bool)? = nil
     ) throws -> RawDumpScanOutcome {
         let entryId = UUID(uuidString: sourceId) ?? UUID()
         return try scan(
@@ -278,7 +284,9 @@ final class RawDumpEventStore: @unchecked Sendable {
             sourceId: sourceId,
             label: label,
             force: force,
-            config: config
+            config: config,
+            onProgress: onProgress,
+            shouldContinue: shouldContinue
         )
     }
 
@@ -299,7 +307,9 @@ final class RawDumpEventStore: @unchecked Sendable {
         label: String,
         force: Bool,
         config: ClusteringConfig = ClusteringConfig(),
-        validate: (() throws -> Void)? = nil
+        validate: (() throws -> Void)? = nil,
+        onProgress: ((Int, Int) -> Void)? = nil,
+        shouldContinue: (() -> Bool)? = nil
     ) throws -> RawDumpScanOutcome {
         scanLock.lock()
         defer { scanLock.unlock() }
@@ -416,7 +426,7 @@ final class RawDumpEventStore: @unchecked Sendable {
             force || cache[file.relativePath] == nil
                 || metadataBase.needsMetadataRead(id: file.relativePath, fileModTime: file.modificationDate?.timeIntervalSince1970)
         }
-        let records = FolderDumpScanner.ingestMany(pending)
+        let records = try FolderDumpScanner.ingestMany(pending, onProgress: onProgress, shouldContinue: shouldContinue)
         var headersRead = 0
         for (file, record) in zip(pending, records) {
             if record.headerWasOpened { headersRead += 1 }

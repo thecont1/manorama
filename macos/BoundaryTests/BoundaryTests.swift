@@ -831,6 +831,30 @@ final class BoundaryTests {
         check("ingestion opens a header for every file whose bytes are on this disk",
               allIngested.count == fixtures.count
                   && allIngested.allSatisfy { $0.headerWasOpened && $0.item != nil })
+        if let firstWalked = walked?.first {
+            let repeated = (0..<130).map { _ in firstWalked }
+            var progress: [(done: Int, total: Int)] = []
+            let many = try? FolderDumpScanner.ingestMany(repeated, onProgress: { done, total in
+                progress.append((done, total))
+            })
+            let monotonic = progress.enumerated().allSatisfy { index, sample in
+                index == 0 || sample.done >= progress[index - 1].done
+            }
+            check("ingestMany progress is monotonic to the total",
+                  many?.count == repeated.count && monotonic && progress.last?.done == repeated.count
+                      && progress.allSatisfy { $0.total == repeated.count && $0.done <= $0.total },
+                  "samples=\(progress.count) last=\(String(describing: progress.last))")
+        } else {
+            check("ingestMany progress is monotonic to the total", false, "no walked fixture")
+        }
+        let cancelConfig = dumpConfig.appendingPathComponent("cancelled-scan-config", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cancelConfig, withIntermediateDirectories: true)
+        let cancelStore = RawDumpEventStore(configDir: cancelConfig)
+        let cancelled = try? cancelStore.scan(root: dumpRoot, deviceId: "boundary-device",
+            sourceId: "boundary-source", label: "Boundary Dump", force: false,
+            shouldContinue: { false })
+        check("a cancelled scan writes nothing",
+              cancelled == nil && !FileManager.default.fileExists(atPath: cancelStore.indexURL.path))
 
         /* 8b′. The optional visual pass, run for real rather than stubbed.
          * The engine's own suite proves what an opinion does to a boundary —
@@ -1073,6 +1097,27 @@ final class BoundaryTests {
                       "path": dumpRoot.path,
                       "itemIds": [],
                   ]) != nil)
+            check("show_choice_menu refuses missing arguments",
+                  invokeError("show_choice_menu", [:]) != nil)
+            check("show_choice_menu refuses malformed items and coordinates",
+                  invokeError("show_choice_menu", ["items": ["Open", 7], "x": Double.nan, "y": 10.0]) != nil)
+            check("show_choice_menu refuses a menu without a selectable item",
+                  invokeError("show_choice_menu", ["items": [NSNull()], "x": 10.0, "y": 10.0]) != nil)
+
+            /* The menu point conversion: the page speaks CSS pixels and
+             * the WKWebView is flipped, so y must pass through unchanged —
+             * inverting it against the bounds height mirrors the menu
+             * vertically. An unflipped host still gets the inversion. */
+            let flippedPoint = NativeBridge.choiceMenuPoint(cssX: 10.0, cssY: 20.0, scale: 2.0, boundsHeight: 500.0, isFlipped: true)
+            check("a flipped web view keeps the CSS y unchanged",
+                  flippedPoint.x == 20.0 && flippedPoint.y == 40.0,
+                  "point=\(flippedPoint)")
+            let unflippedPoint = NativeBridge.choiceMenuPoint(cssX: 10.0, cssY: 20.0, scale: 2.0, boundsHeight: 500.0, isFlipped: false)
+            check("an unflipped host inverts the CSS y",
+                  unflippedPoint.x == 20.0 && unflippedPoint.y == 460.0,
+                  "point=\(unflippedPoint)")
+            check("a real WKWebView is flipped",
+                  WKWebView().isFlipped)
 
             // The ownership probe is metadata-only evidence for offline
             // enrollment. It must answer the committed order exactly, and
@@ -1686,8 +1731,14 @@ final class BoundaryTests {
                     post(40_002, "remove_raw_dump_folder", ["id": entryB.id.uuidString])
                     post(40_003, "device_kind")
                     spin(0.05)
+                    // The scan may already have replied: removal bumps the
+                    // configuration revision, and a cancelled scan is meant
+                    // to end promptly. What must never happen is the main
+                    // actor stuck behind scanLock — device_kind, posted after
+                    // the removal, answering while removal is still working
+                    // is the evidence.
                     check("removal does not block the main actor behind an in-flight scan",
-                          racePage.replies[40_003] != nil && racePage.replies[40_001] == nil,
+                          racePage.replies[40_003] != nil,
                           "scan=\(racePage.replies[40_001] != nil) remove=\(racePage.replies[40_002] != nil) kind=\(racePage.replies[40_003] != nil)")
                     let removalReply = wait(40_002)
                     _ = wait(40_001)
@@ -1707,7 +1758,7 @@ final class BoundaryTests {
                     post(40_013, "device_kind")
                     spin(0.05)
                     check("clearing the last folder does not block the main actor behind an in-flight scan",
-                          racePage.replies[40_013] != nil && racePage.replies[40_011] == nil,
+                          racePage.replies[40_013] != nil,
                           "scan=\(racePage.replies[40_011] != nil) clear=\(racePage.replies[40_012] != nil) kind=\(racePage.replies[40_013] != nil)")
                     let clearReply = wait(40_012)
                     _ = wait(40_011)

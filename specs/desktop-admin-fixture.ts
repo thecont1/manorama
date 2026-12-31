@@ -112,6 +112,7 @@ export type FixtureRollLab = {
   searchIds?: string[]
   holdPrepare?: boolean
   holdSearch?: boolean
+  books?: Record<string, unknown>[]
 }
 
 export type FixtureEvents = {
@@ -119,6 +120,7 @@ export type FixtureEvents = {
   clusters?: EventCluster[]
   assets?: Record<string, FixtureEventAsset>
   scanHold?: boolean
+  scanProgress?: { done: number; total: number }
   pickCancelled?: boolean
   rollLab?: FixtureRollLab
 }
@@ -212,7 +214,7 @@ export const installBridge = (payload: BridgePayload) => {
     books: Record<string, unknown>[]
     labels: Record<string, string>
     eventGroups?: string[][]
-  } = { books: [], labels: {}, eventGroups: [] }
+  } = { books: structuredClone(rollFixture?.books ?? []), labels: {}, eventGroups: [] }
   let pendingRollPrepare = 0
   let pendingRollSearch = 0
   const heldRollPrepares: (() => void)[] = []
@@ -229,6 +231,7 @@ export const installBridge = (payload: BridgePayload) => {
     }
   }
   const emitRawDumpChanged = () => deliverEvent('manorama://raw-dump-changed', null)
+  const emitRawDumpProgress = (done: number, total: number) => deliverEvent('manorama://raw-dump-progress', { done, total })
   if (fixtureEvents) {
     ;(window as unknown as Record<string, unknown>).__eventCalls = eventCalls
     ;(window as unknown as Record<string, unknown>).__eventControl = {
@@ -374,6 +377,7 @@ export const installBridge = (payload: BridgePayload) => {
             pendingRollPrepare++
             try {
               if (rollFixture?.holdPrepare) await new Promise<void>((resolve) => { heldRollPrepares.push(resolve) })
+              if (rollFixture?.failPrepare) throw new Error('preparation failed by fixture')
               rollReady = Math.min(rollTotal, rollReady + Math.max(1, Math.ceil(rollTotal / 3)))
               return withVault({ ready: rollReady, skipped: 0, total: rollTotal })
             } finally {
@@ -409,6 +413,7 @@ export const installBridge = (payload: BridgePayload) => {
         if (cmd === 'scan_raw_dump_events') {
           pendingEventScans++
           try {
+            if (fixtureEvents.scanProgress) emitRawDumpProgress(fixtureEvents.scanProgress.done, fixtureEvents.scanProgress.total)
             if (fixtureEvents.scanHold) await new Promise<void>((resolve) => { heldEventScans.push(resolve) })
             if (!eventStatus.configured || !eventStatus.isAvailable) return { clusters: [], screenshotCount: 0, rootPath: null }
             eventStatus = { ...eventStatus, eventCount: eventClusters.length, lastIndexedAt: Date.now() }

@@ -33,6 +33,7 @@ import { useEventClustering, type EventClusteringController } from '../lib/event
 import { hasMacosShell } from '../lib/shell'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
 import CameraRollFoldersSheet from './CameraRollFoldersSheet'
+import ScanProgress from './ScanProgress'
 import RollStudio, { VisitCaptions, ExploreContext, CaptionOptions, enginePreference } from './RollStudio'
 import type { RollEditor, RollPosition } from './RollStudio'
 import { PhotoChoices } from '../../app/components/events/PhotoChoices'
@@ -341,7 +342,7 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
     <p class="m-note" role="alert">{events.error}</p>
     <button type="button" class="admin-button" onClick={() => { void events.refresh() }}>Try again</button>
   </div>
-  if (!events.scan) return <p class="m-note" role="status">Reading events…</p>
+  if (!events.scan) return null
   if (!events.scan.clusters.length) return <p class="m-note">No events in this folder.</p>
   return <>
     {events.stale ? <div class="event-stale" role="status">
@@ -464,6 +465,56 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   }, [events.scan, events.busy, events.stale])
   const chosen = useMemo(() => orderedSelection(selectedIds, dumpOrder), [selectedIds, dumpOrder])
   const copyTotal = useMemo(() => selectedByteTotal(new Set(chosen), events.scan?.byteSizes ?? {}), [chosen, events.scan])
+  const [folderPreviews, setFolderPreviews] = useState<Record<string, string[]> | undefined>(undefined)
+  useEffect(() => {
+    const folders = events.status?.folders
+    // The strip exists only for the open sheet: loading it after every
+    // scan would lease original files the owner never asked to see.
+    if (!foldersOpen || !folders?.length || !events.scan) {
+      setFolderPreviews(undefined)
+      return
+    }
+    const owners = new Map(folders.map((folder) => [folder.namespace ?? '', folder.id] as const))
+    const owned = (id: string): string | undefined => {
+      const first = id.split('/', 1)[0]
+      return owners.get(first && owners.has(first) ? first : '')
+    }
+    const wanted = new Map<string, string[]>()
+    const clusters = [...events.scan.clusters].sort((a, b) => b.endDate - a.endDate)
+    for (const cluster of clusters) {
+      // The cover first when this folder owns it, otherwise the newest of
+      // its own members in the cluster — a small folder merged into other
+      // events owns no covers and would otherwise never appear.
+      const membersByFolder = new Map<string, string[]>()
+      for (const id of cluster.itemIds) {
+        const folderId = owned(id)
+        if (!folderId) continue
+        const list = membersByFolder.get(folderId) ?? []
+        list.push(id)
+        membersByFolder.set(folderId, list)
+      }
+      for (const [folderId, ownedIds] of membersByFolder) {
+        const cover = owned(cluster.coverItemId) === folderId ? cluster.coverItemId : null
+        const pick = cover ?? ownedIds[ownedIds.length - 1]
+        const ids = wanted.get(folderId) ?? []
+        if (pick && ids.length < 3 && !ids.includes(pick)) ids.push(pick)
+        wanted.set(folderId, ids)
+      }
+    }
+    if (![...wanted.values()].some((ids) => ids.length)) {
+      setFolderPreviews({})
+      return
+    }
+    let alive = true
+    void Promise.all([...wanted.entries()].map(async ([folderId, ids]) => {
+      if (!ids.length) return [folderId, []] as const
+      const images = await events.client.images({ ids, purpose: 'thumbnail', maxPixelSize: 256 }).catch(() => [])
+      return [folderId, images.map((image) => image.src).filter((src): src is string => !!src)] as const
+    })).then((entries) => {
+      if (alive) setFolderPreviews(Object.fromEntries(entries))
+    })
+    return () => { alive = false }
+  }, [events.client, events.scan, events.status?.folders, foldersOpen])
   // The folder is assignable here, in the sheet it belongs to — sending the
   // owner to Settings for it was friction without a reason.
   const chooseFolder = async () => {
@@ -490,6 +541,10 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   const closeFolders = (changed: boolean) => {
     setFoldersOpen(false)
     if (!changed) return
+    setCreateOpen(false)
+    void events.refresh()
+  }
+  const folderAdded = () => {
     setCreateOpen(false)
     void events.refresh()
   }
@@ -573,6 +628,7 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   }
   return <section ref={rollRoot} class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
     <h2 id="camera-roll-title" class={lab ? 'visually-hidden' : 'lib-section-title camera-roll-section-title'}>Camera Roll{events.scan ? <span class="lib-section-count"> ({groups.length})</span> : null}</h2>
+    <ScanProgress busy={events.busy} progress={events.progress} />
     {notReady ? <div class="roll-feedback" role="status">Camera Roll is still opening. Group those events again in a moment.</div> : null}
     <GalleryMarks.Provider value={{ ids: selectedIds, toggle: toggleMark }}>
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
@@ -646,6 +702,10 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
       open={foldersOpen}
       status={events.status}
       client={events.client}
-      onClose={closeFolders} /> : null}
+      onClose={closeFolders}
+      onAdded={folderAdded}
+      previews={folderPreviews}
+      scanning={events.busy}
+      scanProgress={events.progress} /> : null}
   </section>
 }
