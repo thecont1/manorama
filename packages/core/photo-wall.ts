@@ -243,8 +243,9 @@ export type SquareWallLayout = { boxes: WallBox[]; width: number; height: number
  *  photograph legible. Among the rest the winner crops the least — the
  *  ratio of wall height to square side, whichever way around it exceeds
  *  one — and close calls favour showing more of the collection; ties break
- *  toward the most even row heights. The wall hangs centred, so the visible
- *  slice is the heart of each photograph. */
+ *  toward the most even row heights. The wall hangs from the top, so the first
+ *  photograph is always whole as the collection's reference frame; across its
+ *  width it stays centred, so the visible slice is the heart of each frame. */
 export const layoutSquareWall = (
   aspects: readonly number[],
   side: number,
@@ -352,57 +353,36 @@ export const layoutSquareWall = (
   let width = 0
   for (const box of boxes) width = Math.max(width, box.x + box.width)
   const height = y - gap
-  // Centre the wall on the square: what spills past the boundary spills
-  // even on both flanks, so the visible slice is the heart of each frame.
+  // The wall hangs from the top of the square, so the first photograph is
+  // always whole at the top: it is the collection's reference frame, and
+  // what spills vertically spills only past the bottom. Across its width
+  // the wall stays centred, so the visible slice is the heart of each frame.
   const across = (side - width) / 2
-  const down = (side - height) / 2
-  if (across || down) for (const box of boxes) { box.x += across; box.y += down }
+  if (across) for (const box of boxes) box.x += across
   return { boxes, width, height, order: best.order }
 }
 
-/** Where a square wall's frame crosses the square's boundary, the
- *  photograph fades out at the edge it crosses — the image version of the
- *  ellipsis (owner refinement, 2026-12-31): the dissolve answers the crop
- *  and nothing else, so an uncropped frame carries no mask at all. The
- *  transparent point sits exactly at the boundary — not at the frame's own
- *  edge — so the fade reads as the picture trailing off where it is cut,
- *  however far it spills past. `fade` is the length of the dissolve in the
- *  square's own units, so the treatment keeps its weight at any render
- *  size. Returns the horizontal and vertical mask-image gradients for the
- *  frame; either is null when that axis is uncropped. A crop under half a
- *  unit is layout noise and earns no fade. */
-export const squareWallFadeMasks = (
+/** Where a square wall's frame crosses the square's bottom boundary, the
+ *  photograph fades out there — the image version of the ellipsis (owner
+ *  refinement, 2026-12-31). The wall hangs from the top, so nothing is ever
+ *  cropped at the top edge, and a flank the wall crosses is a clean cut:
+ *  the deliberate viewport over a scroll that continues downward. The
+ *  transparent point sits exactly at the bottom boundary — not at the
+ *  frame's own edge — so the fade reads as the picture trailing off where
+ *  it is cut, however far it spills past. `fade` is the length of the
+ *  dissolve in the square's own units, so the treatment keeps its weight
+ *  at any render size. Returns the mask-image gradient for the frame, or
+ *  null when the bottom boundary does not cut it. A crop under half a unit
+ *  is layout noise and earns no fade. */
+export const squareWallFadeMask = (
   box: { x: number; y: number; width: number; height: number },
   side: number,
   fade: number,
-): { x: string | null; y: string | null } => {
-  const axis = (start: number, length: number, horizontal: boolean): string | null => {
-    if (!(length > 0)) return null
-    const lo = -start
-    const hi = side - start
-    const cropLo = lo > 0.5
-    const cropHi = hi < length - 0.5
-    if (!cropLo && !cropHi) return null
-    // Opacity keyframes along the frame, sorted into position order: the
-    // near crop falls to transparent at the near boundary, the far crop at
-    // the far one, and the plateau between them is the uncropped heart.
-    // When the fade lengths overlap the plateau narrows but the ordering
-    // still holds, so even a sliver of a frame dissolves gracefully.
-    const keys: [number, number][] = cropLo ? [[lo, 0], [lo + fade, 1]] : [[0, 1]]
-    if (cropHi) keys.push([hi - fade, 1], [hi, 0])
-    else keys.push([length, 1])
-    keys.sort((a, b) => a[0] - b[0])
-    const stops: string[] = []
-    for (const [at, alpha] of keys) {
-      const pct = (at / length) * 100
-      const colour = alpha ? 'black' : 'transparent'
-      const stop = `${colour} ${pct.toFixed(2)}%`
-      if (stops.at(-1) !== stop) stops.push(stop)
-    }
-    return `linear-gradient(${horizontal ? 'to right' : 'to bottom'}, ${stops.join(', ')})`
-  }
-  return {
-    x: axis(box.x, box.width, true),
-    y: axis(box.y, box.height, false),
-  }
+): string | null => {
+  if (!(box.height > 0)) return null
+  const cut = side - box.y
+  if (!(cut < box.height - 0.5)) return null
+  const pct = (at: number) => ((at / box.height) * 100).toFixed(2)
+  const plateau = Math.max(0, cut - fade)
+  return `linear-gradient(to bottom, black 0%, black ${pct(plateau)}%, transparent ${pct(cut)}%)`
 }

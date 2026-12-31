@@ -1118,7 +1118,7 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-intro .roll-line h2 { font-size: clamp(1.15rem, 2vw, 1.75rem); flex: 0 1 auto; min-width: 0; max-width: calc(100% - 60px); }
 .roll-intro .roll-line > .roll-dots { color: inherit; text-shadow: none; }
 .roll-intro .roll-line > .roll-dots:hover { background: rgba(var(--ink),.08); border-radius: 50%; }
-.roll-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); column-gap: 24px; row-gap: 32px; margin: 4px 0 16px; }
+.roll-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 384px), 1fr)); column-gap: 24px; row-gap: 32px; margin: 4px 0 16px; }
 .roll-shelf .roll-book { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; min-width: 0; }
 .roll-squarewall {
   display: block; width: 100%; aspect-ratio: 1; padding: 0; border: 0; background: none;

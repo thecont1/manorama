@@ -9,7 +9,7 @@ import {
 } from '../../packages/core/event-clustering'
 import type { EventClusteringClient, EventPhoto } from '../lib/event-clustering'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
-import { layoutSquareWall, squareWallFadeMasks } from '../../packages/core/photo-wall'
+import { layoutSquareWall, squareWallFadeMask } from '../../packages/core/photo-wall'
 import { GalleryMark } from '../../app/components/events/GalleryMarks'
 
 import { PhotoChoices, useChoiceMenu, type Choices, type Explore } from '../../app/components/events/PhotoChoices'
@@ -251,10 +251,10 @@ function CollectionSquare({
         ? wall.boxes.map((box, index) => {
             const id = ids[wall.order[index] ?? index]!
             const photo = photos[id]
-            // The dissolve answers the crop and nothing else: a frame the
-            // boundary does not cut carries no mask, and one it does fades
-            // out only at the crossed edge — the ellipsis where the cut is.
-            const fade = squareWallFadeMasks(box, side, side * 0.13)
+            // The ellipsis answers only the bottom boundary: the wall hangs
+            // from the top, so the first photograph is always whole, and a
+            // frame the bottom edge cuts fades out exactly where it is cut.
+            const fade = squareWallFadeMask(box, side, side * 0.13)
             return (
               <span
                 key={id}
@@ -264,12 +264,11 @@ function CollectionSquare({
                   top: `${(box.y / side) * 100}%`,
                   width: `${(box.width / side) * 100}%`,
                   height: `${(box.height / side) * 100}%`,
-                  ...(fade.x ? { 'mask-image': fade.x, '-webkit-mask-image': fade.x } : {}),
                 }}
               >
                 <span
                   class="roll-squarewall-cover"
-                  style={fade.y ? { 'mask-image': fade.y, '-webkit-mask-image': fade.y } : undefined}
+                  style={fade ? { 'mask-image': fade, '-webkit-mask-image': fade } : undefined}
                 >
                   {photo?.src ? (
                     <img

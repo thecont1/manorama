@@ -998,13 +998,24 @@ test.describe('multi-folder Camera Roll review states', () => {
         expect(frame.objectFit).toBe('contain')
         expect(Math.abs(frame.width / frame.height - frame.naturalWidth / frame.naturalHeight)).toBeLessThan(0.02)
       }
-      // The ellipsis answers the crop and nothing else: frames the boundary
-      // cuts carry a mask, frames inside it carry none.
-      await expect.poll(() => page.locator('.roll-squarewall-frame').evaluateAll((frames) =>
-        frames.filter((frame) => getComputedStyle(frame).maskImage.includes('linear-gradient')).length)).toBeGreaterThan(0)
-      const masks = await page.locator('.roll-squarewall-frame').evaluateAll((frames) => frames.map((frame) => getComputedStyle(frame).maskImage))
+      // The ellipsis answers only the bottom boundary: covers the bottom
+      // edge cuts carry a mask running downward, everything else is clean.
+      await expect.poll(() => page.locator('.roll-squarewall-cover').evaluateAll((covers) =>
+        covers.filter((cover) => getComputedStyle(cover).maskImage.includes('linear-gradient')).length)).toBeGreaterThan(0)
+      const masks = await page.locator('.roll-squarewall-cover').evaluateAll((covers) => covers.map((cover) => getComputedStyle(cover).maskImage))
       expect(masks.some((mask) => mask.includes('linear-gradient'))).toBe(true)
       expect(masks.some((mask) => mask === 'none')).toBe(true)
+      for (const mask of masks) {
+        // `to bottom` is the default direction and serializes away in the
+        // computed style, so a downward fade shows no keyword at all — what
+        // must never appear is a keyword for any other direction.
+        if (mask.includes('linear-gradient')) {
+          expect(mask).not.toMatch(/to (right|left|top)/)
+        }
+      }
+      // The frames themselves never carry a mask — the flanks are clean cuts.
+      const frameMasks = await page.locator('.roll-squarewall-frame').evaluateAll((frames) => frames.map((frame) => getComputedStyle(frame).maskImage))
+      expect(frameMasks.every((mask) => mask === 'none')).toBe(true)
       await page.screenshot({ path: shot(theme, 'collections-list'), animations: 'disabled' })
       await page.setViewportSize({ width: 700, height: 900 })
       await expect(page.locator('.roll-squarewall').first()).toBeVisible()
