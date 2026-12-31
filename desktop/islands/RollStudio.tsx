@@ -315,7 +315,9 @@ export default function RollStudio({
     generation = useRef(0)
   const activeSearch = useRef<number | null>(null)
   const queuedSearch = useRef<boolean | null>(null)
+  const searchNow = useRef<((append: boolean) => Promise<void>) | undefined>(undefined)
   const prepBusy = useRef(false)
+  const continueRequested = useRef(false)
   const pausedFor = useRef<string | null>(null)
   const preparationBook = useRef<string | null>(null)
   const firstPreparedSearch = useRef<string | null>(null)
@@ -484,6 +486,9 @@ export default function RollStudio({
   const feedback = JSON.stringify([included, book?.excluded])
   const latest = useRef(book)
   latest.current = book
+  // A search queued behind a pending one must run on this render's engine
+  // and membership, not the stale closure the pending request captured.
+  searchNow.current = search
   const sessionNow = useRef(session)
   sessionNow.current = session
   const resultsNow = useRef(results)
@@ -551,7 +556,7 @@ export default function RollStudio({
         if (live.current) setBusy(false)
         const again = queuedSearch.current
         queuedSearch.current = null
-        if (again !== null && live.current) void search(again)
+        if (again !== null && live.current) void searchNow.current?.(again)
       }
     }
   }
@@ -587,7 +592,11 @@ export default function RollStudio({
   }, [book?.id, book?.lens, session?.token, session?.ready, session?.skipped, session?.total])
   async function prepare() {
     if (prepBusy.current) {
+      // A Continue landing while the first run waits on its wall reply
+      // would otherwise be swallowed by the finally below, leaving the
+      // roll half-prepared with nothing running.
       run.current = true
+      continueRequested.current = true
       if (live.current) setRunning(true)
       return
     }
@@ -623,6 +632,10 @@ export default function RollStudio({
       run.current = false
       prepBusy.current = false
       if (live.current) setRunning(false)
+      if (continueRequested.current) {
+        continueRequested.current = false
+        if (!pausedFor.current && live.current) void prepare()
+      }
     }
   }
   function pausePreparation() {
@@ -904,7 +917,7 @@ export default function RollStudio({
       {message ? <p role="status">{message}</p> : null}
       {session &&
       !book?.lens &&
-      (running || (destination === 'Photographs' && session.ready < session.total)) ? (
+      (running || prepError || (destination === 'Photographs' && session.ready < session.total)) ? (
         <div class="roll-line m-note">
           {session.ready.toLocaleString()} of {session.total.toLocaleString()} searchable
           {session.skipped ? ', ' + session.skipped + ' unavailable' : ''}
@@ -912,6 +925,13 @@ export default function RollStudio({
             ? text('Pause', pausePreparation)
             : text('Prepare on this Mac', () => void prepare())}
         </div>
+      ) : null}
+      {!book?.lens && prepError ? (
+        // Away from a search nothing else carries this sentence, and a
+        // silent stop is exactly the failure the status line exists to avoid.
+        <p role="alert">
+          {prepError} {text('Try again', continuePreparation)}
+        </p>
       ) : null}
       {book ? (
         <>
