@@ -261,6 +261,16 @@ to nine leads, worked by `layoutSquareWall` in `packages/core/photo-wall.ts`, ne
 cropped, stretched or upscaled — and the squares hang in a responsive grid. The square
 is a way into the collection, not a picker: its photographs carry no menus, marks or
 actions of their own.
+**Cover-fit exception to the exception (owner amendment, 2026-12-31):** within the
+Collections square wall alone, the wall covers its square completely. A photograph
+may flow past the square's boundary to achieve that — the only place in the product
+where a photograph is ever presented cropped — and every edge a photograph crosses
+carries the blurred-edge treatment: the picture dissolving into blur the way an
+ellipsis dissolves a sentence, so the crop is always acknowledged, never hidden. The
+layout may scale up only within the honest bitmap budget — a bitmap is still never
+rendered larger than its own pixels (invariant 13 stands), nothing is stretched, and
+the wall stays centred so the visible slice is the heart of each photograph. This
+concession applies to the Collections square wall and nowhere else.
 
 **Web photo editing (the horizontal-row exception retired):** the owner's reorder and
 hide editing on web now lives inside the gallery picker's Edit mode, so it follows the
