@@ -649,7 +649,7 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
       </div>
       : lab && owner && events.scan ?
         <RollStudio key={owner+':'+events.sourceRevision} owner={owner} legacyOwner={legacyOwner} client={events.client}
-          clusters={events.scan.clusters} eventCount={groups.length} marked={chosen} dimensions={events.scan.dimensions}
+          clusters={events.scan.clusters} marked={chosen} dimensions={events.scan.dimensions}
           position={position} onEditor={receiveEditor} onOpen={(group, index, expanded, direct, title) => openEvent(group, index, undefined, expanded, direct, title)}
           example={example?.revision===events.sourceRevision ? example : null}
           onMark={ids => setSelectedIds(new Set(ids))}>

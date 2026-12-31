@@ -1060,7 +1060,7 @@ test.describe('multi-folder Camera Roll review states', () => {
       await page.getByRole('dialog', { name: 'Delete “Weekend in Bangkok”?', exact: true })
         .getByRole('button', { name: 'Delete', exact: true }).click()
       await expect(page.locator('.roll-squarewall')).toHaveCount(1)
-      await expect(page.getByRole('button', { name: 'Collections (1)', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Collections', exact: true })).toBeVisible()
       await page.screenshot({ path: shot(theme, 'collection-delete-after'), animations: 'disabled' })
       expectNoRealNetwork(network)
       expect(errors).toEqual([])

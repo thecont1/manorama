@@ -375,7 +375,6 @@ export default function RollStudio({
   legacyOwner,
   client,
   clusters,
-  eventCount = clusters.length,
   example,
   marked,
   dimensions = {},
@@ -391,7 +390,6 @@ export default function RollStudio({
   legacyOwner?: string
   client: EventClusteringClient
   clusters: EventCluster[]
-  eventCount?: number
   example: { id: string; lens?: Lens } | null
   marked: string[]
   dimensions?: Dimensions
@@ -1023,16 +1021,7 @@ export default function RollStudio({
           aria-current={!book && destination === name ? 'page' : undefined}
           onClick={() => navigate(name)}
         >
-          {name}{' '}
-          <span>
-            (
-            {name === 'Photographs'
-              ? eventCount.toLocaleString()
-              : name === 'Places'
-              ? roots.length
-              : books.length}
-            )
-          </span>
+          {name}
         </button>
       ))}
       {books.map((b) => (

@@ -249,18 +249,18 @@ describe('Camera Roll controls', () => {
       example={null} marked={[]} onOpen={g=>{opened=g.itemIds}} onMark={()=>{}}>
       <span>Event cards</span>
     </RollStudio>,root)
-    await until(()=>!!button('Places (1)'))
+    await until(()=>!!button('Places'))
     expect(root.textContent).toContain('Event cards')
     expect(button('Events (2)')).toBeFalsy()
     expect(root.querySelectorAll('.roll-tile').length).toBe(0)
-    click(button('Places (1)'))
+    click(button('Places'))
     await until(()=>!!labelledButton('Kerala'))
     click(labelledButton('Kerala'))
     await settle()
     expect(root.querySelectorAll('.roll-tile').length).toBe(2)
     click(labelledButton('View stack of 2 photographs'))
     expect(opened).toEqual(first.itemIds)
-    click(button('Photographs (2)'))
+    click(button('Photographs'))
     await settle()
     expect(root.textContent).toContain('Event cards')
   })
@@ -323,8 +323,8 @@ describe('Camera Roll controls', () => {
       example={null} marked={[]} onOpen={(_,i)=>{active=i}} onMark={()=>{}}>
       <span>Events</span>
     </RollStudio>,root)
-    await until(()=>!!button('Places (1)'))
-    click(button('Places (1)'))
+    await until(()=>!!button('Places'))
+    click(button('Places'))
     await until(()=>!!labelledButton('Kerala'))
     click(labelledButton('Kerala'))
     await until(()=>root.querySelectorAll('.roll-open').length===2)
@@ -615,7 +615,7 @@ describe('Camera Roll controls', () => {
     click(button('‹ Camera Roll'))
     await settle()
     expect(root.textContent).toContain('Collections')
-    click(button('Places (1)'))
+    click(button('Places'))
     await settle()
     expect(labelledButton('Vijayanagar')).toBeNull()
     click(labelledButton('Bengaluru'))
@@ -1423,8 +1423,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-book-options'))
     click(root.querySelector('.roll-book-options'))
     await until(() => !!root.querySelector('.roll-choices[open]'))
@@ -1459,8 +1459,8 @@ describe('Camera Roll search feedback', () => {
         return null as T
       }
       mountRoll(send, null)
-      await until(() => !!button('Collections (1)'))
-      click(button('Collections (1)'))
+      await until(() => !!button('Collections'))
+      click(button('Collections'))
       await until(() => !!root.querySelector('.roll-book-options'))
       // happy-dom rects are all zero: a pointer position can only come from
       // the event coordinates, so the two gestures are told apart exactly.
@@ -1495,8 +1495,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-book-options'))
     click(root.querySelector('.roll-book-options'))
     await until(() => !!button('Discovery'))
@@ -1522,8 +1522,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-book-options'))
     click(root.querySelector('.roll-book-options'))
     await until(() => !!button('Start a variation'))
@@ -1546,7 +1546,7 @@ describe('Camera Roll search feedback', () => {
     mountRoll(send, null)
     await until(() => root.textContent?.includes('Preparation stopped') ?? false)
     expect(prepareCalls).toBe(1)
-    click(button('Collections (0)'))
+    click(button('Collections'))
     await until(() => prepareCalls === 2)
     await settle()
     await settle()
@@ -1571,7 +1571,7 @@ describe('Camera Roll search feedback', () => {
     expect(root.textContent).not.toContain('Preparing visual search on this Mac')
     const alerts = [...root.querySelectorAll('[role="alert"]')].filter((item) => item.textContent?.includes('Preparation stopped'))
     expect(alerts.length).toBe(1)
-    click(button('Collections (0)'))
+    click(button('Collections'))
     await until(() => (root.textContent?.includes('Choose “More like this”') ?? false)
       && !root.querySelector('[aria-label="Visual search preparation"]'))
     const collectionsAlerts = [...root.querySelectorAll('[role="alert"]')].filter((item) => item.textContent?.includes('Preparation stopped'))
@@ -1596,8 +1596,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-book-options'))
     click(root.querySelector('.roll-book-options'))
     await until(() => !!button('Rename…'))
@@ -1628,8 +1628,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-book-options'))
     click(root.querySelector('.roll-book-options'))
     await until(() => !!root.querySelector('.roll-choices[open]'))
@@ -1652,8 +1652,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-book-options'))
     click(root.querySelector('.roll-book-options'))
     await until(() => !!button('Delete collection…'))
@@ -1681,8 +1681,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (2)'))
-    click(button('Collections (2)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => root.querySelectorAll('.roll-book-options').length === 2)
     click(root.querySelectorAll('.roll-book-options')[0])
     await until(() => !!button('Delete collection…'))
@@ -1709,8 +1709,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!button('Open one'))
     click(button('Open one'))
     await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
@@ -1740,8 +1740,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!button('Doomed'))
     click(button('Doomed'))
     await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
@@ -1772,9 +1772,9 @@ describe('Camera Roll search feedback', () => {
     expect(root.textContent).not.toContain('Doomed')
     // The list itself is the assertion — the deleted row never returns,
     // whether the owner is already looking at it or navigates back to it.
-    click(button('Photographs (2)'))
+    click(button('Photographs'))
     await settle()
-    click(button('Collections (0)'))
+    click(button('Collections'))
     await settle()
     expect(root.textContent).not.toContain('Doomed')
   })
@@ -1798,8 +1798,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-book-options'))
     click(root.querySelector('.roll-book-options'))
     await until(() => !!button('Delete collection…'))
@@ -1832,8 +1832,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!button('Original'))
     click(button('Original'))
     await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
@@ -1875,8 +1875,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-squarewall'))
     // Photographs on the square carry no menu, no mark and none of the
     // classes the basket shortcut acts on.
@@ -1903,8 +1903,8 @@ describe('Camera Roll search feedback', () => {
       return null as T
     }
     mountRoll(send, null)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-squarewall'))
     await until(() => root.querySelector('.roll-squarewall')?.textContent?.includes('Unavailable') ?? false)
     click(root.querySelector('.roll-squarewall'))
@@ -1927,8 +1927,8 @@ describe('Camera Roll search feedback', () => {
       example={null} marked={[]} onOpen={()=>{}} onMark={(ids) => marked.push(ids)}>
       <span>Events</span>
     </RollStudio>,root)
-    await until(() => !!button('Collections (1)'))
-    click(button('Collections (1)'))
+    await until(() => !!button('Collections'))
+    click(button('Collections'))
     await until(() => !!root.querySelector('.roll-squarewall'))
     const img = root.querySelector('.roll-squarewall')!
     img.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, metaKey: true, button: 0 }) as unknown as Event)
