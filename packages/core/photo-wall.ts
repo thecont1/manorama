@@ -223,15 +223,22 @@ export const visibleWallRows = (
 export type SquareWallLayout = { boxes: WallBox[]; width: number; height: number }
 
 /** A square wall: the wall a collection hangs in the library, as justified
- *  rows inside a square no bigger than `side`. Row breaks are contiguous
- *  partitions of the source order — every composition within the
- *  enumeration budget is tried, so the answer is the best the order allows,
- *  not a greedy fill. A partition is first costed at the full width; if its
- *  rows stand taller than the square, the rows narrow together until they
- *  fit, with the seam left at its own width, so photographs keep their proportions exactly and nothing is ever cropped,
- *  stretched or upscaled. The winner covers the most of the square; ties
- *  break toward the most even row heights. The result always fits inside
- *  side × side and hangs from the square's top left, like print on a wall. */
+ *  rows inside a square no bigger than `side`. The photographs are a few of
+ *  the collection's leads in source order — the enumeration may skip leads
+ *  when the rest fill the square better for it, because the wall is the
+ *  collection's face, not its inventory. Row breaks are contiguous
+ *  partitions of the kept order. A partition is first costed at the full
+ *  width; if its rows stand taller than the square, the rows narrow together
+ *  until they fit, with the seam left at its own width, so photographs keep
+ *  their proportions exactly and nothing is ever cropped, stretched or
+ *  upscaled. Small collections keep every photograph; larger ones never
+ *  drop below three, and layouts whose smallest photograph would stand
+ *  shorter than a sixth of the square lose to any layout that keeps every
+ *  photograph legible. Among the rest the winner covers the most of the
+ *  square, and within two points of the best coverage a layout showing more
+ *  of the collection wins; ties break toward the most even row heights. The result always fits
+ *  inside side × side and hangs centred in it, so the slack a collection's
+ *  aspects cannot honestly fill reads as a mat, not as broken layout. */
 export const layoutSquareWall = (
   aspects: readonly number[],
   side: number,
@@ -242,48 +249,85 @@ export const layoutSquareWall = (
   const ratios = aspects.map((aspect) => Number.isFinite(aspect) && aspect > 0 ? aspect : 1)
 
   type Row = { start: number; end: number; sum: number; height: number }
-  type Candidate = { rows: Row[]; coverage: number; spread: number }
-  let best: Candidate | null = null
-  // Compositions of the order into rows: a bit per possible break, exact for
-  // the counts a square wall carries — nine photographs enumerate 256
-  // compositions, which is the budget.
-  const budget = 256
+  type Candidate = { rows: Row[]; order: number[]; coverage: number; spread: number; kept: number; shortest: number }
+  const candidates: Candidate[] = []
+  // Every subset of the leads in source order, every composition of the
+  // subset into rows: nine leads enumerate at most 3⁹ ÷ 2 arrangements —
+  // under ten thousand — which is trivial arithmetic and still capped.
+  const budget = 12000
   let enumerated = 0
-  const compositions = 1 << Math.max(0, count - 1)
-  for (let mask = 0; mask < compositions && enumerated < budget; mask += 1) {
-    enumerated += 1
-    const rows: Row[] = []
-    let start = 0
-    let valid = true
-    for (let index = 0; index < count && valid; index += 1) {
-      const last = index === count - 1
-      const breakHere = last || (mask & (1 << index)) !== 0
-      if (!breakHere) continue
-      const end = index + 1
-      const width = side - (end - start - 1) * gap
-      if (width <= 0) { valid = false; break }
-      let sum = 0
-      for (let at = start; at < end; at += 1) sum += ratios[at]!
-      rows.push({ start, end, sum, height: width / sum })
-      start = end
-    }
-    if (!valid || !rows.length) continue
-    const seams = (rows.length - 1) * gap
-    if (rows.reduce((total, row) => total + row.height, seams) > side) {
-      const rowSeams = (row: Row) => (row.end - row.start - 1) * gap
-      const width = (side - seams + rows.reduce((total, row) => total + rowSeams(row) / row.sum, 0))
-        / rows.reduce((total, row) => total + 1 / row.sum, 0)
-      for (const row of rows) row.height = (width - rowSeams(row)) / row.sum
-      if (rows.some((row) => !(row.height > 0))) continue
-    }
-    const coverage = rows.reduce((total, row) => total + row.sum * row.height * row.height, 0)
-    const heights = rows.map((row) => row.height)
-    const spread = Math.max(...heights) - Math.min(...heights)
-    if (!best || coverage > best.coverage + 1e-9 || (Math.abs(coverage - best.coverage) <= 1e-9 && spread < best.spread - 1e-9)) {
-      best = { rows, coverage, spread }
+  const inclusions = 1 << count
+  // The first lead is the collection's face and is never dropped, so only
+  // odd inclusion masks — the ones carrying it — are worth enumerating.
+  for (let inclusion = 1; inclusion < inclusions && enumerated < budget; inclusion += 2) {
+    const kept: number[] = []
+    for (let index = 0; index < count; index += 1) if (inclusion & (1 << index)) kept.push(index)
+    const compositions = 1 << (kept.length - 1)
+    for (let mask = 0; mask < compositions && enumerated < budget; mask += 1) {
+      enumerated += 1
+      const rows: Row[] = []
+      let start = 0
+      let valid = true
+      for (let index = 0; index < kept.length && valid; index += 1) {
+        const last = index === kept.length - 1
+        const breakHere = last || (mask & (1 << index)) !== 0
+        if (!breakHere) continue
+        const end = index + 1
+        const width = side - (end - start - 1) * gap
+        if (width <= 0) { valid = false; break }
+        let sum = 0
+        for (let at = start; at < end; at += 1) sum += ratios[kept[at]!]!
+        rows.push({ start, end, sum, height: width / sum })
+        start = end
+      }
+      if (!valid || !rows.length) continue
+      const seams = (rows.length - 1) * gap
+      if (rows.reduce((total, row) => total + row.height, seams) > side) {
+        const rowSeams = (row: Row) => (row.end - row.start - 1) * gap
+        const width = (side - seams + rows.reduce((total, row) => total + rowSeams(row) / row.sum, 0))
+          / rows.reduce((total, row) => total + 1 / row.sum, 0)
+        for (const row of rows) row.height = (width - rowSeams(row)) / row.sum
+        if (rows.some((row) => !(row.height > 0))) continue
+      }
+      const coverage = rows.reduce((total, row) => total + row.sum * row.height * row.height, 0)
+      const heights = rows.map((row) => row.height)
+      candidates.push({
+        rows,
+        order: kept,
+        coverage,
+        spread: Math.max(...heights) - Math.min(...heights),
+        kept: kept.length,
+        shortest: Math.min(...heights),
+      })
     }
   }
-  if (!best) return null
+  if (!candidates.length) return null
+
+  // Representation first: a collection of one or two photographs shows
+  // them all; a larger one never drops below three, because the wall is the
+  // collection's face — a single frame is no idea of a collection. Then
+  // legibility: a layout that shrinks any photograph under a sixth of the
+  // square only wins when no layout keeps every photograph taller.
+  const want = Math.min(count, 3)
+  const representative = candidates.filter((candidate) => candidate.kept >= want)
+  const enough = representative.length ? representative : candidates
+  const floor = side / 6
+  const legible = enough.filter((candidate) => candidate.shortest >= floor - 1e-9)
+  const pool = legible.length ? legible : enough
+  // Coverage decides, but within two points of the best a layout showing
+  // more of the collection wins — the wall is meant to say what the
+  // collection is about, and one frame less than covers that.
+  const mostCoverage = Math.max(...pool.map((candidate) => candidate.coverage))
+  const ample = pool.filter((candidate) => candidate.coverage >= mostCoverage - side * side * 0.02)
+  const richest = Math.max(...ample.map((candidate) => candidate.kept))
+  const rich = ample.filter((candidate) => candidate.kept === richest)
+  let best = rich[0]!
+  for (const candidate of rich) {
+    if (candidate.coverage > best.coverage + 1e-9
+      || (Math.abs(candidate.coverage - best.coverage) <= 1e-9 && candidate.spread < best.spread - 1e-9)) {
+      best = candidate
+    }
+  }
 
   const boxes: WallBox[] = []
   let y = 0
@@ -291,7 +335,7 @@ export const layoutSquareWall = (
     let x = 0
     const height = row.height
     for (let at = row.start; at < row.end; at += 1) {
-      const width = height * ratios[at]!
+      const width = height * ratios[best.order[at]!]!
       boxes.push({ x, y, width, height, row: rowIndex })
       x += width + gap
     }
@@ -299,5 +343,11 @@ export const layoutSquareWall = (
   }
   let width = 0
   for (const box of boxes) width = Math.max(width, box.x + box.width)
-  return { boxes, width, height: y - gap }
+  const height = y - gap
+  // Centre the wall in the square: the slack a collection's aspects cannot
+  // fill hangs even on every side, like a print in its mat.
+  const across = Math.max(0, (side - width) / 2)
+  const down = Math.max(0, (side - height) / 2)
+  if (across || down) for (const box of boxes) { box.x += across; box.y += down }
+  return { boxes, width, height }
 }

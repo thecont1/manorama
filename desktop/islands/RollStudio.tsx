@@ -237,7 +237,11 @@ function CollectionSquare({
     const size = dimensions[id] ?? measured.current[id]
     return size && size.width > 0 && size.height > 0 ? size.width / size.height : 1
   })
-  const wall = side > 0 ? layoutSquareWall(aspects, side, 2) : null
+  const aspectsKey = aspects.map((aspect) => aspect.toFixed(4)).join(',')
+  const wall = useMemo(
+    () => (side > 0 ? layoutSquareWall(aspects, side, 2) : null),
+    [side, aspectsKey]
+  )
   return (
     <span ref={node} class="roll-squarewall-wall">
       {wall

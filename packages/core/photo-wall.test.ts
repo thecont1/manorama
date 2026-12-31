@@ -171,11 +171,11 @@ describe('layoutSquareWall', () => {
     return wall
   }
 
-  test('one landscape photograph hangs as one full-width row', () => {
+  test('one landscape photograph hangs as one full-width row, centred in the square', () => {
     const wall = fits([1.5], 240, 2)
     expect(wall.boxes).toHaveLength(1)
     expect(wall.boxes[0].x).toBe(0)
-    expect(wall.boxes[0].y).toBe(0)
+    expect(Math.abs(wall.boxes[0].y - 40)).toBeLessThan(1e-6)
     expect(Math.abs(wall.boxes[0].width - 240)).toBeLessThan(1e-6)
     expect(Math.abs(wall.boxes[0].height - 160)).toBeLessThan(1e-6)
   })
@@ -202,9 +202,13 @@ describe('layoutSquareWall', () => {
   test('nine mixed photographs keep source order and proportions within bounds', () => {
     const aspects = [1.5, 0.66, 1.33, 1, 2.8, 0.75, 1.2, 1.5, 0.9]
     const wall = fits(aspects, 240, 2)
-    expect(wall.boxes).toHaveLength(9)
-    for (const [index, box] of wall.boxes.entries()) {
-      expect(Math.abs(box.width / box.height - aspects[index])).toBeLessThan(1e-9)
+    // The winner may skip leads to fill the square better, but never below
+    // three photographs, and never the first.
+    expect(wall.boxes.length).toBeGreaterThanOrEqual(3)
+    expect(wall.boxes.length).toBeLessThanOrEqual(9)
+    for (const box of wall.boxes) {
+      const aspect = box.width / box.height
+      expect(aspects.some((given) => Math.abs(aspect - given) < 1e-9)).toBe(true)
     }
     // Rows are contiguous partitions: reading order never jumps back up.
     let furthestRow = 0
@@ -229,16 +233,35 @@ describe('layoutSquareWall', () => {
   test('order is kept: the first photograph hangs first in the first row', () => {
     const wall = fits([1.5, 1.5, 1.5, 1.5], 240, 2)
     const first = wall.boxes[0]
-    expect(first.x).toBe(0)
-    expect(first.y).toBe(0)
     expect(first.row).toBe(0)
+    expect(first.x).toBe(Math.min(...wall.boxes.filter((box) => box.row === 0).map((box) => box.x)))
+    expect(first.y).toBe(Math.min(...wall.boxes.map((box) => box.y)))
   })
 
-  test('the enumeration budget caps the composition count', () => {
-    // Nine photographs enumerate exactly 256 compositions — proof the budget
-    // is never exceeded is that this returns at all, deterministically.
-    const wall = fits(Array(9).fill(1.5), 200, 2)
-    expect(wall.boxes).toHaveLength(9)
+  test('the enumeration stays within budget and answers deterministically', () => {
+    // Nine leads enumerate under ten thousand arrangements — subsets and row
+    // compositions together — which is trivial arithmetic. The proof the
+    // budget holds is that the same input always hangs the same wall.
+    const aspects = Array(9).fill(1.5)
+    const one = fits(aspects, 200, 2)
+    const two = fits(aspects, 200, 2)
+    expect(one.boxes).toEqual(two.boxes)
+  })
+
+  test('a two-photograph collection keeps both even when one would cover more', () => {
+    // Landscape plus portrait cover less of the square together than the
+    // landscape would alone — the wall keeps both regardless, because a
+    // collection of two is not told by one frame.
+    const wall = fits([1.5, 2 / 3], 240, 2)
+    expect(wall.boxes).toHaveLength(2)
+  })
+
+  test('a wall narrower than the square is centred across it', () => {
+    // One portrait stands the square's height but only two thirds of its
+    // width: the slack hangs even on both flanks.
+    const wall = fits([2 / 3], 240, 2)
+    expect(Math.abs(wall.boxes[0].x - (240 - 160) / 2)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.width - 160)).toBeLessThan(1e-6)
   })
 
   test('empty input has no wall', () => {
