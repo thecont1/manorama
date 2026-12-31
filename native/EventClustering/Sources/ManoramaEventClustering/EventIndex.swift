@@ -63,6 +63,9 @@ public struct EventIndex: Codable, Equatable {
     /// instead of re-reading EXIF headers. This is the entire reason
     /// adding twenty photographs to a 50,000-frame dump is instant.
     public var itemCache: [String: MediaMetadataItem]
+    /// Headers belonging to declared folders currently switched off or
+    /// offline. They are membership memory, never active timeline members.
+    public var parked: [String: MediaMetadataItem]?
     public var events: [EventCluster]
     public var screenshotItemIds: [String]
     /// The `EventClusterer.groupingVersion` behind `events`. Nil in files
@@ -74,6 +77,7 @@ public struct EventIndex: Codable, Equatable {
         source: SourceFingerprint,
         config: ClusteringConfig,
         itemCache: [String: MediaMetadataItem] = [:],
+        parked: [String: MediaMetadataItem]? = nil,
         events: [EventCluster] = [],
         screenshotItemIds: [String] = []
     ) {
@@ -81,6 +85,7 @@ public struct EventIndex: Codable, Equatable {
         self.source = source
         self.config = config
         self.itemCache = itemCache
+        self.parked = parked
         self.events = events
         self.screenshotItemIds = screenshotItemIds
     }
@@ -145,6 +150,7 @@ public struct EventIndex: Codable, Equatable {
     public func pruning(absentIds: Set<String>) -> EventIndex {
         var next = self
         next.itemCache = itemCache.filter { !absentIds.contains($0.key) }
+        if let parked { next.parked = parked.filter { !absentIds.contains($0.key) } }
         next.screenshotItemIds = screenshotItemIds.filter { !absentIds.contains($0) }
         return next
     }
@@ -189,6 +195,33 @@ public struct RawDumpScanReport: Codable, Sendable {
     }
 }
 
+/// One declared Camera Roll folder in the macOS status answer.
+public struct RawDumpFolderStatus: Codable, Sendable {
+    public let id: String
+    public let label: String
+    public let location: String
+    public let selected: Bool
+    public let isAvailable: Bool
+    public let needsReselection: Bool
+    public let itemCount: Int
+    /// The id namespace this folder owns — empty for the original bare one.
+    public let namespace: String?
+    /// Where the folder resolves right now; nil while it cannot be reached.
+    public let path: String?
+
+    public init(id: String, label: String, location: String, selected: Bool, isAvailable: Bool, needsReselection: Bool, itemCount: Int, namespace: String? = nil, path: String? = nil) {
+        self.id = id
+        self.label = label
+        self.location = location
+        self.selected = selected
+        self.isAvailable = isAvailable
+        self.needsReselection = needsReselection
+        self.itemCount = itemCount
+        self.namespace = namespace
+        self.path = path
+    }
+}
+
 /// The status answer, with no path in it.
 public struct RawDumpStatus: Codable, Sendable {
     public let configured: Bool
@@ -198,13 +231,15 @@ public struct RawDumpStatus: Codable, Sendable {
     public let isAvailable: Bool
     public let lastIndexedAt: Date?
     public let eventCount: Int
+    public let folders: [RawDumpFolderStatus]?
 
-    public init(configured: Bool, label: String?, isAvailable: Bool, lastIndexedAt: Date?, eventCount: Int) {
+    public init(configured: Bool, label: String?, isAvailable: Bool, lastIndexedAt: Date?, eventCount: Int, folders: [RawDumpFolderStatus]? = nil) {
         self.configured = configured
         self.label = label
         self.isAvailable = isAvailable
         self.lastIndexedAt = lastIndexedAt
         self.eventCount = eventCount
+        self.folders = folders
     }
 
     public static let notConfigured = RawDumpStatus(

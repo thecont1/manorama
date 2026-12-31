@@ -7,7 +7,25 @@ Manorama plan 002 · 29 December 2026 · branch feat/credentials-sharing-pilot a
 Its settled decisions are not reopened here. Where this plan adds to it, the
 addition is marked **New**.
 
-## Where things stand
+## Owner amendment: engineering feasibility accepted (29 December 2026)
+
+**G1a accepted for engineering; G1 remains open for release.** This changes
+sequencing only. It supersedes the forwarding-related stop-before-feature-work
+instruction in plan 001 and the original wait for full G1 in this plan. It does
+not waive visual fidelity, reference parity, resource, privacy or safety checks.
+The [pilot evidence](credentials-benchmark.md) covers 78 exact codes from 80
+distinct delivered photographs across different Standard workflows, no wrong
+matches. This is not a per-route qualification or a reliability claim.
+
+Before any W8 rollout, including invitations, complete W1 on the frozen 200
+inputs for both Standard and HD. Each separately requires at least 190/200
+exact and no wrong match. Count failed exports (including 042), never pool
+routes, and complete the document, repeat-forward and device checks below.
+A saved-and-resent photo does not substitute for an in-chat forward. If a gate
+fails, stop and return the evidence for an owner decision. No threshold change,
+production activation, deployment or release is authorised by this amendment.
+
+## Pilot baseline before the amendment
 
 | Area | Built | Missing |
 |---|---|---|
@@ -44,7 +62,7 @@ addition is marked **New**.
 
 | Package | Depends on | Who acts | Gate |
 |---|---|---|---|
-| W1 WhatsApp forwarding | Nothing | Owner sends, implementer measures | **G1:** does the promise hold? |
+| W1 WhatsApp forwarding | Nothing | Owner sends, implementer measures | **G1a:** accepted; **G1:** mandatory before W8 |
 | W2 Encrypted records | Nothing | Implementer | Record survives every interruption |
 | W3 Signing service | W2 record format, E2 | Implementer; owner approves deployment | **G2:** security review |
 | W4 Isolated Dropbox | W2, W3 | Implementer | No original can reach an edition |
@@ -55,8 +73,11 @@ addition is marked **New**.
 | W7b Conformance submission | W3 to W5, G2 | Owner signs, implementer prepares | **G4:** notice of conformance |
 | W8 Release | G1 to G4 | Owner approves each step | Limited rollout |
 
-Start W1, W2, W6a and W7a together. If G1 fails, pause W3 onwards: the central
-promise would need rewriting before more is built on it.
+Continue W1 qualification alongside W2, W6a and W7a. W3 threat modelling,
+contract and fixture work may proceed now. W3 service implementation still
+requires the W2 record contract and E2. Resolve caller authentication with the
+conformance administrator before implementing it. W4 and W5 still require W2
+and W3; merge their contracts and shared fixtures first.
 
 ## Decisions for the owner
 
@@ -79,10 +100,10 @@ Test all three. They behave differently.
 
 1. Export quality-98 copies of the 200 Camera Roll photographs through the native
    helper. The earlier exports used a different encoder and do not count.
-2. The owner reviews all 200 for privacy. Only 20 have been reviewed so far.
+2. The owner reviews all 200 for privacy. The owner approved all 199 successful exports; 042 failed readback.
    Confirm no location, camera data or original filename remains.
 3. Freeze a manifest before sending: order, digest, dimensions, expected code.
-4. Send to the owner's self-chat only: 200 standard, 200 HD, 20 as documents.
+4. Send to the owner's self-chat only: all successful copies as Standard and again as HD, plus 20 as documents. Keep both denominators at 200.
    Record app versions, device and settings.
 5. Save the delivered files from the phone and the linked Mac. Match them by order and
    image comparison, not by decoded code.
@@ -383,12 +404,12 @@ without first making a backup.
 - Record evidence in docs/: commit, environment, command, counts, failures and remaining limits.
 - A package is complete when its acceptance checks pass on the merged code, not when it compiles.
 
-## First handoff
+## Current handoff
 
-1. Owner: answer E1 and E2, approve the WhatsApp sample, and name five viewers.
-2. Implementer A: W1 export, manifest and measurement tools.
+1. Owner: confirm applicant eligibility, decide E2 before service implementation and name five viewers.
+2. Implementer A: retain the frozen manifest and finish W1 qualification before W8.
 3. Implementer B: W2 record format, store and interruption tests.
 4. Implementer C: W3 threat model, claim contract and accept/reject fixtures. No deployment.
 5. Owner with C: send the W7a questions once the architecture summary is ready.
 
-Review together after G1. Start the remaining W3 work, W4 and W5 only if it passes.
+Review full G1 evidence before W8. All other dependencies and approvals stand.
