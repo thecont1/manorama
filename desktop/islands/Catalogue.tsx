@@ -2545,8 +2545,14 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
   // so both paths firing together costs nothing.
   const refreshReferencedRootsRef = useRef(refreshReferencedRoots)
   refreshReferencedRootsRef.current = refreshReferencedRoots
+  // The listener exists only while there is something for it to protect:
+  // a catalogue with no linked galleries has no serving roots to re-point,
+  // and the Library's contract is that it holds no raw-dump listeners at
+  // all. The first linked creation subscribes it; losing the last one
+  // lets it go.
+  const hasReferencedGalleries = (catalogueRef.current ?? catalogue)?.galleries.some(isReferencedRecord) ?? false
   useEffect(() => {
-    if (!session) return
+    if (!session || !hasReferencedGalleries) return
     let active = true
     let off: (() => void) | undefined
     void eventClusteringClient().changes((reason) => {
@@ -2562,7 +2568,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       active = false
       off?.()
     }
-  }, [session])
+  }, [session, hasReferencedGalleries])
 
   /** Registration tail for a linked Camera Roll creation. Nothing copies:
    *  the record is the frozen selection itself, and serving resolves the
