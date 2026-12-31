@@ -1,0 +1,174 @@
+#if CREDENTIAL_PILOT
+import Foundation
+import CryptoKit
+import Security
+
+@MainActor
+struct CredentialKeychain {
+    typealias Query = [String: Any]
+
+    let read: @MainActor (Query) -> (OSStatus, Data?)
+    let add: @MainActor (Query) -> OSStatus
+
+    static let system = CredentialKeychain(read: { query in
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return (status, item as? Data)
+    }, add: { query in
+        SecItemAdd(query as CFDictionary, nil)
+    })
+
+    func key(account: String, create: Bool) throws -> SymmetricKey {
+        let accountHash = SHA256.hash(data: Data(account.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let base = baseQuery(accountHash: accountHash)
+        var readQuery = base
+        readQuery[kSecReturnData as String] = true
+        readQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        let (status, existing) = read(readQuery)
+        if status == errSecSuccess {
+            guard let existing, existing.count == 32 else { throw CredentialStore.Problem.unavailable }
+            return SymmetricKey(data: existing)
+        }
+        guard status == errSecItemNotFound, create else { throw CredentialStore.Problem.unavailable }
+
+        let generatedKey = SymmetricKey(size: .bits256)
+        let generated = generatedKey.withUnsafeBytes { Data($0) }
+        var insert = base
+        insert[kSecValueData as String] = generated
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let insertStatus = add(insert)
+        guard insertStatus == errSecSuccess || insertStatus == errSecDuplicateItem else {
+            throw CredentialStore.Problem.unavailable
+        }
+
+        let (readbackStatus, readback) = read(readQuery)
+        guard readbackStatus == errSecSuccess, let readback, readback.count == 32 else {
+            throw CredentialStore.Problem.unavailable
+        }
+        if insertStatus == errSecSuccess, readback != generated {
+            throw CredentialStore.Problem.unavailable
+        }
+        return SymmetricKey(data: readback)
+    }
+
+    private func baseQuery(accountHash: String) -> Query {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "manorama.credentials.edition.v1",
+            kSecAttrAccount as String: accountHash,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: false,
+        ]
+    }
+}
+
+@MainActor
+final class CredentialCustody {
+    private let activeAccount: @MainActor () -> String?
+    private let keys: CredentialKeychain
+    private let root: URL
+    private var session: UUID?
+
+    init(root: URL, activeAccount: @escaping @MainActor () -> String?, keys: CredentialKeychain = .system) {
+        self.root = root
+        self.activeAccount = activeAccount
+        self.keys = keys
+    }
+
+    static func local(activeAccount: @escaping @MainActor () -> String?) throws -> CredentialCustody {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: false
+        )
+        return CredentialCustody(
+            root: support.appendingPathComponent("Manorama-CredentialRecords-v1", isDirectory: true),
+            activeAccount: activeAccount
+        )
+    }
+
+    func unlock() throws -> CredentialStore {
+        session = nil
+        guard let account = activeAccount(), !account.isEmpty else {
+            throw CredentialStore.Problem.invalid
+        }
+        _ = try prepareDirectory(root)
+        let accountHash = SHA256.hash(data: Data(account.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let directory = try prepareDirectory(root.appendingPathComponent(accountHash, isDirectory: true))
+        let token = UUID()
+        session = token
+
+        return CredentialStore(
+            directory: directory,
+            account: account,
+            loadKey: { [weak self] in
+                guard let self else { throw CredentialStore.Problem.unavailable }
+                try self.validate(token: token, account: account)
+                return try self.keys.key(account: account, create: false)
+            },
+            createKey: { [weak self] in
+                guard let self else { throw CredentialStore.Problem.unavailable }
+                try self.validate(token: token, account: account)
+                guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+                    throw CredentialStore.Problem.unavailable
+                }
+                return try self.keys.key(account: account, create: entries.isEmpty)
+            }
+        )
+    }
+
+    func lock() {
+        session = nil
+    }
+
+    private func validate(token: UUID, account: String) throws {
+        guard session == token else { throw CredentialStore.Problem.unavailable }
+        guard activeAccount() == account else {
+            session = nil
+            throw CredentialStore.Problem.unavailable
+        }
+    }
+
+    private func prepareDirectory(_ directory: URL) throws -> URL {
+        do {
+            if !FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            }
+            var values = try directory.resourceValues(forKeys: [
+                .isDirectoryKey, .isSymbolicLinkKey, .isExcludedFromBackupKey,
+            ])
+            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                throw CredentialStore.Problem.unavailable
+            }
+            var backup = URLResourceValues()
+            backup.isExcludedFromBackup = true
+            var mutableDirectory = directory
+            try mutableDirectory.setResourceValues(backup)
+            values = try directory.resourceValues(forKeys: [
+                .isDirectoryKey, .isSymbolicLinkKey, .isExcludedFromBackupKey,
+            ])
+            let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+            let permissions = (attributes[.posixPermissions] as? NSNumber)?.uint32Value
+            guard values.isDirectory == true,
+                  values.isSymbolicLink != true,
+                  (permissions ?? 0) & 0o777 == 0o700,
+                  values.isExcludedFromBackup == true else {
+                throw CredentialStore.Problem.unavailable
+            }
+            return directory
+        } catch let problem as CredentialStore.Problem {
+            throw problem
+        } catch {
+            throw CredentialStore.Problem.unavailable
+        }
+    }
+}
+#endif
