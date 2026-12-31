@@ -84,24 +84,31 @@ extension CredentialStore {
         guard !account.isEmpty else { throw Problem.invalid }
         let key = try validatedKey()
         return try withDirectoryLock {
-            let current = try publicationWithoutLock(edition: edition, key: key)
-            guard current.revision == revision else { throw Problem.invalid }
-            var next = try Self.reduced(publication: current, event: event)
-            guard next.revision < UInt64.max else { throw Problem.invalid }
-            next.revision = current.revision + 1
-
-            var digestInput = next
-            digestInput.lineage = current.lineage
-            digestInput.recoveryMayHaveRemoteEffects = false
-            let encoded = try Self.canonicalEncoder().encode(digestInput)
-            let digest = Data(SHA256.hash(data: encoded))
-            next.lineage = current.lineage + [digest]
-
-            guard Self.validatePublicationSchema(next) else { throw Problem.invalid }
-            let bytes = try encryptedPublicationData(next, key: key, edition: edition)
-            try installFile(bytes, at: fileURL(edition), overwrite: true)
-            return next
+            try applyWithoutLock(edition: edition, revision: revision, event: event, key: key)
         }
+    }
+
+    /// The body of `apply` without key validation or the directory lock, so a
+    /// caller already holding both can compose one event with other writes —
+    /// the staged-copy pairing in `applySignedStaged` — inside a single lock.
+    func applyWithoutLock(edition: UUID, revision: UInt64, event: Event, key: SymmetricKey) throws -> Publication {
+        let current = try publicationWithoutLock(edition: edition, key: key)
+        guard current.revision == revision else { throw Problem.invalid }
+        var next = try Self.reduced(publication: current, event: event)
+        guard next.revision < UInt64.max else { throw Problem.invalid }
+        next.revision = current.revision + 1
+
+        var digestInput = next
+        digestInput.lineage = current.lineage
+        digestInput.recoveryMayHaveRemoteEffects = false
+        let encoded = try Self.canonicalEncoder().encode(digestInput)
+        let digest = Data(SHA256.hash(data: encoded))
+        next.lineage = current.lineage + [digest]
+
+        guard Self.validatePublicationSchema(next) else { throw Problem.invalid }
+        let bytes = try encryptedPublicationData(next, key: key, edition: edition)
+        try installFile(bytes, at: fileURL(edition), overwrite: true)
+        return next
     }
 
     static func verifiedFolderDigest(sealedDigests: [Data]) throws -> Data {
@@ -338,7 +345,7 @@ extension CredentialStore {
         stageRank(item.stage) >= stageRank(.registered)
     }
 
-    private static func stageRank(_ stage: Stage) -> Int {
+    static func stageRank(_ stage: Stage) -> Int {
         switch stage {
         case .prepared: return 0
         case .approved: return 1

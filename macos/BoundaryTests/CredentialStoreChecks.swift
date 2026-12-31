@@ -58,6 +58,13 @@ enum CredentialStoreChecks {
                 target: UInt64(arguments[flag + 3]) ?? 0
             )
         }
+        if let flag = arguments.firstIndex(of: "--crash-child-staging"), arguments.count >= flag + 4 {
+            CredentialStagingCrashChild.run(
+                root: URL(fileURLWithPath: arguments[flag + 1]),
+                account: arguments[flag + 2],
+                target: UInt64(arguments[flag + 3]) ?? 0
+            )
+        }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("manorama-credential-checks-\(UUID().uuidString)")
         do {
@@ -240,6 +247,12 @@ enum CredentialStoreChecks {
             try CredentialLifecycleChecks.run()
         } catch {
             check("lifecycle harness completes", false, "\(error)")
+        }
+
+        do {
+            try CredentialStagingChecks.run()
+        } catch {
+            check("staging harness completes", false, "\(error)")
         }
 
         let files = try entries(in: root)

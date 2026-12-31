@@ -183,7 +183,12 @@ struct CredentialStore {
     }
 
     func readRecordFile(edition: UUID) throws -> Data {
-        let source = fileURL(edition)
+        try readBoundedFile(at: fileURL(edition))
+    }
+
+    /// Bounded regular-file read shared by record and staged-copy loading:
+    /// no symlinks, no special files, size-capped, interruption-retried.
+    func readBoundedFile(at source: URL) throws -> Data {
         let descriptor = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard descriptor >= 0 else { throw Problem.unavailable }
         defer { close(descriptor) }
@@ -329,7 +334,7 @@ struct CredentialStore {
         }
     }
 
-    private func syncDirectory() throws {
+    func syncDirectory() throws {
         let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard descriptor >= 0 else { throw Problem.unavailable }
         let result = fsync(descriptor)

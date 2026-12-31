@@ -12,7 +12,9 @@ xcrun swiftc -swift-version 6 \
   macos/ManoramaMac/CredentialCustody.swift \
   macos/ManoramaMac/CredentialLifecycle.swift \
   macos/ManoramaMac/CredentialBackup.swift \
+  macos/ManoramaMac/CredentialStaging.swift \
   macos/BoundaryTests/CredentialStoreChecks.swift \
   macos/BoundaryTests/CredentialLifecycleChecks.swift \
+  macos/BoundaryTests/CredentialStagingChecks.swift \
   -o "$SCRATCH/credential-lifecycle-check"
 "$SCRATCH/credential-lifecycle-check"

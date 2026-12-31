@@ -15,9 +15,9 @@ bash scripts/test-credential-lifecycle.sh
 ```
 
 The script owns a temporary output directory, compiles the custody, store,
-lifecycle, backup and boundary-check sources with `xcrun swiftc
+lifecycle, backup, staging and boundary-check sources with `xcrun swiftc
 -swift-version 6 -DCREDENTIAL_PILOT -DCREDENTIAL_STORE_CHECKS`, runs the
-resulting binary and removes the temporary output. Latest result: **706 PASS
+resulting binary and removes the temporary output. Latest result: **773 PASS
 lines, 0 failures, `ALL PASS`, exit 0, no compiler warnings**. The suite is
 also invoked at the end of `scripts/test-macos-boundary.sh` so the normal
 macOS boundary lane cannot bypass it. The production compile is separately
@@ -25,7 +25,7 @@ typechecked with test hooks disabled:
 
 ```sh
 xcrun swiftc -swift-version 6 -DCREDENTIAL_PILOT -typecheck \
-  macos/ManoramaMac/Credential{Store,Custody,Lifecycle,Backup}.swift
+  macos/ManoramaMac/Credential{Store,Custody,Lifecycle,Backup,Staging}.swift
 ```
 
 Latest result: **exit 0, no diagnostics**.
@@ -151,6 +151,48 @@ performs file and PBKDF work synchronously, integration must move expensive
 I/O and derivation off the UI-critical path without weakening custody or
 atomicity before any UI uses it.
 
+## Staging contract implemented
+
+Signed-copy bytes are encrypted at rest in the same locked directory as the
+records, one file per item (`{edition}.{index}.copy`): a version byte plus
+AES-GCM output whose authenticated data binds purpose, format, account,
+edition and index. A copy may be written exactly once — only while the item
+is approved with the signing intent for that index pending, never over an
+existing file — and becomes immutable once the `.signed` event commits,
+because the sealed digest and the recorded manifest pin it.
+`applySignedStaged` stages the bytes and records the event inside one
+directory lock in that order, so a crash anywhere in the pairing can leave
+only an orphan copy, never a committed item without bytes. Plaintext is
+bounded at 32 MB per copy, keeping the sealed file well inside the shared
+installer cap.
+
+Reconciliation is shallow and recovery-time: it classifies copies by
+existence, size sanity and lifecycle stage without decrypting. Orphans —
+copies the record never committed, including the crash window between
+staging and recording — are removed, because the write-before-record
+ordering means a trustworthy copy always has its event committed first.
+Committed copies are reported kept, missing or damaged; damage is preserved
+untouched, never overwritten, and reconciliation refuses to classify at all
+when the record itself is unreadable. Interrupted-write residue
+(`.credential-*.tmp`) is swept directory-wide under the same lock. Deep
+verification is lazy and exact: `verifiedStagedCopy` decrypts and requires
+SHA-256 equality with the sealed digest, so even a GCM-valid replacement
+forged under the correct key fails. Transplanting ciphertext across indices,
+editions or accounts fails authentication. Removal APIs serve abandonment,
+withdrawal and erasure; copies of other editions and foreign files are
+untouched.
+
+Staging checks cover write preconditions and refusals, exact-limit
+acceptance, overwrite refusal, byte-for-byte roundtrips, at-rest encryption
+evidence (version byte, no plaintext window, exact sealing overhead, 0600
+permissions), paired-commit ordering and durability, pre-seal verification
+refusal, replacement forgery, bit corruption, truncation and absence on the
+verified path, index/edition/account transplant resistance, orphan removal,
+kept/missing/damaged classification, foreign-file preservation, residue
+sweeping, record-less reconciliation refusal, single and edition-wide
+removal, and two real child-process crash windows: power loss after staging
+but before recording, and after the paired commit.
+
 ## Remaining limitations
 
 No real Keychain, private files, provider data, network service, external
@@ -160,6 +202,8 @@ Keychain. Hostile concurrent processes, power loss and full-disk conditions were
 physically exercised; directory locking and atomicity are locally injected
 checks, and crash recovery is verified only for immediate post-write process
 termination in a loopback-free local harness, not mid-write power failure. The reducer does not validate C2PA semantics, signatures, timestamps,
-receipts, upload bytes or remote folder contents. Backup compatibility is
+receipts, upload bytes or remote folder contents. Staged copies are
+encrypted byte containers: their JPEG structure, watermark and manifest
+are verified by the pipeline at sealing time, not by this layer. Backup compatibility is
 limited to this draft envelope. No deployment, activation, registration or
 release approval is implied.
