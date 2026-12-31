@@ -87,7 +87,7 @@ bytes. A saved journal is not a disposable thumbnail. A Vault clear must
 not reimport legacy evaluation data. Refinement uses the current book
 only; it changes suggestions, never membership.
 
-A `save` either carries `book` or `deleteBook`, never both. `deleteBook`
+A collection `save` either carries `book` or `deleteBook`, never both. `deleteBook`
 must be a valid UUID string — anything else is `SearchError.invalid`, as
 is a request combining the two. Deletion is strictly by id: the row leaves
 the journal and labels, stack edits, event groups, embeddings and files

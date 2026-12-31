@@ -568,7 +568,10 @@ export default function RollStudio({
       try {
         const { journal } = await call<{ journal: Journal }>('save', { book: next })
         if (drafts.current.get(next.id) === next) drafts.current.delete(next.id)
-        if (live.current && !deleted.current.has(next.id)) {
+        // Apply the journal even when deletion is pending: the list keeps
+        // filtering the marked book, and if the deletion fails the saved
+        // edit — not the older journal copy — is what returns.
+        if (live.current) {
           setSession((s) => s && { ...s, journal })
           retry((old) => (old?.id === next.id ? null : old))
         }

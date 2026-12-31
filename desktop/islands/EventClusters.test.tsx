@@ -1814,6 +1814,55 @@ describe('Camera Roll search feedback', () => {
     expect(sends.filter((a) => a.deleteBook)).toHaveLength(2)
   })
 
+  test('a failed deletion after a successful save restores the saved edit, not the older copy', async () => {
+    const book = { id: 'ffffffff-0000-4000-8000-000000000001', title: 'Original', ids: [first.coverItemId], notes: {} }
+    let books = [book]
+    let releaseSave: (() => void) | undefined
+    let holdSaves = true
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, books) as T
+      if (args.action === 'save') {
+        if (args.deleteBook) throw new Error('disk full')
+        if (holdSaves) await new Promise<void>((resolve) => { releaseSave = resolve })
+        if (args.book) books = books.map((b) => (b.id === (args.book as typeof book).id ? { ...(args.book as typeof book), notes: {} } : b))
+        return { journal: { books, labels: {} } } as T
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!button('Original'))
+    click(button('Original'))
+    await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
+    // Rename and hold its save; the delete queues behind it.
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Rename…'))
+    click(button('Rename…'))
+    await until(() => !!root.querySelector('input[type="text"]'))
+    const field = root.querySelector<HTMLInputElement>('input[type="text"]')!
+    field.value = 'Renamed'
+    field.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event)
+    await settle()
+    field.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event)
+    await until(() => !!releaseSave)
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Delete collection…'))
+    click(button('Delete collection…'))
+    await until(() => root.textContent?.includes('Delete “Renamed”?') ?? false)
+    click(button('Delete'))
+    await until(() => !(root.textContent?.includes('‹ Camera Roll') ?? true))
+    // The save succeeds while the deletion is pending; the deletion fails.
+    holdSaves = false
+    releaseSave?.()
+    await until(() => root.textContent?.includes('could not be deleted') ?? false)
+    // The row returns carrying the saved edit — never the pre-save copy.
+    expect(root.textContent).toContain('Renamed')
+    expect(root.textContent).not.toContain('Original')
+  })
+
   test('the collections library hangs square walls whose only click enters the collection', async () => {
     const book = {
       id: 'eeeeeeee-0000-4000-8000-000000000001', title: 'Walled', ids: [first.coverItemId, first.itemIds[1]].filter(Boolean) as string[], notes: {},
