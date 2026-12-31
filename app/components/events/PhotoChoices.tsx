@@ -77,15 +77,21 @@ export function useChoiceMenu(title: string) {
       return
     }
     setActive({ ...base, web: false })
+    // A native menu outlives the web view's render cycle: its answer can land
+    // after the owner unmounted, and running the action then would act on a
+    // dead tree. The dialog leaving the document is the unmount signal —
+    // hono re-invokes effect cleanups at its own cadence (see ui/Sheet.tsx),
+    // so an effect cleanup would invalidate open menus on plain re-renders;
+    // checking the element's connection at answer time cannot.
     presenter(rows.map((row) => row === null ? null : actions[row][0]), { x: point.x, y: point.y })
       .then((chosen) => {
-        if (generation.current !== token) return
+        if (generation.current !== token || !box.current?.isConnected) return
         finish()
         const row = chosen === null ? null : rows[chosen]
         if (row !== null && row !== undefined) actions[row][1]()
       })
       .catch(() => {
-        if (generation.current !== token) return
+        if (generation.current !== token || !box.current?.isConnected) return
         setActive({ ...base, web: true })
       })
   }

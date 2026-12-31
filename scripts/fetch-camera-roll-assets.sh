@@ -87,9 +87,9 @@ else
     || { rm -rf "$stage_dir"; fatal "the downloaded encoder tarball did not extract"; }
   [[ -d "$stage_dir/encoder.mlpackage" ]] \
     || { rm -rf "$stage_dir"; fatal "the downloaded encoder tarball holds no encoder.mlpackage"; }
-  mv "$stage_dir/encoder.mlpackage" "$ENCODER.part"
-  rm -rf "$stage_dir"
-  # Verify against the pins before the directory earns its final name.
+  # Verify inside the unique staging dir, then move straight to the final
+  # name — a shared .part would let two concurrent fetches collide, and a
+  # stale one would disguise which run its bytes belong to.
   ok=1
   for pair in \
     "Manifest.json:$MANIFEST_PIN" \
@@ -97,16 +97,17 @@ else
     "Data/com.apple.CoreML/weights/weight.bin:$WEIGHTS_PIN"; do
     rel="${pair%%:*}"
     pin="${pair##*:}"
-    if [[ ! -f "$ENCODER.part/$rel" ]] || [[ "$(sha "$ENCODER.part/$rel")" != "$pin" ]]; then
+    if [[ ! -f "$stage_dir/encoder.mlpackage/$rel" ]] || [[ "$(sha "$stage_dir/encoder.mlpackage/$rel")" != "$pin" ]]; then
       echo "FATAL: extracted encoder.mlpackage/$rel is missing or does not match its pin" >&2
       ok=0
     fi
   done
   if [[ "$ok" != 1 ]]; then
-    rm -rf "$ENCODER.part"
+    rm -rf "$stage_dir"
     exit 1
   fi
-  mv "$ENCODER.part" "$ENCODER"
+  mv "$stage_dir/encoder.mlpackage" "$ENCODER"
+  rm -rf "$stage_dir"
 fi
 
 echo "camera roll assets verified in $CACHE"

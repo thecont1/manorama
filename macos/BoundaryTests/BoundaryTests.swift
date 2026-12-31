@@ -1741,7 +1741,20 @@ final class BoundaryTests {
                           racePage.replies[40_003] != nil,
                           "scan=\(racePage.replies[40_001] != nil) remove=\(racePage.replies[40_002] != nil) kind=\(racePage.replies[40_003] != nil)")
                     let removalReply = wait(40_002)
-                    _ = wait(40_001)
+                    let scanReply = wait(40_001)
+                    // The posts above are sequential synchronous main-actor
+                    // calls, so a removal stuck behind scanLock would merely
+                    // delay device_kind and the check above could pass anyway.
+                    // The scan reply is what discriminates: a removal that
+                    // runs promptly bumps the configuration revision and the
+                    // in-flight scan dies with the folders-changed error; a
+                    // removal that waited behind scanLock lets the scan
+                    // finish naturally, and it replies success instead.
+                    let scanCancelled = (scanReply?["ok"] as? Bool == false)
+                        && ((scanReply?["error"] as? String) ?? (scanReply?["message"] as? String) ?? "").contains("changed during the scan")
+                    check("the in-flight scan is cancelled by the removal rather than completed ahead of it",
+                          scanCancelled,
+                          "scanReply=\(String(describing: scanReply))")
                     let raceIndex = raceIndexStore.readIndex()
                     let removedID = namespaceB + "/bulk/b0.jpg"
                     check("removal racing an in-flight scan leaves active rows and no removed rows",
@@ -1761,7 +1774,12 @@ final class BoundaryTests {
                           racePage.replies[40_013] != nil,
                           "scan=\(racePage.replies[40_011] != nil) clear=\(racePage.replies[40_012] != nil) kind=\(racePage.replies[40_013] != nil)")
                     let clearReply = wait(40_012)
-                    _ = wait(40_011)
+                    let clearScanReply = wait(40_011)
+                    let clearScanCancelled = (clearScanReply?["ok"] as? Bool == false)
+                        && ((clearScanReply?["error"] as? String) ?? (clearScanReply?["message"] as? String) ?? "").contains("changed during the scan")
+                    check("the in-flight scan is cancelled by the clear rather than completed ahead of it",
+                          clearScanCancelled,
+                          "scanReply=\(String(describing: clearScanReply))")
                     check("clearing the last folder racing an in-flight scan leaves no index behind",
                           clearReply?["ok"] as? Bool == true && raceIndexStore.readIndex() == nil,
                           "reply=\(String(describing: clearReply))")
