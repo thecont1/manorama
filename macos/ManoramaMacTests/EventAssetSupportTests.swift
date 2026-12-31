@@ -820,7 +820,7 @@ final class EventAssetSupportTests {
               reselectedScan.report.metadataReadCount == 0
                   && reselectedIndex?.itemCache[namespacedSame] != nil
                   && (reselectedIndex?.parked?.isEmpty ?? true))
-        multiStore.pruneNamespaces([multiNamespace], known: [""])
+        try multiStore.pruneNamespaces([multiNamespace], known: [""])
         let prunedIndex = multiStore.readIndex()
         check("removing one folder prunes exactly its active and parked rows",
               prunedIndex?.itemCache["same/photo.jpg"] != nil
@@ -850,7 +850,7 @@ final class EventAssetSupportTests {
         check("a racing scan reaches its validation point", scanStarted.wait(timeout: .now() + 5) == .success)
         DispatchQueue.global().async {
             removalStarted.signal()
-            multiStore.pruneNamespaces([multiNamespace], known: [""])
+            _ = try? multiStore.pruneNamespaces([multiNamespace], known: [""])
             removalFinished.signal()
         }
         check("removal racing a scan completes under the scan lock", removalFinished.wait(timeout: .now() + 5) == .success)

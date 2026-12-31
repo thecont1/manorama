@@ -2169,6 +2169,13 @@ final class NativeBridge {
         guard let entry = folderStore.rawDumpEntries.first(where: { $0.id == id }) else {
             throw BridgeError.badArguments("remove_raw_dump_folder id is not a declared Camera Roll folder")
         }
+        // The revision bump comes first: it is the signal that kills
+        // in-flight scans, and those must die promptly rather than finish
+        // ahead of the removal. A bump is a bare in-memory increment with
+        // nothing to undo, so even when the prune below fails and the
+        // removal never completes, the only cost is a scan that will
+        // simply run again.
+        bumpRawDumpConfiguration()
         // Prune before the declaration clears: a write that fails now
         // throws with the folder still declared, so the removal the owner
         // saw fail can simply be retried — the ordering is what keeps the
@@ -2184,7 +2191,6 @@ final class NativeBridge {
             }
         }
         folderStore.clearRawDumpMark(id)
-        bumpRawDumpConfiguration()
         eventAssetRegistry.revokeSource(id)
         syncRawDumpWatch()
     }
