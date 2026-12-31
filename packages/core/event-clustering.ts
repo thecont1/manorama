@@ -47,6 +47,10 @@ export type RawDumpFolderStatus = {
   isAvailable: boolean
   needsReselection: boolean
   itemCount: number
+  /** The id namespace this folder owns — '' for the original bare one. */
+  namespace?: string
+  /** Where the folder resolves right now; absent while it cannot be reached. */
+  path?: string
 }
 
 export type RawDumpStatus = {
@@ -347,15 +351,27 @@ export const parseEventClusters = (value: unknown): EventCluster[] => {
  * the list rather than guessing at half of it: the page must not present a
  * partial set of folders as the whole Camera Roll declaration.
  */
+/** A folder's display name can run long — a drive is christened whatever
+ *  its owner typed — so over-length is clipped to the label limit rather
+ *  than discarding every row the shell sent. */
+const asFolderLabel = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || /[\u0000-\u001f]/.test(trimmed)) return null
+  return trimmed.slice(0, 120)
+}
+
 const asFolderStatuses = (value: unknown): RawDumpFolderStatus[] | undefined => {
   if (!Array.isArray(value)) return undefined
   const folders: RawDumpFolderStatus[] = []
   for (const entry of value) {
     const body = asObject(entry)
     if (!body || typeof body.id !== 'string' || !body.id || body.id.length > 64) return undefined
-    const label = asLabel(body.label)
+    const label = asFolderLabel(body.label)
     const location = asPath(body.location)
     if (!label || !location) return undefined
+    const namespace = typeof body.namespace === 'string' && body.namespace.length <= 64 ? body.namespace : undefined
+    const path = typeof body.path === 'string' && body.path ? asPath(body.path) ?? undefined : undefined
     folders.push({
       id: body.id,
       label,
@@ -364,6 +380,8 @@ const asFolderStatuses = (value: unknown): RawDumpFolderStatus[] | undefined => 
       isAvailable: body.isAvailable === true,
       needsReselection: body.needsReselection === true,
       itemCount: asCount(body.itemCount),
+      ...(namespace !== undefined ? { namespace } : {}),
+      ...(path !== undefined ? { path } : {}),
     })
   }
   return folders

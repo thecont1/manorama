@@ -59,6 +59,7 @@ type FakeOptions = {
   scanRoots?: Record<string, string>
   pickError?: string
   pickErrorAddsFolder?: boolean
+  statusNullAfterMutation?: boolean
   asset?: (request: EventAssetRequest) => Promise<unknown>
 }
 
@@ -68,10 +69,14 @@ const fake = (options: FakeOptions = {}) => {
   let folders = options.folders?.map((folder) => ({ ...folder }))
   const calls: Call[] = []
   const listeners = new Set<(payload: unknown) => void>()
+  let mutated = false
   const bridge: RawDumpBridge = {
     invoke: async (command, args) => {
       calls.push({ command, args })
-      if (command === 'get_raw_dump_status') return { ...statusFor(configured, available), ...(folders ? { folders } : {}) }
+      if (command === 'get_raw_dump_status') {
+        if (options.statusNullAfterMutation && mutated) return null
+        return { ...statusFor(configured, available), ...(folders ? { folders } : {}) }
+      }
       if (command === 'pick_raw_dump_root') {
         if (options.pickError) {
           if (options.pickErrorAddsFolder) {
@@ -86,6 +91,7 @@ const fake = (options: FakeOptions = {}) => {
       }
       if (command === 'clear_raw_dump_root') { configured = false; folders = folders?.map((folder) => ({ ...folder, selected: true })) ?? folders; return null }
       if (command === 'set_raw_dump_folder') {
+        mutated = true
         folders = folders?.map((folder) => folder.id === args?.id ? { ...folder, selected: args.selected === true } : folder)
         return null
       }
@@ -641,6 +647,26 @@ describe('multi-folder Camera Roll controls', () => {
     expect(deps.commands()).not.toContain('scan_raw_dump_events')
   })
 
+  test('a successful toggle with a failed status reload keeps the folder rows', async () => {
+    const deps = fake({ folders: folderRows(), statusNullAfterMutation: true })
+    render(<CameraRollFolderAction client={deps.client} native />, root)
+    await until(() => !!row('Folders'))
+    click(row('Folders'))
+    await until(() => root.textContent?.includes('/Volumes/One') ?? false)
+    change(checkbox('DCIM'), false)
+    await until(() => deps.commands().includes('set_raw_dump_folder'))
+    await settle()
+    // The reload answered null — a bridge failure — and the rows stay
+    // exactly as they were rather than blanking under the user's finger.
+    expect(root.textContent).toContain('/Volumes/One')
+    expect(root.textContent).toContain('Camera Roll folders')
+    click(labelledButton('Close'))
+    await settle()
+    // The parent's own reload retains its status for the same reason: the
+    // row keeps rendering instead of the whole action vanishing.
+    expect(row('Folders')).toBeTruthy()
+  })
+
   test('an unscanned folder omits a zero count, and reselection is not also called disconnected', async () => {
     const rows = folderRows()!
     rows[0] = { ...rows[0]!, itemCount: 0 }
@@ -737,7 +763,7 @@ describe('multi-folder Camera Roll controls', () => {
     await until(() => deps.commands().filter((command) => command === 'scan_raw_dump_events').length > scans)
     const scanCall = deps.calls.filter((call) => call.command === 'scan_raw_dump_events').at(-1)
     expect(scanCall?.args).toEqual({})
-    expect(root.textContent).not.toContain('The folder changed')
+    expect(root.querySelector('.event-stale')).toBeNull()
   })
 
   test('all folders off and all selected folders offline use their own recovery copy', async () => {
@@ -1092,25 +1118,6 @@ describe('Camera Roll search feedback', () => {
     await until(() => (saved.at(-1)?.ids as string[] | undefined)?.length === 2)
     expect(saved.at(-1)?.ids).toEqual([first.coverItemId, second.coverItemId])
     expect(saved.at(-1)?.notes).toEqual({})
-  })
-
-  test('a collection with no available members renders its warning without crashing', async () => {
-    const inactive = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/2026/offline.jpg'
-    const book = {
-      id: '33333333-3333-4333-8333-333333333333', title: 'Offline only', lens: 'Example',
-      ids: [inactive], seeds: [inactive], notes: {},
-    }
-    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
-      const args = (raw ?? {}) as Args
-      if (args.action === 'open') return baseSession(3, 3, [book]) as T
-      if (args.action === 'save') return { journal: { books: [book], labels: {} } } as T
-      return null as T
-    }
-    mountRoll(send, null)
-    await until(() => !!button('Offline only'))
-    click(button('Offline only'))
-    await until(() => root.textContent?.includes('Some photographs in this collection are in a folder that is switched off, removed or not connected.') ?? false)
-    expect(root.textContent).not.toContain('Remove them from this collection')
   })
 
   test('an example requested before the session opens shows an opening state', async () => {

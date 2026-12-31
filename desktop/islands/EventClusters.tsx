@@ -158,6 +158,9 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
     {status.folders ? <CameraRollFoldersSheet open={foldersOpen} status={status} client={bridge} onClose={(changed) => {
       setFoldersOpen(false)
       void bridge.status().then((next) => {
+        // An absent answer is a bridge failure, not an undeclared roll —
+        // wiping the status would crash the row that renders it.
+        if (!next) return
         setStatus(next)
         if (changed) onDeclarationChanged?.()
       })

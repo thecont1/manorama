@@ -28,16 +28,28 @@ export default function CameraRollFoldersSheet({ open, status, client, onClose }
   const focusRequest = useRef<{ remove?: string; row?: string; add?: boolean } | null>(null)
   const folders = current?.folders ?? []
   const wasOpen = useRef(false)
+  const seenPropShape = useRef(folderListShape(status))
 
   useEffect(() => {
     if (open && !wasOpen.current) {
       changed.current = false
       setCurrent(status)
+      seenPropShape.current = folderListShape(status)
       setError(null)
       setConfirming(null)
     }
     wasOpen.current = open
   }, [open])
+
+  // A drive leaving or returning reloads the parent's status while the
+  // sheet is open; only a genuinely new prop may overwrite the local copy,
+  // or a row the user just toggled would flip back under their finger.
+  useEffect(() => {
+    const shape = folderListShape(status)
+    if (shape === seenPropShape.current) return
+    seenPropShape.current = shape
+    if (open && !busy && status) setCurrent(status)
+  }, [status, open, busy])
 
   useEffect(() => {
     if (confirming) {
@@ -57,7 +69,11 @@ export default function CameraRollFoldersSheet({ open, status, client, onClose }
   }, [confirming, current])
 
   const reload = async () => {
-    setCurrent(await client.status())
+    // An absent answer means the bridge failed, not that the declaration
+    // vanished — an unconfigured shell still answers with an object. Keep
+    // the rows rather than blanking the sheet on a transient read.
+    const next = await client.status()
+    if (next) setCurrent(next)
   }
 
   const message = (reason: unknown, fallback: string) =>

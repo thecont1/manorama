@@ -235,6 +235,31 @@ describe('parseRawDumpStatus', () => {
     expect(parseRawDumpStatus({ configured: false, folders: [] })?.folders).toEqual([])
     expect(parseRawDumpStatus({ configured: true, isAvailable: true, folders: [{ id: '' }] })?.folders).toBeUndefined()
   })
+
+  test('an overlong folder label is truncated, never a reason to blank the list', () => {
+    const row = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      label: 'x'.repeat(400), location: '/Volumes/One', selected: true,
+      isAvailable: true, needsReselection: false, itemCount: 12,
+    }
+    const parsed = parseRawDumpStatus({ configured: true, isAvailable: true, folders: [row] })
+    expect(parsed?.folders?.[0].label).toBe('x'.repeat(120))
+    expect(parsed?.folders).toHaveLength(1)
+  })
+
+  test('folder namespace and current path round-trip when the bridge knows them', () => {
+    const row = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      label: 'DCIM', location: '/Volumes/One', selected: true,
+      isAvailable: true, needsReselection: false, itemCount: 12,
+      namespace: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', path: '/Volumes/One',
+    }
+    const parsed = parseRawDumpStatus({ configured: true, isAvailable: true, folders: [row] })
+    expect(parsed?.folders?.[0].namespace).toBe(row.namespace)
+    expect(parsed?.folders?.[0].path).toBe('/Volumes/One')
+    const offline = { ...row, path: '' }
+    expect(parseRawDumpStatus({ configured: true, isAvailable: true, folders: [offline] })?.folders?.[0].path).toBeUndefined()
+  })
 })
 
 describe('parseRawDumpScanResult and parseRawDumpPick', () => {
