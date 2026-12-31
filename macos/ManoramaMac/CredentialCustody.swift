@@ -41,7 +41,14 @@ struct CredentialKeychain {
         let generated = generatedKey.withUnsafeBytes { Data($0) }
         var insert = base
         insert[kSecValueData as String] = generated
-        insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        // AfterFirstUnlockThisDeviceOnly, not WhenUnlockedThisDeviceOnly: the
+        // WhenUnlocked classes are refused outright on macOS — securityd answers
+        // every insert errSecInteractionNotAllowed, entitled or not (measured in
+        // scripts/credentials/keychain-probe.swift). AfterFirstUnlock is also the
+        // vault's own posture for the same class of secret on this platform: the
+        // item is device-only, FileVault covers it at rest, and the practical
+        // exposure boundary is login and reboot, not screen lock.
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let insertStatus = add(insert)
         guard insertStatus == errSecSuccess || insertStatus == errSecDuplicateItem else {
             throw CredentialStore.Problem.unavailable
@@ -63,6 +70,11 @@ struct CredentialKeychain {
             kSecAttrService as String: "manorama.credentials.edition.v1",
             kSecAttrAccount as String: accountHash,
             kSecUseDataProtectionKeychain as String: true,
+            // The explicit shared group, not the entitlement-list default: the
+            // item must land exactly where the team-signed builds expect it —
+            // the vault's own custody group — or fail closed, never silently
+            // in whatever group an entitlement edit happens to order first.
+            kSecAttrAccessGroup as String: "373K7W3LKU.manorama.shared",
             kSecAttrSynchronizable as String: false,
         ]
     }

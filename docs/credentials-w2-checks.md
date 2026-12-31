@@ -213,10 +213,14 @@ but before recording, and after the paired commit.
 
 ## Remaining limitations
 
-No real Keychain, private files, provider data, network service, external
-signing service, production UI or app sharing path was used. Keychain checks
-use injected in-memory fakes, not signed-app entitlements or a real macOS
-Keychain. Hostile concurrent processes, power loss and full-disk conditions were not
+No real Keychain inside the automated lane: its checks use injected
+in-memory fakes. The real macOS Keychain path is validated separately and
+manually — see `docs/credentials-keychain-validation.md` — which found and
+corrected two defects (the accessibility class macOS refuses outright, and
+the missing explicit access group) before the full behavioural sequence
+passed in a signed, entitled, profiled probe build. No private files,
+provider data, network service, external signing service, production UI or
+app sharing path was used. Hostile concurrent processes, power loss and full-disk conditions were not
 physically exercised; directory locking and atomicity are locally injected
 checks, and crash recovery is verified only for immediate post-write process
 termination in a loopback-free local harness, not mid-write power failure. The reducer does not validate C2PA semantics, signatures, timestamps,

@@ -308,8 +308,8 @@ enum CredentialStoreChecks {
                   && (insert[kSecAttrAccount as String] as? String) == digestA
                   && (insert[kSecUseDataProtectionKeychain as String] as? Bool) == true
                   && (insert[kSecAttrSynchronizable as String] as? Bool) == false
-                  && (insert[kSecAttrAccessible as String] as? String) == (kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
-                  && insert[kSecAttrAccessGroup as String] == nil
+                  && (insert[kSecAttrAccessible as String] as? String) == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+                  && (insert[kSecAttrAccessGroup as String] as? String) == "373K7W3LKU.manorama.shared"
                   && (insert[kSecValueData as String] as? Data)?.count == 32)
             check("keychain read requests one data item",
                   (read[kSecReturnData as String] as? Bool) == true
