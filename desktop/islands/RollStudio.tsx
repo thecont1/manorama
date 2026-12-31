@@ -179,7 +179,7 @@ function CollectionSquare({
     const element = node.current
     if (!element) return
     if (typeof ResizeObserver === 'undefined') {
-      setSide(element.clientWidth || 240)
+      setSide(element.clientWidth || 480)
       return
     }
     const observer = new ResizeObserver((entries) => {
@@ -195,7 +195,7 @@ function CollectionSquare({
     const load = () => {
       const ticket = ++request
       void client
-        .images({ ids, purpose: 'thumbnail', maxPixelSize: 512 })
+        .images({ ids, purpose: 'thumbnail', maxPixelSize: 1024 })
         .then((items) => {
           if (!live || ticket !== request) return
           const next: Record<string, EventPhoto | null> = {}
