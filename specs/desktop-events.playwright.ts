@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
+import { mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
   blockProductionApi,
   bridgePayload,
@@ -15,6 +17,7 @@ import {
   formatEventDateSpan,
   type EventCluster,
   type EventPresentationOptions,
+  type RawDumpFolderStatus,
   type RawDumpStatus,
 } from '../packages/core/event-clustering'
 
@@ -41,6 +44,9 @@ const EVENT_COMMANDS = new Set([
   'scan_raw_dump_events',
   'get_event_asset_image',
   'reveal_event_asset',
+  'set_raw_dump_folder',
+  'remove_raw_dump_folder',
+  'roll_lab',
 ])
 const PRESENTATION = {
   locale: 'en-US',
@@ -86,7 +92,7 @@ const configuredStatus = (clusters: EventCluster[] = EVENTS): RawDumpStatus => (
 
 test.use({ locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1440, height: 900 } })
 
-const watchNetwork = async (page: Page) => {
+const watchNetwork = async (page: Page, origin = desktopOrigin) => {
   const requests: string[] = []
   const unexpected: string[] = []
   const failures: { url: string; reason: string | null }[] = []
@@ -96,7 +102,7 @@ const watchNetwork = async (page: Page) => {
   page.on('download', (download) => downloads.push(download.suggestedFilename()))
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url())
-    if (url.origin === desktopOrigin) return route.continue()
+    if (url.origin === origin) return route.continue()
     if (url.origin === 'https://manorama.xyz' && url.pathname.startsWith('/api/')) return route.continue()
     if (url.origin === 'https://downloads.manorama.xyz') return route.continue()
     if (/^http:\/\/manorama-event\.localhost\/[0-9a-f]{32}$/.test(url.href)) return route.continue()
@@ -123,14 +129,19 @@ const expectNoRealNetwork = (network: NetworkWatch) => {
   for (const lease of network.leases()) expect(lease).toMatch(/^http:\/\/manorama-event\.localhost\/[0-9a-f]{32}$/)
 }
 
-const openFixture = async (page: Page, events: FixtureEvents) => {
-  const network = await watchNetwork(page)
+const openFixture = async (page: Page, events: FixtureEvents, baseUrl = desktopUrl, theme?: 'dark' | 'light') => {
+  const network = await watchNetwork(page, new URL(baseUrl).origin)
   await serveEventLeases(page, events)
   await blockProductionApi(page)
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
+  if (theme) {
+    await page.addInitScript((choice) => {
+      try { localStorage.setItem('manorama:theme', choice) } catch { /* the dark default is enough */ }
+    }, theme)
+  }
   await page.addInitScript(installBridge, { ...bridgePayload, events })
-  await page.goto(desktopUrl, { waitUntil: 'domcontentloaded' })
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
   await expect(page.locator('[data-admin-ready="true"]')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('button', { name: 'Camera Roll', exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
@@ -158,6 +169,22 @@ const releaseEventAssets = (page: Page) => page.evaluate(() => {
 const releaseEventScans = (page: Page) => page.evaluate(() => {
   ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.releaseEventScans()
 })
+const pendingRollPrepare = (page: Page) => page.evaluate(() =>
+  ((window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.pendingRollPrepareCount() ?? -1))
+const pendingRollSearch = (page: Page) => page.evaluate(() =>
+  ((window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.pendingRollSearchCount() ?? -1))
+const releaseRollPrepare = (page: Page) => page.evaluate(() => {
+  ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.releaseRollPrepare()
+})
+const releaseRollSearch = (page: Page) => page.evaluate(() => {
+  ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.releaseRollSearch()
+})
+const setRollSearchIds = (page: Page, ids: string[]) => page.evaluate((next) => {
+  ;(window as unknown as { __eventControl?: EventBridgeControls }).__eventControl?.setRollSearchIds(next)
+}, ids)
+const rollActions = async (page: Page) => (await eventCalls(page))
+  .filter((call) => call.command === 'roll_lab')
+  .map((call) => String(call.args?.action ?? ''))
 
 const commandsSince = async (page: Page, previous: EventBridgeCall[]) => {
   const current = await eventCommands(page)
@@ -278,6 +305,24 @@ test('Library and Settings only probe, declare and clear; activation alone scans
   await expect(page.getByRole('button', { name: 'Library', exact: true })).toBeFocused()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
   await expectQuietEventCommands(page)
+  expectNoRealNetwork(network)
+  expect(errors).toEqual([])
+})
+
+test('without the Mac shell stamp the studio stays off and never calls roll_lab', async ({ page }) => {
+  // The fixture would answer roll_lab if asked — the proof is that nothing
+  // asks, because the studio is gated on the shell at runtime, not build.
+  const { network, errors } = await openFixture(page, {
+    clusters: EVENTS,
+    status: configuredStatus(),
+    rollLab: { ready: 0, total: 12, searchIds: [] },
+  })
+  await activateCameraRoll(page)
+  await waitForReadyCovers(page)
+  await page.locator('.event-card-open').first().click()
+  await expect(page.getByRole('dialog', { name: /— Camera Roll$/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(await rollActions(page)).toEqual([])
   expectNoRealNetwork(network)
   expect(errors).toEqual([])
 })
@@ -712,4 +757,582 @@ test('opening Settings retires the controller; a late scan cannot mount events o
 
   await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect.poll(() => rawDumpListenerCount(page)).toBe(0)
+})
+
+test.describe('multi-folder Camera Roll review states', () => {
+  const reviewDir = resolve(process.cwd(), '.work/camera-roll-folders-review')
+  mkdirSync(reviewDir, { recursive: true })
+
+  const folderRows: RawDumpFolderStatus[] = [
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      label: 'DCIM',
+      location: '/Volumes/EOS DIGITAL',
+      selected: true,
+      isAvailable: true,
+      needsReselection: false,
+      itemCount: 128,
+      namespace: '',
+    },
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      label: 'DCIM',
+      location: '~/Pictures/Import',
+      selected: false,
+      isAvailable: true,
+      needsReselection: false,
+      itemCount: 87,
+      namespace: '22222222-2222-4222-8222-222222222222',
+    },
+    {
+      id: '33333333-3333-4333-8333-333333333333',
+      label: 'Archive',
+      location: '/Volumes/Backup',
+      selected: true,
+      isAvailable: false,
+      needsReselection: false,
+      itemCount: 42,
+      namespace: '33333333-3333-4333-8333-333333333333',
+    },
+  ]
+
+  const folderStatus = (): RawDumpStatus => ({
+    ...configuredStatus(),
+    label: '3 folders',
+    folders: structuredClone(folderRows),
+  })
+
+  const folderEvents = (): FixtureEvents => ({
+    clusters: EVENTS,
+    status: folderStatus(),
+  })
+
+  const searchIds = [TRIP.itemIds[0], TRIP.itemIds[1]]
+
+  const labEvents = (rollLab?: FixtureEvents['rollLab']): FixtureEvents => ({
+    ...folderEvents(),
+    rollLab,
+  })
+
+  // The studio is runtime-gated on the Mac shell stamp, so these fixtures
+  // present as the Mac shell against the same desktop bundle every other
+  // spec uses — no second server, no build-time flag.
+  const openLabFixture = async (page: Page, events: FixtureEvents, theme: 'dark' | 'light') => {
+    // Init scripts run before parsing starts, when documentElement is still
+    // null — stamp as soon as the root element exists instead. Module scripts
+    // only execute once parsing completes, so the studio gate still reads the
+    // stamp before the bundle's first render.
+    await page.addInitScript(() => {
+      new MutationObserver((_, observer) => {
+        if (document.documentElement) {
+          document.documentElement.dataset.macosShell = '1'
+          observer.disconnect()
+        }
+      }).observe(document, { childList: true })
+    })
+    return openFixture(page, events, desktopUrl, theme)
+  }
+
+  const openMoreLikeThis = async (page: Page) => {
+    await activateCameraRoll(page)
+    await waitForReadyCovers(page)
+    await page.getByRole('button', { name: READY_AFTERNOON_LABEL, exact: true }).click()
+    const viewer = page.getByRole('dialog', { name: /— Camera Roll$/ })
+    await expect(viewer).toBeVisible()
+    await viewer.getByRole('button', { name: 'Photograph options', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Photograph options', exact: true })
+      .getByRole('button', { name: 'More like this', exact: true }).click()
+    await expect(viewer).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'More like this', exact: true })).toBeVisible()
+  }
+
+  const expectTheme = async (page: Page, theme: 'dark' | 'light') => {
+    expect(await page.locator('html').evaluate((element) => element.classList.contains('light'))).toBe(theme === 'light')
+  }
+
+  const shot = (theme: 'dark' | 'light', name: string) => resolve(reviewDir, `${name}-${theme}.png`)
+
+  for (const theme of ['dark', 'light'] as const) {
+    test(`folder sheet rows, removal focus, accessibility and large text (${theme})`, async ({ page }) => {
+      const { network, errors } = await openLabFixture(page, folderEvents(), theme)
+      await activateCameraRoll(page)
+      await waitForReadyCovers(page)
+      await expectTheme(page, theme)
+
+      await page.getByRole('button', { name: 'Camera Roll folders', exact: true }).click()
+      const sheet = page.getByRole('dialog', { name: 'Camera Roll folders', exact: true })
+      await expect(sheet).toBeVisible()
+      const rows = sheet.locator('.roll-folder-row')
+      await expect(rows).toHaveCount(3)
+      await expect(rows.nth(0)).toContainText('DCIM')
+      await expect(rows.nth(0)).toContainText('/Volumes/EOS DIGITAL')
+      await expect(rows.nth(1)).toContainText('DCIM')
+      await expect(rows.nth(1)).toContainText('~/Pictures/Import')
+      await expect(rows.nth(0).getByRole('switch', { name: 'DCIM', exact: true })).toHaveAttribute('aria-checked', 'true')
+      await expect(rows.nth(1).getByRole('switch', { name: 'DCIM', exact: true })).toHaveAttribute('aria-checked', 'false')
+      await expect(rows.nth(2)).toContainText('Not connected. Its photographs return when the drive does.')
+      await expect(rows.nth(0)).toContainText('128 photographs')
+      await expect(rows.nth(1)).toContainText('Switched off. 87 photographs waiting.')
+      await expect(rows.nth(0).locator('.roll-folder-strip img').first()).toBeVisible()
+      expect((await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations).toEqual([])
+      await page.screenshot({ path: shot(theme, 'folder-sheet'), animations: 'disabled' })
+
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: true })
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true)
+      const targetSizes = await sheet.locator('.roll-folder-switch, .roll-folder-row button, .roll-folder-add button')
+        .evaluateAll((elements) => elements.map((element) => {
+          const box = element.getBoundingClientRect()
+          return { width: box.width, height: box.height }
+        }))
+      expect(targetSizes.length).toBeGreaterThan(0)
+      for (const size of targetSizes) {
+        expect(size.width).toBeGreaterThanOrEqual(44)
+        expect(size.height).toBeGreaterThanOrEqual(44)
+      }
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+      await cdp.send('Emulation.clearDeviceMetricsOverride')
+
+      const removeArchive = rows.nth(2).getByRole('button', { name: 'Remove Archive', exact: true })
+      await removeArchive.click()
+      const cancel = sheet.getByRole('button', { name: 'Cancel', exact: true })
+      await expect(sheet).toContainText('Remove Archive from Camera Roll? The photographs stay where they are.')
+      await expect(cancel).toBeFocused()
+      await page.screenshot({ path: shot(theme, 'folder-sheet-confirm'), animations: 'disabled' })
+      await cancel.click()
+      await expect(removeArchive).toBeFocused()
+      await removeArchive.click()
+      await sheet.getByRole('button', { name: 'Remove', exact: true }).click()
+      await expect(rows).toHaveCount(2)
+      await expect(sheet).not.toContainText('/Volumes/Backup')
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
+      await page.evaluate(() => document.fonts.ready)
+      // Sheet and row transitions can still be settling when the suite is
+      // slow; the measurement must read the resting layout, not a frame.
+      await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)))
+      const overflow = await page.evaluate(() => ({
+        client: document.documentElement.clientWidth,
+        scroll: document.documentElement.scrollWidth,
+      }))
+      expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1)
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`folder scan progress is visible below the Camera Roll title (${theme})`, async ({ page }) => {
+      const { network, errors } = await openLabFixture(page, {
+        ...folderEvents(),
+        scanHold: true,
+        scanProgress: { done: 1204, total: 8806 },
+      }, theme)
+      await activateCameraRoll(page)
+      await expectTheme(page, theme)
+      await expect(page.getByText('Reading new photographs — 1,204 of 8,806', { exact: true })).toBeVisible()
+      const copy = page.locator('.scan-progress-copy')
+      const title = page.locator('#camera-roll-title')
+      const copyBox = await copy.boundingBox()
+      const titleBox = await title.boundingBox()
+      expect(copyBox && titleBox ? copyBox.y - (titleBox.y + titleBox.height) : -1).toBeGreaterThanOrEqual(0)
+      const bar = page.locator('.scan-progress [role="progressbar"]')
+      await expect(bar).toHaveAttribute('aria-valuenow', '1204')
+      await page.screenshot({ path: shot(theme, 'scan-progress'), animations: 'disabled' })
+      await releaseEventScans(page)
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`collections list and web fallback menu (${theme})`, async ({ page }) => {
+      // Varied aspects per photograph so the square walls hang differently:
+      // one landscape, one portrait, one panorama among plain frames.
+      const assets = {
+        [TRIP.itemIds[0]]: { state: 'ready' as const, width: 1600, height: 1000 },
+        [TRIP.itemIds[1]]: { state: 'ready' as const, width: 900, height: 1600 },
+        [TRIP.itemIds[2]]: { state: 'ready' as const, width: 3000, height: 1000 },
+        [AFTERNOON.itemIds[0]]: { state: 'ready' as const, width: 1200, height: 1200 },
+      }
+      const books = [
+        { id: '99999999-9999-4999-8999-999999999991', title: 'Weekend in Bangkok', ids: [TRIP.itemIds[0]], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999992', title: 'Portraits of the city', ids: [TRIP.itemIds[1], AFTERNOON.itemIds[0]], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999993', title: 'Every frame of the trip', ids: [...TRIP.itemIds, ...AFTERNOON.itemIds], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999994', title: 'Panoramas', ids: [TRIP.itemIds[2], TRIP.itemIds[0], AFTERNOON.itemIds[0]], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999995', title: 'A collection with a rather long title that must ellipsize', ids: [TRIP.itemIds[0], TRIP.itemIds[1]], notes: {} },
+      ]
+      const { network, errors } = await openLabFixture(page, labEvents({
+        ready: 12,
+        total: 12,
+        searchIds,
+        books,
+      }), theme)
+      await activateCameraRoll(page)
+      await waitForReadyCovers(page)
+      await expectTheme(page, theme)
+      await page.getByRole('button', { name: /Collections/ }).first().click()
+      await expect(page.getByRole('heading', { name: 'Collections', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Weekend in Bangkok', exact: true }).first()).toBeVisible()
+      // The library hangs one square wall per collection in a responsive grid.
+      await expect(page.locator('.roll-squarewall')).toHaveCount(5)
+      await expect.poll(() => page.locator('.roll-squarewall img').evaluateAll((images) =>
+        images.filter((image) => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0).length)).toBeGreaterThan(4)
+      for (const square of await page.locator('.roll-squarewall').all()) {
+        const box = await square.boundingBox()
+        expect(Math.abs(box!.width - box!.height)).toBeLessThanOrEqual(1.5)
+      }
+      // A long title is cut short; it never widens its own column.
+      const widths = await page.locator('.roll-squarewall').evaluateAll((squares) => squares.map((square) => square.getBoundingClientRect().width))
+      expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
+      // Every photograph keeps its proportions — never stretched, however it spills.
+      const frames = await page.locator('.roll-squarewall img').evaluateAll((images) => images.map((image) => {
+        const box = image.getBoundingClientRect()
+        return {
+          width: box.width, height: box.height,
+          naturalWidth: (image as HTMLImageElement).naturalWidth,
+          naturalHeight: (image as HTMLImageElement).naturalHeight,
+          objectFit: getComputedStyle(image).objectFit,
+        }
+      }))
+      expect(frames.length).toBeGreaterThan(4)
+      for (const frame of frames) {
+        expect(frame.objectFit).toBe('contain')
+        expect(Math.abs(frame.width / frame.height - frame.naturalWidth / frame.naturalHeight)).toBeLessThan(0.02)
+      }
+      // The ellipsis answers only the bottom boundary: covers the bottom
+      // edge cuts carry a mask running downward, everything else is clean.
+      await expect.poll(() => page.locator('.roll-squarewall-cover').evaluateAll((covers) =>
+        covers.filter((cover) => getComputedStyle(cover).maskImage.includes('linear-gradient')).length)).toBeGreaterThan(0)
+      const masks = await page.locator('.roll-squarewall-cover').evaluateAll((covers) => covers.map((cover) => getComputedStyle(cover).maskImage))
+      expect(masks.some((mask) => mask.includes('linear-gradient'))).toBe(true)
+      expect(masks.some((mask) => mask === 'none')).toBe(true)
+      for (const mask of masks) {
+        // `to bottom` is the default direction and serializes away in the
+        // computed style, so a downward fade shows no keyword at all — what
+        // must never appear is a keyword for any other direction.
+        if (mask.includes('linear-gradient')) {
+          expect(mask).not.toMatch(/to (right|left|top)/)
+        }
+      }
+      // The frames themselves never carry a mask — the flanks are clean cuts.
+      const frameMasks = await page.locator('.roll-squarewall-frame').evaluateAll((frames) => frames.map((frame) => getComputedStyle(frame).maskImage))
+      expect(frameMasks.every((mask) => mask === 'none')).toBe(true)
+      await page.screenshot({ path: shot(theme, 'collections-list'), animations: 'disabled' })
+      await page.setViewportSize({ width: 700, height: 900 })
+      await expect(page.locator('.roll-squarewall').first()).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'collections-list-narrow'), animations: 'disabled' })
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.getByRole('button', { name: 'Options for Weekend in Bangkok', exact: true }).click()
+      const menu = page.getByRole('dialog', { name: 'Collection options', exact: true })
+      await expect(menu).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Open collection', exact: true })).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Rename…', exact: true })).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Start a variation', exact: true })).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Discovery', exact: true })).toBeVisible()
+      await expect(menu.getByRole('button', { name: 'Delete collection…', exact: true })).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'collections-menu'), animations: 'disabled' })
+      expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`delete a collection from the list, with cancel first (${theme})`, async ({ page }) => {
+      const book = {
+        id: '99999999-9999-4999-8999-999999999999',
+        title: 'Weekend in Bangkok',
+        ids: [TRIP.itemIds[0]],
+        notes: {},
+      }
+      const other = {
+        id: '88888888-8888-4888-8888-888888888888',
+        title: 'Weekend in Bangkok',
+        ids: [AFTERNOON.itemIds[0]],
+        notes: {},
+      }
+      const { network, errors } = await openLabFixture(page, labEvents({
+        ready: 12,
+        total: 12,
+        searchIds,
+        books: [book, other],
+      }), theme)
+      await activateCameraRoll(page)
+      await waitForReadyCovers(page)
+      await expectTheme(page, theme)
+      await page.getByRole('button', { name: /Collections/ }).first().click()
+      await expect(page.locator('.roll-squarewall')).toHaveCount(2)
+      await page.getByRole('button', { name: 'Options for Weekend in Bangkok', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Delete collection…', exact: true }).click()
+      const sheet = page.getByRole('dialog', { name: 'Delete “Weekend in Bangkok”?', exact: true })
+      await expect(sheet).toBeVisible()
+      await expect(sheet).toContainText('The collection, its choices and its notes are deleted. Your photographs stay where they are.')
+      await expect(sheet.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+      await page.screenshot({ path: shot(theme, 'collection-delete-confirm'), animations: 'disabled' })
+      expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
+      // Escape cancels: the row stays and nothing is deleted.
+      await page.keyboard.press('Escape')
+      await expect(sheet).not.toBeVisible()
+      await expect(page.locator('.roll-squarewall')).toHaveCount(2)
+      // Confirming deletes strictly the one collection: the same-titled
+      // survivor stays, and the row never returns.
+      await page.getByRole('button', { name: 'Options for Weekend in Bangkok', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Delete collection…', exact: true }).click()
+      await page.getByRole('dialog', { name: 'Delete “Weekend in Bangkok”?', exact: true })
+        .getByRole('button', { name: 'Delete', exact: true }).click()
+      await expect(page.locator('.roll-squarewall')).toHaveCount(1)
+      await expect(page.getByRole('button', { name: 'Collections', exact: true })).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'collection-delete-after'), animations: 'disabled' })
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`roll search preparation, pause, matches, no matches and large text (${theme})`, async ({ page }) => {
+      const { network, errors } = await openLabFixture(page, labEvents({
+        ready: 0,
+        total: 12,
+        searchIds,
+        holdPrepare: true,
+        holdSearch: true,
+      }), theme)
+      await openMoreLikeThis(page)
+      await expectTheme(page, theme)
+
+      const status = page.locator('.roll-search-status')
+      await expect(status).toBeVisible()
+      await expect(status).toContainText('Getting your photographs ready to search')
+      await expect(status).toContainText('0 of 12')
+      const progress = status.locator('progress.roll-search-progress')
+      await expect(progress).toBeVisible()
+      expect(await progress.evaluate((element) => ({
+        value: (element as HTMLProgressElement).value,
+        max: (element as HTMLProgressElement).max,
+        indeterminate: !(element as HTMLProgressElement).hasAttribute('value'),
+      }))).toEqual({ value: 0, max: 12, indeterminate: false })
+      await expect(status.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'roll-preparing'), animations: 'disabled' })
+
+      await status.getByRole('button', { name: 'Pause', exact: true }).click()
+      await expect(status).toContainText('Paused at 0 of 12.')
+      await expect.poll(() => pendingRollPrepare(page)).toBe(1)
+      await releaseRollPrepare(page)
+      await expect(status).toContainText('Paused at 4 of 12.')
+      await expect.poll(() => pendingRollSearch(page)).toBe(1)
+      await page.screenshot({ path: shot(theme, 'roll-paused'), animations: 'disabled' })
+
+      await status.getByRole('button', { name: 'Continue', exact: true }).click()
+      await releaseRollSearch(page)
+      for (let step = 0; step < 2; step += 1) {
+        await expect.poll(() => pendingRollPrepare(page)).toBe(1)
+        await releaseRollPrepare(page)
+      }
+      await expect(status).toContainText('Looking for matches…')
+      expect(await progress.evaluate((element) => !(element as HTMLProgressElement).hasAttribute('value'))).toBe(true)
+      await page.screenshot({ path: shot(theme, 'roll-searching'), animations: 'disabled' })
+      await expect.poll(() => pendingRollSearch(page)).toBe(1)
+      await releaseRollSearch(page)
+      await expect(status).toContainText('2 matches found.')
+      const actions = await rollActions(page)
+      expect(actions.filter((action) => action === 'prepare')).toHaveLength(3)
+      expect(actions.lastIndexOf('wall')).toBeGreaterThan(actions.lastIndexOf('prepare'))
+      expect(actions.lastIndexOf('search')).toBeGreaterThan(actions.lastIndexOf('wall'))
+
+      await setRollSearchIds(page, [])
+      await page.getByRole('button', { name: 'Refresh matches', exact: true }).click()
+      await expect.poll(() => pendingRollSearch(page)).toBe(1)
+      await releaseRollSearch(page)
+      await expect(status).toContainText('No other photographs look like this one.')
+      await page.screenshot({ path: shot(theme, 'roll-no-matches'), animations: 'disabled' })
+      expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
+      await page.evaluate(() => document.fonts.ready)
+      const overflow = await page.locator('[data-camera-roll-mode]').evaluate((element) => ({
+        client: element.clientWidth,
+        scroll: element.scrollWidth,
+      }))
+      expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1)
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test('the basket fan never overflows its frame or covers its actions', async ({ page }) => {
+    // One cluster per shape so each cover is one mark: a 9:16 portrait, a
+    // 3:1 panorama, a landscape and a square — the four-photo mixed fan.
+    const shapes = [
+      { name: 'portrait', width: 900, height: 1600 },
+      { name: 'panorama', width: 3000, height: 1000 },
+      { name: 'landscape', width: 1600, height: 1000 },
+      { name: 'square', width: 1200, height: 1200 },
+    ]
+    const clusters: EventCluster[] = shapes.map((shape, index) => {
+      const id = `synthetic/basket/${shape.name}.jpg`
+      const startDate = Date.UTC(2026, 2, 20 - index, 9)
+      return {
+        id: `evt_${String(index + 1).repeat(20)}`,
+        startDate,
+        endDate: Date.UTC(2026, 2, 20 - index, 10),
+        isMultiDay: false,
+        coverItemId: id,
+        itemIds: [id],
+        subDays: [],
+      }
+    })
+    const assets = Object.fromEntries(shapes.map((shape) => [
+      `synthetic/basket/${shape.name}.jpg`,
+      { state: 'ready' as const, width: shape.width, height: shape.height },
+    ]))
+    const { network, errors } = await openLabFixture(page, { clusters, assets, status: configuredStatus(clusters) }, 'dark')
+    await activateCameraRoll(page)
+    await expect(page.locator('.event-card img')).toHaveCount(shapes.length)
+    for (const cluster of clusters) {
+      await page.locator(`[data-event-card="${cluster.id}"] .event-card-open`).click({ modifiers: ['Meta'] })
+    }
+    const fan = page.locator('.basket-fan')
+    await expect(fan).toBeVisible()
+    await expect(page.locator('.basket-print img')).toHaveCount(4)
+    await expect.poll(() => page.locator('.basket-print img').evaluateAll((images) =>
+      images.every((image) => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0))).toBe(true)
+
+    const assertWithinFan = async () => {
+      const geometry = await page.evaluate(() => {
+        const fanBox = document.querySelector('.basket-fan')!.getBoundingClientRect()
+        const actionsBox = document.querySelector('.basket-actions')!.getBoundingClientRect()
+        return {
+          fan: { top: fanBox.top, bottom: fanBox.bottom, left: fanBox.left, right: fanBox.right },
+          actions: { top: actionsBox.top, bottom: actionsBox.bottom, left: actionsBox.left, right: actionsBox.right },
+          prints: [...document.querySelectorAll('.basket-print img')].map((image) => {
+            const box = image.getBoundingClientRect()
+            return {
+              top: box.top, bottom: box.bottom, left: box.left, right: box.right,
+              // The fan tilts its prints, and a rotated bounding box is not
+              // the photograph's frame — the content box is: transforms and
+              // the print's white border aside, the ink keeps the ratio.
+              width: (image as HTMLImageElement).clientWidth,
+              height: (image as HTMLImageElement).clientHeight,
+              naturalWidth: (image as HTMLImageElement).naturalWidth,
+              naturalHeight: (image as HTMLImageElement).naturalHeight,
+            }
+          }),
+        }
+      })
+      expect(geometry.prints).toHaveLength(4)
+      for (const print of geometry.prints) {
+        // Rotated or not, the ink stays inside the fan and off the buttons.
+        expect(print.bottom).toBeLessThanOrEqual(geometry.fan.bottom + 1)
+        expect(print.top).toBeGreaterThanOrEqual(geometry.fan.top - 1)
+        expect(print.bottom).toBeLessThanOrEqual(geometry.actions.top + 1)
+        // Proportions are the photograph's own — never stretched.
+        const ratio = print.naturalWidth / print.naturalHeight
+        const drift = print.width >= print.height
+          ? Math.abs(print.width - print.height * ratio)
+          : Math.abs(print.height - print.width / ratio)
+        // Sub-pixel layout rounds to whole device pixels in the small fan;
+        // a stretch would be many times this.
+        expect(drift, JSON.stringify(print)).toBeLessThanOrEqual(1.5)
+      }
+    }
+    await assertWithinFan()
+    await page.locator('.gallery-basket').screenshot({ path: shot('dark', 'basket-portrait'), animations: 'disabled' })
+    // A short window shrinks the fan clamp; the caps must follow.
+    await page.setViewportSize({ width: 1440, height: 500 })
+    await expect(fan).toBeVisible()
+    await assertWithinFan()
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
+
+  test('the Photographs section title keeps the Library title y while preparation changes state', async ({ page }) => {
+    const { network, errors } = await openLabFixture(page, labEvents({
+      ready: 0,
+      total: 12,
+      searchIds,
+      holdPrepare: true,
+    }), 'dark')
+    const libraryTitle = page.locator('.gallery-list .lib-section-title').first()
+    await expect(libraryTitle).toBeVisible()
+    const libraryBox = await libraryTitle.boundingBox()
+    expect(libraryBox).toBeTruthy()
+    await activateCameraRoll(page)
+    const title = page.getByRole('heading', { name: 'Photographs', exact: true })
+    await expect(title).toBeVisible()
+    const measure = async () => (await title.boundingBox())?.y ?? -1
+    const preparingY = await measure()
+    expect(Math.abs(preparingY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    await page.locator('.roll-prep').getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(page.locator('.roll-prep')).toContainText('Visual search preparation paused')
+    const pausedY = await measure()
+    expect(Math.abs(pausedY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    await releaseRollPrepare(page)
+    await expect(page.locator('.roll-prep')).toContainText('Visual search preparation paused')
+    await page.locator('.roll-prep').getByRole('button', { name: 'Resume', exact: true }).click()
+    for (let step = 0; step < 2; step += 1) {
+      await expect.poll(() => pendingRollPrepare(page)).toBe(1)
+      await releaseRollPrepare(page)
+    }
+    await expect(page.locator('.roll-prep')).toHaveCount(0)
+    const finishedY = await measure()
+    expect(Math.abs(finishedY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
+
+  test('the Photographs section title keeps the Library title y in the preparation error state', async ({ page }) => {
+    const { network, errors } = await openLabFixture(page, labEvents({
+      ready: 0,
+      total: 12,
+      searchIds,
+      failPrepare: true,
+    }), 'dark')
+    const libraryTitle = page.locator('.gallery-list .lib-section-title').first()
+    await expect(libraryTitle).toBeVisible()
+    const libraryBox = await libraryTitle.boundingBox()
+    expect(libraryBox).toBeTruthy()
+    await activateCameraRoll(page)
+    const title = page.getByRole('heading', { name: 'Photographs', exact: true })
+    await expect(title).toBeVisible()
+    const alert = page.locator('.roll-prep-alert[role="alert"]')
+    await expect(alert).toContainText('Preparation stopped')
+    await expect(alert.getByRole('button', { name: 'Try again', exact: true })).toBeVisible()
+    // The alert owns the title slot: the preparation bar is not alongside it.
+    await expect(page.locator('[aria-label="Visual search preparation"]')).toHaveCount(0)
+    const errorY = (await title.boundingBox())?.y ?? -1
+    expect(Math.abs(errorY - libraryBox!.y)).toBeLessThanOrEqual(1)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
+
+  test('reduced motion leaves the indeterminate scan progress still', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { network, errors } = await openLabFixture(page, {
+      ...folderEvents(),
+      scanHold: true,
+    }, 'dark')
+    await activateCameraRoll(page)
+    const bar = page.locator('.scan-progress [role="progressbar"]')
+    await expect(bar).toBeVisible()
+    expect(await bar.getAttribute('aria-valuenow')).toBeNull()
+    expect(await bar.evaluate((element) =>
+      element.getAnimations({ subtree: true }).filter((animation) => animation.playState === 'running').length)).toBe(0)
+    await releaseEventScans(page)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
+
+  test('reduced motion leaves the indeterminate search progress still', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { network, errors } = await openLabFixture(page, labEvents({
+      ready: 12,
+      total: 12,
+      searchIds,
+      holdSearch: true,
+    }), 'dark')
+    await openMoreLikeThis(page)
+    const progress = page.locator('.roll-search-status progress.roll-search-progress')
+    await expect(progress).toBeVisible()
+    expect(await progress.evaluate((element) => !(element as HTMLProgressElement).hasAttribute('value'))).toBe(true)
+    expect(await progress.evaluate((element) =>
+      element.getAnimations().filter((animation) => animation.playState === 'running').length)).toBe(0)
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
 })

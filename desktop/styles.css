@@ -449,6 +449,10 @@ body.manorama-desktop .lib-temp-flag[role="img"] { cursor: help; }
   .admin-page--selector .admin-rail .lib-devices-legend + .admin-copyright { margin-top: auto; }
 }
 body.manorama-desktop .lib-vault-tracker { margin: 0 0 18px; }
+/* While the scan has nothing to browse, the destinations portal is empty
+   and its 16px margin-block vanishes with it; the vault tracker would jam
+   against the Re-scan button without the same space back. */
+body.manorama-desktop .admin-rail:has(#roll-destinations:empty) .lib-vault-tracker { margin-top: 16px; }
 body.manorama-desktop .lib-devices-legend { margin: 0 0 18px; }
 body.manorama-desktop .lib-vault-tracker-label {
   margin: 0 0 6px;
@@ -1072,7 +1076,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   display: grid; justify-items: center; color: inherit; cursor: pointer; background: none;
   border: none; padding: 0; font: inherit; font-size: .94rem; font-weight: 600;
 }
-.basket-fan { display: grid; place-items: center; height: clamp(104px, 13dvh, 148px); width: 100%; }
+.basket-fan { --fan-h: clamp(104px, 13dvh, 148px); display: grid; place-items: center; height: var(--fan-h); width: 100%; }
 .basket-print {
   grid-area: 1/1; display: grid; place-items: center; width: 118px; height: 72%;
   min-width: 0; min-height: 0; transform-origin: 50% 90%; pointer-events: none;
@@ -1098,12 +1102,15 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
 .admin-content:has(#mac-library-sidebar[hidden]) .roll-compact-nav { display: block; }
 .roll-studio .roll-stack { font-size: .8rem; font-weight: 600; }
 .roll-studio .roll-line h2 + .roll-link { margin-inline-start: auto; font-size:.875rem; }
+.roll-studio .roll-prep { display: flex; align-items: center; gap: 10px; margin: 2px 0 12px; }
+.roll-studio .roll-prep-meter { flex: 1 1 160px; max-width: 280px; }
+.roll-studio .roll-prep-copy { color: var(--m-meta); font-size: 13px; line-height: 1.5; }
+.roll-studio .roll-prep .roll-link { flex: none; }
 body.manorama-desktop .gallery-list .roll-studio > section + section { margin-top: 18px; }
 .roll-studio .event-merge-hint { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 .roll-studio .roll-label { text-shadow: 0 1px 2px #000, 0 0 5px #000, 0 0 14px #000; }
 .roll-studio .roll-map .roll-label strong { font-size: clamp(1rem, 1.6vw, 1.45rem); letter-spacing: -.035em; }
 .roll-studio .roll-map .roll-label { padding: 0 12px 12px; }
-.roll-studio .roll-strip { --picker-item-h: 11; margin: 4px 0 16px; }
 .roll-studio .roll-kept { --picker-item-h: 17; }
 .roll-intro-single { display: grid; grid-template-columns: min(28%, 200px) minmax(0,1fr); align-items: center; gap: clamp(12px, 2vw, 24px); }
 .roll-intro-single .roll-kept { grid-column: 1; grid-row: 1; }
@@ -1111,9 +1118,36 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-intro .roll-line h2 { font-size: clamp(1.15rem, 2vw, 1.75rem); flex: 0 1 auto; min-width: 0; max-width: calc(100% - 60px); }
 .roll-intro .roll-line > .roll-dots { color: inherit; text-shadow: none; }
 .roll-intro .roll-line > .roll-dots:hover { background: rgba(var(--ink),.08); border-radius: 50%; }
+.roll-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 384px), 1fr)); column-gap: 24px; row-gap: 32px; margin: 4px 0 16px; }
+.roll-shelf .roll-book { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; min-width: 0; }
+.roll-squarewall {
+  display: block; width: 100%; aspect-ratio: 1; padding: 0; border: 0; background: none;
+  cursor: pointer; font: inherit; color: inherit; text-align: inherit;
+  overflow: hidden;
+}
+.roll-squarewall-wall { position: relative; display: block; width: 100%; height: 100%; }
+.roll-squarewall-frame { position: absolute; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; }
+.roll-squarewall-frame img { display: block; width: auto; height: auto; object-fit: contain; }
+/* The ellipsis: only a frame the square's boundary cuts carries a mask, and
+   only at the crossed edge — the photograph itself dissolving into the wall,
+   worked inline from the layout geometry, never where nothing is cropped. */
+.roll-squarewall-cover { position: absolute; inset: 0; display: grid; place-items: center; min-width: 0; min-height: 0; }
+.roll-squarewall-absent { position: absolute; inset: 0; display: grid; place-items: center; }
+@media (hover: hover) {
+  .roll-squarewall:hover .roll-squarewall-wall { outline: 2px solid rgba(var(--ink), .28); outline-offset: 1px; }
+  .roll-squarewall:active .roll-squarewall-wall { outline-color: rgba(var(--ink), .5); }
+}
+.roll-book-options { color: var(--m-meta); text-shadow: none; width: 28px; height: 28px; border-radius: 50%; flex: none; }
+.roll-book-options:hover { color: var(--m-ink); background: rgba(var(--ink),.08); }
+.roll-book-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roll-studio .roll-line.roll-book-heading { flex-wrap: nowrap; gap: 4px 8px; }
+.roll-book-heading .roll-book-title { flex: 0 1 auto; }
+.roll-book-link.is-menu-open { box-shadow: inset 0 0 0 2px rgba(var(--ink),.22); }
+@media (hover: none) { .roll-book-options { width: 44px; height: 44px; } }
 .roll-studio .roll-line h3 { font-size: 1rem; }
 @media (hover: none) { .roll-studio .roll-action { min-height: 44px; } }
 .roll-studio .roll-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-block: 6px; }
+.roll-studio .roll-line:has(> .lib-section-title) { margin-block-start: 0; }
 .roll-studio .roll-return { position: sticky; top: var(--desktop-safe-top, 0px); z-index: 5; width: fit-content; max-width: 100%; background: var(--m-ground); padding-inline: 10px; }
 .roll-studio .roll-line :is(h2,h3) { margin: 0; overflow-wrap: anywhere; max-width: 100%; }
 .roll-studio h3, .roll-parts summary { font-size: 1.125rem; font-weight: 600; letter-spacing: -.02em; margin: 14px 0 8px; }
@@ -1123,6 +1157,38 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-link { font-weight: 550; text-align: start; overflow-wrap: anywhere; }
 .roll-link:hover { text-decoration: underline; }
 .roll-link:disabled { opacity: .5; }
+.roll-search-status {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px;
+  margin: 2px 0 8px; color: rgba(var(--ink), .72); font-size: .875rem;
+}
+.roll-search-status p { margin: 0; }
+.roll-search-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.roll-search-count { font-variant-numeric: tabular-nums; }
+.roll-search-progress {
+  inline-size: min(180px, 34vw); block-size: 4px; border: 0; border-radius: 2px;
+  appearance: none; -webkit-appearance: none; overflow: hidden; background: rgba(var(--ink), .12);
+}
+.roll-search-progress::-webkit-progress-bar { background: rgba(var(--ink), .12); }
+.roll-search-progress::-webkit-progress-value { border-radius: 2px; background: #ff2d95; }
+.roll-search-progress::-moz-progress-bar { border-radius: 2px; background: #ff2d95; }
+html.light .roll-search-progress::-webkit-progress-value { background: #000; }
+html.light .roll-search-progress::-moz-progress-bar { background: #000; }
+.roll-search-progress:indeterminate {
+  background-image: linear-gradient(90deg, transparent, #ff2d95, transparent);
+  background-repeat: no-repeat; background-size: 34% 100%;
+  animation: roll-search-indeterminate 1.3s ease-in-out infinite;
+}
+html.light .roll-search-progress:indeterminate { background-image: linear-gradient(90deg, transparent, #000, transparent); }
+.roll-search-progress:indeterminate::-webkit-progress-value { background: transparent; }
+.roll-search-progress:indeterminate::-moz-progress-bar { background: transparent; }
+@keyframes roll-search-indeterminate {
+  0% { background-position: -34% 0; }
+  100% { background-position: 134% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .roll-search-progress:indeterminate { animation: none; background-position: 33% 0; }
+}
+@media (hover: none) { .roll-search-status .roll-link { min-height: 44px; } }
 .roll-next { height: 2px; }
 .roll-credit { margin: 16px 0; line-height: 1.5; font-size: .75rem; }
 .roll-dots { display: grid; place-content: center; padding: 0; border: none; background: none; color: white; text-shadow: 0 1px 3px #000, 0 0 6px #000; cursor: pointer; letter-spacing: 1px; font-size: 15px; width: 44px; height: 44px; }
@@ -1131,6 +1197,7 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-dots:focus-visible, .roll-link:focus-visible { outline: 2px solid #fc0fc0; outline-offset: -2px; }
 .roll-choices { position: fixed; inset: auto; margin: 0; background: #202020; color: white; border: 1px solid #444; border-radius: 12px; padding: 5px; width: min(232px, 90vw); max-height: 80vh; box-shadow: 0 6px 24px #0005; }
 .roll-choices::backdrop { background: transparent; }
+.roll-choices hr { border: 0; border-block-start: 1px solid rgba(255,255,255,.14); margin: 5px 10px; }
 .roll-choices button { display: block; padding: 9px 12px; width: 100%; text-align: start; border: 0; background: none; color: inherit; border-radius: 7px; font: 500 .9rem/1.4 var(--font-sans, sans-serif); cursor: pointer; }
 .roll-choices button:is(:hover,:focus-visible) { background: #393939; }
 .roll-studio .roll-actions { align-items: center; inset-inline-start: auto; inset-block-start: 0; inset-inline-end: 0; }
@@ -1510,3 +1577,162 @@ html.light .library-lock-brand { filter: brightness(0); }
 .m-password-eye:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 1px; color: var(--m-ink); }
 .m-password-eye[aria-pressed="true"] { color: var(--m-ink); }
 .m-password-eye:disabled { opacity: 0.4; cursor: default; }
+
+.roll-folder-intro {
+  margin: 0 0 18px;
+}
+
+/* This sheet opens over the photographs themselves. The shared glass lets a
+   dark frame through and the paths and counts disappear into it, so the
+   folder list sits on the solid surface in both themes. */
+:root[data-macos-shell] .m-sheet:has(.roll-folder-intro) {
+  background: var(--m-surface);
+}
+
+.roll-folder-list {
+  display: grid;
+  gap: 28px;
+}
+
+.roll-folder-row {
+  display: grid;
+  gap: 10px;
+}
+
+.roll-folder-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 18px;
+}
+
+.roll-folder-text {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.roll-folder-name {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.roll-folder-path,
+.roll-folder-state {
+  color: var(--m-meta);
+  font-size: 0.9rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.roll-folder-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 56px;
+  margin-block-start: 8px;
+  overflow: hidden;
+}
+
+.roll-folder-strip img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 96px;
+  max-height: 56px;
+  object-fit: contain;
+}
+
+.roll-folder-switch {
+  justify-self: end;
+}
+
+.roll-folder-switch .m-switch-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.roll-folder-remove {
+  justify-self: start;
+  min-height: 32px;
+  margin-block-start: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--m-meta);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.roll-folder-remove:hover {
+  color: var(--m-ink);
+  text-decoration: underline;
+}
+
+.roll-folder-remove:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 2px;
+}
+
+.roll-folder-actions,
+.roll-folder-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.roll-folder-confirm > span:first-child {
+  flex-basis: 100%;
+  line-height: 1.45;
+}
+
+.roll-folder-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.roll-folder-remove-confirm,
+.roll-folder-remove-confirm:hover {
+  background: var(--m-negative);
+  color: #fff;
+}
+
+.roll-folder-add {
+  display: flex;
+}
+
+.roll-folder-note {
+  margin: 10px 0 0;
+}
+
+.scan-progress { display: flex; align-items: center; gap: 10px; margin: 2px 0 12px; }
+.scan-progress-meter { flex: 1 1 160px; max-width: 280px; }
+.scan-progress-copy { color: var(--m-meta); font-size: 13px; line-height: 1.5; }
+.scan-progress .m-meter-track, .roll-prep .m-meter-track { background: rgba(var(--ink), .12); }
+.scan-progress .m-meter-track:not([aria-valuenow]) {
+  background-image: linear-gradient(90deg, transparent, var(--m-data), transparent);
+  background-repeat: no-repeat;
+  background-size: 34% 100%;
+  animation: scan-progress-indeterminate 1.3s ease-in-out infinite;
+}
+@keyframes scan-progress-indeterminate {
+  0% { background-position: -34% 0; }
+  100% { background-position: 134% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scan-progress .m-meter-track:not([aria-valuenow]) { animation: none; background-position: 33% 0; }
+}
+
+@media (hover: none) {
+  .roll-folder-row button,
+  .roll-folder-add button {
+    min-height: 44px;
+  }
+}

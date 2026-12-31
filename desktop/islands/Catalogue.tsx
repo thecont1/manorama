@@ -53,7 +53,7 @@ import {
   toggleSelection,
   type DroppedFolderCandidate,
 } from '../lib/folder-drop'
-import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath } from '../lib/referenced-gallery'
+import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath, refreshedReferencedRecord, scanReferenceAvailable } from '../lib/referenced-gallery'
 import { graduateReferencedRecord } from '../lib/event-graduation'
 import { galleryFolderNameForTitle } from '../../packages/core/event-clustering'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
@@ -2252,7 +2252,16 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       // when the Camera Roll it points into can still be reached.
       if (next.galleries.some((gallery) => isReferencedRecord(gallery))) {
         const status = await getRawDumpStatus().catch(() => null)
-        const scanUp = Boolean(status?.configured && status.isAvailable)
+        const scanUp = scanReferenceAvailable(status)
+        // Serving roots age: a drive remounting elsewhere leaves the
+        // record's snapshot pointing at a path that no longer exists.
+        // The status rows carry where each folder resolves now.
+        next = {
+          ...next,
+          galleries: next.galleries.map((gallery) =>
+            isReferencedRecord(gallery) ? refreshedReferencedRecord(gallery, status?.folders ?? []) ?? gallery : gallery
+          ),
+        }
         for (const gallery of next.galleries) {
           if (isReferencedRecord(gallery)) avail[gallery.id] = scanUp ? 'available' : 'unavailable'
         }
@@ -2497,6 +2506,69 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       setBusy(false)
     }
   }
+
+  /** Live folder moves: the scan controller re-reads folder status as
+   *  volumes come and go, and the rows it lands carry where each folder
+   *  resolves NOW. Linked records serve from those roots, so a drive that
+   *  returns at a different mount point must be re-pointed here — the same
+   *  re-pointing the startup refresh does — and committed through the
+   *  write queue so it cannot race an in-flight catalogue edit. Nothing
+   *  is written when nothing moved, and a row whose folder is absent keeps
+   *  its last known root exactly as the startup path leaves it. */
+  const refreshReferencedRoots = (status: import('../../packages/core/event-clustering').RawDumpStatus | null) => {
+    const rows = status?.folders
+    if (!rows?.length) return
+    void enqueueCatalogueWrite(async () => {
+      const current = catalogueRef.current
+      if (!current) return
+      let changed = false
+      const galleries = current.galleries.map((gallery) => {
+        if (!isReferencedRecord(gallery)) return gallery
+        const updated = refreshedReferencedRecord(gallery, rows)
+        if (updated) changed = true
+        return updated ?? gallery
+      })
+      if (!changed) return
+      // Re-pointing is the device's own truth about where its folders
+      // are, not an owner edit — it applies even under a sync read-only
+      // flag, which is what reconcile means here.
+      await commitCatalogue({ ...current, galleries }, true)
+    })
+  }
+
+  // The CameraRoll surface forwards its status while it is mounted, but a
+  // drive does not wait for the surface: unplugging and replugging while
+  // the Library is showing must re-point the linked records all the same,
+  // or a gallery opened in that window serves from a path the drive no
+  // longer answers to. The listener is the catalogue's own — volume
+  // events are the shell's broadcast, and the re-pointing is idempotent,
+  // so both paths firing together costs nothing.
+  const refreshReferencedRootsRef = useRef(refreshReferencedRoots)
+  refreshReferencedRootsRef.current = refreshReferencedRoots
+  // The listener exists only while there is something for it to protect:
+  // a catalogue with no linked galleries has no serving roots to re-point,
+  // and the Library's contract is that it holds no raw-dump listeners at
+  // all. The first linked creation subscribes it; losing the last one
+  // lets it go.
+  const hasReferencedGalleries = (catalogueRef.current ?? catalogue)?.galleries.some(isReferencedRecord) ?? false
+  useEffect(() => {
+    if (!session || !hasReferencedGalleries) return
+    let active = true
+    let off: (() => void) | undefined
+    void eventClusteringClient().changes((reason) => {
+      if (!active || reason !== 'volumes') return
+      void getRawDumpStatus()
+        .then((status) => { if (active) refreshReferencedRootsRef.current(status) })
+        .catch(() => {})
+    }).then((unsub) => {
+      if (!active) { unsub(); return }
+      off = unsub
+    }).catch(() => {})
+    return () => {
+      active = false
+      off?.()
+    }
+  }, [session, hasReferencedGalleries])
 
   /** Registration tail for a linked Camera Roll creation. Nothing copies:
    *  the record is the frozen selection itself, and serving resolves the
@@ -5046,8 +5118,8 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                 <button
                   type="button"
                   class="admin-button admin-settings-pill"
-                  aria-label="Change the Camera Roll folder"
-                  title="Change the Camera Roll folder"
+                  aria-label="Camera Roll folders"
+                  title="Camera Roll folders"
                   disabled={folderBusy}
                   onClick={() => {
                     if (!cameraRollActions.current || folderBusy) return
@@ -5058,7 +5130,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
                   <FolderIcon />
                 </button>
                 <button type="button" class="admin-button admin-button--solid admin-add-pill" disabled={rescanBusy}
-                  title="Check the Camera Roll folder for new and changed photographs"
+                  title="Check Camera Roll for new and changed photographs"
                   onClick={() => {
                     if (!cameraRollActions.current || rescanBusy) return
                     setRescanBusy(true)
@@ -5122,6 +5194,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               onViewerOpenChange={handleEventViewerOpenChange}
               onRegisterCreatedGallery={registerCreatedEventGallery}
               onRegisterReferencedGallery={registerReferencedEventGallery}
+              onStatusChange={refreshReferencedRoots}
               onPublishCreatedGallery={(rootPath) => {
                 // The record was just registered — find it by its copy root
                 // and open the publish flow against it.

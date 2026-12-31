@@ -21,7 +21,7 @@ function Print({ id, client, offset }: { id: string; client: EventClusteringClie
   const scale = Math.max(1, window.devicePixelRatio || 1)
   return <span class="basket-print" style={{ transform: `translateX(${offset * 23}px) rotate(${offset * 9}deg)` }}>
     {photo?.src && photo.width && photo.height ? <img alt="" draggable={false} src={photo.src}
-      style={{maxInlineSize: `min(100%, ${photo.width / scale}px)`,maxBlockSize: `min(100%, ${photo.height / scale}px)`}} /> : null}
+      style={{maxInlineSize: `min(118px, ${photo.width / scale}px)`,maxBlockSize: `min(calc(var(--fan-h) * .66), ${photo.height / scale}px)`}} /> : null}
   </span>
 }
 

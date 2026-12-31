@@ -73,8 +73,9 @@ SWIFTC="$(xcrun --sdk macosx --find swiftc)"
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 
 SWIFT_SOURCES=(
-  "$APP"/{LocalGallery,FolderStore,LocalSchemeHandler,Trace,OAuthLoopback,AppleSignIn,NativeBridge,InvokeReply,FolderDumpScanner,RawDumpEvents,Billing}.swift
+  "$APP"/{LocalGallery,FolderStore,LocalSchemeHandler,Trace,OAuthLoopback,AppleSignIn,NativeBridge,InvokeReply,FolderDumpScanner,RawDumpEvents,Billing,RollLab,RollPlaces}.swift
   "$CORE"/*.swift
+  "$ROOT"/native/CollectionSearch/Sources/CollectionSearch/*.swift
 )
 
 # The probe binary lives in a stable cache rather than this run's scratch:

@@ -2,17 +2,18 @@
 
 ## Integrated Mac experiment
 
-Build with `MANORAMA_ROLL_LAB=1 scripts/build-macos.sh debug` for iteration,
-or the same flag with `scripts/build-macos.sh release` for the signed macOS
-artifact. The owner must
-connect a folder under Camera Roll and start preparation. This build uses the
+Build with `scripts/build-macos.sh debug` for iteration, or
+`scripts/build-macos.sh release` for the signed macOS artifact — the studio
+is part of the shell in every build. The owner must
+connect a folder under Camera Roll; opening a More like this or Discovery
+search starts preparation. This build uses the
 compiled DINOv2-S model and Vision revision 2, not the review archive or its
 Python environment. It needs `encoder.mlpackage` and the pinned `overture-a.bin`
 under the existing development cache at build time. No personal data is bundled.
 Run `bash scripts/collections/test-roll.sh "<approved folder>" "<lab .app>"`
 to exercise the native path with isolated state.
 
-More like this… starts Example from a photograph. Discovery reranks as
+More like this starts Example from a photograph. Discovery reranks as
 photographs are kept or dismissed. Hybrid is the lab default and adds
 reciprocal ranks with constant 60; alternatives live in Camera Roll settings. Nearby
 restricts results to 1 km from an example and This trip to its visit (or its

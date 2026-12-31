@@ -21,6 +21,7 @@ import {
   type EventMergeMap,
   type EventPresentationOptions,
   type RawDumpScanResult,
+  type RawDumpStatus,
 } from '../../packages/core/event-clustering'
 import {
   eventClusteringClient,
@@ -29,14 +30,15 @@ import {
   type EventPhoto,
 } from '../lib/event-clustering'
 import { useEventClustering, type EventClusteringController } from '../lib/event-clustering-state'
-import { hasMacosShell } from '../lib/shell'
+import { hasCameraRollStudio, hasMacosShell } from '../lib/shell'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
+import CameraRollFoldersSheet from './CameraRollFoldersSheet'
+import ScanProgress from './ScanProgress'
 import RollStudio, { VisitCaptions, ExploreContext, CaptionOptions, enginePreference } from './RollStudio'
 import type { RollEditor, RollPosition } from './RollStudio'
 import { PhotoChoices } from '../../app/components/events/PhotoChoices'
 import { GalleryMark, GalleryMarks, markedGroup } from '../../app/components/events/GalleryMarks'
 import { GalleryBasket, useBasketShortcut } from './GalleryBasket'
-declare const __ROLL_LAB__: boolean
 import { LibraryPlacesNav, type LibraryPlace } from '../../app/components/library/LibraryPlaces'
 import { LibraryTitle } from './LibraryRail'
 import { isDesktopRuntime, pickGalleryFolder } from '../lib/tauri'
@@ -94,6 +96,7 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
   const [status, setStatus] = useState<Awaited<ReturnType<EventClusteringClient['status']>>>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [foldersOpen, setFoldersOpen] = useState(false)
   const generation = useRef(0)
   const mounted = useRef(false)
   useEffect(() => {
@@ -140,16 +143,30 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
   }
 
   return <ActionGroup label="Camera Roll" class="camera-roll-settings">
-    <ActionRow label="Folder" value={status.configured ? status.label || 'Folder set' : 'Choose folder'} onClick={() => { void choose() }} disabled={busy} />
-    {typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ ? <ActionRow label="Visual search" control={
+    <ActionRow label={status.folders ? 'Folders' : 'Folder'} value={status.configured ? status.label || 'Folder set' : 'Choose folder'} onClick={() => {
+      if (status.folders && status.configured) setFoldersOpen(true)
+      else void choose()
+    }} disabled={busy} />
+    {hasCameraRollStudio() ? <ActionRow label="Visual search" control={
       <select aria-label="Visual search engine" value={enginePreference()}
         onChange={e => localStorage.setItem('roll.engine', (e.target as HTMLSelectElement).value)}>
         <option value="hybrid">Hybrid (default)</option>
         <option value="dino">DINOv2</option>
         <option value="vision">Apple Vision</option>
       </select>}/> : null}
-    {status.configured ? <ActionRow label="Clear folder" tone="destructive" onClick={() => { void clear() }} disabled={busy} /> : null}
+    {status.configured && !status.folders ? <ActionRow label="Clear folder" tone="destructive" onClick={() => { void clear() }} disabled={busy} /> : null}
     {error ? <p class="m-note m-panel-note" role="alert">{error}</p> : null}
+    {status.folders ? <CameraRollFoldersSheet open={foldersOpen} status={status} client={bridge} onClose={(changed) => {
+      setFoldersOpen(false)
+      void bridge.status().then((next) => {
+        // An absent answer is a bridge failure, not an undeclared roll —
+        // wiping the status would crash the row that renders it. The
+        // declaration still changed, so the refresh is owed regardless of
+        // whether this read landed.
+        if (next) setStatus(next)
+        if (changed) onDeclarationChanged?.()
+      })
+    }} /> : null}
   </ActionGroup>
 }
 
@@ -324,7 +341,7 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
     <p class="m-note" role="alert">{events.error}</p>
     <button type="button" class="admin-button" onClick={() => { void events.refresh() }}>Try again</button>
   </div>
-  if (!events.scan) return <p class="m-note" role="status">Reading events…</p>
+  if (!events.scan) return null
   if (!events.scan.clusters.length) return <p class="m-note">No events in this folder.</p>
   return <>
     {events.stale ? <div class="event-stale" role="status">
@@ -352,7 +369,7 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ owner, legacyOwner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+export default function CameraRoll({ owner, legacyOwner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, onStatusChange, beforeCreate }: SharedProps & {
   owner?: string
   legacyOwner?: string
   beforeCreate: () => Promise<void>
@@ -372,10 +389,19 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   /** Fires after a publish-outcome creation registers its copy — the
    *  parent opens the publish flow for the fresh record. */
   onPublishCreatedGallery?: (rootPath: string) => void
+  /** Folder status as the controller learns it — the host re-points
+   *  linked galleries at where their folders resolve now. */
+  onStatusChange?: (status: RawDumpStatus | null) => void
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
+  // A volumes change re-reads the status inside the controller; the rows
+  // it lands carry where each folder resolves now, which is exactly what
+  // linked galleries serve from.
+  useEffect(() => {
+    onStatusChange?.(events.status)
+  }, [events.status])
   const [example, setExample] = useState<{ id:string; lens:'Example'|'Discovery'; revision:number } | null>(null)
-  const experiment = typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ && !!owner
+  const experiment = hasCameraRollStudio() && !!owner
   const lab = experiment && events.scan && !events.busy && !events.stale
   const [editor, setEditor] = useState<RollEditor>()
   // The studio unmounts for every re-scan. Keep what it last said, so saved
@@ -421,7 +447,18 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   const validSelection = selected !== null && selected.revision === events.sourceRevision
     && events.status?.configured === true && events.status.isAvailable
   useEffect(() => { if (selected && !validSelection) setSelected(null) }, [validSelection])
+  // A volumes refresh deliberately keeps the revision so an open viewer
+  // survives a drive coming and going — but only while the drive takes
+  // none of the viewer's members with it. A group still listing
+  // photographs the scan no longer holds is navigation into reads that
+  // can only fail, so the viewer closes exactly when its members leave.
+  useEffect(() => {
+    if (!selected || !events.scan) return
+    const present = new Set(events.scan.clusters.flatMap((cluster) => cluster.itemIds as string[]))
+    if ((selected.cluster.itemIds as string[]).some((id) => !present.has(id))) setSelected(null)
+  }, [events.scan])
   const [folderBusy, setFolderBusy] = useState(false)
+  const [foldersOpen, setFoldersOpen] = useState(false)
   const groups = useMemo(
     // Recency-first is the Camera Roll's product rule: the scan projection
     // sorts ascending because chronology is the clustering's own contract,
@@ -437,6 +474,56 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   }, [events.scan, events.busy, events.stale])
   const chosen = useMemo(() => orderedSelection(selectedIds, dumpOrder), [selectedIds, dumpOrder])
   const copyTotal = useMemo(() => selectedByteTotal(new Set(chosen), events.scan?.byteSizes ?? {}), [chosen, events.scan])
+  const [folderPreviews, setFolderPreviews] = useState<Record<string, string[]> | undefined>(undefined)
+  useEffect(() => {
+    const folders = events.status?.folders
+    // The strip exists only for the open sheet: loading it after every
+    // scan would lease original files the owner never asked to see.
+    if (!foldersOpen || !folders?.length || !events.scan) {
+      setFolderPreviews(undefined)
+      return
+    }
+    const owners = new Map(folders.map((folder) => [folder.namespace ?? '', folder.id] as const))
+    const owned = (id: string): string | undefined => {
+      const first = id.split('/', 1)[0]
+      return owners.get(first && owners.has(first) ? first : '')
+    }
+    const wanted = new Map<string, string[]>()
+    const clusters = [...events.scan.clusters].sort((a, b) => b.endDate - a.endDate)
+    for (const cluster of clusters) {
+      // The cover first when this folder owns it, otherwise the newest of
+      // its own members in the cluster — a small folder merged into other
+      // events owns no covers and would otherwise never appear.
+      const membersByFolder = new Map<string, string[]>()
+      for (const id of cluster.itemIds) {
+        const folderId = owned(id)
+        if (!folderId) continue
+        const list = membersByFolder.get(folderId) ?? []
+        list.push(id)
+        membersByFolder.set(folderId, list)
+      }
+      for (const [folderId, ownedIds] of membersByFolder) {
+        const cover = owned(cluster.coverItemId) === folderId ? cluster.coverItemId : null
+        const pick = cover ?? ownedIds[ownedIds.length - 1]
+        const ids = wanted.get(folderId) ?? []
+        if (pick && ids.length < 3 && !ids.includes(pick)) ids.push(pick)
+        wanted.set(folderId, ids)
+      }
+    }
+    if (![...wanted.values()].some((ids) => ids.length)) {
+      setFolderPreviews({})
+      return
+    }
+    let alive = true
+    void Promise.all([...wanted.entries()].map(async ([folderId, ids]) => {
+      if (!ids.length) return [folderId, []] as const
+      const images = await events.client.images({ ids, purpose: 'thumbnail', maxPixelSize: 256 }).catch(() => [])
+      return [folderId, images.map((image) => image.src).filter((src): src is string => !!src)] as const
+    })).then((entries) => {
+      if (alive) setFolderPreviews(Object.fromEntries(entries))
+    })
+    return () => { alive = false }
+  }, [events.client, events.scan, events.status?.folders, foldersOpen])
   // The folder is assignable here, in the sheet it belongs to — sending the
   // owner to Settings for it was friction without a reason.
   const chooseFolder = async () => {
@@ -456,9 +543,23 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
     } catch { /* the controller surfaces read failures in its own error state */ }
     finally { setFolderBusy(false) }
   }
+  const folderAction = async () => {
+    if (events.status?.folders && events.status.configured) setFoldersOpen(true)
+    else await chooseFolder()
+  }
+  const closeFolders = (changed: boolean) => {
+    setFoldersOpen(false)
+    if (!changed) return
+    setCreateOpen(false)
+    void events.refresh()
+  }
+  const folderAdded = () => {
+    setCreateOpen(false)
+    void events.refresh()
+  }
   if (actionsRef) actionsRef.current = {
     rescan: async () => { await events.refresh(true) },
-    chooseFolder: async () => { await chooseFolder() },
+    chooseFolder: folderAction,
     createFromSelection: () => { if (selectedIds.size && onRegisterCreatedGallery) openCreate() },
   }
   if (!nativeGate(native)) return null
@@ -536,6 +637,7 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   }
   return <section ref={rollRoot} class="camera-roll-mode" data-camera-roll-mode aria-labelledby="camera-roll-title">
     <h2 id="camera-roll-title" class={lab ? 'visually-hidden' : 'lib-section-title camera-roll-section-title'}>Camera Roll{events.scan ? <span class="lib-section-count"> ({groups.length})</span> : null}</h2>
+    <ScanProgress busy={events.busy} progress={events.progress} />
     {notReady ? <div class="roll-feedback" role="status">Camera Roll is still opening. Group those events again in a moment.</div> : null}
     <GalleryMarks.Provider value={{ ids: selectedIds, toggle: toggleMark }}>
     {!events.status ? <p class="m-note" role="status">Reading Camera Roll…</p>
@@ -544,12 +646,20 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
         <button type="button" class="admin-button admin-button--solid" disabled={folderBusy} onClick={() => { void chooseFolder() }}>Choose folder</button>
       </div>
       : !events.status.isAvailable ? <div class="lib-empty">
-        <p class="m-note">Camera Roll is unavailable</p>
-        <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
+        {events.status.folders?.length && events.status.folders.every((folder) => !folder.selected) ? <>
+          <p class="m-note">No folders are switched on</p>
+          <button type="button" class="admin-button admin-button--solid" onClick={() => setFoldersOpen(true)}>Camera Roll folders</button>
+        </> : events.status.folders?.length && events.status.folders.some((folder) => folder.selected) && events.status.folders.every((folder) => !folder.isAvailable || !folder.selected) ? <>
+          <p class="m-note">Your Camera Roll folders are not connected</p>
+          <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
+        </> : <>
+          <p class="m-note">Camera Roll is unavailable</p>
+          <button type="button" class="admin-button" onClick={() => { void events.refresh(true) }}>Try again</button>
+        </>}
       </div>
       : lab && owner && events.scan ?
         <RollStudio key={owner+':'+events.sourceRevision} owner={owner} legacyOwner={legacyOwner} client={events.client}
-          clusters={events.scan.clusters} eventCount={groups.length} marked={chosen} dimensions={events.scan.dimensions}
+          clusters={events.scan.clusters} marked={chosen} dimensions={events.scan.dimensions}
           position={position} onEditor={receiveEditor} onOpen={(group, index, expanded, direct, title) => openEvent(group, index, undefined, expanded, direct, title)}
           example={example?.revision===events.sourceRevision ? example : null}
           onMark={ids => setSelectedIds(new Set(ids))}>
@@ -597,5 +707,14 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
       canConfirm={chosen.length > 0 && (createOutcome !== 'linked' || Boolean(onRegisterReferencedGallery))}
       onCancel={() => setCreateOpen(false)}
       onConfirm={() => { void confirmCreate() }} /> : null}
+    {events.status?.folders ? <CameraRollFoldersSheet
+      open={foldersOpen}
+      status={events.status}
+      client={events.client}
+      onClose={closeFolders}
+      onAdded={folderAdded}
+      previews={folderPreviews}
+      scanning={events.busy}
+      scanProgress={events.progress} /> : null}
   </section>
 }

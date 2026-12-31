@@ -1,4 +1,3 @@
-#if ROLL_LAB
   import Foundation
   import CoreML
   import Vision
@@ -125,7 +124,11 @@
     }
     static func identity(_ root: EventAssetSupport.VerifiedRoot, _ device: String,
       _ id: String, _ owner: String) -> String {
-      SHA256.hash(data: Data("\(device):\(id):\(root.identity.device):\(root.identity.inode):\(owner)".utf8))
+      identity(root.identity, device, id, owner)
+    }
+    static func identity(_ file: NativeFileIdentity, _ device: String,
+      _ id: String, _ owner: String) -> String {
+      SHA256.hash(data: Data("\(device):\(id):\(file.device):\(file.inode):\(owner)".utf8))
         .map { String(format: "%02x", $0) }.joined()
     }
     static func encode(_ text: String) -> String {
@@ -153,6 +156,10 @@
       records[entry] = raw.count
       return try PropertyListDecoder().decode(type, from: data)
     }
+    func exists(_ entry: String) -> Bool {
+      FileManager.default.fileExists(atPath: url(entry).path)
+    }
+
     mutating func write<T:Encodable>(_ value: T, _ entry: String) throws {
       let data = try PropertyListEncoder().encode(value)
       guard data.count < 16 * 1024 * 1024 else { throw SearchError.invalid }
@@ -182,6 +189,7 @@
     private var token = "", scope = "", stamp: Date?, ids = [String](),
       versions = [String: String]()
     private var checkpoint: Checkpoint?
+    private var activeVersions = [String: String]()
     private var encoder: RollEncoder?
     private var index: EventIndex?
     private var trips = [String: Int]()
@@ -229,7 +237,8 @@
       try JSONSerialization.jsonObject(with: JSONEncoder().encode(x))
     }
     func perform(
-      _ args: [String: Any], root: EventAssetSupport.VerifiedRoot, store: RawDumpEventStore,
+      _ args: [String: Any], resolve: @escaping (String) -> (root: EventAssetSupport.VerifiedRoot, relativeID: String)?,
+      store: RawDumpEventStore,
       device: String, id: String, vault: inout RollVault
     ) throws -> [String: Any] {
       lock.lock()
@@ -237,7 +246,7 @@
       vault.begin()
       retiringImportedFiles.removeAll()
       do {
-        let reply = try execute(args, root: root, store: store, device: device, id: id, vault: &vault)
+        let reply = try execute(args, resolve: resolve, store: store, device: device, id: id, vault: &vault)
         for file in retiringImportedFiles { try? FileManager.default.removeItem(at: file) }
         retiringImportedFiles.removeAll()
         return reply
@@ -267,14 +276,15 @@
       }
     }
     private func execute(
-      _ args: [String: Any], root: EventAssetSupport.VerifiedRoot, store: RawDumpEventStore,
+      _ args: [String: Any], resolve: @escaping (String) -> (root: EventAssetSupport.VerifiedRoot, relativeID: String)?,
+      store: RawDumpEventStore,
       device: String, id: String, vault: inout RollVault
     ) throws -> [String: Any] {
       guard let action = args["action"] as? String, let owner = args["owner"] as? String,
-        !owner.isEmpty, owner.count <= 200, root.isStillCurrent()
+        !owner.isEmpty, owner.count <= 200
       else { throw SearchError.invalid }
-      let key = args["scopeKey"] as? String ?? RollVault.identity(root,device,id,owner)
-      guard RollScopeStore.validKey(key), vault.scope == "camera-roll:" + key else { throw SearchError.stale }
+      guard let key = args["scopeKey"] as? String,
+        RollScopeStore.validKey(key), vault.scope == "camera-roll:" + key else { throw SearchError.stale }
       let directory = store.indexURL.deletingLastPathComponent().appendingPathComponent(
         "RollLab/" + key)
       let marker = directory.appendingPathComponent("vault-imported")
@@ -293,9 +303,15 @@
         failed = []
         trips = [:]
         versions = [:]
+        activeVersions = [:]
         bursts = [:]
         ids = scan.events.flatMap { $0.itemIds }
         for item in ids.compactMap({ scan.itemCache[$0] }) {
+          let version = "\(item.fileModTime ?? -1):\(item.byteSize ?? 0)"
+          versions[item.id] = version
+          activeVersions[item.id] = version
+        }
+        for item in (scan.parked ?? [:]).values {
           versions[item.id] = "\(item.fileModTime ?? -1):\(item.byteSize ?? 0)"
         }
         for (i, v) in visits.enumerated() { for e in v.events { trips[e] = i } }
@@ -305,7 +321,7 @@
         ids.sort { a,b in
           times[a] == times[b] ? a < b : (times[a] ?? 0) > (times[b] ?? 0)
         }
-        shards = Dictionary(grouping: ids, by: RollVault.shard)
+        shards = Dictionary(grouping: Array(versions.keys), by: RollVault.shard)
         let fm = FileManager.default
         let migrate = !fm.fileExists(atPath: marker.path)
           && !fm.fileExists(atPath: Self.cleared(store).path)
@@ -313,14 +329,24 @@
         if migrate, fm.fileExists(atPath: directory.appendingPathComponent("visual.sqlite").path),
           let previous = try PrintStore(directory:directory).load(), previous.signature == signature,
           previous.source == key { cp = previous }
-        for name in shards.keys {
+        let pageNames = Set((0...255).map { String(format: "prints-%02x", $0) })
+        var loadedPages = [String: Checkpoint]()
+        for name in pageNames {
           if let page = try vault.read(name, as: Checkpoint.self),
             page.source == key, page.signature == signature {
+            loadedPages[name] = page
             cp.rows.merge(page.rows) { _, newer in newer }
           }
         }
         cp.rows = cp.rows.filter {
           versions[$0.key] == $0.value.version && $0.value.bytes.count == 4608
+        }
+        var dirtyPages = Set<String>()
+        for (name, page) in loadedPages {
+          let kept = cp.rows.filter { RollVault.shard($0.key) == name }
+          if kept.count != page.rows.count || page.rows.contains(where: { id, row in kept[id]?.version != row.version || kept[id]?.bytes != row.bytes }) {
+            dirtyPages.insert(name)
+          }
         }
         journal = try vault.read("journal",as:Journal.self) ?? Journal()
         if migrate {
@@ -331,6 +357,8 @@
           try vault.write(journal,"journal")
           try fm.createDirectory(at:directory,withIntermediateDirectories:true)
           try Data().write(to:marker,options:.atomic)
+        } else if !dirtyPages.isEmpty {
+          try savePages(cp, dirtyPages, &vault)
         }
         if fm.fileExists(atPath: marker.path) {
           for name in ["visual.sqlite", "visual.sqlite-journal", "visual.sqlite-shm", "visual.sqlite-wal", "journal.json"] {
@@ -346,7 +374,7 @@
         reply["visits"] = try encoded(visits)
         reply["places"] = try encoded(places)
         reply["journal"] = try publicJournal()
-        reply["ready"] = cp.rows.count
+        reply["ready"] = cp.rows.keys.filter { activeVersions[$0] != nil }.count
         reply["total"] = ids.count
         return reply
       }
@@ -378,26 +406,99 @@
                 "trained": !shadow.isEmpty, "disagreements": disagreements]
       case "save":
         var next = journal
-        if let raw = args["book"] as? [String: Any] {
+        if args["deleteBook"] != nil {
+          // Deletion is strictly by id and touches nothing else: the book row
+          // leaves the journal, and labels, event groups, edits and prints
+          // stay exactly as they are. Already absent is success — a retried
+          // delete after an interrupted answer must not fail.
+          guard let deleteId = args["deleteBook"] as? String, args["book"] == nil,
+                UUID(uuidString: deleteId) != nil
+          else { throw SearchError.invalid }
+          next.books.removeAll { $0.id == deleteId }
+        } else if let raw = args["book"] as? [String: Any] {
           let book = try JSONDecoder().decode(
             Book.self, from: JSONSerialization.data(withJSONObject: raw))
-          let members = Set(book.ids)
-          guard UUID(uuidString: book.id) != nil, !book.title.isEmpty, book.title.count <= 120,
-            ["Example", "Discovery"].contains(book.lens ?? "Example"),
-            ["all", "near", "trip"].contains(book.area ?? "all"),
-            (book.seeds ?? []).count <= 20, valid(book.seeds ?? []),
-            (book.previews ?? []).count <= 6, valid(book.previews ?? []),
-            valid(book.excluded ?? []),
-            !members.isEmpty, members.count == book.ids.count, valid(book.ids),
-            book.notes.allSatisfy({ members.contains($0.key) && $0.value.count <= 5000 })
+          // Membership already in the journal is grandfathered: a folder
+          // can be removed altogether, and the collection must not freeze —
+          // unable even to lose a note or keep a new photograph — because
+          // some of its members are gone from every scan. What a save may
+          // never do is introduce an id the book did not already hold.
+          let grandfathered = Set(
+            (journal.books.first { $0.id == book.id }.map { $0.ids + ($0.seeds ?? []) }) ?? [])
+          func validOrHeld(_ ids: [String]) -> Bool {
+            ids.allSatisfy { versions[$0] != nil || grandfathered.contains($0) }
+          }
+          let cleaned = Book(
+            id: book.id,
+            title: book.title,
+            ids: book.ids,
+            notes: book.notes,
+            lens: book.lens,
+            excluded: book.excluded?.filter { versions[$0] != nil },
+            previews: book.previews?.filter { versions[$0] != nil },
+            seeds: book.seeds,
+            area: book.area
+          )
+          let members = Set(cleaned.ids)
+          guard UUID(uuidString: cleaned.id) != nil, !cleaned.title.isEmpty, cleaned.title.count <= 120,
+            ["Example", "Discovery"].contains(cleaned.lens ?? "Example"),
+            ["all", "near", "trip"].contains(cleaned.area ?? "all"),
+            (cleaned.seeds ?? []).count <= 20, validOrHeld(cleaned.seeds ?? []),
+            (cleaned.previews ?? []).count <= 6,
+            !members.isEmpty, members.count == cleaned.ids.count, validOrHeld(cleaned.ids),
+            cleaned.notes.allSatisfy({ members.contains($0.key) && $0.value.count <= 5000 })
           else { throw SearchError.invalid }
-          next.books.removeAll { $0.id == book.id }
-          next.books.insert(book, at: 0)
+          next.books.removeAll { $0.id == cleaned.id }
+          next.books.insert(cleaned, at: 0)
         } else if let groups = args["eventGroups"] as? [[String]] {
           let anchors = groups.flatMap { $0 }
           guard groups.allSatisfy({ $0.count >= 2 }), valid(anchors),
                 Set(anchors).count == anchors.count else { throw SearchError.invalid }
-          next.eventGroups = groups
+          // The submission only ever names active anchors — a parked one is
+          // invisible to the editor — so its stored group membership would
+          // die with every unrelated save. The rule: while its active
+          // siblings land in one submitted group, the parked anchor rides
+          // along; split across several, it follows the majority of them;
+          // untouched, its stored group stands as it was — unless the group
+          // had active members enough to merge and none of them are grouped
+          // anymore, which is the one shape only an explicit unmerge makes.
+          var carried = groups
+          var preserved: [[String]] = []
+          var attached = Set(anchors)
+          for stored in journal.eventGroups ?? [] {
+            let inactive = stored.filter { activeVersions[$0] == nil && versions[$0] != nil }
+            guard !inactive.isEmpty else { continue }
+            let active = stored.filter { activeVersions[$0] != nil }
+            let homes = carried.indices.filter { index in
+              carried[index].contains { stored.contains($0) }
+            }
+            if homes.count == 1 {
+              let home = homes[0]
+              for member in inactive where !attached.contains(member) {
+                carried[home].append(member)
+                attached.insert(member)
+              }
+            } else if homes.count > 1 {
+              // Majority of active siblings wins; a tie keeps the earliest
+              // submitted group, which is the order the editor saved in.
+              var home = homes[0]
+              var best = -1
+              for candidate in homes {
+                let count = stored.filter { carried[candidate].contains($0) }.count
+                if count > best {
+                  best = count
+                  home = candidate
+                }
+              }
+              for member in inactive where !attached.contains(member) {
+                carried[home].append(member)
+                attached.insert(member)
+              }
+            } else if active.count < 2 {
+              preserved.append(stored.filter { !attached.contains($0) })
+            }
+          }
+          next.eventGroups = carried + preserved.filter { $0.count >= 2 }
         } else if let event = args["event"] as? String, trips[event] != nil,
           let label = args["label"] as? String, label.count <= 256
         {
@@ -421,11 +522,12 @@
         var changed = Set<String>()
         var attempts = 0
         for item in seeds + seedEvents + ids.reversed()
-        where checkpoint!.rows[item] == nil && !failed.contains(item) {
+        where activeVersions[item] != nil && checkpoint!.rows[item] == nil && !failed.contains(item) {
           do {
             let data = try autoreleasepool { () throws -> Data in
+              guard let resolved = resolve(item) else { throw SearchError.invalid }
               let member = try EventAssetSupport.reveal(
-                root: root, id: item, imageExtensions: FolderDumpScanner.imageExtensions)
+                root: resolved.root, id: resolved.relativeID, imageExtensions: FolderDumpScanner.imageExtensions)
               guard let handle = member.localHandle(),
                 case .ready(let image) = LocalInput.desktop(handle), member.isStillCurrent()
               else { throw SearchError.invalid }
@@ -442,7 +544,7 @@
           for item in changed { checkpoint!.rows.removeValue(forKey:item) }
           throw error
         }
-        return ["ready": checkpoint!.rows.count, "skipped": failed.count, "total": ids.count]
+        return ["ready": checkpoint!.rows.keys.filter { activeVersions[$0] != nil }.count, "skipped": failed.count, "total": ids.count]
       case "wall":
         regroup()
         return wall()
@@ -486,7 +588,8 @@
       for page in pages {
         var slice = Checkpoint(source:cp.source,signature:cp.signature,rows:[:])
         for id in shards[page] ?? [] { slice.rows[id] = cp.rows[id] }
-        if !slice.rows.isEmpty { try vault.write(slice,page) }
+        if slice.rows.isEmpty && !vault.exists(page) { continue }
+        try vault.write(slice,page)
       }
     }
 
@@ -718,4 +821,3 @@
         { seen.insert(bursts[$0]!).inserted }.prefix(24))
     }
   }
-#endif
