@@ -191,6 +191,41 @@ import CryptoKit
     precondition(clean["stacks"] as! [[String]] == wall)
     do { _ = try edit("merge",a,["../missing"]); fatalError("unknown source") } catch SearchError.invalid {}
     print("Stack merge, cover, reopen, separation, shadow evaluation and undo passed")
+
+    // A parked anchor keeps its stored event group when an unrelated merge
+    // is saved: the submission only ever names active anchors, so the parked
+    // one survives by riding along with its active siblings. The parking is
+    // index surgery — the row moves out of the active cache — and the index
+    // goes back exactly as it was before the remaining phases run.
+    let indexBackup = try Data(contentsOf: store.indexURL)
+    do {
+      var json = try JSONSerialization.jsonObject(with: indexBackup) as! [String: Any]
+      var cache = json["itemCache"] as! [String: Any]
+      let candidates = items.filter { ![a, b].contains($0) }
+      let p = candidates[0], merged1 = candidates[1], merged2 = candidates[2]
+      var parkedRows = json["parked"] as? [String: Any] ?? [:]
+      parkedRows[p] = cache[p]
+      cache.removeValue(forKey: p)
+      json["itemCache"] = cache
+      json["parked"] = parkedRows
+      try JSONSerialization.data(withJSONObject: json).write(to: store.indexURL)
+      let parkedOpen = try command("open")
+      token = parkedOpen["token"] as! String
+      _ = try command("save", ["eventGroups": [[a, b, p]]])
+      let grouped = try command("open")
+      token = grouped["token"] as! String
+      precondition((grouped["journal"] as! [String: Any])["eventGroups"] as? [[String]] == [[a, b, p]])
+      _ = try command("save", ["eventGroups": [[a, b], [merged1, merged2]]])
+      let afterMerge = try command("open")
+      token = afterMerge["token"] as! String
+      let groups = (afterMerge["journal"] as! [String: Any])["eventGroups"] as? [[String]]
+      precondition(groups?.contains([a, b, p]) == true && groups?.contains([merged1, merged2]) == true,
+                   "parked anchor lost its group: \(String(describing: groups))")
+    }
+    try indexBackup.write(to: store.indexURL)
+    let restoredIndex = try command("open")
+    token = restoredIndex["token"] as! String
+    print("Parked anchor keeps its event group through an unrelated merge")
     do {
       _ = try command("prepare", ["seeds": ["../outside.jpg"]])
       fatalError("invalid id accepted")

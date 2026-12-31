@@ -410,6 +410,16 @@
         if let raw = args["book"] as? [String: Any] {
           let book = try JSONDecoder().decode(
             Book.self, from: JSONSerialization.data(withJSONObject: raw))
+          // Membership already in the journal is grandfathered: a folder
+          // can be removed altogether, and the collection must not freeze —
+          // unable even to lose a note or keep a new photograph — because
+          // some of its members are gone from every scan. What a save may
+          // never do is introduce an id the book did not already hold.
+          let grandfathered = Set(
+            (journal.books.first { $0.id == book.id }.map { $0.ids + ($0.seeds ?? []) }) ?? [])
+          func validOrHeld(_ ids: [String]) -> Bool {
+            ids.allSatisfy { versions[$0] != nil || grandfathered.contains($0) }
+          }
           let cleaned = Book(
             id: book.id,
             title: book.title,
@@ -425,9 +435,9 @@
           guard UUID(uuidString: cleaned.id) != nil, !cleaned.title.isEmpty, cleaned.title.count <= 120,
             ["Example", "Discovery"].contains(cleaned.lens ?? "Example"),
             ["all", "near", "trip"].contains(cleaned.area ?? "all"),
-            (cleaned.seeds ?? []).count <= 20, valid(cleaned.seeds ?? []),
+            (cleaned.seeds ?? []).count <= 20, validOrHeld(cleaned.seeds ?? []),
             (cleaned.previews ?? []).count <= 6,
-            !members.isEmpty, members.count == cleaned.ids.count, valid(cleaned.ids),
+            !members.isEmpty, members.count == cleaned.ids.count, validOrHeld(cleaned.ids),
             cleaned.notes.allSatisfy({ members.contains($0.key) && $0.value.count <= 5000 })
           else { throw SearchError.invalid }
           next.books.removeAll { $0.id == cleaned.id }
@@ -436,13 +446,51 @@
           let anchors = groups.flatMap { $0 }
           guard groups.allSatisfy({ $0.count >= 2 }), valid(anchors),
                 Set(anchors).count == anchors.count else { throw SearchError.invalid }
-          let submitted = Set(anchors)
-          let preserved = (journal.eventGroups ?? []).filter { group in
-            let active = group.filter { activeVersions[$0] != nil }
-            let inactive = group.filter { activeVersions[$0] == nil && versions[$0] != nil }
-            return active.count < 2 && !inactive.isEmpty && group.allSatisfy { !submitted.contains($0) }
+          // The submission only ever names active anchors — a parked one is
+          // invisible to the editor — so its stored group membership would
+          // die with every unrelated save. The rule: while its active
+          // siblings land in one submitted group, the parked anchor rides
+          // along; split across several, it follows the majority of them;
+          // untouched, its stored group stands as it was — unless the group
+          // had active members enough to merge and none of them are grouped
+          // anymore, which is the one shape only an explicit unmerge makes.
+          var carried = groups
+          var preserved: [[String]] = []
+          var attached = Set(anchors)
+          for stored in journal.eventGroups ?? [] {
+            let inactive = stored.filter { activeVersions[$0] == nil && versions[$0] != nil }
+            guard !inactive.isEmpty else { continue }
+            let active = stored.filter { activeVersions[$0] != nil }
+            let homes = carried.indices.filter { index in
+              carried[index].contains { stored.contains($0) }
+            }
+            if homes.count == 1 {
+              let home = homes[0]
+              for member in inactive where !attached.contains(member) {
+                carried[home].append(member)
+                attached.insert(member)
+              }
+            } else if homes.count > 1 {
+              // Majority of active siblings wins; a tie keeps the earliest
+              // submitted group, which is the order the editor saved in.
+              var home = homes[0]
+              var best = -1
+              for candidate in homes {
+                let count = stored.filter { carried[candidate].contains($0) }.count
+                if count > best {
+                  best = count
+                  home = candidate
+                }
+              }
+              for member in inactive where !attached.contains(member) {
+                carried[home].append(member)
+                attached.insert(member)
+              }
+            } else if active.count < 2 {
+              preserved.append(stored.filter { !attached.contains($0) })
+            }
           }
-          next.eventGroups = groups + preserved
+          next.eventGroups = carried + preserved.filter { $0.count >= 2 }
         } else if let event = args["event"] as? String, trips[event] != nil,
           let label = args["label"] as? String, label.count <= 256
         {
