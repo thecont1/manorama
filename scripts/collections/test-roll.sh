@@ -9,7 +9,7 @@ trap 'rm -rf "$out"' EXIT
 cp -R "$2/Contents/Resources/"{encoder.mlmodelc,divisions.mp02} "$out/"
 app=macos/ManoramaMac
 billing=macos/Billing/.build/release
-xcrun swiftc -j 4 -DROLL_LAB -parse-as-library -I "$billing" "$billing/RevenueCat.o" \
+xcrun swiftc -j 4 -parse-as-library -I "$billing" "$billing/RevenueCat.o" \
   "$app"/{LocalGallery,FolderStore,LocalSchemeHandler,Trace,OAuthLoopback,AppleSignIn,NativeBridge,InvokeReply,FolderDumpScanner,RawDumpEvents,Billing,RollLab,RollPlaces}.swift \
   native/EventClustering/Sources/ManoramaEventClustering/*.swift \
   native/CollectionSearch/Sources/CollectionSearch/*.swift \

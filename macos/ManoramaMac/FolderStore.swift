@@ -83,14 +83,21 @@ final class FolderStore: ObservableObject {
         var isAvailable: Bool = true
         /// The source kind, kept so the UI can label it without re-stat'ing.
         var sourceKind: String = "folder"
-        /// Whether this folder is the raw dump the events page groups into
-        /// events. At most one entry carries it: one dump per device is the
-        /// rule the bridge contract sets, and a second one would make
-        /// "which camera roll is this event from" unanswerable.
+        /// Whether this folder is part of the raw dump the events page
+        /// groups into events. Several entries may carry it on macOS.
         var isRawDump: Bool = false
         /// Device and inode of the directory actually chosen as the dump.
         /// Nil is a legacy declaration and is never treated as trusted.
         var rawDumpRootIdentity: NativeFileIdentity? = nil
+        /// Whether this declared folder currently contributes to scans.
+        var rawDumpSelected: Bool = true
+        /// Empty for the original bare ids; otherwise this entry's UUID,
+        /// lowercased. Removed declarations keep it so existing ids stay stable.
+        var rawDumpNamespace: String? = nil
+        /// The volume UUID the pinned identity was last seen on.
+        var rawDumpVolume: String? = nil
+        /// The identity behind the original bare scope, fixed once assigned.
+        var rollScopeIdentity: NativeFileIdentity? = nil
 
         /// The memberwise initialiser, written out because the custom
         /// `init(from:)` below takes the synthesised one away, and
@@ -102,7 +109,11 @@ final class FolderStore: ObservableObject {
             isAvailable: Bool = true,
             sourceKind: String = "folder",
             isRawDump: Bool = false,
-            rawDumpRootIdentity: NativeFileIdentity? = nil
+            rawDumpRootIdentity: NativeFileIdentity? = nil,
+            rawDumpSelected: Bool = true,
+            rawDumpNamespace: String? = nil,
+            rawDumpVolume: String? = nil,
+            rollScopeIdentity: NativeFileIdentity? = nil
         ) {
             self.id = id
             self.name = name
@@ -111,10 +122,15 @@ final class FolderStore: ObservableObject {
             self.sourceKind = sourceKind
             self.isRawDump = isRawDump
             self.rawDumpRootIdentity = rawDumpRootIdentity
+            self.rawDumpSelected = rawDumpSelected
+            self.rawDumpNamespace = rawDumpNamespace
+            self.rawDumpVolume = rawDumpVolume
+            self.rollScopeIdentity = rollScopeIdentity
         }
 
         private enum CodingKeys: String, CodingKey {
             case id, name, bookmark, isAvailable, sourceKind, isRawDump, rawDumpRootIdentity
+            case rawDumpSelected, rawDumpNamespace, rawDumpVolume, rollScopeIdentity
         }
 
         /*
@@ -140,6 +156,10 @@ final class FolderStore: ObservableObject {
             sourceKind = try container.decodeIfPresent(String.self, forKey: .sourceKind) ?? "folder"
             isRawDump = try container.decodeIfPresent(Bool.self, forKey: .isRawDump) ?? false
             rawDumpRootIdentity = try container.decodeIfPresent(NativeFileIdentity.self, forKey: .rawDumpRootIdentity)
+            rawDumpSelected = try container.decodeIfPresent(Bool.self, forKey: .rawDumpSelected) ?? true
+            rawDumpNamespace = try container.decodeIfPresent(String.self, forKey: .rawDumpNamespace)
+            rawDumpVolume = try container.decodeIfPresent(String.self, forKey: .rawDumpVolume)
+            rollScopeIdentity = try container.decodeIfPresent(NativeFileIdentity.self, forKey: .rollScopeIdentity)
         }
     }
 
@@ -176,10 +196,22 @@ final class FolderStore: ObservableObject {
         guard var decoded = try? decoder.decode([Entry].self, from: data) else { return }
         // Availability is runtime truth, not stored truth: a folder can be
         // ejected while the app is closed.
+        var migrated = false
         for index in decoded.indices {
             decoded[index].isAvailable = resolve(decoded[index]) != nil
+            guard decoded[index].isRawDump, decoded[index].rawDumpNamespace == nil else { continue }
+            if decoded.contains(where: { $0.rawDumpNamespace == "" }) {
+                decoded[index].rawDumpNamespace = decoded[index].id.uuidString.lowercased()
+            } else {
+                decoded[index].rawDumpNamespace = ""
+                if decoded[index].rollScopeIdentity == nil {
+                    decoded[index].rollScopeIdentity = decoded[index].rawDumpRootIdentity
+                }
+            }
+            migrated = true
         }
         entries = decoded
+        if migrated { save() }
     }
 
     private func save() {
@@ -211,7 +243,10 @@ final class FolderStore: ObservableObject {
     /// Stale bookmarks are renewed by `renewStaleBookmarks()`.
     func resolve(_ entry: Entry) -> URL? {
         guard let data = Data(base64Encoded: entry.bookmark) else { return nil }
-        guard let (url, _) = ScopedFolder.resolve(data) else { return nil }
+        // A raw dump answers its own availability question, so resolving
+        // one must never spin a drive up for it; a gallery keeps the older
+        // behaviour of letting the system mount what the owner asked to see.
+        guard let (url, _) = ScopedFolder.resolve(data, withoutMounting: entry.isRawDump) else { return nil }
         return url
     }
 
@@ -224,7 +259,7 @@ final class FolderStore: ObservableObject {
         var changed = false
         for index in entries.indices {
             guard let data = Data(base64Encoded: entries[index].bookmark),
-                  let (url, stale) = ScopedFolder.resolve(data),
+                  let (url, stale) = ScopedFolder.resolve(data, withoutMounting: entries[index].isRawDump),
                   stale,
                   let fresh = try? ScopedFolder.makeBookmark(for: url) else { continue }
             entries[index].bookmark = fresh.base64EncodedString()
@@ -236,8 +271,8 @@ final class FolderStore: ObservableObject {
     /// Entries with a scope already opened this process. `startAccessing`
     /// consumes a kernel resource and must be balanced; re-taking a scope
     /// on every launch, remount, and dedupe check stacks unbalanced starts
-    /// on the same root, so the open set is tracked per entry instead.
-    private var openScopes: Set<UUID> = []
+    /// on the same root, so open scopes are tracked per entry instead.
+    private var openScopes: [UUID: URL] = [:]
 
     /// Open a security scope for an entry — once, not per call. The caller
     /// must balance a granted scope with `stopAccessingSecurityScopedResource()`.
@@ -247,11 +282,27 @@ final class FolderStore: ObservableObject {
     /// false when no scope is needed.
     func startAccess(_ entry: Entry) -> URL? {
         guard let url = resolve(entry) else { return nil }
-        if openScopes.contains(entry.id) { return url }
+        if let open = openScopes[entry.id] {
+            if open.standardizedFileURL == url.standardizedFileURL { return open }
+            stopAccess(entry.id)
+        }
         if url.startAccessingSecurityScopedResource() {
-            openScopes.insert(entry.id)
+            openScopes[entry.id] = url
         }
         return url
+    }
+
+    /// Release one entry's security scope when its volume is going away.
+    /// Keeping the scope across an unmount makes the entry look open forever,
+    /// so the next mount would never re-take the access the kernel expects.
+    func stopAccess(_ id: UUID) {
+        guard let url = openScopes.removeValue(forKey: id) else { return }
+        url.stopAccessingSecurityScopedResource()
+    }
+
+    /// Test-visible bookkeeping for the balanced-scope invariant above.
+    func hasOpenScope(_ id: UUID) -> Bool {
+        openScopes[id] != nil
     }
 
     /// Add a folder the user just picked in an `NSOpenPanel` (or backfilled
@@ -326,42 +377,91 @@ final class FolderStore: ObservableObject {
 
     // MARK: - The raw dump
 
-    /// The trusted raw-dump declaration, if there is one.
+    /// The trusted raw-dump declarations.
     ///
     /// Older files can carry `isRawDump` without an identity. They remain
     /// visible as declarations in `entries`, but require a fresh pick rather
     /// than becoming an authority merely because the old JSON said so.
-    var rawDumpEntry: Entry? {
-        entries.first { $0.isRawDump && $0.rawDumpRootIdentity != nil }
+    var rawDumpEntries: [Entry] {
+        entries.filter { $0.isRawDump }
     }
 
-    /// Declare one verified folder as the raw dump, clearing every other mark.
+    /// The first active-compatible declaration, kept for callers that still
+    /// need one representative root.
+    var rawDumpEntry: Entry? {
+        rawDumpEntries.first { $0.rawDumpRootIdentity != nil }
+    }
+
+    /// The entry owning the original bare namespace, declared or removed.
+    /// Its UUID remains the constant source id for existing indexes and vaults.
+    var rawDumpAnchor: Entry? {
+        entries.first { $0.rawDumpNamespace == "" }
+    }
+
+    /// Declare one verified folder as part of the raw dump. Re-picking a
+    /// declaration re-pins it; other declarations are left alone.
     ///
     /// The identity comes from the object pinned when the user picked it, not
     /// from a later pathname lookup. Returns false for an unknown entry.
     @discardableResult
-    func markRawDump(_ id: UUID, identity: NativeFileIdentity) -> Bool {
+    func markRawDump(_ id: UUID, identity: NativeFileIdentity, volume: String? = nil) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return false }
-        var changed = !entries[index].isRawDump || entries[index].rawDumpRootIdentity != identity
+        if entries[index].rawDumpNamespace == nil {
+            if entries.contains(where: { $0.rawDumpNamespace == "" }) {
+                entries[index].rawDumpNamespace = entries[index].id.uuidString.lowercased()
+            } else {
+                entries[index].rawDumpNamespace = ""
+                entries[index].rollScopeIdentity = identity
+            }
+        }
+        if entries[index].rawDumpNamespace == "", entries[index].rollScopeIdentity == nil {
+            entries[index].rollScopeIdentity = identity
+        }
         entries[index].isRawDump = true
         entries[index].rawDumpRootIdentity = identity
-        for other in entries.indices where other != index {
-            guard entries[other].isRawDump || entries[other].rawDumpRootIdentity != nil else { continue }
-            entries[other].isRawDump = false
-            entries[other].rawDumpRootIdentity = nil
-            changed = true
-        }
-        if changed { save() }
+        entries[index].rawDumpVolume = volume ?? entries[index].rawDumpVolume
+        entries[index].rawDumpSelected = true
+        save()
         return true
     }
 
-    /// Clearing the dump declaration does not revoke the folder grant.
+    /// Re-pin an entry after a remount or an explicit reselection.
+    @discardableResult
+    func repinRawDump(_ id: UUID, identity: NativeFileIdentity, volume: String? = nil) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return false }
+        entries[index].rawDumpRootIdentity = identity
+        if let volume { entries[index].rawDumpVolume = volume }
+        save()
+        return true
+    }
+
+    @discardableResult
+    func setRawDumpSelected(_ id: UUID, selected: Bool) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.isRawDump }) else { return false }
+        entries[index].rawDumpSelected = selected
+        save()
+        return true
+    }
+
+    /// Remove one declaration while keeping the folder grant and namespace.
+    @discardableResult
+    func clearRawDumpMark(_ id: UUID) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return false }
+        entries[index].isRawDump = false
+        entries[index].rawDumpSelected = true
+        save()
+        return true
+    }
+
+    /// Clearing the dump declaration does not revoke folder grants or the
+    /// namespaces existing item ids already depend on.
     func clearRawDumpMark() {
         guard entries.contains(where: \.isRawDump) else { return }
         for index in entries.indices {
             entries[index].isRawDump = false
-            entries[index].rawDumpRootIdentity = nil
+            entries[index].rawDumpSelected = true
         }
         save()
     }
+
 }

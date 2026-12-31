@@ -22,6 +22,7 @@ export type RawDumpBridge = {
 }
 
 export const RAW_DUMP_CHANGED_EVENT = 'manorama://raw-dump-changed'
+export const RAW_DUMP_PROGRESS_EVENT = 'manorama://raw-dump-progress'
 
 const tauriBridge = (): RawDumpBridge => ({
   invoke: async (command, args) => {
@@ -67,6 +68,21 @@ export const clearRawDumpRoot = async (bridge: RawDumpBridge = tauriBridge()): P
   await bridge.invoke('clear_raw_dump_root')
 }
 
+export const setRawDumpFolder = async (
+  id: string,
+  selected: boolean,
+  bridge: RawDumpBridge = tauriBridge(),
+): Promise<void> => {
+  await bridge.invoke('set_raw_dump_folder', { id, selected })
+}
+
+export const removeRawDumpFolder = async (
+  id: string,
+  bridge: RawDumpBridge = tauriBridge(),
+): Promise<void> => {
+  await bridge.invoke('remove_raw_dump_folder', { id })
+}
+
 export const getEventAssetImage = async (
   options: EventAssetRequest,
   bridge: RawDumpBridge = tauriBridge(),
@@ -110,12 +126,38 @@ export const revealEventAsset = async (id: string, bridge: RawDumpBridge = tauri
 }
 
 export const onRawDumpChanged = async (
-  handler: () => void,
+  handler: (reason: string) => void,
   bridge: RawDumpBridge = tauriBridge(),
 ): Promise<() => void> => {
   if (!bridge.listen) return () => {}
   try {
-    const unlisten = await bridge.listen(RAW_DUMP_CHANGED_EVENT, () => handler())
+    const unlisten = await bridge.listen(RAW_DUMP_CHANGED_EVENT, (payload) => {
+      const reason = payload && typeof payload === 'object' && !Array.isArray(payload)
+        && typeof (payload as { reason?: unknown }).reason === 'string'
+        ? (payload as { reason: string }).reason
+        : 'filesystem'
+      handler(reason)
+    })
+    return () => { try { unlisten() } catch { /* a dead emitter must not stall teardown */ } }
+  } catch {
+    return () => {}
+  }
+}
+
+export const onRawDumpProgress = async (
+  handler: (progress: { done: number; total: number }) => void,
+  bridge: RawDumpBridge = tauriBridge(),
+): Promise<() => void> => {
+  if (!bridge.listen) return () => {}
+  try {
+    const unlisten = await bridge.listen(RAW_DUMP_PROGRESS_EVENT, (payload) => {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+      const done = (payload as { done?: unknown }).done
+      const total = (payload as { total?: unknown }).total
+      if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total)
+        || (done as number) < 0 || (total as number) <= 0 || (done as number) > (total as number)) return
+      handler({ done: done as number, total: total as number })
+    })
     return () => { try { unlisten() } catch { /* a dead emitter must not stall teardown */ } }
   } catch {
     return () => {}
@@ -162,6 +204,14 @@ export const createEventClustering = (
       generation++
       await clearRawDumpRoot(bridge)
     },
+    async setFolder(id: string, selected: boolean) {
+      generation++
+      await setRawDumpFolder(id, selected, bridge)
+    },
+    async removeFolder(id: string) {
+      generation++
+      await removeRawDumpFolder(id, bridge)
+    },
     async images(request: EventAssetRequest): Promise<EventPhoto[]> {
       const token = generation
       const items = await getEventAssetImage(request, bridge)
@@ -173,7 +223,8 @@ export const createEventClustering = (
     async rotate(id: string) {
       await bridge.invoke('rotate_event_asset', { id })
     },
-    async changes(listener: () => void) { return onRawDumpChanged(listener, bridge) },
+    async changes(listener: (reason: string) => void) { return onRawDumpChanged(listener, bridge) },
+    async progress(listener: (progress: { done: number; total: number }) => void) { return onRawDumpProgress(listener, bridge) },
     close() { generation++ },
   }
 }

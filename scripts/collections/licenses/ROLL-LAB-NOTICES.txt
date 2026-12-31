@@ -1,0 +1,58 @@
+manorama Camera Roll: bundled model and places data notices
+
+This application bundle includes on-device visual-search and places resources.
+They are used only locally on the device. No image vectors, raw coordinates,
+or model inputs are sent to manorama's service by this feature.
+
+1. DINOv2-Small visual encoder
+
+The visual encoder is derived from facebook/dinov2-small, Hugging Face model
+revision ed25f3a31f01632728cabb09d1542f84ab7b0056, converted locally to
+CoreML for on-device feature extraction.
+
+DINOv2 is licensed under the Apache License, Version 2.0. The full licence is
+included beside this notice as DINOv2-Apache-2.0.txt.
+
+Unless required by applicable law or agreed to in writing, software
+distributed under that licence is distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+licence for the specific language governing permissions and limitations.
+
+2. Modified Overture Divisions places data, 2026-12-16.0
+
+The bundled divisions.mp02 resource is a modified derivative database produced
+from Overture Divisions 2026-12-16.0. It contains city and town points,
+prominent villages, large-city subdivisions, inferred parents, regions and
+countries packed into manorama's MP02 format. No GeoNames join is included.
+The derivative MP02 was created on 2026-12-27.
+
+This derivative database is made available under the Open Data Commons Open
+Database License (ODbL) v1.0. The full licence is included beside this notice
+as ODbL-1.0.txt.
+
+Attribution: © OpenStreetMap contributors, Overture Maps Foundation.
+
+The upstream Overture Divisions attribution identifies these sources:
+
+  geoBoundaries — https://www.geoboundaries.org/ — CC BY 4.0
+  Esri Community Maps contributors — https://communitymaps.arcgis.com/home/ — CC BY 4.0
+  Land Information New Zealand (LINZ) — https://www.linz.govt.nz/ — CC BY 4.0
+  © Microsoft - Maps Entity Variant Names — Open Database License
+
+The CC BY 4.0 licence is included beside this notice as CC-BY-4.0.txt.
+
+Machine-readable access offer: the complete derivative database distributed
+inside this application is available without additional restrictions at:
+
+  https://downloads.manorama.xyz/v0.9.0/roll-lab-overture-divisions.mp02.gz
+
+Integrity:
+
+  gzip-compressed SHA-256:
+  fdb53951ae3a8d5d4772cf6832b2fc0646eecf56d15fe980cc1bbd78236d6438
+
+  decompressed MP02 SHA-256:
+  ac932443f7c7e76e17dc99d2ca07347147d249e7fbfea4a09cbc998ef7d5473b
+
+The compressed file is the byte-for-byte input bundled for application builds;
+it decompresses to divisions.mp02.

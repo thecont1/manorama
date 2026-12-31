@@ -177,6 +177,8 @@ describe('sync payload hygiene', () => {
     expect('path' in body).toBe(false)
     expect('items' in body).toBe(false)
     expect('rootPath' in body).toBe(false)
+    expect('reference' in body).toBe(false)
+    expect('roots' in body).toBe(false)
   })
 
   test('the whole catalogue syncs with zero path material even across galleries', () => {
@@ -188,11 +190,18 @@ describe('sync payload hygiene', () => {
       mountPoint: undefined,
       items: [{ id: 'inner/shot.jpg', name: 'shot.jpg', path: '/Users/secret/Pictures/very-private-name/inner/shot.jpg' }],
     })
-    const cat = catalogue([record(), second])
+    const referenced = record({
+      id: 'cccccccc-dddd-4eee-8fff-111111111111',
+      reference: { kind: 'event-scan', roots: { 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb': '/Volumes/SecretBackup' } },
+    })
+    const cat = catalogue([record(), second, referenced])
     const payload = cat.galleries.map((g) => JSON.stringify(deviceGalleryInput(g, cat))).join(',')
     expect(payload).not.toContain('secret')
     expect(payload).not.toContain('shot.jpg')
     expect(payload).not.toContain('/')
+    expect(payload).not.toContain('SecretBackup')
+    expect(payload).not.toContain('reference')
+    expect(payload).not.toContain('roots')
   })
 
   test('caps the wire itemCount at MAX_GALLERY_ITEMS while the record keeps the true total', () => {
