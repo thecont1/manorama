@@ -51,6 +51,10 @@ const PLATFORMS = new Set(['mac', 'windows', 'linux'])
 const OBJECT_KEY = /^v\d+\.\d+\.\d+\/[\w.-]+$/
 const INSTALLER_KEY = /\.(?:dmg|exe|msi|deb|apk|appimage)$/i
 const ASSET_KEY = /^assets\/[\w-]+\/[\w.-]+$/
+// Camera Roll studio assets (the pinned encoder and divisions packs the
+// macOS build fetches) live flat under camera-roll/ — one segment, no
+// nesting, so the allowlist stays as tight as the installer keys.
+const CAMERA_ROLL_KEY = /^camera-roll\/[\w.-]+$/
 const MANIFEST_PATHS = new Set(['latest.json', 'history.json'])
 
 export const isDownloadHost = (hostname: string) => hostname === DOWNLOAD_HOST
@@ -589,7 +593,7 @@ const objectResponse = async (env: DownloadsEnv, key: string, head: boolean): Pr
   headers.set('etag', object.httpEtag)
   // Versioned keys never change; manifests and page assets are mutable and
   // stay short-lived.
-  const cache = MANIFEST_PATHS.has(key) || ASSET_KEY.test(key)
+  const cache = MANIFEST_PATHS.has(key) || ASSET_KEY.test(key) || CAMERA_ROLL_KEY.test(key)
     ? 'public, max-age=300'
     : 'public, max-age=31536000, immutable'
   headers.set('cache-control', cache)
@@ -654,7 +658,7 @@ const routeDownloads = async (env: DownloadsEnv, url: URL, head: boolean): Promi
     return page ?? new Response('not found', { status: 404 })
   }
 
-  if (!MANIFEST_PATHS.has(path) && !OBJECT_KEY.test(path) && !ASSET_KEY.test(path)) {
+  if (!MANIFEST_PATHS.has(path) && !OBJECT_KEY.test(path) && !ASSET_KEY.test(path) && !CAMERA_ROLL_KEY.test(path)) {
     return new Response('not found', { status: 404 })
   }
   return objectResponse(env, path, head)
