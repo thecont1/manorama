@@ -277,14 +277,12 @@ function CollectionSquare({
             )
           })
         : null}
-      {wall && wall.width > side + 0.5 ? (
+      {wall ? (
+        // All four edges dissolve whether or not a photograph crosses them:
+        // the square is a window onto a wall that continues in every direction.
         <>
           <span class="roll-squarewall-fade roll-squarewall-fade-left" aria-hidden="true" />
           <span class="roll-squarewall-fade roll-squarewall-fade-right" aria-hidden="true" />
-        </>
-      ) : null}
-      {wall && wall.height > side + 0.5 ? (
-        <>
           <span class="roll-squarewall-fade roll-squarewall-fade-top" aria-hidden="true" />
           <span class="roll-squarewall-fade roll-squarewall-fade-bottom" aria-hidden="true" />
         </>
