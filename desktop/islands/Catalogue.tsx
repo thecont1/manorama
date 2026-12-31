@@ -53,7 +53,7 @@ import {
   toggleSelection,
   type DroppedFolderCandidate,
 } from '../lib/folder-drop'
-import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath, scanReferenceAvailable } from '../lib/referenced-gallery'
+import { buildReferencedRecord, isReferencedRecord, referencedServingItems, referencedServingPath, refreshedReferencedRecord, scanReferenceAvailable } from '../lib/referenced-gallery'
 import { graduateReferencedRecord } from '../lib/event-graduation'
 import { galleryFolderNameForTitle } from '../../packages/core/event-clustering'
 import ReferencedGalleryViewer from '../../app/components/events/ReferencedGalleryViewer'
@@ -2253,6 +2253,15 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
       if (next.galleries.some((gallery) => isReferencedRecord(gallery))) {
         const status = await getRawDumpStatus().catch(() => null)
         const scanUp = scanReferenceAvailable(status)
+        // Serving roots age: a drive remounting elsewhere leaves the
+        // record's snapshot pointing at a path that no longer exists.
+        // The status rows carry where each folder resolves now.
+        next = {
+          ...next,
+          galleries: next.galleries.map((gallery) =>
+            isReferencedRecord(gallery) ? refreshedReferencedRecord(gallery, status?.folders ?? []) ?? gallery : gallery
+          ),
+        }
         for (const gallery of next.galleries) {
           if (isReferencedRecord(gallery)) avail[gallery.id] = scanUp ? 'available' : 'unavailable'
         }

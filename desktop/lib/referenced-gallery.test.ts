@@ -6,6 +6,7 @@ import {
   buildReferencedRecord,
   isReferencedRecord,
   referencedServingItems,
+  refreshedReferencedRecord,
   scanMemberIds,
   scanReferenceAvailable,
   validateReferencedRecord,
@@ -287,6 +288,62 @@ describe('referencedServingItems', () => {
     const original = record()
     referencedServingItems(original)
     expect(original.items[0].path).toBe('2026/10/IMG_1.jpg')
+  })
+})
+
+describe('refreshedReferencedRecord', () => {
+  const namespace = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const row = (over: Record<string, unknown>) => ({
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    label: 'DCIM', location: '/Volumes/One', selected: true,
+    isAvailable: true, needsReselection: false, itemCount: 1,
+    ...over,
+  })
+  const record = (): LocalGalleryRecord => {
+    const base = buildReferencedRecord({
+      id: RECORD_ID,
+      title: 'Kerala fortnight',
+      entries: entries(['2026/10/IMG_1.jpg']),
+      scan: scan(),
+      rootPath: '/Volumes/DUMP',
+      now: NOW,
+    })!
+    return { ...base, reference: { kind: 'event-scan', roots: { [namespace]: '/Volumes/Two' } } }
+  }
+
+  test('a folder re-pinned elsewhere re-points its root', () => {
+    const updated = refreshedReferencedRecord(record(), [
+      row({ namespace, path: '/Volumes/Three' }),
+    ])
+    expect(updated?.reference?.roots?.[namespace]).toBe('/Volumes/Three')
+    expect(updated?.rootPath).toBe('/Volumes/DUMP')
+  })
+
+  test('the compatibility root refreshes from the bare namespace row', () => {
+    const updated = refreshedReferencedRecord(record(), [
+      row({ namespace: '', path: '/Volumes/Moved' }),
+    ])
+    expect(updated?.rootPath).toBe('/Volumes/Moved')
+  })
+
+  test('nothing to update returns null so the caller skips the write', () => {
+    expect(refreshedReferencedRecord(record(), [
+      row({ namespace: '', path: '/Volumes/DUMP' }),
+      row({ namespace, path: '/Volumes/Two' }),
+    ])).toBeNull()
+    expect(refreshedReferencedRecord(record(), [])).toBeNull()
+  })
+
+  test('an offline row updates nothing — the last-known root is the best hint there is', () => {
+    expect(refreshedReferencedRecord(record(), [
+      row({ namespace: '', isAvailable: false }),
+    ])).toBeNull()
+  })
+
+  test('rows without a namespace — an older bridge answering — are ignored', () => {
+    expect(refreshedReferencedRecord(record(), [
+      row({ path: '/Volumes/Elsewhere' }),
+    ])).toBeNull()
   })
 })
 
