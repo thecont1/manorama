@@ -983,7 +983,7 @@ test.describe('multi-folder Camera Roll review states', () => {
       // A long title is cut short; it never widens its own column.
       const widths = await page.locator('.roll-squarewall').evaluateAll((squares) => squares.map((square) => square.getBoundingClientRect().width))
       expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
-      // Every photograph keeps its proportions inside the square — never cropped, stretched or upscaled.
+      // Every photograph keeps its proportions — never stretched, however it spills.
       const frames = await page.locator('.roll-squarewall img').evaluateAll((images) => images.map((image) => {
         const box = image.getBoundingClientRect()
         return {
@@ -998,6 +998,8 @@ test.describe('multi-folder Camera Roll review states', () => {
         expect(frame.objectFit).toBe('contain')
         expect(Math.abs(frame.width / frame.height - frame.naturalWidth / frame.naturalHeight)).toBeLessThan(0.02)
       }
+      // Where a wall flows past its square, the blurred edge answers the crop.
+      await expect.poll(() => page.locator('.roll-squarewall-fade').count()).toBeGreaterThan(0)
       await page.screenshot({ path: shot(theme, 'collections-list'), animations: 'disabled' })
       await page.setViewportSize({ width: 700, height: 900 })
       await expect(page.locator('.roll-squarewall').first()).toBeVisible()

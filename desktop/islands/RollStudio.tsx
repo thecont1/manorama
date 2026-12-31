@@ -195,7 +195,7 @@ function CollectionSquare({
     const load = () => {
       const ticket = ++request
       void client
-        .images({ ids, purpose: 'thumbnail', maxPixelSize: 1024 })
+        .images({ ids, purpose: 'thumbnail', maxPixelSize: 2048 })
         .then((items) => {
           if (!live || ticket !== request) return
           const next: Record<string, EventPhoto | null> = {}
@@ -238,15 +238,18 @@ function CollectionSquare({
     return size && size.width > 0 && size.height > 0 ? size.width / size.height : 1
   })
   const aspectsKey = aspects.map((aspect) => aspect.toFixed(4)).join(',')
-  const wall = useMemo(
-    () => (side > 0 ? layoutSquareWall(aspects, side, 2) : null),
-    [side, aspectsKey]
-  )
+  const wall = useMemo(() => {
+    if (!(side > 0)) return null
+    // The scale-up cap keeps every frame inside the honest pixels of the
+    // 2048px thumbnails — a bitmap is never rendered larger than itself.
+    const honest = 2048 / (window.devicePixelRatio || 1)
+    return layoutSquareWall(aspects, side, 2, Math.min(2, honest / side))
+  }, [side, aspectsKey])
   return (
     <span ref={node} class="roll-squarewall-wall">
       {wall
         ? wall.boxes.map((box, index) => {
-            const id = ids[index]!
+            const id = ids[wall.order[index] ?? index]!
             const photo = photos[id]
             return (
               <span
@@ -274,6 +277,18 @@ function CollectionSquare({
             )
           })
         : null}
+      {wall && wall.width > side + 0.5 ? (
+        <>
+          <span class="roll-squarewall-fade roll-squarewall-fade-left" aria-hidden="true" />
+          <span class="roll-squarewall-fade roll-squarewall-fade-right" aria-hidden="true" />
+        </>
+      ) : null}
+      {wall && wall.height > side + 0.5 ? (
+        <>
+          <span class="roll-squarewall-fade roll-squarewall-fade-top" aria-hidden="true" />
+          <span class="roll-squarewall-fade roll-squarewall-fade-bottom" aria-hidden="true" />
+        </>
+      ) : null}
       {!ids.length ? <span class="m-note roll-squarewall-absent">Unavailable</span> : null}
     </span>
   )

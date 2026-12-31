@@ -1123,10 +1123,27 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-squarewall {
   display: block; width: 100%; aspect-ratio: 1; padding: 0; border: 0; background: none;
   cursor: pointer; font: inherit; color: inherit; text-align: inherit;
+  overflow: hidden;
 }
 .roll-squarewall-wall { position: relative; display: block; width: 100%; height: 100%; }
 .roll-squarewall-frame { position: absolute; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; }
 .roll-squarewall-frame img { display: block; width: auto; height: auto; object-fit: contain; }
+/* The blurred edge: where the wall flows past the square, the photograph
+   dissolves into blur toward the boundary — the image's own ellipsis, so a
+   crop is always acknowledged, never hidden. */
+.roll-squarewall-fade {
+  position: absolute; z-index: 1; pointer-events: none;
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+}
+.roll-squarewall-fade-left, .roll-squarewall-fade-right { top: 0; bottom: 0; width: 34px; }
+.roll-squarewall-fade-top, .roll-squarewall-fade-bottom { left: 0; right: 0; height: 34px; }
+.roll-squarewall-fade-left { left: 0; mask-image: linear-gradient(to right, black, transparent); -webkit-mask-image: linear-gradient(to right, black, transparent); }
+.roll-squarewall-fade-right { right: 0; mask-image: linear-gradient(to left, black, transparent); -webkit-mask-image: linear-gradient(to left, black, transparent); }
+.roll-squarewall-fade-top { top: 0; mask-image: linear-gradient(to bottom, black, transparent); -webkit-mask-image: linear-gradient(to bottom, black, transparent); }
+.roll-squarewall-fade-bottom { bottom: 0; mask-image: linear-gradient(to top, black, transparent); -webkit-mask-image: linear-gradient(to top, black, transparent); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .roll-squarewall-fade { background: rgba(0, 0, 0, .28); }
+}
 .roll-squarewall-absent { position: absolute; inset: 0; display: grid; place-items: center; }
 @media (hover: hover) {
   .roll-squarewall:hover .roll-squarewall-wall { outline: 2px solid rgba(var(--ink), .28); outline-offset: 1px; }

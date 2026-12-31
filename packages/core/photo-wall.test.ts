@@ -157,46 +157,43 @@ describe('the photo picker wall', () => {
 })
 
 describe('layoutSquareWall', () => {
+  // Cover-fit: the wall covers its square completely unless the honest
+  // scale-up cap holds it back. Every photograph keeps its proportions and
+  // the seam keeps its width; overflow past the boundary is the design.
   const fits = (aspects: number[], side: number, gap: number) => {
     const wall = layoutSquareWall(aspects, side, gap)!
     expect(wall).not.toBeNull()
-    for (const box of wall.boxes) {
-      expect(box.x + box.width).toBeLessThanOrEqual(side + 1e-6)
-      expect(box.y + box.height).toBeLessThanOrEqual(side + 1e-6)
-      expect(box.x).toBeGreaterThanOrEqual(0)
-      expect(box.y).toBeGreaterThanOrEqual(0)
-    }
-    expect(wall.width).toBeLessThanOrEqual(side + 1e-6)
-    expect(wall.height).toBeLessThanOrEqual(side + 1e-6)
-    return wall
-  }
-
-  test('one landscape photograph hangs as one full-width row, centred in the square', () => {
-    const wall = fits([1.5], 240, 2)
-    expect(wall.boxes).toHaveLength(1)
-    expect(wall.boxes[0].x).toBe(0)
-    expect(Math.abs(wall.boxes[0].y - 40)).toBeLessThan(1e-6)
-    expect(Math.abs(wall.boxes[0].width - 240)).toBeLessThan(1e-6)
-    expect(Math.abs(wall.boxes[0].height - 160)).toBeLessThan(1e-6)
-  })
-
-  test('one portrait photograph scales down uniformly, proportions exact', () => {
-    const wall = fits([2 / 3], 240, 2)
-    expect(wall.boxes).toHaveLength(1)
-    expect(Math.abs(wall.boxes[0].width / wall.boxes[0].height - 2 / 3)).toBeLessThan(1e-9)
-    // At full width it would stand 360 tall — scaled to fit the square.
-    expect(wall.boxes[0].height).toBeLessThanOrEqual(240 + 1e-6)
-    expect(Math.abs(wall.boxes[0].height - 240)).toBeLessThan(1e-6)
-  })
-
-  test('the seam keeps its width when a tall wall narrows to fit', () => {
-    const wall = fits([2 / 3, 2 / 3, 2 / 3, 1.5, 2 / 3, 2 / 3, 2 / 3], 240, 2)
     for (const [index, box] of wall.boxes.entries()) {
       const next = wall.boxes[index + 1]
       if (!next) continue
       const seam = next.row === box.row ? next.x - box.x - box.width : next.y - box.y - box.height
-      expect(Math.abs(seam - 2)).toBeLessThan(1e-6)
+      expect(Math.abs(seam - gap)).toBeLessThan(1e-6)
     }
+    expect(wall.width).toBeGreaterThanOrEqual(side - 1e-6)
+    return wall
+  }
+
+  test('one landscape photograph scales up to cover, spilling even past both flanks', () => {
+    const wall = fits([1.5], 240, 2)
+    expect(wall.boxes).toHaveLength(1)
+    // Natural height 160 grows by 1.5 to cover — the width reaches 360 and
+    // the spill hangs even either side, so the visible slice is the heart.
+    expect(Math.abs(wall.boxes[0].height - 240)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].width - 360)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].x - -60)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].y - 0)).toBeLessThan(1e-6)
+  })
+
+  test('one portrait photograph stands its natural height and spills past top and bottom', () => {
+    const wall = fits([2 / 3], 240, 2)
+    expect(wall.boxes).toHaveLength(1)
+    expect(Math.abs(wall.boxes[0].width / wall.boxes[0].height - 2 / 3)).toBeLessThan(1e-9)
+    // At full width it stands 360 tall — never scaled down, so the crop is
+    // vertical and centred: sixty over the top, sixty past the bottom.
+    expect(Math.abs(wall.boxes[0].height - 360)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].width - 240)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].y - -60)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].x - 0)).toBeLessThan(1e-6)
   })
 
   test('nine mixed photographs keep source order and proportions within bounds', () => {
@@ -225,7 +222,7 @@ describe('layoutSquareWall', () => {
     }
   })
 
-  test('an extreme panorama is never cropped or stretched past its aspect', () => {
+  test('an extreme panorama keeps its proportions exactly, however it spills', () => {
     const wall = fits([3, 1.5, 1.5], 240, 2)
     expect(Math.abs(wall.boxes[0].width / wall.boxes[0].height - 3)).toBeLessThan(1e-9)
   })
@@ -256,12 +253,15 @@ describe('layoutSquareWall', () => {
     expect(wall.boxes).toHaveLength(2)
   })
 
-  test('a wall narrower than the square is centred across it', () => {
-    // One portrait stands the square's height but only two thirds of its
-    // width: the slack hangs even on both flanks.
-    const wall = fits([2 / 3], 240, 2)
-    expect(Math.abs(wall.boxes[0].x - (240 - 160) / 2)).toBeLessThan(1e-6)
-    expect(Math.abs(wall.width - 160)).toBeLessThan(1e-6)
+  test('a photograph too wide for the honest cap still centres what it cannot fill', () => {
+    // An extreme panorama would need to grow eightfold to cover — the cap
+    // holds it to two, and what it cannot fill hangs even above and below.
+    const wall = fits([8], 240, 2)
+    expect(Math.abs(wall.boxes[0].height - 60)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].y - 90)).toBeLessThan(1e-6)
+    expect(wall.height).toBeLessThan(240)
+    // Even then the proportions are exact — never stretched to fake the fill.
+    expect(Math.abs(wall.boxes[0].width / wall.boxes[0].height - 8)).toBeLessThan(1e-9)
   })
 
   test('empty input has no wall', () => {
