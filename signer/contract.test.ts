@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseSigningEnvelope } from './contract'
+import { buildSigningEnvelope } from './envelope'
 
 function bytes(length: number, start = 0): Uint8Array {
   return Uint8Array.from({ length }, (_, index) => (start + index) % 251)
@@ -133,5 +134,33 @@ describe('parseSigningEnvelope', () => {
     input.set([77, 67, 83, 49], 0)
     input[68] = 5
     expectInvalid(input)
+  })
+})
+
+describe('buildSigningEnvelope round-trip', () => {
+  test('parses back to identical parts for four and five assertions', () => {
+    for (const count of [4, 5] as const) {
+      const parsed = parseSigningEnvelope(fixture({ assertionCount: count }))
+      const rebuilt = buildSigningEnvelope(parsed)
+      expect(Array.from(rebuilt)).toEqual(Array.from(fixture({ assertionCount: count })))
+      const reparsed = parseSigningEnvelope(rebuilt)
+      expect(Array.from(reparsed.claim)).toEqual(Array.from(parsed.claim))
+      expect(reparsed.assertions.map((a) => Array.from(a))).toEqual(
+        parsed.assertions.map((a) => Array.from(a)),
+      )
+    }
+  })
+
+  test('refuses out-of-shape parts rather than emitting them', () => {
+    const parsed = parseSigningEnvelope(fixture())
+    expect(() =>
+      buildSigningEnvelope({ ...parsed, challenge: bytes(31, 1) }),
+    ).toThrow('Invalid signing envelope')
+    expect(() =>
+      buildSigningEnvelope({ ...parsed, assertions: parsed.assertions.slice(0, 2) }),
+    ).toThrow('Invalid signing envelope')
+    expect(() => buildSigningEnvelope({ ...parsed, claim: new Uint8Array(0) })).toThrow(
+      'Invalid signing envelope',
+    )
   })
 })
