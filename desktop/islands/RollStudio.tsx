@@ -566,7 +566,10 @@ export default function RollStudio({
       ++generation.current
       return
     }
-    void search(append)
+    // Preparation outlives the render that started it: a search fired from
+    // inside that loop must use the engine the user sees now, not the one
+    // this closure captured then.
+    void searchNow.current?.(append)
   }
   const requestedSearch = useRef('')
   useEffect(() => {

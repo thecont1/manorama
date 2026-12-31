@@ -505,6 +505,13 @@ final class RawDumpEventStore: @unchecked Sendable {
             // with the partial write.
             if let existing {
                 try? write(existing)
+                // The memo may still hold this scan's write — a status
+                // poll that landed inside it memoizes what it reads — so
+                // the next read must answer from the restored file, not
+                // from memory of the index that was just rolled back.
+                stateLock.lock()
+                memo = nil
+                stateLock.unlock()
             } else {
                 deleteIndexLocked()
             }
