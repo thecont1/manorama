@@ -261,6 +261,29 @@ the Library and every picker. **Camera Roll on the Mac uses the same wall (owner
 2026-12-28):** events, visual matches, places, collections and the photographs inside an
 event. Names sit on the photograph and actions appear over it, never between rows.
 The mobile event list keeps its grid until Camera Roll is integrated there.
+**One exception (owner amendment, 2026-12-31):** the Collections library hangs each
+collection as a square wall inside the collection's own square — justified rows of up
+to nine leads, worked by `layoutSquareWall` in `packages/core/photo-wall.ts`, never
+cropped, stretched or upscaled — and the squares hang in a responsive grid. The square
+is a way into the collection, not a picker: its photographs carry no menus, marks or
+actions of their own.
+**Cover-fit exception to the exception (owner amendment, 2026-12-31):** within the
+Collections square wall alone, the wall covers its square completely. A photograph
+may flow past the square's boundary to achieve that — the only place in the product
+where a photograph is ever presented cropped — and the wall hangs from the top,
+so the first photograph is always whole at the top: it is the collection's
+reference frame (owner refinement, 2026-12-31). A photograph the bottom boundary
+actually cuts fades out there, the way an ellipsis ends a sentence: the picture
+dissolving into the wall behind it, so the crop is always acknowledged, never
+hidden. Nothing else carries a treatment — the top edge never fades, because
+nothing is ever cropped there, an uncropped photograph is untouched, and a flank
+the wall crosses is a clean cut, the deliberate viewport over a scroll that
+continues downward (owner refinement, 2026-12-31). The
+layout may scale up only within the honest bitmap budget — a bitmap is still never
+rendered larger than its own pixels (invariant 13 stands), nothing is stretched, and
+the wall stays centred across its width so the visible slice is the heart of
+each photograph. This concession applies to the Collections square wall and
+nowhere else.
 
 **Web photo editing (the horizontal-row exception retired):** the owner's reorder and
 hide editing on web now lives inside the gallery picker's Edit mode, so it follows the

@@ -72,8 +72,15 @@ export const catalogue = {
   ],
 }
 
-/** A signed-in session, plan included — the shape the exchange writes. */
-export const session = { token: 'test-session-token', ownerSlug: 'thecontrarian', tier: 'pro' }
+/** A signed-in session, plan included — the shape the exchange writes. The
+ *  token carries valid bearer claims because the desktop decodes them into
+ *  its offline grant after the server verifies the session. */
+const fixtureJwt = () => {
+  const encode = (value: Record<string, unknown>) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const now = Math.floor(Date.now() / 1000) - 10
+  return `${encode({ alg: 'HS256' })}.${encode({ sub: 'offline-account-fixture', iat: now, exp: now + 604800 })}.${'a'.repeat(43)}`
+}
+export const session = { token: fixtureJwt(), ownerSlug: 'thecontrarian', tier: 'pro' }
 
 /** One `plugin:fs|read_dir` answer — the fields `scanLocalDirectory` reads. */
 export type FixtureDirEntry = {
@@ -97,14 +104,26 @@ export type FixtureEventAsset = {
   holdPurpose?: 'thumbnail' | 'viewer'
 }
 
-/** Optional Camera Roll fixture. Supplying it enables only the six event
+/** Optional Camera Roll fixture. Supplying it enables the event and roll
  * commands; an existing spec that omits it keeps the bridge's old answers. */
+export type FixtureRollLab = {
+  ready?: number
+  total?: number
+  searchIds?: string[]
+  holdPrepare?: boolean
+  holdSearch?: boolean
+  failPrepare?: boolean
+  books?: Record<string, unknown>[]
+}
+
 export type FixtureEvents = {
   status?: Partial<RawDumpStatus>
   clusters?: EventCluster[]
   assets?: Record<string, FixtureEventAsset>
   scanHold?: boolean
+  scanProgress?: { done: number; total: number }
   pickCancelled?: boolean
+  rollLab?: FixtureRollLab
 }
 
 export type EventBridgeCall = { command: string; args?: Record<string, unknown> }
@@ -126,6 +145,11 @@ export type EventBridgeControls = {
   pendingEventScanCount(): number
   releaseEventAssets(): void
   releaseEventScans(): void
+  pendingRollPrepareCount(): number
+  pendingRollSearchCount(): number
+  releaseRollPrepare(): void
+  releaseRollSearch(): void
+  setRollSearchIds(ids: string[]): void
 }
 
 type BridgePayload = {
@@ -182,6 +206,20 @@ export const installBridge = (payload: BridgePayload) => {
   let pendingEventScans = 0
   const heldEventAssets: (() => void)[] = []
   const heldEventScans: (() => void)[] = []
+  const rollFixture = fixtureEvents?.rollLab
+  const rollIds = [...new Set(eventClusters.flatMap((cluster) => cluster.itemIds))]
+  let rollReady = rollFixture?.ready ?? 0
+  const rollTotal = rollFixture?.total ?? 12
+  let rollSearchIds = [...(rollFixture?.searchIds ?? rollIds.slice(0, 2))]
+  let rollJournal: {
+    books: Record<string, unknown>[]
+    labels: Record<string, string>
+    eventGroups?: string[][]
+  } = { books: structuredClone(rollFixture?.books ?? []), labels: {}, eventGroups: [] }
+  let pendingRollPrepare = 0
+  let pendingRollSearch = 0
+  const heldRollPrepares: (() => void)[] = []
+  const heldRollSearches: (() => void)[] = []
   const eventLease = (id: string): string => {
     // Init scripts are serialized, so this cannot close over fixtureEventLease.
     let hash = 0x811c9dc5
@@ -194,6 +232,7 @@ export const installBridge = (payload: BridgePayload) => {
     }
   }
   const emitRawDumpChanged = () => deliverEvent('manorama://raw-dump-changed', null)
+  const emitRawDumpProgress = (done: number, total: number) => deliverEvent('manorama://raw-dump-progress', { done, total })
   if (fixtureEvents) {
     ;(window as unknown as Record<string, unknown>).__eventCalls = eventCalls
     ;(window as unknown as Record<string, unknown>).__eventControl = {
@@ -203,6 +242,11 @@ export const installBridge = (payload: BridgePayload) => {
       pendingEventScanCount: () => pendingEventScans,
       releaseEventAssets() { for (const release of heldEventAssets.splice(0)) release() },
       releaseEventScans() { for (const release of heldEventScans.splice(0)) release() },
+      pendingRollPrepareCount: () => pendingRollPrepare,
+      pendingRollSearchCount: () => pendingRollSearch,
+      releaseRollPrepare() { for (const release of heldRollPrepares.splice(0)) release() },
+      releaseRollSearch() { for (const release of heldRollSearches.splice(0)) release() },
+      setRollSearchIds(ids: string[]) { rollSearchIds = [...ids] },
     } satisfies EventBridgeControls
   }
   let nextEventCallback = 1
@@ -272,14 +316,22 @@ export const installBridge = (payload: BridgePayload) => {
       if (cmd === 'write_private_file' || cmd === 'delete_private_file') return null
       if (cmd === 'register_saved_gallery_roots') return null
       if (cmd === 'pick_gallery_root') return null
+      if (cmd === 'roll_lab_retire_import') return null
+      // The real macOS shell pops a native NSMenu here; a browser fixture has
+      // no native menu to show, so it answers the way an unimplementing shell
+      // does — a rejection — and every menu test exercises the web fallback.
+      if (cmd === 'show_choice_menu') throw Error('show_choice_menu is not implemented in the fixture shell')
       if (fixtureEvents) {
         const eventCommand = [
           'get_raw_dump_status',
           'pick_raw_dump_root',
           'clear_raw_dump_root',
+          'set_raw_dump_folder',
+          'remove_raw_dump_folder',
           'scan_raw_dump_events',
           'get_event_asset_image',
           'reveal_event_asset',
+          'roll_lab',
         ].includes(cmd)
         if (eventCommand) eventCalls.push({ command: cmd, args: args ? structuredClone(args) : undefined })
         if (cmd === 'get_raw_dump_status') return structuredClone(eventStatus)
@@ -295,9 +347,84 @@ export const installBridge = (payload: BridgePayload) => {
           emitRawDumpChanged()
           return null
         }
+        if (cmd === 'set_raw_dump_folder') {
+          const id = String(args?.id ?? '')
+          const folders = (eventStatus.folders ?? []).map((folder) =>
+            folder.id === id ? { ...folder, selected: args?.selected === true } : folder)
+          eventStatus = { ...eventStatus, folders }
+          return null
+        }
+        if (cmd === 'remove_raw_dump_folder') {
+          const id = String(args?.id ?? '')
+          const folders = (eventStatus.folders ?? []).filter((folder) => folder.id !== id)
+          eventStatus = { ...eventStatus, folders }
+          return null
+        }
+        if (cmd === 'roll_lab') {
+          const action = String(args?.action ?? '')
+          const scope = 'camera-roll:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+          const records = { journal: 2048 }
+          const withVault = <T extends Record<string, unknown>>(body: T) => ({ ...body, vaultScope: scope, records })
+          const wall = () => ({ stacks: [], covers: [], canUndo: false })
+          if (action === 'open') {
+            return withVault({
+              token: 'synthetic-roll-token',
+              places: [{ key: 1, name: 'Bangkok', ids: rollIds, children: [] }],
+              visits: [{ events: eventClusters.map((cluster) => cluster.id), names: ['Bangkok'], pick: 0, area: 1 }],
+              journal: structuredClone(rollJournal),
+              ready: rollReady,
+              skipped: 0,
+              total: rollTotal,
+              ...wall(),
+            })
+          }
+          if (action === 'prepare') {
+            pendingRollPrepare++
+            try {
+              if (rollFixture?.holdPrepare) await new Promise<void>((resolve) => { heldRollPrepares.push(resolve) })
+              if (rollFixture?.failPrepare) throw new Error('preparation failed by fixture')
+              rollReady = Math.min(rollTotal, rollReady + Math.max(1, Math.ceil(rollTotal / 3)))
+              return withVault({ ready: rollReady, skipped: 0, total: rollTotal })
+            } finally {
+              pendingRollPrepare--
+            }
+          }
+          if (action === 'wall') return wall()
+          if (action === 'search') {
+            pendingRollSearch++
+            try {
+              if (rollFixture?.holdSearch) await new Promise<void>((resolve) => { heldRollSearches.push(resolve) })
+              return { ids: [...rollSearchIds] }
+            } finally {
+              pendingRollSearch--
+            }
+          }
+          if (action === 'save') {
+            if (typeof args?.deleteBook === 'string') {
+              rollJournal = {
+                ...rollJournal,
+                books: rollJournal.books.filter((existing) => existing.id !== args.deleteBook),
+              }
+            }
+            if (args?.book && typeof args.book === 'object' && !Array.isArray(args.book)) {
+              const book = structuredClone(args.book) as Record<string, unknown>
+              rollJournal = {
+                ...rollJournal,
+                books: [book, ...rollJournal.books.filter((existing) => existing.id !== book.id)],
+              }
+            }
+            if (Array.isArray(args?.eventGroups)) {
+              rollJournal = { ...rollJournal, eventGroups: structuredClone(args.eventGroups) as string[][] }
+            }
+            return withVault({ journal: structuredClone(rollJournal) })
+          }
+          if (action === 'stack') return withVault(wall())
+          throw new Error(`Unsupported synthetic roll_lab action ${action}`)
+        }
         if (cmd === 'scan_raw_dump_events') {
           pendingEventScans++
           try {
+            if (fixtureEvents.scanProgress) emitRawDumpProgress(fixtureEvents.scanProgress.done, fixtureEvents.scanProgress.total)
             if (fixtureEvents.scanHold) await new Promise<void>((resolve) => { heldEventScans.push(resolve) })
             if (!eventStatus.configured || !eventStatus.isAvailable) return { clusters: [], screenshotCount: 0, rootPath: null }
             eventStatus = { ...eventStatus, eventCount: eventClusters.length, lastIndexedAt: Date.now() }

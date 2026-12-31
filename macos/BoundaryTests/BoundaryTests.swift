@@ -212,6 +212,30 @@ final class BoundaryTests {
         // in both cases, so this is reported, not asserted.
         print("INFO  startAccessingSecurityScopedResource → \(scopeStarted) (false = unsandboxed, access is implicit)")
 
+        let renameFixture = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("manorama-rename-scope-\(UUID().uuidString)")
+        let renamedFixture = renameFixture.deletingLastPathComponent()
+            .appendingPathComponent("\(renameFixture.lastPathComponent)-renamed")
+        try? FileManager.default.createDirectory(at: renameFixture, withIntermediateDirectories: true)
+        let renameStoreFile = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("manorama-rename-store-\(UUID().uuidString).json")
+        let renameStore = FolderStore(fileURL: renameStoreFile)
+        if let renameEntry = renameStore.add(folder: renameFixture) {
+            let beforeRename = renameStore.startAccess(renameEntry)
+            try? FileManager.default.moveItem(at: renameFixture, to: renamedFixture)
+            let afterRename = renameStore.startAccess(renameEntry)
+            let beforePath = beforeRename?.path
+            let afterPath = afterRename?.path
+            check("a folder renamed while running resolves through its bookmark",
+                  beforePath?.hasSuffix(renameFixture.lastPathComponent) == true
+                      && afterPath == beforePath.map { $0 + "-renamed" },
+                  "before=\(beforePath ?? "nil") after=\(afterPath ?? "nil")")
+        } else {
+            check("a folder renamed while running resolves through its bookmark", false, "folder could not be added")
+        }
+        try? FileManager.default.removeItem(at: renamedFixture)
+        try? FileManager.default.removeItem(at: renameStoreFile)
+
         // --- 3. Media resolution ----------------------------------------
         let bundleRoot = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("manorama-bundle-\(UUID().uuidString)")
@@ -807,6 +831,30 @@ final class BoundaryTests {
         check("ingestion opens a header for every file whose bytes are on this disk",
               allIngested.count == fixtures.count
                   && allIngested.allSatisfy { $0.headerWasOpened && $0.item != nil })
+        if let firstWalked = walked?.first {
+            let repeated = (0..<130).map { _ in firstWalked }
+            var progress: [(done: Int, total: Int)] = []
+            let many = try? FolderDumpScanner.ingestMany(repeated, onProgress: { done, total in
+                progress.append((done, total))
+            })
+            let monotonic = progress.enumerated().allSatisfy { index, sample in
+                index == 0 || sample.done >= progress[index - 1].done
+            }
+            check("ingestMany progress is monotonic to the total",
+                  many?.count == repeated.count && monotonic && progress.last?.done == repeated.count
+                      && progress.allSatisfy { $0.total == repeated.count && $0.done <= $0.total },
+                  "samples=\(progress.count) last=\(String(describing: progress.last))")
+        } else {
+            check("ingestMany progress is monotonic to the total", false, "no walked fixture")
+        }
+        let cancelConfig = dumpConfig.appendingPathComponent("cancelled-scan-config", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cancelConfig, withIntermediateDirectories: true)
+        let cancelStore = RawDumpEventStore(configDir: cancelConfig)
+        let cancelled = try? cancelStore.scan(root: dumpRoot, deviceId: "boundary-device",
+            sourceId: "boundary-source", label: "Boundary Dump", force: false,
+            shouldContinue: { false })
+        check("a cancelled scan writes nothing",
+              cancelled == nil && !FileManager.default.fileExists(atPath: cancelStore.indexURL.path))
 
         /* 8b′. The optional visual pass, run for real rather than stubbed.
          * The engine's own suite proves what an opinion does to a boundary —
@@ -946,6 +994,10 @@ final class BoundaryTests {
         _ = coldStore.summary()
         check("three status polls decode the cache once", coldStore.summaryDecodes == 1,
               "decodes=\(coldStore.summaryDecodes)")
+        _ = coldStore.itemCountsByNamespace(knownNamespaces: [""])
+        _ = coldStore.itemCountsByNamespace(knownNamespaces: [""])
+        check("folder status counts share the memoised decode", coldStore.summaryDecodes == 1,
+              "decodes=\(coldStore.summaryDecodes)")
         check("status knows what the cache knows", coldStore.summary().eventCount == (afterLoss?.report.eventCount ?? -2)
               && coldStore.summary().lastIndexedAt != nil)
 
@@ -1045,6 +1097,27 @@ final class BoundaryTests {
                       "path": dumpRoot.path,
                       "itemIds": [],
                   ]) != nil)
+            check("show_choice_menu refuses missing arguments",
+                  invokeError("show_choice_menu", [:]) != nil)
+            check("show_choice_menu refuses malformed items and coordinates",
+                  invokeError("show_choice_menu", ["items": ["Open", 7], "x": Double.nan, "y": 10.0]) != nil)
+            check("show_choice_menu refuses a menu without a selectable item",
+                  invokeError("show_choice_menu", ["items": [NSNull()], "x": 10.0, "y": 10.0]) != nil)
+
+            /* The menu point conversion: the page speaks CSS pixels and
+             * the WKWebView is flipped, so y must pass through unchanged —
+             * inverting it against the bounds height mirrors the menu
+             * vertically. An unflipped host still gets the inversion. */
+            let flippedPoint = NativeBridge.choiceMenuPoint(cssX: 10.0, cssY: 20.0, scale: 2.0, boundsHeight: 500.0, isFlipped: true)
+            check("a flipped web view keeps the CSS y unchanged",
+                  flippedPoint.x == 20.0 && flippedPoint.y == 40.0,
+                  "point=\(flippedPoint)")
+            let unflippedPoint = NativeBridge.choiceMenuPoint(cssX: 10.0, cssY: 20.0, scale: 2.0, boundsHeight: 500.0, isFlipped: false)
+            check("an unflipped host inverts the CSS y",
+                  unflippedPoint.x == 20.0 && unflippedPoint.y == 460.0,
+                  "point=\(unflippedPoint)")
+            check("a real WKWebView is flipped",
+                  WKWebView().isFlipped)
 
             // The ownership probe is metadata-only evidence for offline
             // enrollment. It must answer the committed order exactly, and
@@ -1361,6 +1434,541 @@ final class BoundaryTests {
             _ = invoke("delete_private_file", ["name": "catalogue.json"])
         }
 
+        // --- Multi-folder bridge commands ---------------------------------
+        MainActor.assumeIsolated {
+            let multiConfig = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("manorama-multi-config-\(UUID().uuidString)", isDirectory: true)
+            let multiFixture = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("manorama-multi-dump-\(UUID().uuidString)", isDirectory: true)
+            let multiA = multiFixture.appendingPathComponent("A", isDirectory: true)
+            let multiB = multiFixture.appendingPathComponent("B", isDirectory: true)
+            let destination = multiFixture.appendingPathComponent("destination", isDirectory: true)
+            try? FileManager.default.createDirectory(at: multiA, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: multiB, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            for root in [multiA, multiB] {
+                _ = BoundaryTests.writeDumpPhoto(
+                    in: root, at: "same/photo.jpg", captured: "2026:03:14 18:30:00",
+                    offset: "+05:30", gps: pune, camera: true
+                )
+            }
+            let multiStore = FolderStore(fileURL: multiConfig.appendingPathComponent("folders.json"), configDir: multiConfig)
+            guard let entryA = multiStore.add(folder: multiA),
+                  let entryB = multiStore.add(folder: multiB),
+                  let rootA = try? EventAssetSupport.openRoot(multiA, expected: nil),
+                  let rootB = try? EventAssetSupport.openRoot(multiB, expected: nil) else {
+                check("multi-folder bridge fixture was created", false)
+                return
+            }
+            check("the first declaration keeps the bare namespace",
+                  multiStore.markRawDump(entryA.id, identity: rootA.identity)
+                      && multiStore.rawDumpAnchor?.id == entryA.id)
+            check("the second declaration receives its own namespace",
+                  multiStore.markRawDump(entryB.id, identity: rootB.identity)
+                      && multiStore.entries.first(where: { $0.id == entryB.id })?.rawDumpNamespace == entryB.id.uuidString.lowercased())
+            let multiIndexStore = RawDumpEventStore(configDir: multiConfig)
+            let namespaceB = entryB.id.uuidString.lowercased()
+            var scanError: String?
+            do {
+                _ = try multiIndexStore.scan(
+                    sources: [
+                        RawDumpScanSource(entryId: entryA.id, namespace: "", root: rootA, label: entryA.name),
+                        RawDumpScanSource(entryId: entryB.id, namespace: namespaceB, root: rootB, label: entryB.name),
+                    ],
+                    declaredNamespaces: ["", namespaceB], deviceId: "boundary-device",
+                    sourceId: entryA.id.uuidString, label: "2 folders", force: true)
+            } catch {
+                scanError = String(describing: error)
+            }
+            check("the two-folder fixture scan succeeds",
+                  scanError == nil && multiIndexStore.readIndex()?.itemCache.count == 2,
+                  "error=\(String(describing: scanError)) items=\(multiIndexStore.readIndex()?.itemCache.keys.sorted() ?? [])")
+
+            var bridge = NativeBridge(folderStore: multiStore, grantedRoots: GrantedRoots(), configDir: multiConfig)
+            var page = RecordingBridgeWebView()
+            bridge.webView = page
+            var commandID = 10_000
+            @MainActor func invoke(_ cmd: String, _ args: [String: Any] = [:]) -> Any? {
+                commandID += 1
+                let id = commandID
+                bridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while page.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return page.replies[id]?["value"]
+            }
+            @MainActor func invokeError(_ cmd: String, _ args: [String: Any] = [:]) -> String? {
+                commandID += 1
+                let id = commandID
+                bridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while page.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                let reply = page.replies[id]
+                return reply?["ok"] as? Bool == false ? (reply?["error"] as? String) : nil
+            }
+            @MainActor func invokeOk(_ cmd: String, _ args: [String: Any] = [:]) -> Bool {
+                commandID += 1
+                let id = commandID
+                bridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                let deadline = Date().addingTimeInterval(5)
+                while page.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return page.replies[id]?["ok"] as? Bool == true
+            }
+            _ = invoke("library_online", ["online": true])
+            let status = invoke("get_raw_dump_status") as? [String: Any]
+            let folders = status?["folders"] as? [[String: Any]] ?? []
+            check("status reports every declared folder",
+                  folders.count == 2
+                      && folders.contains { $0["id"] as? String == entryA.id.uuidString && $0["selected"] as? Bool == true }
+                      && folders.contains { $0["id"] as? String == entryB.id.uuidString && $0["itemCount"] as? Int == 1 })
+            check("multi-folder status labels the set without exposing a root path",
+                  status?["label"] as? String == "2 folders" && status?["rootPath"] == nil)
+
+            let bareID = "same/photo.jpg"
+            let otherID = namespaceB + "/same/photo.jpg"
+            let images = (invoke("get_event_asset_image", ["ids": [bareID, otherID], "purpose": "thumbnail"]) as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            check("same-named photographs from two folders resolve and serve separately",
+                  images.count == 2
+                      && images.allSatisfy { ($0["url"] as? String)?.hasPrefix("manorama-event://") == true && $0["state"] as? String == "ready" }
+                      && Set(images.compactMap { $0["id"] as? String }) == Set([bareID, otherID]),
+                  "items=\(images)")
+            let inactiveImage = (invoke("get_event_asset_image", ["ids": [namespaceB + "/missing.jpg"], "purpose": "thumbnail"]) as? [String: Any])?["items"] as? [[String: Any]]
+            check("an unresolved namespaced id answers missing rather than failing the batch",
+                  inactiveImage?.count == 1 && inactiveImage?[0]["state"] as? String == "missing")
+
+            check("copying into a declared Camera Roll folder is refused",
+                  invokeError("copy_event_assets", ["ids": [bareID], "parentPath": multiA.path, "folderName": "copied"])?
+                      .contains("inside a Camera Roll folder") == true)
+            _ = multiStore.add(folder: destination)
+            let copy = invoke("copy_event_assets", ["ids": [bareID, otherID], "parentPath": destination.path, "folderName": "copied"]) as? [String: Any]
+            let copyRoot = copy?["rootPath"] as? String
+            let copiedFiles = copyRoot.flatMap { try? FileManager.default.contentsOfDirectory(atPath: $0) } ?? []
+            check("copy gathers originals from two active folders",
+                  copy?["copied"] as? Int == 2 && copiedFiles.count == 2,
+                  "copy=\(String(describing: copy)) files=\(copiedFiles)")
+
+            check("folder toggle commands reject an unknown id",
+                  invokeError("set_raw_dump_folder", ["id": UUID().uuidString, "selected": false]) != nil
+                      && invokeError("remove_raw_dump_folder", ["id": UUID().uuidString]) != nil)
+            check("a folder can be switched off and on",
+                  invokeOk("set_raw_dump_folder", ["id": entryB.id.uuidString, "selected": false])
+                      && invokeOk("set_raw_dump_folder", ["id": entryB.id.uuidString, "selected": true]))
+            check("the watcher covers every selected dump root",
+                  Set(bridge.rawDumpWatchedRoots) == Set([multiA.standardizedFileURL.path, multiB.standardizedFileURL.path]),
+                  "watched=\(bridge.rawDumpWatchedRoots)")
+
+            let indexBeforeReplacement = try? Data(contentsOf: multiIndexStore.indexURL)
+            try? FileManager.default.removeItem(at: multiB)
+            try? FileManager.default.createDirectory(at: multiB, withIntermediateDirectories: true)
+            _ = BoundaryTests.writeDumpPhoto(
+                in: multiB, at: "same/photo.jpg", captured: "2026:03:14 18:30:00",
+                offset: "+05:30", gps: pune, camera: true
+            )
+            let replacementStatus = invoke("get_raw_dump_status") as? [String: Any]
+            let replacementRow = (replacementStatus?["folders"] as? [[String: Any]])?.first { $0["id"] as? String == entryB.id.uuidString }
+            check("a different inode at a declared path needs reselection and keeps the index",
+                  replacementRow?["needsReselection"] as? Bool == true
+                      && replacementRow?["isAvailable"] as? Bool == false
+                      && (try? Data(contentsOf: multiIndexStore.indexURL)) == indexBeforeReplacement,
+                  "row=\(String(describing: replacementRow))")
+            bridge = NativeBridge(folderStore: multiStore, grantedRoots: GrantedRoots(), configDir: multiConfig, seededRawDumpPath: multiB.path)
+            page = RecordingBridgeWebView()
+            bridge.webView = page
+            let repick = invoke("pick_raw_dump_root") as? [String: Any]
+            let repickedStatus = invoke("get_raw_dump_status") as? [String: Any]
+            let repickedRow = (repickedStatus?["folders"] as? [[String: Any]])?.first { $0["id"] as? String == entryB.id.uuidString }
+            check("re-picking a replaced folder re-pins it without replacing the other folder",
+                  repick?["label"] as? String == entryB.name
+                      && repickedRow?["needsReselection"] as? Bool == false
+                      && repickedRow?["isAvailable"] as? Bool == true
+                      && (repickedStatus?["folders"] as? [[String: Any]])?.count == 2,
+                  "pick=\(String(describing: repick)) row=\(String(describing: repickedRow))")
+
+            let nested = multiA.appendingPathComponent("nested", isDirectory: true)
+            try? FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            for (path, expected) in [
+                (nested.path, "already included"),
+                (multiFixture.path, "contains"),
+            ] {
+                bridge = NativeBridge(folderStore: multiStore, grantedRoots: GrantedRoots(), configDir: multiConfig, seededRawDumpPath: path)
+                page = RecordingBridgeWebView()
+                bridge.webView = page
+                let refusal = invokeError("pick_raw_dump_root")
+                check("nested or parent dump declaration is rejected",
+                      refusal?.contains(expected) == true,
+                      "path=\(path) error=\(String(describing: refusal))")
+            }
+            let alias = multiFixture.appendingPathComponent("alias-to-a")
+            try? FileManager.default.removeItem(at: alias)
+            try? FileManager.default.createSymbolicLink(at: alias, withDestinationURL: multiA)
+            bridge = NativeBridge(folderStore: multiStore, grantedRoots: GrantedRoots(), configDir: multiConfig, seededRawDumpPath: alias.path)
+            page = RecordingBridgeWebView()
+            bridge.webView = page
+            let aliasRefusal = invokeError("pick_raw_dump_root")
+            check("a symlink alias of a declared dump is already included",
+                  aliasRefusal?.contains("already included") == true,
+                  "error=\(String(describing: aliasRefusal))")
+
+            let pruneIndexStore = RawDumpEventStore(configDir: multiConfig.appendingPathComponent("prune-config", isDirectory: true))
+            let freshRootB = try! EventAssetSupport.openRoot(multiB, expected: nil)
+            _ = try? pruneIndexStore.scan(
+                sources: [
+                    RawDumpScanSource(entryId: entryA.id, namespace: "", root: rootA, label: entryA.name),
+                    RawDumpScanSource(entryId: entryB.id, namespace: namespaceB, root: freshRootB, label: entryB.name),
+                ],
+                declaredNamespaces: ["", namespaceB], deviceId: "boundary-device",
+                sourceId: entryA.id.uuidString, label: "unchanged label", force: true)
+            try? pruneIndexStore.pruneNamespaces([namespaceB], known: [""])
+            let prunedBeforeRescan = pruneIndexStore.readIndex()
+            let eventsAfterPrune = prunedBeforeRescan?.events.flatMap(\.itemIds) ?? []
+            let regrouped = try? pruneIndexStore.scan(
+                sources: [RawDumpScanSource(entryId: entryA.id, namespace: "", root: rootA, label: entryA.name)],
+                declaredNamespaces: [""], deviceId: "boundary-device",
+                sourceId: entryA.id.uuidString, label: "unchanged label", force: false)
+            check("pruning strips removed ids from events and forces regrouping without rereading headers",
+                  prunedBeforeRescan?.groupingVersion == nil
+                      && !eventsAfterPrune.contains(otherID)
+                      && regrouped?.report.metadataReadCount == 0
+                      && regrouped?.report.clusters.flatMap(\.itemIds).contains(bareID) == true,
+                  "version=\(String(describing: prunedBeforeRescan?.groupingVersion)) events=\(eventsAfterPrune) reads=\(String(describing: regrouped?.report.metadataReadCount))")
+
+            check("removing one folder succeeds",
+                  invokeOk("remove_raw_dump_folder", ["id": entryB.id.uuidString]))
+            let afterRemoval = invoke("get_raw_dump_status") as? [String: Any]
+            let remainingRows = (afterRemoval?["folders"] as? [[String: Any]]) ?? []
+            let pruned = multiIndexStore.readIndex()
+            check("removal leaves one configured folder and prunes only the removed namespace",
+                  remainingRows.count == 1 && remainingRows[0]["id"] as? String == entryA.id.uuidString
+                      && pruned?.itemCache[bareID] != nil
+                      && pruned?.itemCache[otherID] == nil
+                      && pruned?.parked?[otherID] == nil,
+                  "rows=\(remainingRows) keys=\(pruned?.itemCache.keys.sorted() ?? []) parked=\(pruned?.parked?.keys.sorted() ?? [])")
+            check("the removed folder grant and files survive removal",
+                  multiStore.entries.contains { $0.id == entryB.id }
+                      && FileManager.default.fileExists(atPath: multiB.appendingPathComponent("same/photo.jpg").path))
+            try? FileManager.default.removeItem(at: multiConfig)
+            try? FileManager.default.removeItem(at: multiFixture)
+        }
+
+
+        // --- Removal and clear racing an in-flight scan --------------------
+        MainActor.assumeIsolated {
+            let raceConfig = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("manorama-race-config-\(UUID().uuidString)", isDirectory: true)
+            let raceFixture = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("manorama-race-dump-\(UUID().uuidString)", isDirectory: true)
+            let raceA = raceFixture.appendingPathComponent("A", isDirectory: true)
+            let raceB = raceFixture.appendingPathComponent("B", isDirectory: true)
+            try? FileManager.default.createDirectory(at: raceA, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: raceB, withIntermediateDirectories: true)
+            let seededA = BoundaryTests.writeDumpPhoto(
+                in: raceA, at: "same/photo.jpg", captured: "2026:03:14 18:30:00",
+                offset: "+05:30", gps: pune, camera: true)
+            let seededB = BoundaryTests.writeDumpPhoto(
+                in: raceB, at: "same/photo.jpg", captured: "2026:03:14 18:30:01",
+                offset: "+05:30", gps: pune, camera: true)
+            var bulkReady = seededA && seededB
+            for (root, prefix) in [(raceA, "a"), (raceB, "b")] {
+                let source = root.appendingPathComponent("same/photo.jpg")
+                let bulkCount = prefix == "a" ? 2000 : 400
+                for index in 0..<bulkCount {
+                    let destination = root.appendingPathComponent("bulk/\(prefix)\(index).jpg", isDirectory: false)
+                    do {
+                        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        if !FileManager.default.fileExists(atPath: destination.path) {
+                            do {
+                                try FileManager.default.linkItem(at: source, to: destination)
+                            } catch {
+                                try FileManager.default.copyItem(at: source, to: destination)
+                            }
+                        }
+                    } catch { bulkReady = false }
+                }
+            }
+            check("the removal race fixture was created", bulkReady)
+            if bulkReady {
+                let raceStore = FolderStore(fileURL: raceConfig.appendingPathComponent("folders.json"), configDir: raceConfig)
+                if let entryA = raceStore.add(folder: raceA),
+                   let entryB = raceStore.add(folder: raceB),
+                   let rootA = try? EventAssetSupport.openRoot(raceA, expected: nil),
+                   let rootB = try? EventAssetSupport.openRoot(raceB, expected: nil) {
+                    _ = raceStore.markRawDump(entryA.id, identity: rootA.identity)
+                    _ = raceStore.markRawDump(entryB.id, identity: rootB.identity)
+                    let namespaceB = entryB.id.uuidString.lowercased()
+                    let raceIndexStore = RawDumpEventStore(configDir: raceConfig)
+                    _ = try? raceIndexStore.scan(
+                        sources: [
+                            RawDumpScanSource(entryId: entryA.id, namespace: "", root: rootA, label: entryA.name),
+                            RawDumpScanSource(entryId: entryB.id, namespace: namespaceB, root: rootB, label: entryB.name),
+                        ],
+                        declaredNamespaces: ["", namespaceB], deviceId: "boundary-device",
+                        sourceId: entryA.id.uuidString, label: "2 folders", force: true)
+                    let raceBridge = NativeBridge(folderStore: raceStore, grantedRoots: GrantedRoots(), configDir: raceConfig, seededDeviceId: "boundary-device")
+                    let racePage = RecordingBridgeWebView()
+                    raceBridge.webView = racePage
+                    @MainActor func post(_ id: Int, _ cmd: String, _ args: [String: Any] = [:]) {
+                        raceBridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+                    }
+                    @MainActor func wait(_ id: Int, _ seconds: TimeInterval = 15) -> [String: Any]? {
+                        let deadline = Date().addingTimeInterval(seconds)
+                        while racePage.replies[id] == nil && Date() < deadline {
+                            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                        }
+                        return racePage.replies[id]
+                    }
+                    @MainActor func spin(_ seconds: TimeInterval) {
+                        let deadline = Date().addingTimeInterval(seconds)
+                        while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                    }
+
+                    post(40_001, "scan_raw_dump_events", ["force": true])
+                    spin(0.03)
+                    post(40_002, "remove_raw_dump_folder", ["id": entryB.id.uuidString])
+                    post(40_003, "device_kind")
+                    spin(0.05)
+                    // The scan may already have replied: removal bumps the
+                    // configuration revision, and a cancelled scan is meant
+                    // to end promptly. What must never happen is the main
+                    // actor stuck behind scanLock — device_kind, posted after
+                    // the removal, answering while removal is still working
+                    // is the evidence.
+                    check("removal does not block the main actor behind an in-flight scan",
+                          racePage.replies[40_003] != nil,
+                          "scan=\(racePage.replies[40_001] != nil) remove=\(racePage.replies[40_002] != nil) kind=\(racePage.replies[40_003] != nil)")
+                    let removalReply = wait(40_002)
+                    let scanReply = wait(40_001)
+                    // The posts above are sequential synchronous main-actor
+                    // calls, so a removal stuck behind scanLock would merely
+                    // delay device_kind and the check above could pass anyway.
+                    // The scan reply is what discriminates: a removal that
+                    // runs promptly bumps the configuration revision and the
+                    // in-flight scan dies with the folders-changed error; a
+                    // removal that waited behind scanLock lets the scan
+                    // finish naturally, and it replies success instead.
+                    let scanCancelled = (scanReply?["ok"] as? Bool == false)
+                        && ((scanReply?["error"] as? String) ?? (scanReply?["message"] as? String) ?? "").contains("changed during the scan")
+                    check("the in-flight scan is cancelled by the removal rather than completed ahead of it",
+                          scanCancelled,
+                          "scanReply=\(String(describing: scanReply))")
+                    let raceIndex = raceIndexStore.readIndex()
+                    let removedID = namespaceB + "/bulk/b0.jpg"
+                    check("removal racing an in-flight scan leaves active rows and no removed rows",
+                          removalReply?["ok"] as? Bool == true
+                              && raceIndex?.itemCache["same/photo.jpg"] != nil
+                              && raceIndex?.itemCache[removedID] == nil
+                              && raceIndex?.parked?[removedID] == nil
+                              && !(raceIndex?.events.flatMap(\.itemIds) ?? []).contains(removedID),
+                          "reply=\(String(describing: removalReply)) keys=\(raceIndex?.itemCache.count ?? -1)")
+
+                    post(40_011, "scan_raw_dump_events", ["force": true])
+                    spin(0.03)
+                    post(40_012, "clear_raw_dump_root")
+                    post(40_013, "device_kind")
+                    spin(0.05)
+                    check("clearing the last folder does not block the main actor behind an in-flight scan",
+                          racePage.replies[40_013] != nil,
+                          "scan=\(racePage.replies[40_011] != nil) clear=\(racePage.replies[40_012] != nil) kind=\(racePage.replies[40_013] != nil)")
+                    let clearReply = wait(40_012)
+                    let clearScanReply = wait(40_011)
+                    let clearScanCancelled = (clearScanReply?["ok"] as? Bool == false)
+                        && ((clearScanReply?["error"] as? String) ?? (clearScanReply?["message"] as? String) ?? "").contains("changed during the scan")
+                    check("the in-flight scan is cancelled by the clear rather than completed ahead of it",
+                          clearScanCancelled,
+                          "scanReply=\(String(describing: clearScanReply))")
+                    check("clearing the last folder racing an in-flight scan leaves no index behind",
+                          clearReply?["ok"] as? Bool == true && raceIndexStore.readIndex() == nil,
+                          "reply=\(String(describing: clearReply))")
+                } else {
+                    check("the removal race folders were declared", false)
+                }
+            }
+            try? FileManager.default.removeItem(at: raceConfig)
+            try? FileManager.default.removeItem(at: raceFixture)
+        }
+
+        // --- External-volume offline parking and remount identity ----------
+        MainActor.assumeIsolated {
+            let work = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("manorama-volume-boundary-\(UUID().uuidString)", isDirectory: true)
+            let mountPoint = work.appendingPathComponent("mount", isDirectory: true)
+            let spareMountPoint = work.appendingPathComponent("spare-mount", isDirectory: true)
+            let image = work.appendingPathComponent("roll.dmg")
+            let spareImage = work.appendingPathComponent("spare.dmg")
+            func hdiutil(_ arguments: [String]) -> (Int32, String) {
+                BoundaryTests.process("/usr/bin/hdiutil", arguments)
+            }
+            func detach(_ mount: URL) {
+                _ = hdiutil(["detach", mount.path, "-force", "-quiet"])
+            }
+            defer {
+                detach(mountPoint)
+                detach(spareMountPoint)
+                try? FileManager.default.removeItem(at: work)
+            }
+            try? FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: spareMountPoint, withIntermediateDirectories: true)
+            let fixtureReady = hdiutil(["create", "-size", "16m", "-fs", "APFS", "-volname", "ManoramaBoundaryRoll", "-type", "UDIF", "-quiet", image.path]).0 == 0
+                && hdiutil(["create", "-size", "16m", "-fs", "APFS", "-volname", "ManoramaBoundarySpare", "-type", "UDIF", "-quiet", spareImage.path]).0 == 0
+                && hdiutil(["attach", "-nobrowse", "-mountpoint", mountPoint.path, image.path, "-quiet"]).0 == 0
+            let volumeDump = mountPoint.appendingPathComponent("Dump", isDirectory: true)
+            let localDump = work.appendingPathComponent("Local", isDirectory: true)
+            try? FileManager.default.createDirectory(at: volumeDump, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: localDump, withIntermediateDirectories: true)
+            let photosReady = BoundaryTests.writeDumpPhoto(
+                in: volumeDump, at: "vol/photo.jpg", captured: "2026:03:14 18:30:00",
+                offset: "+05:30", gps: pune, camera: true
+            ) && BoundaryTests.writeDumpPhoto(
+                in: localDump, at: "local/photo.jpg", captured: "2026:03:14 18:31:00",
+                offset: "+05:30", gps: pune, camera: true
+            )
+            check("the external-volume fixture was created", fixtureReady && photosReady)
+            guard fixtureReady && photosReady else { return }
+            let volumeConfig = work.appendingPathComponent("config", isDirectory: true)
+            let volumeStore = FolderStore(fileURL: volumeConfig.appendingPathComponent("folders.json"), configDir: volumeConfig)
+            guard let localEntry = volumeStore.add(folder: localDump),
+                  let volumeEntry = volumeStore.add(folder: volumeDump) else {
+                check("the external-volume folders were declared", false)
+                return
+            }
+            func scanOutcome(includeVolume: Bool, store: RawDumpEventStore, namespace: String) -> RawDumpScanOutcome? {
+                guard let localRoot = try? EventAssetSupport.openRoot(localDump, expected: nil) else { return nil }
+                var sources = [RawDumpScanSource(entryId: localEntry.id, namespace: "", root: localRoot, label: localEntry.name)]
+                if includeVolume {
+                    guard let volumeRoot = try? EventAssetSupport.openRoot(volumeDump, expected: nil) else { return nil }
+                    sources.append(RawDumpScanSource(entryId: volumeEntry.id, namespace: namespace, root: volumeRoot, label: volumeEntry.name))
+                }
+                return try? store.scan(
+                    sources: sources, declaredNamespaces: ["", namespace], deviceId: "volume-device",
+                    sourceId: localEntry.id.uuidString, label: "volume fixture", force: false)
+            }
+            let initialVolumeIdentity = try? EventAssetSupport.openRoot(volumeDump, expected: nil).identity
+            let initialLocalIdentity = try? EventAssetSupport.openRoot(localDump, expected: nil).identity
+            let volumeUUID = (try? volumeDump.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
+            check("the external-volume pins carry one inode and the volume UUID",
+                  initialVolumeIdentity != nil && initialLocalIdentity != nil && volumeUUID != nil)
+            guard let initialVolumeIdentity, let initialLocalIdentity, let volumeUUID else { return }
+            let marked = volumeStore.markRawDump(localEntry.id, identity: initialLocalIdentity)
+                && volumeStore.markRawDump(volumeEntry.id, identity: initialVolumeIdentity, volume: volumeUUID)
+            let volumeNamespace = volumeEntry.id.uuidString.lowercased()
+            let volumeID = volumeNamespace + "/vol/photo.jpg"
+            let volumeIndexStore = RawDumpEventStore(configDir: volumeConfig)
+            let combinedScan = scanOutcome(includeVolume: true, store: volumeIndexStore, namespace: volumeNamespace)
+            check("the external-volume folder scans beside the local folder",
+                  marked && combinedScan != nil && volumeIndexStore.readIndex()?.itemCache[volumeID] != nil,
+                  "keys=\(volumeIndexStore.readIndex()?.itemCache.keys.sorted() ?? [])")
+
+            let detachedBridge = NativeBridge(folderStore: volumeStore, grantedRoots: GrantedRoots(), configDir: volumeConfig)
+            let detachedPage = RecordingBridgeWebView()
+            detachedBridge.webView = detachedPage
+            @MainActor func volumePost(_ id: Int, _ cmd: String, _ args: [String: Any] = [:]) {
+                detachedBridge.handle(["type": "invoke", "id": id, "cmd": cmd, "args": args])
+            }
+            @MainActor func volumeWait(_ id: Int, _ seconds: TimeInterval = 5) -> [String: Any]? {
+                let deadline = Date().addingTimeInterval(seconds)
+                while detachedPage.replies[id] == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return detachedPage.replies[id]
+            }
+            @MainActor func volumeSpin(_ seconds: TimeInterval) {
+                let deadline = Date().addingTimeInterval(seconds)
+                while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            }
+            @MainActor func postVolumeNotification(_ name: Notification.Name) {
+                NSWorkspace.shared.notificationCenter.post(
+                    name: name, object: NSWorkspace.shared,
+                    userInfo: [NSWorkspace.volumeURLUserInfoKey: mountPoint])
+            }
+            @MainActor func volumeEmissions() -> Int {
+                detachedPage.emissions.filter { $0.contains("volumes") }.count
+            }
+            volumePost(30_000, "plugin:event|listen", ["event": NativeBridge.rawDumpChangedEvent, "handler": 1])
+            _ = volumeWait(30_000)
+            volumePost(30_010, "get_event_asset_image", ["ids": [volumeID], "purpose": "thumbnail"])
+            let volumeImage = volumeWait(30_010)
+            let volumeItems = (volumeImage?["value"] as? [String: Any])?["items"] as? [[String: Any]]
+            check("an external-volume lease is issued before willUnmount",
+                  volumeItems?.first?["state"] as? String == "ready",
+                  "reply=\(String(describing: volumeImage))")
+            postVolumeNotification(NSWorkspace.willUnmountNotification)
+            volumeSpin(0.2)
+            check("willUnmount drops the external folder's security scope bookkeeping",
+                  !volumeStore.hasOpenScope(volumeEntry.id))
+            let unforcedDetach = hdiutil(["detach", mountPoint.path, "-quiet"]).0 == 0
+            check("willUnmount revokes leases so the volume ejects without force",
+                  unforcedDetach,
+                  "hdiutil would not detach the populated test volume without -force")
+            if !unforcedDetach { detach(mountPoint) }
+            let beforeUnmountEmissions = volumeEmissions()
+            postVolumeNotification(NSWorkspace.didUnmountNotification)
+            volumeSpin(0.25)
+            check("didUnmount on the workspace center emits a volumes change",
+                  volumeEmissions() > beforeUnmountEmissions,
+                  "before=\(beforeUnmountEmissions) after=\(volumeEmissions()) emissions=\(detachedPage.emissions)")
+
+            volumePost(30_001, "get_raw_dump_status")
+            var deadline = Date().addingTimeInterval(5)
+            while detachedPage.replies[30_001] == nil && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            let detachedRows = (detachedPage.replies[30_001]?["value"] as? [String: Any])?["folders"] as? [[String: Any]]
+            let detachedRow = detachedRows?.first { $0["id"] as? String == volumeEntry.id.uuidString }
+            check("an unmounted external folder is offline without needing reselection",
+                  detachedRow?["isAvailable"] as? Bool == false && detachedRow?["needsReselection"] as? Bool == false,
+                  "row=\(String(describing: detachedRow))")
+            volumePost(30_003, "get_event_asset_image", ["ids": ["local/photo.jpg", volumeID], "purpose": "thumbnail"])
+            let mixedItems = ((volumeWait(30_003)?["value"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
+            check("an unmounted folder answers missing without failing the connected folder's batch",
+                  mixedItems.count == 2
+                      && mixedItems[0]["state"] as? String == "ready"
+                      && mixedItems[1]["state"] as? String == "missing",
+                  "items=\(mixedItems)")
+            let activeScan = scanOutcome(includeVolume: false, store: volumeIndexStore, namespace: volumeNamespace)
+            let parkedIndex = volumeIndexStore.readIndex()
+            check("an offline folder parks while the other folder keeps working",
+                  activeScan != nil
+                      && parkedIndex?.itemCache["local/photo.jpg"] != nil
+                      && parkedIndex?.itemCache[volumeID] == nil
+                      && parkedIndex?.parked?[volumeID] != nil,
+                  "keys=\(parkedIndex?.itemCache.keys.sorted() ?? []) parked=\(parkedIndex?.parked?.keys.sorted() ?? [])")
+
+            _ = hdiutil(["attach", "-nobrowse", "-mountpoint", spareMountPoint.path, spareImage.path, "-quiet"])
+            let remounted = hdiutil(["attach", "-nobrowse", "-mountpoint", mountPoint.path, image.path, "-quiet"]).0 == 0
+            let remountedIdentity = NativeFileIdentity(directoryAt: volumeDump)
+            check("the remount fixture changes device but keeps inode and volume",
+                  remounted && remountedIdentity?.inode == initialVolumeIdentity.inode
+                      && remountedIdentity?.device != initialVolumeIdentity.device
+                      && ((try? volumeDump.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString) == volumeUUID,
+                  "initial=\(initialVolumeIdentity) current=\(String(describing: remountedIdentity))")
+            let beforeMountEmissions = volumeEmissions()
+            postVolumeNotification(NSWorkspace.didMountNotification)
+            volumeSpin(0.25)
+            check("didMount on the workspace center emits a volumes change",
+                  volumeEmissions() > beforeMountEmissions,
+                  "before=\(beforeMountEmissions) after=\(volumeEmissions()) emissions=\(detachedPage.emissions)")
+            let remountedBridge = NativeBridge(folderStore: volumeStore, grantedRoots: GrantedRoots(), configDir: volumeConfig)
+            let remountedPage = RecordingBridgeWebView()
+            remountedBridge.webView = remountedPage
+            remountedBridge.handle(["type": "invoke", "id": 30_002, "cmd": "get_raw_dump_status", "args": [:]])
+            deadline = Date().addingTimeInterval(5)
+            while remountedPage.replies[30_002] == nil && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            let remountedRows = (remountedPage.replies[30_002]?["value"] as? [String: Any])?["folders"] as? [[String: Any]]
+            let remountedRow = remountedRows?.first { $0["id"] as? String == volumeEntry.id.uuidString }
+            let storedIdentity = volumeStore.entries.first(where: { $0.id == volumeEntry.id })?.rawDumpRootIdentity
+            check("same inode and volume re-pin across a device-changing remount",
+                  remountedRow?["isAvailable"] as? Bool == true
+                      && remountedRow?["needsReselection"] as? Bool == false
+                      && storedIdentity == remountedIdentity,
+                  "row=\(String(describing: remountedRow)) stored=\(String(describing: storedIdentity)) current=\(String(describing: remountedIdentity))")
+        }
+
         // --- Offline snapshot write-gate shapes --------------------------
         // The writer emits three canonical shapes; the gate must accept
         // exactly those and byte-match everything else away.
@@ -1420,6 +2028,24 @@ final class BoundaryTests {
     /// `OffsetTimeOriginal`, and a GPS fix. The pixels are flat grey and
     /// 64x48 because the walk must not look at them — if a fixture's pixels
     /// ever mattered, that would be the invariant broken.
+
+    static func process(_ launchPath: String, _ arguments: [String]) -> (Int32, String) {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: launchPath)
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+        } catch {
+            return (-1, String(describing: error))
+        }
+        process.waitUntilExit()
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (process.terminationStatus, output)
+    }
+
     static func writeDumpPhoto(
         in root: URL,
         at relativePath: String,

@@ -211,22 +211,53 @@ enum FolderDumpScanner {
     }
 
     /// Chunked reads keep ImageIO memory bounded while preserving the walk's deterministic order.
-    static func ingestMany(_ files: [DumpedFile]) -> [DumpIngest] {
+    static func ingestMany(
+        _ files: [DumpedFile],
+        onProgress: ((Int, Int) -> Void)? = nil,
+        shouldContinue: (() -> Bool)? = nil
+    ) throws -> [DumpIngest] {
         let chunkSize = 128
-        guard files.count > chunkSize else { return autoreleasepool { files.map(ingest) } }
+        guard files.count > chunkSize else {
+            guard shouldContinue?() != false else {
+                throw BridgeError.failed("Camera Roll folders changed during the scan")
+            }
+            let values = autoreleasepool { files.map(ingest) }
+            if !files.isEmpty { onProgress?(files.count, files.count) }
+            guard shouldContinue?() != false else {
+                throw BridgeError.failed("Camera Roll folders changed during the scan")
+            }
+            return values
+        }
         let chunkCount = (files.count + chunkSize - 1) / chunkSize
         let workerCount = min(8, ProcessInfo.processInfo.activeProcessorCount, chunkCount)
         var chunks = [[DumpIngest]?](repeating: nil, count: chunkCount)
         let lock = NSLock()
+        var completed = 0
+        var stopped = false
         DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
             for chunk in stride(from: worker, to: chunkCount, by: workerCount) {
+                lock.lock()
+                let stop = stopped || shouldContinue?() == false
+                if stop { stopped = true }
+                lock.unlock()
+                if stop { continue }
                 let start = chunk * chunkSize
                 let end = min(start + chunkSize, files.count)
                 let values = autoreleasepool { files[start..<end].map(ingest) }
                 lock.lock()
                 chunks[chunk] = values
+                // Chunks finish out of order — the two-file tail can beat
+                // the body — so progress counts the files this chunk
+                // carried, not a full chunk per completion.
+                completed += values.count
+                let done = completed
+                if shouldContinue?() == false { stopped = true }
+                onProgress?(done, files.count)
                 lock.unlock()
             }
+        }
+        guard !stopped, shouldContinue?() != false else {
+            throw BridgeError.failed("Camera Roll folders changed during the scan")
         }
         return chunks.flatMap { $0 ?? [] }
     }
@@ -629,7 +660,8 @@ enum EventAssetSupport {
         ids: [String],
         imageExtensions: Set<String>,
         destinationParent: URL,
-        folderName: String
+        folderName: String,
+        authorizeMember: ((String) throws -> VerifiedMember)? = nil
     ) throws -> CopyOutcome {
         let manager = FileManager.default
 
@@ -652,8 +684,13 @@ enum EventAssetSupport {
 
         for id in ids {
             do {
-                let member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
-                guard !member.isDataless, member.isStillCurrent(), let bytes = member.byteCount else {
+                let member: VerifiedMember
+                if let authorizeMember {
+                    member = try authorizeMember(id)
+                } else {
+                    member = try authorize(root: root, id: id, imageExtensions: imageExtensions)
+                }
+                guard !member.isDataless, member.pinForReading(), member.isStillCurrent(), let bytes = member.byteCount else {
                     failed.append(id)
                     continue
                 }
@@ -959,7 +996,7 @@ enum EventAssetSupport {
 
         /// Open only after the metadata-only placeholder checks have passed.
         /// The descriptor is then retained for every registry read.
-        private func pinForReading() -> Bool {
+        fileprivate func pinForReading() -> Bool {
             if fileFD != nil { return isStillCurrent() }
             guard !isDataless, isStillCurrent() else { return false }
             let openedFD = leaf.withCString { openat(directoryFD, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
@@ -976,14 +1013,12 @@ enum EventAssetSupport {
             return true
         }
 
-        #if ROLL_LAB
         func localHandle() -> FileHandle? {
             guard !isDataless, FolderDumpScanner.pixelsAreLocal(at: fileURL),
                   pinForReading(), let fileFD else { return nil }
             let fd = dup(fileFD)
             return fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         }
-        #endif
         func readHeaderPrefix() -> HeaderRead {
             guard pinForReading(), let fileFD else { return .failed }
             guard let bytes = EventAssetSupport.readHeaderPrefix(fileFD: fileFD), isStillCurrent() else {

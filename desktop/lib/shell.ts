@@ -59,6 +59,13 @@ export const hasMacosShell = (): boolean =>
   typeof document !== 'undefined' && document.documentElement.dataset.macosShell === '1'
 
 /**
+ * The Camera Roll studio — Places, Collections and visual search — ships
+ * with the macOS shell only. It is a runtime check, not a build flag: the
+ * same bundle serves every shell, so the Tauri and web builds can never
+ * lose or gain the studio by how they were compiled. */
+export const hasCameraRollStudio = (): boolean => hasMacosShell()
+
+/**
  * The handle the shell's Gallery menu drives.
  *
  * The Viewer keeps sole ownership of the index — this asks it to move, it

@@ -49,7 +49,12 @@ type HistoryManifest = { releases: HistoryRelease[] }
 
 const PLATFORMS = new Set(['mac', 'windows', 'linux'])
 const OBJECT_KEY = /^v\d+\.\d+\.\d+\/[\w.-]+$/
+const INSTALLER_KEY = /\.(?:dmg|exe|msi|deb|apk|appimage)$/i
 const ASSET_KEY = /^assets\/[\w-]+\/[\w.-]+$/
+// Camera Roll studio assets (the pinned encoder and divisions packs the
+// macOS build fetches) live flat under camera-roll/ — one segment, no
+// nesting, so the allowlist stays as tight as the installer keys.
+const CAMERA_ROLL_KEY = /^camera-roll\/[\w.-]+$/
 const MANIFEST_PATHS = new Set(['latest.json', 'history.json'])
 
 export const isDownloadHost = (hostname: string) => hostname === DOWNLOAD_HOST
@@ -371,11 +376,11 @@ const page = (title: string, body: string): Response =>
   new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>
 <meta name="robots" content="noindex"><meta name="theme-color" content="#0a0a0a"><style>${STYLE}</style>${THEME_INIT}</head>
 <body><div class="home">${headerHtml()}${accountPanelHtml()}<main class="home-wrap dl-main">${body}</main>${footerHtml()}</div>${THEME_WIRE}</body></html>`,
-    { headers: { 'content-type': 'text/html; charset=utf-8' } })
+    { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } })
 
 /* ── the data ────────────────────────────────────────────────────────── */
 
-type ListedAsset = { key: string; name: string; size: number; uploaded: Date | null }
+type ListedAsset = { key: string; name: string; size: number; uploaded: Date | null; etag: string | null }
 type BucketRelease = { version: string; assets: ListedAsset[] }
 type ReleaseView = {
   version: string
@@ -390,15 +395,15 @@ type ReleaseView = {
 const listPrefix = async (
   bucket: R2Bucket,
   options: { prefix: string; delimiter?: string },
-): Promise<{ objects: { key: string; size: number; uploaded: Date | null }[]; prefixes: string[] }> => {
-  const objects: { key: string; size: number; uploaded: Date | null }[] = []
+): Promise<{ objects: { key: string; size: number; uploaded: Date | null; etag: string | null }[]; prefixes: string[] }> => {
+  const objects: { key: string; size: number; uploaded: Date | null; etag: string | null }[] = []
   const prefixes = new Set<string>()
   let cursor: string | undefined
   // Versioned keys are few; the page bound only guards a pathological bucket.
   for (let page = 0; page < 20; page++) {
     const result = await bucket.list({ ...options, cursor })
     for (const object of result.objects) {
-      objects.push({ key: object.key, size: object.size, uploaded: object.uploaded ?? null })
+      objects.push({ key: object.key, size: object.size, uploaded: object.uploaded ?? null, etag: object.httpEtag ?? null })
     }
     for (const prefix of result.delimitedPrefixes ?? []) prefixes.add(prefix)
     if (!result.truncated) break
@@ -426,12 +431,13 @@ const listReleases = async (env: DownloadsEnv): Promise<BucketRelease[]> => {
       const { objects } = await listPrefix(env.DOWNLOADS!, { prefix })
       const version = prefix.replace(/^v/, '').replace(/\/$/, '')
       const assets = objects
-        .filter((object) => OBJECT_KEY.test(object.key))
+        .filter((object) => OBJECT_KEY.test(object.key) && INSTALLER_KEY.test(object.key))
         .map((object) => ({
           key: object.key,
           name: object.key.split('/').pop() ?? object.key,
           size: object.size,
           uploaded: object.uploaded,
+          etag: object.etag,
         }))
         .sort((a, b) => a.name.localeCompare(b.name))
       return { version, assets }
@@ -479,8 +485,18 @@ const combinedReleases = async (env: DownloadsEnv, manifest: LatestManifest | nu
   return views.sort((a, b) => compareVersions(b.version, a.version))
 }
 
+const cacheKeyPart = (etag: string | null | undefined) => {
+  const value = etag?.trim().replace(/^W\//i, '').replace(/^"+|"+$/g, '')
+  return value ? encodeURIComponent(value) : null
+}
+
+const installerHref = (key: string, etag: string | null | undefined) => {
+  const cacheKey = cacheKeyPart(etag)
+  return `/${key}${cacheKey ? `?etag=${cacheKey}` : ''}`
+}
+
 const assetLink = (asset: ListedAsset) =>
-  `<a href="/${escapeHtml(asset.key)}">${escapeHtml(asset.name)}<span class="dl-size">${(asset.size / 1048576).toFixed(1)} MB</span></a>`
+  `<a href="${escapeHtml(installerHref(asset.key, asset.etag))}">${escapeHtml(asset.name)}<span class="dl-size">${(asset.size / 1048576).toFixed(1)} MB</span></a>`
 
 const releaseHtml = (release: ReleaseView) => {
   const latest = release.latest ? '<span class="dl-latest">latest</span>' : ''
@@ -577,7 +593,7 @@ const objectResponse = async (env: DownloadsEnv, key: string, head: boolean): Pr
   headers.set('etag', object.httpEtag)
   // Versioned keys never change; manifests and page assets are mutable and
   // stay short-lived.
-  const cache = MANIFEST_PATHS.has(key) || ASSET_KEY.test(key)
+  const cache = MANIFEST_PATHS.has(key) || ASSET_KEY.test(key) || CAMERA_ROLL_KEY.test(key)
     ? 'public, max-age=300'
     : 'public, max-age=31536000, immutable'
   headers.set('cache-control', cache)
@@ -601,6 +617,9 @@ const withAppCors = (request: Request, response: Response): Response => {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
+const redirect = (location: string): Response =>
+  new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store' } })
+
 const routeDownloads = async (env: DownloadsEnv, url: URL, head: boolean): Promise<Response> => {
   const path = url.pathname.replace(/^\/+|\/+$/g, '')
   const manifest = await latestManifest(env)
@@ -612,7 +631,13 @@ const routeDownloads = async (env: DownloadsEnv, url: URL, head: boolean): Promi
     if (typeof key !== 'string' || !OBJECT_KEY.test(key)) {
       return new Response('unknown platform or no release published', { status: 404 })
     }
-    return Response.redirect(new URL(`/${key}`, url).toString(), 302)
+    let etag: string | null = null
+    if (env.DOWNLOADS?.head) {
+      try {
+        etag = (await env.DOWNLOADS.head(key))?.httpEtag ?? null
+      } catch {}
+    }
+    return redirect(new URL(installerHref(key, etag), url).toString())
   }
 
   // Mobile permanlinks. /android and /ios resolve through latest.json's
@@ -624,7 +649,7 @@ const routeDownloads = async (env: DownloadsEnv, url: URL, head: boolean): Promi
     if (typeof target !== 'string' || !target) {
       return new Response('unknown platform or no release published', { status: 404 })
     }
-    return Response.redirect(new URL(target, url).toString(), 302)
+    return redirect(new URL(target, url).toString())
   }
 
   const versionMatch = /^v(\d+\.\d+\.\d+)$/.exec(path)
@@ -633,7 +658,7 @@ const routeDownloads = async (env: DownloadsEnv, url: URL, head: boolean): Promi
     return page ?? new Response('not found', { status: 404 })
   }
 
-  if (!MANIFEST_PATHS.has(path) && !OBJECT_KEY.test(path) && !ASSET_KEY.test(path)) {
+  if (!MANIFEST_PATHS.has(path) && !OBJECT_KEY.test(path) && !ASSET_KEY.test(path) && !CAMERA_ROLL_KEY.test(path)) {
     return new Response('not found', { status: 404 })
   }
   return objectResponse(env, path, head)

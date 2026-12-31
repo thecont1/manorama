@@ -219,3 +219,177 @@ export const visibleWallRows = (
   while (last + 1 < rows.length && rows[last + 1]!.top <= top + viewportHeight) last += 1
   return { start: Math.max(0, first - overscan), end: Math.min(rows.length - 1, last + overscan) }
 }
+
+export type SquareWallLayout = { boxes: WallBox[]; width: number; height: number; order: number[] }
+
+/** A square wall: the wall a collection hangs in the library, as justified
+ *  rows covering a square of `side`. The photographs are a few of the
+ *  collection's leads in source order — the enumeration may skip leads when
+ *  the rest fill the square better for it, because the wall is the
+ *  collection's face, not its inventory. Row breaks are contiguous
+ *  partitions of the kept order, every row justified to the full width, so
+ *  photographs keep their proportions exactly and nothing is ever stretched.
+ *  The wall covers the square completely (owner amendment, 2026-12-31):
+ *  rows standing taller than the square spill past its top and bottom
+ *  instead of narrowing, and rows standing shorter are scaled up together —
+ *  never past `maxScale`, so a bitmap is never asked for more than its
+ *  honest pixels — spilling past the flanks instead. What crosses the
+ *  boundary is presented clipped, and the render layer fades a photograph
+ *  out at the edge the boundary actually cuts — the ellipsis answering the
+ *  crop and nothing else. Small collections keep
+ *  every photograph; larger ones never drop below three, and the first lead
+ *  is never dropped. Layouts whose smallest photograph would stand shorter
+ *  than a sixth of the square lose to any layout that keeps every
+ *  photograph legible. Among the rest the winner crops the least — the
+ *  ratio of wall height to square side, whichever way around it exceeds
+ *  one — and close calls favour showing more of the collection; ties break
+ *  toward the most even row heights. The wall hangs from the top, so the first
+ *  photograph is always whole as the collection's reference frame; across its
+ *  width it stays centred, so the visible slice is the heart of each frame. */
+export const layoutSquareWall = (
+  aspects: readonly number[],
+  side: number,
+  gap: number,
+  maxScale = 2,
+): SquareWallLayout | null => {
+  const count = aspects.length
+  if (!count || !(side > 0) || !(gap >= 0) || !(maxScale >= 1)) return null
+  const ratios = aspects.map((aspect) => Number.isFinite(aspect) && aspect > 0 ? aspect : 1)
+
+  type Row = { start: number; end: number; sum: number; height: number }
+  type Candidate = { rows: Row[]; order: number[]; cost: number; spread: number; kept: number; shortest: number; total: number }
+  const candidates: Candidate[] = []
+  // Every subset of the leads in source order, every composition of the
+  // subset into rows: nine leads enumerate at most 3⁹ ÷ 2 arrangements —
+  // under ten thousand — which is trivial arithmetic and still capped.
+  const budget = 12000
+  let enumerated = 0
+  const inclusions = 1 << count
+  // The first lead is the collection's face and is never dropped, so only
+  // odd inclusion masks — the ones carrying it — are worth enumerating.
+  for (let inclusion = 1; inclusion < inclusions && enumerated < budget; inclusion += 2) {
+    const kept: number[] = []
+    for (let index = 0; index < count; index += 1) if (inclusion & (1 << index)) kept.push(index)
+    const compositions = 1 << (kept.length - 1)
+    for (let mask = 0; mask < compositions && enumerated < budget; mask += 1) {
+      enumerated += 1
+      const rows: Row[] = []
+      let start = 0
+      let valid = true
+      for (let index = 0; index < kept.length && valid; index += 1) {
+        const last = index === kept.length - 1
+        const breakHere = last || (mask & (1 << index)) !== 0
+        if (!breakHere) continue
+        const end = index + 1
+        const width = side - (end - start - 1) * gap
+        if (width <= 0) { valid = false; break }
+        let sum = 0
+        for (let at = start; at < end; at += 1) sum += ratios[kept[at]!]!
+        rows.push({ start, end, sum, height: width / sum })
+        start = end
+      }
+      if (!valid || !rows.length) continue
+      const total = rows.reduce((sum, row) => sum + row.height, (rows.length - 1) * gap)
+      // The crop ratio: how far the wall's height stands from the square's,
+      // either way around. One is a perfect fit; the cap only enters at the
+      // render, so a wall too short to scale into the square costs its
+      // uncapped ratio and never wins by accident.
+      const cost = Math.max(total / side, side / total)
+      // The seams keep their own width at every scale, so the scaling
+      // budget is the square less the seams, divided across the
+      // photographs alone — scaling by side/total would grow the frames
+      // as though the seams grew too, and the wall would always fall a
+      // few pixels short of the fill it solved for.
+      const seams = (rows.length - 1) * gap
+      const scale = Math.min(maxScale, Math.max(1, (side - seams) / (total - seams)))
+      const heights = rows.map((row) => row.height * scale)
+      candidates.push({
+        rows,
+        order: kept,
+        cost,
+        spread: Math.max(...heights) - Math.min(...heights),
+        kept: kept.length,
+        shortest: Math.min(...heights),
+        total,
+      })
+    }
+  }
+  if (!candidates.length) return null
+
+  // Representation first: a collection of one or two photographs shows
+  // them all; a larger one never drops below three, because the wall is the
+  // collection's face — a single frame is no idea of a collection. Then
+  // legibility: a layout that shrinks any photograph under a sixth of the
+  // square only wins when no layout keeps every photograph taller.
+  const want = Math.min(count, 3)
+  const representative = candidates.filter((candidate) => candidate.kept >= want)
+  const enough = representative.length ? representative : candidates
+  const floor = side / 6
+  const legible = enough.filter((candidate) => candidate.shortest >= floor - 1e-9)
+  const pool = legible.length ? legible : enough
+  // The least cropping wins, but within a hair of the best a layout showing
+  // more of the collection wins — the wall is meant to say what the
+  // collection is about, and one frame less than covers that.
+  const leastCrop = Math.min(...pool.map((candidate) => candidate.cost))
+  const ample = pool.filter((candidate) => candidate.cost <= leastCrop + 0.02)
+  const richest = Math.max(...ample.map((candidate) => candidate.kept))
+  const rich = ample.filter((candidate) => candidate.kept === richest)
+  let best = rich[0]!
+  for (const candidate of rich) {
+    if (candidate.cost < best.cost - 1e-9
+      || (Math.abs(candidate.cost - best.cost) <= 1e-9 && candidate.spread < best.spread - 1e-9)) {
+      best = candidate
+    }
+  }
+
+  const bestSeams = (best.rows.length - 1) * gap
+  const scale = Math.min(maxScale, Math.max(1, (side - bestSeams) / (best.total - bestSeams)))
+  // The scale grows the photographs; the seam keeps its own width throughout.
+  const boxes: WallBox[] = []
+  let y = 0
+  for (const [rowIndex, row] of best.rows.entries()) {
+    let x = 0
+    const height = row.height * scale
+    for (let at = row.start; at < row.end; at += 1) {
+      const width = height * ratios[best.order[at]!]!
+      boxes.push({ x, y, width, height, row: rowIndex })
+      x += width + gap
+    }
+    y += height + gap
+  }
+  let width = 0
+  for (const box of boxes) width = Math.max(width, box.x + box.width)
+  const height = y - gap
+  // The wall hangs from the top of the square, so the first photograph is
+  // always whole at the top: it is the collection's reference frame, and
+  // what spills vertically spills only past the bottom. Across its width
+  // the wall stays centred, so the visible slice is the heart of each frame.
+  const across = (side - width) / 2
+  if (across) for (const box of boxes) box.x += across
+  return { boxes, width, height, order: best.order }
+}
+
+/** Where a square wall's frame crosses the square's bottom boundary, the
+ *  photograph fades out there — the image version of the ellipsis (owner
+ *  refinement, 2026-12-31). The wall hangs from the top, so nothing is ever
+ *  cropped at the top edge, and a flank the wall crosses is a clean cut:
+ *  the deliberate viewport over a scroll that continues downward. The
+ *  transparent point sits exactly at the bottom boundary — not at the
+ *  frame's own edge — so the fade reads as the picture trailing off where
+ *  it is cut, however far it spills past. `fade` is the length of the
+ *  dissolve in the square's own units, so the treatment keeps its weight
+ *  at any render size. Returns the mask-image gradient for the frame, or
+ *  null when the bottom boundary does not cut it. A crop under half a unit
+ *  is layout noise and earns no fade. */
+export const squareWallFadeMask = (
+  box: { x: number; y: number; width: number; height: number },
+  side: number,
+  fade: number,
+): string | null => {
+  if (!(box.height > 0)) return null
+  const cut = side - box.y
+  if (!(cut < box.height - 0.5)) return null
+  const pct = (at: number) => ((at / box.height) * 100).toFixed(2)
+  const plateau = Math.max(0, cut - fade)
+  return `linear-gradient(to bottom, black 0%, black ${pct(plateau)}%, transparent ${pct(cut)}%)`
+}
