@@ -2507,6 +2507,35 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
     }
   }
 
+  /** Live folder moves: the scan controller re-reads folder status as
+   *  volumes come and go, and the rows it lands carry where each folder
+   *  resolves NOW. Linked records serve from those roots, so a drive that
+   *  returns at a different mount point must be re-pointed here — the same
+   *  re-pointing the startup refresh does — and committed through the
+   *  write queue so it cannot race an in-flight catalogue edit. Nothing
+   *  is written when nothing moved, and a row whose folder is absent keeps
+   *  its last known root exactly as the startup path leaves it. */
+  const refreshReferencedRoots = (status: import('../../packages/core/event-clustering').RawDumpStatus | null) => {
+    const rows = status?.folders
+    if (!rows?.length) return
+    void enqueueCatalogueWrite(async () => {
+      const current = catalogueRef.current
+      if (!current) return
+      let changed = false
+      const galleries = current.galleries.map((gallery) => {
+        if (!isReferencedRecord(gallery)) return gallery
+        const updated = refreshedReferencedRecord(gallery, rows)
+        if (updated) changed = true
+        return updated ?? gallery
+      })
+      if (!changed) return
+      // Re-pointing is the device's own truth about where its folders
+      // are, not an owner edit — it applies even under a sync read-only
+      // flag, which is what reconcile means here.
+      await commitCatalogue({ ...current, galleries }, true)
+    })
+  }
+
   /** Registration tail for a linked Camera Roll creation. Nothing copies:
    *  the record is the frozen selection itself, and serving resolves the
    *  scan ids through the lease window when the gallery opens. */
@@ -5131,6 +5160,7 @@ function OnlineCatalogue({ apiBase, inbox, restricted, offlineInspection, onOffl
               onViewerOpenChange={handleEventViewerOpenChange}
               onRegisterCreatedGallery={registerCreatedEventGallery}
               onRegisterReferencedGallery={registerReferencedEventGallery}
+              onStatusChange={refreshReferencedRoots}
               onPublishCreatedGallery={(rootPath) => {
                 // The record was just registered — find it by its copy root
                 // and open the publish flow against it.

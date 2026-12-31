@@ -129,6 +129,7 @@ const fake = (options: FakeOptions = {}) => {
     emitChanged: (payload: unknown = {}) => { for (const listener of listeners) listener(payload) },
     configure(value: boolean) { configured = value },
     availability(value: boolean) { available = value },
+    replaceFolders(rows: RawDumpStatus['folders']) { folders = rows?.map((row) => ({ ...row })) },
   }
 }
 
@@ -649,7 +650,8 @@ describe('multi-folder Camera Roll controls', () => {
 
   test('a successful toggle with a failed status reload keeps the folder rows', async () => {
     const deps = fake({ folders: folderRows(), statusNullAfterMutation: true })
-    render(<CameraRollFolderAction client={deps.client} native />, root)
+    const declarations: number[] = []
+    render(<CameraRollFolderAction client={deps.client} native onDeclarationChanged={() => declarations.push(declarations.length)} />, root)
     await until(() => !!row('Folders'))
     click(row('Folders'))
     await until(() => root.textContent?.includes('/Volumes/One') ?? false)
@@ -663,8 +665,11 @@ describe('multi-folder Camera Roll controls', () => {
     click(labelledButton('Close'))
     await settle()
     // The parent's own reload retains its status for the same reason: the
-    // row keeps rendering instead of the whole action vanishing.
+    // row keeps rendering instead of the whole action vanishing. The
+    // declaration DID change, though — the host is owed its refresh even
+    // though the status read failed.
     expect(row('Folders')).toBeTruthy()
+    expect(declarations.length).toBeGreaterThan(0)
   })
 
   test('an unscanned folder omits a zero count, and reselection is not also called disconnected', async () => {
@@ -764,6 +769,19 @@ describe('multi-folder Camera Roll controls', () => {
     const scanCall = deps.calls.filter((call) => call.command === 'scan_raw_dump_events').at(-1)
     expect(scanCall?.args).toEqual({})
     expect(root.querySelector('.event-stale')).toBeNull()
+  })
+
+  test('folder status reaches the host as the controller learns it, including moved paths', async () => {
+    const deps = fake()
+    const seen: Array<RawDumpStatus | null> = []
+    await mountMode(deps, { onStatusChange: (status) => seen.push(status ? JSON.parse(JSON.stringify(status)) as RawDumpStatus : null) })
+    await until(() => seen.some((status) => status?.configured === true))
+    const rows = folderRows()
+    deps.replaceFolders(rows)
+    deps.emitChanged({ reason: 'volumes' })
+    await until(() => seen.some((status) => status?.folders?.[0]?.id === rows[0].id))
+    const landed = seen.at(-1)
+    expect(landed?.folders?.map((row) => row.location)).toEqual(rows.map((row) => row.location))
   })
 
   test('all folders off and all selected folders offline use their own recovery copy', async () => {

@@ -21,6 +21,7 @@ import {
   type EventMergeMap,
   type EventPresentationOptions,
   type RawDumpScanResult,
+  type RawDumpStatus,
 } from '../../packages/core/event-clustering'
 import {
   eventClusteringClient,
@@ -159,9 +160,10 @@ export function CameraRollFolderAction({ client, native, onDeclarationChanged }:
       setFoldersOpen(false)
       void bridge.status().then((next) => {
         // An absent answer is a bridge failure, not an undeclared roll —
-        // wiping the status would crash the row that renders it.
-        if (!next) return
-        setStatus(next)
+        // wiping the status would crash the row that renders it. The
+        // declaration still changed, so the refresh is owed regardless of
+        // whether this read landed.
+        if (next) setStatus(next)
         if (changed) onDeclarationChanged?.()
       })
     }} /> : null}
@@ -367,7 +369,7 @@ function EventSection({ events, groups, onOpen, presentation, onMerge, onUnmerge
 export type EventGalleryRegistration = (rootPath: string, title: string, copy: CopyEventAssetsResult) => Promise<void>
 export type EventViewerOpenChange = (open: boolean, close?: () => void) => void
 
-export default function CameraRoll({ owner, legacyOwner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, beforeCreate }: SharedProps & {
+export default function CameraRoll({ owner, legacyOwner, client, native, presentation, actionsRef, onSelectionCountChange, navigationRef, chromeRef, onChromeFocus, onPositionChange, onViewerOpenChange, onRegisterCreatedGallery, onRegisterReferencedGallery, onPublishCreatedGallery, onStatusChange, beforeCreate }: SharedProps & {
   owner?: string
   legacyOwner?: string
   beforeCreate: () => Promise<void>
@@ -387,8 +389,17 @@ export default function CameraRoll({ owner, legacyOwner, client, native, present
   /** Fires after a publish-outcome creation registers its copy — the
    *  parent opens the publish flow for the fresh record. */
   onPublishCreatedGallery?: (rootPath: string) => void
+  /** Folder status as the controller learns it — the host re-points
+   *  linked galleries at where their folders resolve now. */
+  onStatusChange?: (status: RawDumpStatus | null) => void
 }) {
   const events = useEventClustering(client ?? eventClusteringClient(), nativeGate(native))
+  // A volumes change re-reads the status inside the controller; the rows
+  // it lands carry where each folder resolves now, which is exactly what
+  // linked galleries serve from.
+  useEffect(() => {
+    onStatusChange?.(events.status)
+  }, [events.status])
   const [example, setExample] = useState<{ id:string; lens:'Example'|'Discovery'; revision:number } | null>(null)
   const experiment = typeof __ROLL_LAB__ !== 'undefined' && __ROLL_LAB__ && !!owner
   const lab = experiment && events.scan && !events.busy && !events.stale
