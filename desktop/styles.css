@@ -1076,7 +1076,7 @@ body.manorama-desktop .app-update-dismiss:hover { color: rgba(var(--ink), 1); }
   display: grid; justify-items: center; color: inherit; cursor: pointer; background: none;
   border: none; padding: 0; font: inherit; font-size: .94rem; font-weight: 600;
 }
-.basket-fan { display: grid; place-items: center; height: clamp(104px, 13dvh, 148px); width: 100%; }
+.basket-fan { --fan-h: clamp(104px, 13dvh, 148px); display: grid; place-items: center; height: var(--fan-h); width: 100%; }
 .basket-print {
   grid-area: 1/1; display: grid; place-items: center; width: 118px; height: 72%;
   min-width: 0; min-height: 0; transform-origin: 50% 90%; pointer-events: none;
@@ -1111,7 +1111,6 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-studio .roll-label { text-shadow: 0 1px 2px #000, 0 0 5px #000, 0 0 14px #000; }
 .roll-studio .roll-map .roll-label strong { font-size: clamp(1rem, 1.6vw, 1.45rem); letter-spacing: -.035em; }
 .roll-studio .roll-map .roll-label { padding: 0 12px 12px; }
-.roll-studio .roll-strip { --picker-item-h: 11; margin: 4px 0 16px; }
 .roll-studio .roll-kept { --picker-item-h: 17; }
 .roll-intro-single { display: grid; grid-template-columns: min(28%, 200px) minmax(0,1fr); align-items: center; gap: clamp(12px, 2vw, 24px); }
 .roll-intro-single .roll-kept { grid-column: 1; grid-row: 1; }
@@ -1119,10 +1118,24 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-intro .roll-line h2 { font-size: clamp(1.15rem, 2vw, 1.75rem); flex: 0 1 auto; min-width: 0; max-width: calc(100% - 60px); }
 .roll-intro .roll-line > .roll-dots { color: inherit; text-shadow: none; }
 .roll-intro .roll-line > .roll-dots:hover { background: rgba(var(--ink),.08); border-radius: 50%; }
+.roll-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); column-gap: 24px; row-gap: 32px; margin: 4px 0 16px; }
+.roll-shelf .roll-book { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; min-width: 0; }
+.roll-squarewall {
+  display: block; width: 100%; aspect-ratio: 1; padding: 0; border: 0; background: none;
+  cursor: pointer; font: inherit; color: inherit; text-align: inherit;
+}
+.roll-squarewall-wall { position: relative; display: block; width: 100%; height: 100%; }
+.roll-squarewall-frame { position: absolute; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; }
+.roll-squarewall-frame img { display: block; width: auto; height: auto; object-fit: contain; }
+.roll-squarewall-absent { position: absolute; inset: 0; display: grid; place-items: center; }
+@media (hover: hover) {
+  .roll-squarewall:hover .roll-squarewall-wall { outline: 2px solid rgba(var(--ink), .28); outline-offset: 1px; }
+  .roll-squarewall:active .roll-squarewall-wall { outline-color: rgba(var(--ink), .5); }
+}
 .roll-book-options { color: var(--m-meta); text-shadow: none; width: 28px; height: 28px; border-radius: 50%; flex: none; }
 .roll-book-options:hover { color: var(--m-ink); background: rgba(var(--ink),.08); }
 .roll-book-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.roll-book-heading { flex-wrap: nowrap; gap: 4px 8px; }
+.roll-studio .roll-line.roll-book-heading { flex-wrap: nowrap; gap: 4px 8px; }
 .roll-book-heading .roll-book-title { flex: 0 1 auto; }
 .roll-book-link.is-menu-open { box-shadow: inset 0 0 0 2px rgba(var(--ink),.22); }
 @media (hover: none) { .roll-book-options { width: 44px; height: 44px; } }

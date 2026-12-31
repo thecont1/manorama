@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { WALL_MAX_ASPECT, WALL_MIN_ASPECT, layoutWall, layoutWallRows, pickerWallOptions, visibleWallRows, wallAspect, wallOptionsFor, type WallBox } from './photo-wall'
+import { WALL_MAX_ASPECT, WALL_MIN_ASPECT, layoutSquareWall, layoutWall, layoutWallRows, pickerWallOptions, visibleWallRows, wallAspect, wallOptionsFor, type WallBox } from './photo-wall'
 
 const hang = (aspects: number[], width: number, pixelRatio = 3) => {
   const options = wallOptionsFor(width, pixelRatio)
@@ -153,5 +153,106 @@ describe('the photo picker wall', () => {
       expect(end - start).toBeLessThan(16)
     }
     expect(visibleWallRows([], 0, 700)).toEqual({ start: 0, end: -1 })
+  })
+})
+
+describe('layoutSquareWall', () => {
+  const fits = (aspects: number[], side: number, gap: number) => {
+    const wall = layoutSquareWall(aspects, side, gap)!
+    expect(wall).not.toBeNull()
+    for (const box of wall.boxes) {
+      expect(box.x + box.width).toBeLessThanOrEqual(side + 1e-6)
+      expect(box.y + box.height).toBeLessThanOrEqual(side + 1e-6)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.y).toBeGreaterThanOrEqual(0)
+    }
+    expect(wall.width).toBeLessThanOrEqual(side + 1e-6)
+    expect(wall.height).toBeLessThanOrEqual(side + 1e-6)
+    return wall
+  }
+
+  test('one landscape photograph hangs as one full-width row', () => {
+    const wall = fits([1.5], 240, 2)
+    expect(wall.boxes).toHaveLength(1)
+    expect(wall.boxes[0].x).toBe(0)
+    expect(wall.boxes[0].y).toBe(0)
+    expect(Math.abs(wall.boxes[0].width - 240)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.boxes[0].height - 160)).toBeLessThan(1e-6)
+  })
+
+  test('one portrait photograph scales down uniformly, proportions exact', () => {
+    const wall = fits([2 / 3], 240, 2)
+    expect(wall.boxes).toHaveLength(1)
+    expect(Math.abs(wall.boxes[0].width / wall.boxes[0].height - 2 / 3)).toBeLessThan(1e-9)
+    // At full width it would stand 360 tall — scaled to fit the square.
+    expect(wall.boxes[0].height).toBeLessThanOrEqual(240 + 1e-6)
+    expect(Math.abs(wall.boxes[0].height - 240)).toBeLessThan(1e-6)
+  })
+
+  test('the seam keeps its width when a tall wall narrows to fit', () => {
+    const wall = fits([2 / 3, 2 / 3, 2 / 3, 1.5, 2 / 3, 2 / 3, 2 / 3], 240, 2)
+    for (const [index, box] of wall.boxes.entries()) {
+      const next = wall.boxes[index + 1]
+      if (!next) continue
+      const seam = next.row === box.row ? next.x - box.x - box.width : next.y - box.y - box.height
+      expect(Math.abs(seam - 2)).toBeLessThan(1e-6)
+    }
+  })
+
+  test('nine mixed photographs keep source order and proportions within bounds', () => {
+    const aspects = [1.5, 0.66, 1.33, 1, 2.8, 0.75, 1.2, 1.5, 0.9]
+    const wall = fits(aspects, 240, 2)
+    expect(wall.boxes).toHaveLength(9)
+    for (const [index, box] of wall.boxes.entries()) {
+      expect(Math.abs(box.width / box.height - aspects[index])).toBeLessThan(1e-9)
+    }
+    // Rows are contiguous partitions: reading order never jumps back up.
+    let furthestRow = 0
+    for (const box of wall.boxes) {
+      expect(box.row).toBeGreaterThanOrEqual(furthestRow)
+      furthestRow = box.row
+    }
+    // Rows hang below one another, never overlapping.
+    const rows: number[] = [...new Set(wall.boxes.map((box) => box.row))]
+    for (let row = 1; row < rows.length; row += 1) {
+      const above = wall.boxes.filter((box) => box.row === rows[row - 1])
+      const below = wall.boxes.filter((box) => box.row === rows[row])
+      expect(below[0].y).toBeGreaterThanOrEqual(above[0].y + above[0].height - 1e-9)
+    }
+  })
+
+  test('an extreme panorama is never cropped or stretched past its aspect', () => {
+    const wall = fits([3, 1.5, 1.5], 240, 2)
+    expect(Math.abs(wall.boxes[0].width / wall.boxes[0].height - 3)).toBeLessThan(1e-9)
+  })
+
+  test('order is kept: the first photograph hangs first in the first row', () => {
+    const wall = fits([1.5, 1.5, 1.5, 1.5], 240, 2)
+    const first = wall.boxes[0]
+    expect(first.x).toBe(0)
+    expect(first.y).toBe(0)
+    expect(first.row).toBe(0)
+  })
+
+  test('the enumeration budget caps the composition count', () => {
+    // Nine photographs enumerate exactly 256 compositions — proof the budget
+    // is never exceeded is that this returns at all, deterministically.
+    const wall = fits(Array(9).fill(1.5), 200, 2)
+    expect(wall.boxes).toHaveLength(9)
+  })
+
+  test('empty input has no wall', () => {
+    expect(layoutSquareWall([], 240, 2)).toBeNull()
+  })
+
+  test('square photographs fill the square completely in even rows', () => {
+    // Four squares at gap 0 tile the square exactly: rows of two at half
+    // the side, the whole surface covered — the most even answer there is.
+    const wall = fits([1, 1, 1, 1], 240, 0)
+    const heights = [...new Set(wall.boxes.map((box) => box.row))].map((row) =>
+      wall.boxes.find((box) => box.row === row)!.height)
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(1e-9)
+    expect(Math.abs(wall.width - 240)).toBeLessThan(1e-6)
+    expect(Math.abs(wall.height - 240)).toBeLessThan(1e-6)
   })
 })

@@ -73,6 +73,7 @@ const fake = (options: FakeOptions = {}) => {
   const calls: Call[] = []
   const listeners = new Map<string, Set<(payload: unknown) => void>>()
   let mutated = false
+  const scanReleases: Array<() => void> = []
   const bridge: RawDumpBridge = {
     invoke: async (command, args) => {
       calls.push({ command, args })
@@ -107,7 +108,7 @@ const fake = (options: FakeOptions = {}) => {
         const result = { clusters: options.scan ?? [first, second], screenshotCount: 0, rootPath: '/Users/example/Photos Backup', ...(options.scanRoots ? { roots: options.scanRoots } : {}) }
         if (options.scanDelay) {
           for (const listener of listeners.get('manorama://raw-dump-progress') ?? []) listener({ done: 5, total: 10 })
-          return new Promise((resolve) => setTimeout(() => resolve(result), 25))
+          return new Promise((resolve) => scanReleases.push(() => resolve(result)))
         }
         return result
       }
@@ -139,6 +140,7 @@ const fake = (options: FakeOptions = {}) => {
     configure(value: boolean) { configured = value },
     availability(value: boolean) { available = value },
     replaceFolders(rows: RawDumpStatus['folders']) { folders = rows?.map((row) => ({ ...row })) },
+    releaseScans() { for (const release of scanReleases.splice(0)) release() },
   }
 }
 
@@ -422,6 +424,50 @@ describe('Camera Roll controls', () => {
     expect(root.querySelector('.roll-choices[open]')).toBeNull()
   })
 
+  test('a native menu answer after unmount never runs the action', async () => {
+    const acted: string[] = []
+    let answer: ((chosen: number | null) => void) | undefined
+    setChoicePresenter(async () => new Promise((resolve) => { answer = resolve }))
+    render(<PhotoChoices id="current" extra={[['One', () => acted.push('one')], ['Two', () => acted.push('two')]]} />, root)
+    await settle()
+    click(root.querySelector('.roll-dots'))
+    await until(() => !!answer)
+    render(null, root)
+    answer!(1)
+    await settle()
+    expect(acted).toEqual([])
+  })
+
+  test('a re-render while the native menu is open does not invalidate the answer', async () => {
+    const acted: string[] = []
+    let answer: ((chosen: number | null) => void) | undefined
+    setChoicePresenter(async () => new Promise((resolve) => { answer = resolve }))
+    // The re-render must come through state: a second render() into the
+    // same root is an unmount and remount, where refusing the answer is
+    // exactly what the generation guard is for.
+    let rerender: (() => void) | undefined
+    const Host = () => {
+      const [note, setNote] = useState('first')
+      rerender = () => setNote('second')
+      return (
+        <div>
+          <span>{note}</span>
+          <PhotoChoices id="current" extra={[['One', () => acted.push('one')], ['Two', () => acted.push('two')]]} />
+        </div>
+      )
+    }
+    render(<Host />, root)
+    await settle()
+    click(root.querySelector('.roll-dots'))
+    await until(() => !!answer)
+    rerender!()
+    await settle()
+    expect(root.textContent).toContain('second')
+    answer!(1)
+    await settle()
+    expect(acted).toEqual(['two'])
+  })
+
   test('a rejecting choice presenter falls back to the web dialog with separators', async () => {
     const acted: string[] = []
     setChoicePresenter(async () => { throw new Error('native menu unavailable') })
@@ -443,11 +489,16 @@ describe('Camera Roll controls', () => {
     const groups = [[second.coverItemId, first.coverItemId]]
     let opens = 0
     const openArgs: Record<string, unknown>[] = []
-    let fail: ((reason: Error) => void) | undefined
+    const fails: ((reason: Error) => void)[] = []
     ;(dom as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: async (command: string, args?: unknown) => {
       if (command === 'vault_list') return []
       if (command !== 'roll_lab') return null
-      if (++opens > 1) return new Promise((_, reject) => { fail = reject })
+      // Every command past the first holds its answer open — and every one
+      // of them must be settled in cleanup, not just the latest: roll_lab
+      // commands travel inside the Vault's serialized mutation queue
+      // (withCameraRoll), so one stranded promise holds up every vault
+      // operation in whichever file runs next.
+      if (++opens > 1) return new Promise((_, reject) => { fails.push(reject) })
       openArgs.push(args as Record<string, unknown>)
       return { vaultScope: 'camera-roll:' + 'a'.repeat(64), token: 's', ready: 0, total: 3, places: [], visits: [],
         stacks: [], journal: { books: [], labels: {}, eventGroups: groups } }
@@ -467,9 +518,15 @@ describe('Camera Roll controls', () => {
       expect(root.querySelectorAll('.event-card').length).toBe(1)
     } finally {
       // The Vault queue is shared by every test in the process: an unanswered
-      // command would hold up whichever file runs next.
-      fail?.(new Error('closed'))
-      await settle()
+      // command would hold up whichever file runs next. Draining once is not
+      // enough — an operation queued behind a held one only invokes (and
+      // registers its own rejecter) after the one ahead of it settles, so
+      // drain until no new rejecter appears.
+      for (let round = 0; round < 8 && fails.length; round += 1) {
+        for (const fail of fails.splice(0)) fail(new Error('closed'))
+        await settle()
+      }
+      expect(fails).toEqual([])
       if (wasMacShell === undefined) delete dom.document.documentElement.dataset.macosShell
       else dom.document.documentElement.dataset.macosShell = wasMacShell
     }
@@ -865,6 +922,7 @@ describe('multi-folder Camera Roll controls', () => {
     const bar = root.querySelector('[role="progressbar"][aria-label="Camera Roll scan"]')
     expect(bar?.getAttribute('aria-valuenow')).toBe('5')
     expect(bar?.getAttribute('aria-valuemax')).toBe('10')
+    deps.releaseScans()
     await until(() => !root.textContent?.includes('Reading new photographs'))
   })
 
@@ -1371,7 +1429,7 @@ describe('Camera Roll search feedback', () => {
     click(root.querySelector('.roll-book-options'))
     await until(() => !!root.querySelector('.roll-choices[open]'))
     const sectionChoices = [...root.querySelectorAll('.roll-choices[open] button')].map((item) => item.textContent)
-    expect(sectionChoices).toEqual(['Open collection', 'Rename…', 'Start a variation', 'Discovery', 'Mark collection for gallery'])
+    expect(sectionChoices).toEqual(['Open collection', 'Rename…', 'Start a variation', 'Discovery', 'Mark collection for gallery', 'Delete collection…'])
     root.querySelector('.roll-choices[open]')?.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event)
     await until(() => !root.querySelector('.roll-choices[open]'))
     const railBook = root.querySelector('.roll-book-link')!
@@ -1557,6 +1615,276 @@ describe('Camera Roll search feedback', () => {
     expect(root.textContent).toContain('Renamed weekend')
     expect(root.textContent).not.toContain('‹ Camera Roll')
     expect(root.querySelector('input[type="text"]')).toBeNull()
+  })
+
+  test('the delete choice is last after a separator, even when members are missing', async () => {
+    const book = {
+      id: '99999999-9999-4999-8999-999999999999', title: 'Gone', ids: ['nowhere/missing.jpg'], notes: {},
+    }
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') return { journal: { books: [book], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-book-options'))
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!root.querySelector('.roll-choices[open]'))
+    const labels = [...root.querySelectorAll('.roll-choices[open] button')].map((b) => b.textContent)
+    expect(labels.at(-1)).toBe('Delete collection…')
+    const items = [...root.querySelector('.roll-choices[open]')!.children]
+    const deleteNode = items.find((node) => node.textContent === 'Delete collection…')!
+    expect(items[items.indexOf(deleteNode) - 1]?.tagName).toBe('HR')
+  })
+
+  test('cancelling the delete confirmation saves nothing and keeps the row', async () => {
+    const book = {
+      id: '99999999-9999-4999-8999-999999999999', title: 'Keeper', ids: [first.coverItemId], notes: {},
+    }
+    const saves: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') { saves.push(args); return { journal: { books: [book], labels: {} } } as T }
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-book-options'))
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Delete collection…'))
+    click(button('Delete collection…'))
+    await until(() => root.textContent?.includes('Delete “Keeper”?') ?? false)
+    click(button('Cancel'))
+    await settle()
+    expect(root.textContent).not.toContain('Delete “Keeper”?')
+    expect(root.textContent).toContain('Keeper')
+    expect(saves.filter((a) => a.deleteBook)).toHaveLength(0)
+  })
+
+  test('deleting by id removes only the right one of two same-titled collections and stays on the list', async () => {
+    const one = { id: 'aaaaaaaa-0000-4000-8000-000000000001', title: 'Twins', ids: [first.coverItemId], notes: {} }
+    const two = { id: 'aaaaaaaa-0000-4000-8000-000000000002', title: 'Twins', ids: [second.coverItemId], notes: {} }
+    const deletes: string[] = []
+    let books: typeof one[] = [one, two]
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, books) as T
+      if (args.action === 'save') {
+        if (args.deleteBook) { deletes.push(args.deleteBook as string); books = books.filter((b) => b.id !== args.deleteBook) }
+        return { journal: { books, labels: {} } } as T
+      }
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (2)'))
+    click(button('Collections (2)'))
+    await until(() => root.querySelectorAll('.roll-book-options').length === 2)
+    click(root.querySelectorAll('.roll-book-options')[0])
+    await until(() => !!button('Delete collection…'))
+    click(button('Delete collection…'))
+    await until(() => root.textContent?.includes('Delete “Twins”?') ?? false)
+    click(button('Delete'))
+    await until(() => root.querySelectorAll('.roll-book-options').length === 1)
+    expect(deletes).toEqual([one.id])
+    expect(root.textContent).toContain('Collections')
+    expect(root.textContent).not.toContain('‹ Camera Roll')
+  })
+
+  test('deleting the open collection returns to the list', async () => {
+    const book = { id: 'bbbbbbbb-0000-4000-8000-000000000001', title: 'Open one', ids: [first.coverItemId], notes: {} }
+    let books = [book]
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, books) as T
+      if (args.action === 'save') {
+        if (args.deleteBook) books = books.filter((b) => b.id !== args.deleteBook)
+        return { journal: { books, labels: {} } } as T
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!button('Open one'))
+    click(button('Open one'))
+    await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
+    click(root.querySelector('.roll-book-options') ?? root.querySelector('.roll-dots'))
+    await until(() => !!button('Delete collection…'))
+    click(button('Delete collection…'))
+    await until(() => root.textContent?.includes('Delete “Open one”?') ?? false)
+    click(button('Delete'))
+    await until(() => !(root.textContent?.includes('‹ Camera Roll') ?? true))
+    expect(root.textContent).not.toContain('Open one')
+  })
+
+  test('a save still in flight when the collection is deleted never resurrects it', async () => {
+    const book = { id: 'cccccccc-0000-4000-8000-000000000001', title: 'Doomed', ids: [first.coverItemId], notes: {} }
+    let books = [book]
+    let releaseSave: (() => void) | undefined
+    let holdSaves = true
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, books) as T
+      if (args.action === 'save') {
+        if (args.deleteBook) { books = books.filter((b) => b.id !== args.deleteBook); return { journal: { books, labels: {} } } as T }
+        if (holdSaves) await new Promise<void>((resolve) => { releaseSave = resolve })
+        return { journal: { books, labels: {} } } as T
+      }
+      if (args.action === 'search') return { ids: [] } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!button('Doomed'))
+    click(button('Doomed'))
+    await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
+    // A rename puts a save in flight; the delete queues behind it, and the
+    // late answer must not resurrect the row.
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Rename…'))
+    click(button('Rename…'))
+    await until(() => !!root.querySelector('input[type="text"]'))
+    const field = root.querySelector<HTMLInputElement>('input[type="text"]')!
+    field.value = 'Doomed'
+    field.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event)
+    await settle()
+    field.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event)
+    await until(() => !!releaseSave)
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Delete collection…'))
+    click(button('Delete collection…'))
+    await until(() => root.textContent?.includes('Delete “Doomed”?') ?? false)
+    click(button('Delete'))
+    await until(() => !(root.textContent?.includes('‹ Camera Roll') ?? true))
+    expect(root.textContent).not.toContain('Doomed')
+    // The held save resolves after the delete landed: the row stays gone.
+    holdSaves = false
+    releaseSave?.()
+    await settle()
+    await settle()
+    expect(root.textContent).not.toContain('Doomed')
+    // The list itself is the assertion — the deleted row never returns,
+    // whether the owner is already looking at it or navigates back to it.
+    click(button('Photographs (2)'))
+    await settle()
+    click(button('Collections (0)'))
+    await settle()
+    expect(root.textContent).not.toContain('Doomed')
+  })
+
+  test('a failed delete restores the row with an alert and Try again deletes it', async () => {
+    const book = { id: 'dddddddd-0000-4000-8000-000000000001', title: 'Fragile', ids: [first.coverItemId], notes: {} }
+    let books = [book]
+    let failDeletes = true
+    const sends: Args[] = []
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, books) as T
+      if (args.action === 'save') {
+        if (args.deleteBook) {
+          sends.push(args)
+          if (failDeletes) throw new Error('disk full')
+          books = books.filter((b) => b.id !== args.deleteBook)
+        }
+        return { journal: { books, labels: {} } } as T
+      }
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-book-options'))
+    click(root.querySelector('.roll-book-options'))
+    await until(() => !!button('Delete collection…'))
+    click(button('Delete collection…'))
+    await until(() => root.textContent?.includes('Delete “Fragile”?') ?? false)
+    click(button('Delete'))
+    await until(() => root.textContent?.includes('could not be deleted') ?? false)
+    expect(root.textContent).toContain('Fragile')
+    failDeletes = false
+    click(button('Try again'))
+    await until(() => !(root.textContent?.includes('Fragile') ?? true))
+    expect(sends.filter((a) => a.deleteBook)).toHaveLength(2)
+  })
+
+  test('the collections library hangs square walls whose only click enters the collection', async () => {
+    const book = {
+      id: 'eeeeeeee-0000-4000-8000-000000000001', title: 'Walled', ids: [first.coverItemId, first.itemIds[1]].filter(Boolean) as string[], notes: {},
+    }
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') return { journal: { books: [book], labels: {} } } as T
+      if (args.action === 'search') return { ids: [] } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-squarewall'))
+    // Photographs on the square carry no menu, no mark and none of the
+    // classes the basket shortcut acts on.
+    expect(root.querySelector('.roll-squarewall .roll-open')).toBeNull()
+    expect(root.querySelector('.roll-squarewall .roll-bookmark')).toBeNull()
+    expect(root.querySelector('.roll-squarewall .roll-tile')).toBeNull()
+    expect(root.querySelector('.roll-squarewall .roll-actions')).toBeNull()
+    const square = root.querySelector<HTMLButtonElement>('.roll-squarewall')!
+    expect(square.getAttribute('aria-hidden')).toBe('true')
+    expect(square.tabIndex).toBe(-1)
+    click(square)
+    await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
+    expect(root.textContent).toContain('Walled')
+  })
+
+  test('a collection whose members are all missing shows Unavailable in its square and still opens', async () => {
+    const book = {
+      id: 'ffffffff-0000-4000-8000-000000000001', title: 'Away', ids: ['nowhere/missing.jpg'], notes: {},
+    }
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') return { journal: { books: [book], labels: {} } } as T
+      return null as T
+    }
+    mountRoll(send, null)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-squarewall'))
+    await until(() => root.querySelector('.roll-squarewall')?.textContent?.includes('Unavailable') ?? false)
+    click(root.querySelector('.roll-squarewall'))
+    await until(() => root.textContent?.includes('‹ Camera Roll') ?? false)
+  })
+
+  test('a Command-click on a library square does not mark for the basket', async () => {
+    const marked: string[][] = []
+    const book = {
+      id: 'aaaaaab1-0000-4000-8000-000000000001', title: 'Quiet', ids: [first.coverItemId], notes: {},
+    }
+    const send = async <T,>(_command: string, raw?: unknown): Promise<T> => {
+      const args = (raw ?? {}) as Args
+      if (args.action === 'open') return baseSession(3, 3, [book]) as T
+      if (args.action === 'save') return { journal: { books: [book], labels: {} } } as T
+      if (args.action === 'search') return { ids: [] } as T
+      return null as T
+    }
+    render(<RollStudio owner="test" send={send} client={fake().client} clusters={[first,second]}
+      example={null} marked={[]} onOpen={()=>{}} onMark={(ids) => marked.push(ids)}>
+      <span>Events</span>
+    </RollStudio>,root)
+    await until(() => !!button('Collections (1)'))
+    click(button('Collections (1)'))
+    await until(() => !!root.querySelector('.roll-squarewall'))
+    const img = root.querySelector('.roll-squarewall')!
+    img.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, metaKey: true, button: 0 }) as unknown as Event)
+    await settle()
+    expect(marked).toHaveLength(0)
   })
 
   test('an example requested before the session opens shows an opening state', async () => {

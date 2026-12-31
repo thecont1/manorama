@@ -910,6 +910,9 @@ test.describe('multi-folder Camera Roll review states', () => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
       await page.evaluate(() => document.fonts.ready)
+      // Sheet and row transitions can still be settling when the suite is
+      // slow; the measurement must read the resting layout, not a frame.
+      await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)))
       const overflow = await page.evaluate(() => ({
         client: document.documentElement.clientWidth,
         scroll: document.documentElement.scrollWidth,
@@ -942,17 +945,26 @@ test.describe('multi-folder Camera Roll review states', () => {
     })
 
     test(`collections list and web fallback menu (${theme})`, async ({ page }) => {
-      const book = {
-        id: '99999999-9999-4999-8999-999999999999',
-        title: 'Weekend in Bangkok',
-        ids: [TRIP.itemIds[0]],
-        notes: {},
+      // Varied aspects per photograph so the square walls hang differently:
+      // one landscape, one portrait, one panorama among plain frames.
+      const assets = {
+        [TRIP.itemIds[0]]: { state: 'ready' as const, width: 1600, height: 1000 },
+        [TRIP.itemIds[1]]: { state: 'ready' as const, width: 900, height: 1600 },
+        [TRIP.itemIds[2]]: { state: 'ready' as const, width: 3000, height: 1000 },
+        [AFTERNOON.itemIds[0]]: { state: 'ready' as const, width: 1200, height: 1200 },
       }
+      const books = [
+        { id: '99999999-9999-4999-8999-999999999991', title: 'Weekend in Bangkok', ids: [TRIP.itemIds[0]], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999992', title: 'Portraits of the city', ids: [TRIP.itemIds[1], AFTERNOON.itemIds[0]], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999993', title: 'Every frame of the trip', ids: [...TRIP.itemIds, ...AFTERNOON.itemIds], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999994', title: 'Panoramas', ids: [TRIP.itemIds[2], TRIP.itemIds[0], AFTERNOON.itemIds[0]], notes: {} },
+        { id: '99999999-9999-4999-8999-999999999995', title: 'A collection with a rather long title that must ellipsize', ids: [TRIP.itemIds[0], TRIP.itemIds[1]], notes: {} },
+      ]
       const { network, errors } = await openLabFixture(page, labEvents({
         ready: 12,
         total: 12,
         searchIds,
-        books: [book],
+        books,
       }), theme)
       await activateCameraRoll(page)
       await waitForReadyCovers(page)
@@ -960,7 +972,37 @@ test.describe('multi-folder Camera Roll review states', () => {
       await page.getByRole('button', { name: /Collections/ }).first().click()
       await expect(page.getByRole('heading', { name: 'Collections', exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Weekend in Bangkok', exact: true }).first()).toBeVisible()
+      // The library hangs one square wall per collection in a responsive grid.
+      await expect(page.locator('.roll-squarewall')).toHaveCount(5)
+      await expect.poll(() => page.locator('.roll-squarewall img').evaluateAll((images) =>
+        images.filter((image) => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0).length)).toBeGreaterThan(4)
+      for (const square of await page.locator('.roll-squarewall').all()) {
+        const box = await square.boundingBox()
+        expect(Math.abs(box!.width - box!.height)).toBeLessThanOrEqual(1.5)
+      }
+      // A long title is cut short; it never widens its own column.
+      const widths = await page.locator('.roll-squarewall').evaluateAll((squares) => squares.map((square) => square.getBoundingClientRect().width))
+      expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
+      // Every photograph keeps its proportions inside the square — never cropped, stretched or upscaled.
+      const frames = await page.locator('.roll-squarewall img').evaluateAll((images) => images.map((image) => {
+        const box = image.getBoundingClientRect()
+        return {
+          width: box.width, height: box.height,
+          naturalWidth: (image as HTMLImageElement).naturalWidth,
+          naturalHeight: (image as HTMLImageElement).naturalHeight,
+          objectFit: getComputedStyle(image).objectFit,
+        }
+      }))
+      expect(frames.length).toBeGreaterThan(4)
+      for (const frame of frames) {
+        expect(frame.objectFit).toBe('contain')
+        expect(Math.abs(frame.width / frame.height - frame.naturalWidth / frame.naturalHeight)).toBeLessThan(0.02)
+      }
       await page.screenshot({ path: shot(theme, 'collections-list'), animations: 'disabled' })
+      await page.setViewportSize({ width: 700, height: 900 })
+      await expect(page.locator('.roll-squarewall').first()).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'collections-list-narrow'), animations: 'disabled' })
+      await page.setViewportSize({ width: 1440, height: 900 })
       await page.getByRole('button', { name: 'Options for Weekend in Bangkok', exact: true }).click()
       const menu = page.getByRole('dialog', { name: 'Collection options', exact: true })
       await expect(menu).toBeVisible()
@@ -968,9 +1010,58 @@ test.describe('multi-folder Camera Roll review states', () => {
       await expect(menu.getByRole('button', { name: 'Rename…', exact: true })).toBeVisible()
       await expect(menu.getByRole('button', { name: 'Start a variation', exact: true })).toBeVisible()
       await expect(menu.getByRole('button', { name: 'Discovery', exact: true })).toBeVisible()
-      expect(await menu.locator('hr').count()).toBe(3)
+      await expect(menu.getByRole('button', { name: 'Delete collection…', exact: true })).toBeVisible()
       await page.screenshot({ path: shot(theme, 'collections-menu'), animations: 'disabled' })
       expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
+      expectNoRealNetwork(network)
+      expect(errors).toEqual([])
+    })
+
+    test(`delete a collection from the list, with cancel first (${theme})`, async ({ page }) => {
+      const book = {
+        id: '99999999-9999-4999-8999-999999999999',
+        title: 'Weekend in Bangkok',
+        ids: [TRIP.itemIds[0]],
+        notes: {},
+      }
+      const other = {
+        id: '88888888-8888-4888-8888-888888888888',
+        title: 'Weekend in Bangkok',
+        ids: [AFTERNOON.itemIds[0]],
+        notes: {},
+      }
+      const { network, errors } = await openLabFixture(page, labEvents({
+        ready: 12,
+        total: 12,
+        searchIds,
+        books: [book, other],
+      }), theme)
+      await activateCameraRoll(page)
+      await waitForReadyCovers(page)
+      await expectTheme(page, theme)
+      await page.getByRole('button', { name: /Collections/ }).first().click()
+      await expect(page.locator('.roll-squarewall')).toHaveCount(2)
+      await page.getByRole('button', { name: 'Options for Weekend in Bangkok', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Delete collection…', exact: true }).click()
+      const sheet = page.getByRole('dialog', { name: 'Delete “Weekend in Bangkok”?', exact: true })
+      await expect(sheet).toBeVisible()
+      await expect(sheet).toContainText('The collection, its choices and its notes are deleted. Your photographs stay where they are.')
+      await expect(sheet.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+      await page.screenshot({ path: shot(theme, 'collection-delete-confirm'), animations: 'disabled' })
+      expect((await new AxeBuilder({ page }).include('[data-camera-roll-mode]').analyze()).violations).toEqual([])
+      // Escape cancels: the row stays and nothing is deleted.
+      await page.keyboard.press('Escape')
+      await expect(sheet).not.toBeVisible()
+      await expect(page.locator('.roll-squarewall')).toHaveCount(2)
+      // Confirming deletes strictly the one collection: the same-titled
+      // survivor stays, and the row never returns.
+      await page.getByRole('button', { name: 'Options for Weekend in Bangkok', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Delete collection…', exact: true }).click()
+      await page.getByRole('dialog', { name: 'Delete “Weekend in Bangkok”?', exact: true })
+        .getByRole('button', { name: 'Delete', exact: true }).click()
+      await expect(page.locator('.roll-squarewall')).toHaveCount(1)
+      await expect(page.getByRole('button', { name: 'Collections (1)', exact: true })).toBeVisible()
+      await page.screenshot({ path: shot(theme, 'collection-delete-after'), animations: 'disabled' })
       expectNoRealNetwork(network)
       expect(errors).toEqual([])
     })
@@ -1045,6 +1136,92 @@ test.describe('multi-folder Camera Roll review states', () => {
       expect(errors).toEqual([])
     })
   }
+
+  test('the basket fan never overflows its frame or covers its actions', async ({ page }) => {
+    // One cluster per shape so each cover is one mark: a 9:16 portrait, a
+    // 3:1 panorama, a landscape and a square — the four-photo mixed fan.
+    const shapes = [
+      { name: 'portrait', width: 900, height: 1600 },
+      { name: 'panorama', width: 3000, height: 1000 },
+      { name: 'landscape', width: 1600, height: 1000 },
+      { name: 'square', width: 1200, height: 1200 },
+    ]
+    const clusters: EventCluster[] = shapes.map((shape, index) => {
+      const id = `synthetic/basket/${shape.name}.jpg`
+      const startDate = Date.UTC(2026, 2, 20 - index, 9)
+      return {
+        id: `evt_${String(index + 1).repeat(20)}`,
+        startDate,
+        endDate: Date.UTC(2026, 2, 20 - index, 10),
+        isMultiDay: false,
+        coverItemId: id,
+        itemIds: [id],
+        subDays: [],
+      }
+    })
+    const assets = Object.fromEntries(shapes.map((shape) => [
+      `synthetic/basket/${shape.name}.jpg`,
+      { state: 'ready' as const, width: shape.width, height: shape.height },
+    ]))
+    const { network, errors } = await openLabFixture(page, { clusters, assets, status: configuredStatus(clusters) }, 'dark')
+    await activateCameraRoll(page)
+    await expect(page.locator('.event-card img')).toHaveCount(shapes.length)
+    for (const cluster of clusters) {
+      await page.locator(`[data-event-card="${cluster.id}"] .event-card-open`).click({ modifiers: ['Meta'] })
+    }
+    const fan = page.locator('.basket-fan')
+    await expect(fan).toBeVisible()
+    await expect(page.locator('.basket-print img')).toHaveCount(4)
+    await expect.poll(() => page.locator('.basket-print img').evaluateAll((images) =>
+      images.every((image) => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0))).toBe(true)
+
+    const assertWithinFan = async () => {
+      const geometry = await page.evaluate(() => {
+        const fanBox = document.querySelector('.basket-fan')!.getBoundingClientRect()
+        const actionsBox = document.querySelector('.basket-actions')!.getBoundingClientRect()
+        return {
+          fan: { top: fanBox.top, bottom: fanBox.bottom, left: fanBox.left, right: fanBox.right },
+          actions: { top: actionsBox.top, bottom: actionsBox.bottom, left: actionsBox.left, right: actionsBox.right },
+          prints: [...document.querySelectorAll('.basket-print img')].map((image) => {
+            const box = image.getBoundingClientRect()
+            return {
+              top: box.top, bottom: box.bottom, left: box.left, right: box.right,
+              // The fan tilts its prints, and a rotated bounding box is not
+              // the photograph's frame — the content box is: transforms and
+              // the print's white border aside, the ink keeps the ratio.
+              width: (image as HTMLImageElement).clientWidth,
+              height: (image as HTMLImageElement).clientHeight,
+              naturalWidth: (image as HTMLImageElement).naturalWidth,
+              naturalHeight: (image as HTMLImageElement).naturalHeight,
+            }
+          }),
+        }
+      })
+      expect(geometry.prints).toHaveLength(4)
+      for (const print of geometry.prints) {
+        // Rotated or not, the ink stays inside the fan and off the buttons.
+        expect(print.bottom).toBeLessThanOrEqual(geometry.fan.bottom + 1)
+        expect(print.top).toBeGreaterThanOrEqual(geometry.fan.top - 1)
+        expect(print.bottom).toBeLessThanOrEqual(geometry.actions.top + 1)
+        // Proportions are the photograph's own — never stretched.
+        const ratio = print.naturalWidth / print.naturalHeight
+        const drift = print.width >= print.height
+          ? Math.abs(print.width - print.height * ratio)
+          : Math.abs(print.height - print.width / ratio)
+        // Sub-pixel layout rounds to whole device pixels in the small fan;
+        // a stretch would be many times this.
+        expect(drift, JSON.stringify(print)).toBeLessThanOrEqual(1.5)
+      }
+    }
+    await assertWithinFan()
+    await page.locator('.gallery-basket').screenshot({ path: shot('dark', 'basket-portrait'), animations: 'disabled' })
+    // A short window shrinks the fan clamp; the caps must follow.
+    await page.setViewportSize({ width: 1440, height: 500 })
+    await expect(fan).toBeVisible()
+    await assertWithinFan()
+    expectNoRealNetwork(network)
+    expect(errors).toEqual([])
+  })
 
   test('the Photographs section title keeps the Library title y while preparation changes state', async ({ page }) => {
     const { network, errors } = await openLabFixture(page, labEvents({

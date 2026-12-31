@@ -112,6 +112,7 @@ export type FixtureRollLab = {
   searchIds?: string[]
   holdPrepare?: boolean
   holdSearch?: boolean
+  failPrepare?: boolean
   books?: Record<string, unknown>[]
 }
 
@@ -399,6 +400,12 @@ export const installBridge = (payload: BridgePayload) => {
             }
           }
           if (action === 'save') {
+            if (typeof args?.deleteBook === 'string') {
+              rollJournal = {
+                ...rollJournal,
+                books: rollJournal.books.filter((existing) => existing.id !== args.deleteBook),
+              }
+            }
             if (args?.book && typeof args.book === 'object' && !Array.isArray(args.book)) {
               const book = structuredClone(args.book) as Record<string, unknown>
               rollJournal = {

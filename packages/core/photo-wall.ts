@@ -219,3 +219,85 @@ export const visibleWallRows = (
   while (last + 1 < rows.length && rows[last + 1]!.top <= top + viewportHeight) last += 1
   return { start: Math.max(0, first - overscan), end: Math.min(rows.length - 1, last + overscan) }
 }
+
+export type SquareWallLayout = { boxes: WallBox[]; width: number; height: number }
+
+/** A square wall: the wall a collection hangs in the library, as justified
+ *  rows inside a square no bigger than `side`. Row breaks are contiguous
+ *  partitions of the source order — every composition within the
+ *  enumeration budget is tried, so the answer is the best the order allows,
+ *  not a greedy fill. A partition is first costed at the full width; if its
+ *  rows stand taller than the square, the rows narrow together until they
+ *  fit, with the seam left at its own width, so photographs keep their proportions exactly and nothing is ever cropped,
+ *  stretched or upscaled. The winner covers the most of the square; ties
+ *  break toward the most even row heights. The result always fits inside
+ *  side × side and hangs from the square's top left, like print on a wall. */
+export const layoutSquareWall = (
+  aspects: readonly number[],
+  side: number,
+  gap: number,
+): SquareWallLayout | null => {
+  const count = aspects.length
+  if (!count || !(side > 0) || !(gap >= 0)) return null
+  const ratios = aspects.map((aspect) => Number.isFinite(aspect) && aspect > 0 ? aspect : 1)
+
+  type Row = { start: number; end: number; sum: number; height: number }
+  type Candidate = { rows: Row[]; coverage: number; spread: number }
+  let best: Candidate | null = null
+  // Compositions of the order into rows: a bit per possible break, exact for
+  // the counts a square wall carries — nine photographs enumerate 256
+  // compositions, which is the budget.
+  const budget = 256
+  let enumerated = 0
+  const compositions = 1 << Math.max(0, count - 1)
+  for (let mask = 0; mask < compositions && enumerated < budget; mask += 1) {
+    enumerated += 1
+    const rows: Row[] = []
+    let start = 0
+    let valid = true
+    for (let index = 0; index < count && valid; index += 1) {
+      const last = index === count - 1
+      const breakHere = last || (mask & (1 << index)) !== 0
+      if (!breakHere) continue
+      const end = index + 1
+      const width = side - (end - start - 1) * gap
+      if (width <= 0) { valid = false; break }
+      let sum = 0
+      for (let at = start; at < end; at += 1) sum += ratios[at]!
+      rows.push({ start, end, sum, height: width / sum })
+      start = end
+    }
+    if (!valid || !rows.length) continue
+    const seams = (rows.length - 1) * gap
+    if (rows.reduce((total, row) => total + row.height, seams) > side) {
+      const rowSeams = (row: Row) => (row.end - row.start - 1) * gap
+      const width = (side - seams + rows.reduce((total, row) => total + rowSeams(row) / row.sum, 0))
+        / rows.reduce((total, row) => total + 1 / row.sum, 0)
+      for (const row of rows) row.height = (width - rowSeams(row)) / row.sum
+      if (rows.some((row) => !(row.height > 0))) continue
+    }
+    const coverage = rows.reduce((total, row) => total + row.sum * row.height * row.height, 0)
+    const heights = rows.map((row) => row.height)
+    const spread = Math.max(...heights) - Math.min(...heights)
+    if (!best || coverage > best.coverage + 1e-9 || (Math.abs(coverage - best.coverage) <= 1e-9 && spread < best.spread - 1e-9)) {
+      best = { rows, coverage, spread }
+    }
+  }
+  if (!best) return null
+
+  const boxes: WallBox[] = []
+  let y = 0
+  for (const [rowIndex, row] of best.rows.entries()) {
+    let x = 0
+    const height = row.height
+    for (let at = row.start; at < row.end; at += 1) {
+      const width = height * ratios[at]!
+      boxes.push({ x, y, width, height, row: rowIndex })
+      x += width + gap
+    }
+    y += height + gap
+  }
+  let width = 0
+  for (const box of boxes) width = Math.max(width, box.x + box.width)
+  return { boxes, width, height: y - gap }
+}

@@ -406,7 +406,16 @@
                 "trained": !shadow.isEmpty, "disagreements": disagreements]
       case "save":
         var next = journal
-        if let raw = args["book"] as? [String: Any] {
+        if args["deleteBook"] != nil {
+          // Deletion is strictly by id and touches nothing else: the book row
+          // leaves the journal, and labels, event groups, edits and prints
+          // stay exactly as they are. Already absent is success — a retried
+          // delete after an interrupted answer must not fail.
+          guard let deleteId = args["deleteBook"] as? String, args["book"] == nil,
+                UUID(uuidString: deleteId) != nil
+          else { throw SearchError.invalid }
+          next.books.removeAll { $0.id == deleteId }
+        } else if let raw = args["book"] as? [String: Any] {
           let book = try JSONDecoder().decode(
             Book.self, from: JSONSerialization.data(withJSONObject: raw))
           // Membership already in the journal is grandfathered: a folder

@@ -87,6 +87,14 @@ bytes. A saved journal is not a disposable thumbnail. A Vault clear must
 not reimport legacy evaluation data. Refinement uses the current book
 only; it changes suggestions, never membership.
 
+A `save` either carries `book` or `deleteBook`, never both. `deleteBook`
+must be a valid UUID string — anything else is `SearchError.invalid`, as
+is a request combining the two. Deletion is strictly by id: the row leaves
+the journal and labels, stack edits, event groups, embeddings and files
+stay exactly as they are. Deleting an already-absent id succeeds, so a
+retried answer after an interruption is not a failure. The reply is the
+public journal, as for every save.
+
 In the Mac lab, `stack` accepts merge, remove, ungroup, cover and undo
 under the active scan token. The native side derives the affected groups
 and records their membership and file versions atomically in the protected

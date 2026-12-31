@@ -9,6 +9,7 @@ import {
 } from '../../packages/core/event-clustering'
 import type { EventClusteringClient, EventPhoto } from '../lib/event-clustering'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
+import { layoutSquareWall } from '../../packages/core/photo-wall'
 import { GalleryMark } from '../../app/components/events/GalleryMarks'
 
 import { PhotoChoices, useChoiceMenu, type Choices, type Explore } from '../../app/components/events/PhotoChoices'
@@ -159,6 +160,121 @@ function RollSearchStatus({
 
 type Dimensions = Readonly<Record<string, { width: number; height: number }>>
 
+/** A collection's photographs as one square wall. It is only a picture of the
+ *  collection: the button around it is the way in. */
+function CollectionSquare({
+  client,
+  ids,
+  dimensions,
+}: {
+  client: EventClusteringClient
+  ids: string[]
+  dimensions: Dimensions
+}) {
+  const node = useRef<HTMLSpanElement>(null)
+  const [side, setSide] = useState(0)
+  const [photos, setPhotos] = useState<Record<string, EventPhoto | null>>({})
+  const measured = useRef<Record<string, { width: number; height: number }>>({})
+  useEffect(() => {
+    const element = node.current
+    if (!element) return
+    if (typeof ResizeObserver === 'undefined') {
+      setSide(element.clientWidth || 240)
+      return
+    }
+    const observer = new ResizeObserver((entries) => {
+      const width = entries.at(-1)?.contentRect.width ?? 0
+      if (width > 0) setSide(width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    let live = true
+    let request = 0
+    const load = () => {
+      const ticket = ++request
+      void client
+        .images({ ids, purpose: 'thumbnail', maxPixelSize: 512 })
+        .then((items) => {
+          if (!live || ticket !== request) return
+          const next: Record<string, EventPhoto | null> = {}
+          items.forEach((item, index) => {
+            const id = ids[index]!
+            if (item?.width && item.height) measured.current[id] = { width: item.width, height: item.height }
+            next[id] = item ?? null
+          })
+          setPhotos(next)
+        })
+        .catch(() => {
+          if (live && ticket === request) setPhotos({})
+        })
+    }
+    const observer =
+      typeof IntersectionObserver === 'undefined'
+        ? null
+        : new IntersectionObserver(
+            (entries) => {
+              if (!live) return
+              if (entries.at(-1)?.isIntersecting) load()
+              else if (request) {
+                // Keep geometry, not decoded images, far behind the reader.
+                request++
+                setPhotos({})
+              }
+            },
+            { rootMargin: '900px' }
+          )
+    if (observer && node.current) observer.observe(node.current)
+    else load()
+    return () => {
+      observer?.disconnect()
+      live = false
+    }
+  }, [client, ids.join('\0')])
+  const scale = window.devicePixelRatio || 1
+  const aspects = ids.map((id) => {
+    const size = dimensions[id] ?? measured.current[id]
+    return size && size.width > 0 && size.height > 0 ? size.width / size.height : 1
+  })
+  const wall = side > 0 ? layoutSquareWall(aspects, side, 2) : null
+  return (
+    <span ref={node} class="roll-squarewall-wall">
+      {wall
+        ? wall.boxes.map((box, index) => {
+            const id = ids[index]!
+            const photo = photos[id]
+            return (
+              <span
+                key={id}
+                class="roll-squarewall-frame"
+                style={{
+                  left: `${(box.x / side) * 100}%`,
+                  top: `${(box.y / side) * 100}%`,
+                  width: `${(box.width / side) * 100}%`,
+                  height: `${(box.height / side) * 100}%`,
+                }}
+              >
+                {photo?.src ? (
+                  <img
+                    draggable={false}
+                    src={photo.src}
+                    alt=""
+                    style={{
+                      maxInlineSize: 'min(100%, ' + photo.width / scale + 'px)',
+                      maxBlockSize: 'min(100%, ' + photo.height / scale + 'px)',
+                    }}
+                  />
+                ) : null}
+              </span>
+            )
+          })
+        : null}
+      {!ids.length ? <span class="m-note roll-squarewall-absent">Unavailable</span> : null}
+    </span>
+  )
+}
+
 /** One photograph on the Library's wall. What it says and what can be done
  *  with it are drawn over it, so neighbours hang a seam apart. */
 function WallPhoto({
@@ -295,6 +411,8 @@ export default function RollStudio({
   const [rail, setRail] = useState<HTMLElement | null>(null)
   const [pass, refine] = useState(0)
   const [editor, edit] = useState<{ book: Book; id?: string; text: string } | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState<Book | null>(null)
+  const [deleteFailed, setDeleteFailed] = useState<Book | null>(null)
   const [failed, retry] = useState<Book | null>(null)
   const [message, say] = useState('')
   const [searchError, setSearchError] = useState('')
@@ -368,6 +486,10 @@ export default function RollStudio({
   const writes = useRef(Promise.resolve())
   const pending = useRef(false)
   const drafts = useRef(new Map<string, Book>())
+  // Ids being deleted. The row vanishes the moment the owner confirms; the
+  // journal answers later. Anything still in flight for one of these ids —
+  // a note, a lens switch, a late save — must never resurrect it.
+  const deleted = useRef(new Set<string>())
   const engine = enginePreference()
   const captions = useMemo(() => {
     const map = new Map<string, string>()
@@ -438,6 +560,7 @@ export default function RollStudio({
     go(next)
   }
   function store(next: Book) {
+    if (deleted.current.has(next.id)) return
     drafts.current.set(next.id, next)
     if (book?.id === next.id) setBook(next)
     setDraftVersion((n) => n + 1)
@@ -445,12 +568,39 @@ export default function RollStudio({
       try {
         const { journal } = await call<{ journal: Journal }>('save', { book: next })
         if (drafts.current.get(next.id) === next) drafts.current.delete(next.id)
-        if (live.current) {
+        if (live.current && !deleted.current.has(next.id)) {
           setSession((s) => s && { ...s, journal })
           retry((old) => (old?.id === next.id ? null : old))
         }
       } catch {
-        if (live.current) retry(next)
+        if (live.current && !deleted.current.has(next.id)) retry(next)
+      }
+    })
+  }
+  function deleteCollection(target: Book) {
+    const id = target.id
+    deleted.current.add(id)
+    drafts.current.delete(id)
+    retry((old) => (old?.id === id ? null : old))
+    edit((old) => (old?.book.id === id ? null : old))
+    setConfirmDelete((old) => (old?.id === id ? null : old))
+    setDeleteFailed(null)
+    if (position?.current?.bookId === id) position.current = { ...position.current, bookId: undefined }
+    // Deleting the open collection goes back to the list; reset() inside
+    // openBook bumps the generation, so a search still in flight for it is
+    // invalidated with everything else.
+    if (latest.current?.id === id) openBook(null)
+    setDraftVersion((n) => n + 1)
+    writes.current = writes.current.then(async () => {
+      try {
+        const { journal } = await call<{ journal: Journal }>('save', { deleteBook: id })
+        if (live.current) setSession((s) => s && { ...s, journal })
+      } catch {
+        deleted.current.delete(id)
+        if (live.current) {
+          setDeleteFailed(target)
+          setDraftVersion((n) => n + 1)
+        }
       }
     })
   }
@@ -460,7 +610,7 @@ export default function RollStudio({
     if (!e) return
     const place = session.places?.find((p) => p.ids.includes(ids[0]))?.name ?? captions.get(e.id)
     const baseTitle = [place, formatEventDateSpan(e)].filter(Boolean).join(' · ').slice(0, 120)
-    const books = [...drafts.current.values(), ...session.journal.books.filter((b) => !drafts.current.has(b.id))]
+    const books = [...drafts.current.values(), ...session.journal.books.filter((b) => !drafts.current.has(b.id))].filter((b) => !deleted.current.has(b.id))
     const titles = new Set(books.map((b) => b.title))
     let title = baseTitle
     for (let copy = 2; titles.has(title); copy += 1) {
@@ -758,7 +908,7 @@ export default function RollStudio({
       geoBoundaries, Esri Community Maps contributors and LINZ (CC BY 4.0).
     </p>
   )
-  const books = useMemo(() => session?.journal.books.map((b) => drafts.current.get(b.id) ?? b) ?? [], [session?.journal.books, draftVersion])
+  const books = useMemo(() => session?.journal.books.map((b) => drafts.current.get(b.id) ?? b).filter((b) => !deleted.current.has(b.id)) ?? [], [session?.journal.books, draftVersion])
   const roots = session?.places ?? []
   const stackIndex = useMemo(() => indexStacks(session?.stacks, session?.covers), [session?.stacks, session?.covers])
   useEffect(() => {
@@ -831,6 +981,7 @@ export default function RollStudio({
       )
       if (marked.length) choices.push(['Add marked', () => store({ ...current, ids: [...new Set([...current.ids, ...marked])] })])
     }
+    choices.push(null, ['Delete collection…', () => setConfirmDelete(current)])
     return choices
   }
   function openCollectionChoices(current: Book, event: { type?: string; clientX?: number; clientY?: number; preventDefault: () => void; stopPropagation?: () => void; currentTarget: EventTarget | null }, trigger?: HTMLElement) {
@@ -1035,15 +1186,12 @@ export default function RollStudio({
           Changes to {failed.title} haven’t been saved. {text('Try again', () => store(failed))}
         </p>
       ) : null}
-      {message ? <p role="status">{message}</p> : null}
-      {book && !book.lens && prepError ? (
-        // An open collection has no title slot to carry this sentence, and
-        // a silent stop is exactly the failure the status line exists to
-        // avoid; everywhere else the slot below the section title shows it.
+      {deleteFailed ? (
         <p role="alert">
-          {prepError} {text('Try again', continuePreparation)}
+          “{deleteFailed.title}” could not be deleted. {text('Try again', () => deleteCollection(deleteFailed))}
         </p>
       ) : null}
+      {message ? <p role="status">{message}</p> : null}
       {book ? (
         <>
           <div class="roll-line roll-return">
@@ -1114,6 +1262,7 @@ export default function RollStudio({
               )}
             </PhotoWall>
           </div>
+          {prepLine}
           {missing ? <p role="alert">
             Some photographs in this collection are in a folder that is switched off, removed or not connected.
             {included.length ? <> {text('Remove them from this collection', () => {
@@ -1256,19 +1405,24 @@ export default function RollStudio({
             <section>
               <h2 class="lib-section-title">Collections</h2>
               {prepLine}
+              <div class="roll-shelf">
               {books.map((b) => {
-                const strip = wallStacks(
+                const leads = wallStacks(
                   [...new Set([...b.ids, ...(b.previews ?? []).filter((id) => !b.excluded?.includes(id))])]
                     .filter((id) => members.has(id)), stackIndex
-                ).slice(0, 6).map(group => leadFrame(group, stackIndex))
+                ).slice(0, 9).map(group => leadFrame(group, stackIndex))
                 return (
-                  <div key={b.id} class="roll-book">
+                  <div
+                    key={b.id}
+                    class="roll-book"
+                    onContextMenu={(e) => openCollectionChoices(b, e, e.currentTarget as HTMLElement)}
+                  >
                     <div class="roll-line roll-book-heading">
                       <button
                         type="button"
                         class="roll-link roll-book-title"
+                        title={b.title}
                         onClick={() => openBook(b)}
-                        onContextMenu={(e) => openCollectionChoices(b, e, e.currentTarget as HTMLElement)}
                       >
                         {b.title}
                       </button>
@@ -1282,25 +1436,19 @@ export default function RollStudio({
                         •••
                       </button>
                     </div>
-                    <PhotoWall class="roll-wall roll-strip" role="list">
-                      {strip.map((id) =>
-                        tile(
-                          id,
-                          strip,
-                          <PhotoChoices
-                            id={id}
-                            explore={explore}
-                            extra={[['Open collection', () => openBook(b)], ['View photograph', () => view(strip, id, false, b.title)]]}
-                          />,
-                          undefined,
-                          () => openBook(b),
-                          b.title
-                        )
-                      )}
-                    </PhotoWall>
+                    <button
+                      type="button"
+                      class="roll-squarewall"
+                      aria-hidden="true"
+                      tabIndex={-1}
+                      onClick={() => openBook(b)}
+                    >
+                      <CollectionSquare client={client} ids={leads} dimensions={dimensions} />
+                    </button>
                   </div>
                 )
               })}
+              </div>
             </section>
           ) : null}
           {destination === 'Collections' && !books.length ? (
@@ -1372,7 +1520,32 @@ export default function RollStudio({
           {text('Done', finishEditor, !editor.id && !editor.text.trim())}
         </Sheet>
       ) : null}
+      {confirmDelete ? (
+        <DeleteCollectionSheet
+          book={confirmDelete}
+          onCancel={() => setConfirmDelete(null)}
+          onDelete={() => deleteCollection(confirmDelete)}
+        />
+      ) : null}
       {collectionMenu.dialog}
     </div>
+  )
+}
+
+function DeleteCollectionSheet({ book, onCancel, onDelete }: { book: Book; onCancel: () => void; onDelete: () => void }) {
+  const cancel = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    // Cancel carries the initial focus, as the folder removal does: the
+    // destructive answer is never the one a stray keypress lands on.
+    cancel.current?.focus()
+  }, [])
+  return (
+    <Sheet open title={`Delete “${book.title}”?`} onClose={onCancel}>
+      <p>The collection, its choices and its notes are deleted. Your photographs stay where they are.</p>
+      <div class="roll-folder-confirm-actions">
+        <button type="button" class="m-btn m-btn--destructive" onClick={onDelete}>Delete</button>
+        <button type="button" class="m-btn m-btn--secondary" ref={cancel} onClick={onCancel}>Cancel</button>
+      </div>
+    </Sheet>
   )
 }

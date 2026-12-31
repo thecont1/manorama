@@ -145,6 +145,7 @@ import CryptoKit
     } catch SearchError.invalid {}
     print("Vault sealing, scope adoption and invalid scope mapping checks passed")
     let reopened = try command("open")
+    token = reopened["token"] as! String
     let journal = reopened["journal"] as! [String: Any]
     let restored = (journal["books"] as! [[String: Any]])[0]
     precondition(
@@ -154,11 +155,42 @@ import CryptoKit
         && restored["previews"] as? [String] == [items[1]]
         && restored["area"] as? String == "near"
         && reopened["ready"] as? Int == ready)
+    // Deletion is strictly by id, end to end: it persists across reopening,
+    // leaves labels and event groups untouched, succeeds when already absent,
+    // and refuses both an invalid id and a combined book edit.
+    let deleteId = book["id"] as! String
+    do {
+      _ = try command("save", ["deleteBook": "not-a-uuid"])
+      fatalError("invalid delete id accepted")
+    } catch SearchError.invalid {}
+    do {
+      _ = try command("save", ["deleteBook": deleteId, "book": book])
+      fatalError("combined book edit and delete accepted")
+    } catch SearchError.invalid {}
+    let other: [String: Any] = [
+      "id": UUID().uuidString, "title": "Test", "ids": [seed], "notes": [:],
+    ]
+    _ = try command("save", ["book": other])
+    _ = try command("save", ["deleteBook": deleteId])
+    let afterDelete = try command("open")
+    token = afterDelete["token"] as! String
+    let remaining = (afterDelete["journal"] as! [String: Any])["books"] as! [[String: Any]]
+    precondition(remaining.count == 1 && remaining[0]["id"] as? String == other["id"] as? String)
+    _ = try command("save", ["deleteBook": deleteId])
+    let reopenedAfterDelete = try command("open")
+    token = reopenedAfterDelete["token"] as! String
+    let persisted = (reopenedAfterDelete["journal"] as! [String: Any])["books"] as! [[String: Any]]
+    precondition(persisted.count == 1 && persisted[0]["id"] as? String == other["id"] as? String)
+    _ = try command("save", ["deleteBook": other["id"] as! String])
+    print("Collection deletion by id, invalid-id refusal and persistence passed")
+    // The first reopen's session is stale by now — two further opens rotated
+    // it — so it is exactly the expired token the staleness check needs.
+    token = reopened["token"] as! String
     do {
       _ = try command("search", ["seeds": [seed]])
       fatalError("stale session accepted")
     } catch SearchError.stale {}
-    token = reopened["token"] as! String
+    token = reopenedAfterDelete["token"] as! String
     let representatives = wall.compactMap { $0.first }.filter { items.prefix(36).contains($0) }
     precondition(representatives.count >= 3)
     let a = representatives[0], b = representatives[1], c = representatives[2]
