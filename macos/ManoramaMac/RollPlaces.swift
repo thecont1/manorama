@@ -1,4 +1,3 @@
-#if ROLL_LAB
   import Foundation
   import CryptoKit
 
@@ -236,4 +235,3 @@
       })
     }
   }
-#endif

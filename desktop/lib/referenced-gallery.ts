@@ -1,5 +1,5 @@
 import { MAX_GALLERY_ITEMS } from '../../packages/core/imagesource'
-import type { RawDumpScanResult } from '../../packages/core/event-clustering'
+import type { RawDumpFolderStatus, RawDumpScanResult } from '../../packages/core/event-clustering'
 import type { LocalGalleryRecord } from './catalogue'
 import type { LocalGalleryItem } from './local-scan'
 
@@ -25,6 +25,7 @@ export const EVENT_SCAN_REFERENCE_KIND = 'event-scan' as const
 
 export type EventScanReference = {
   kind: typeof EVENT_SCAN_REFERENCE_KIND
+  roots?: Record<string, string>
 }
 
 /** True when the record is scan-referenced — the one question every
@@ -108,7 +109,14 @@ export const buildReferencedRecord = (options: {
     sourceKind: 'folder',
     itemCount: items.length,
     items,
-    reference: { kind: EVENT_SCAN_REFERENCE_KIND },
+    reference: {
+      kind: EVENT_SCAN_REFERENCE_KIND,
+      ...(options.scan.roots && Object.keys(options.scan.roots).some((namespace) => namespace !== '')
+        ? {
+            roots: Object.fromEntries(Object.entries(options.scan.roots).filter(([namespace]) => namespace !== '')),
+          }
+        : {}),
+    },
     creationSource: 'camera-roll',
     addedAt: options.now,
     lastSeenAt: options.now,
@@ -131,18 +139,68 @@ export const buildReferencedRecord = (options: {
  * no rootPath — mobile-created, where no filesystem root exists — joins
  * to nothing and the lease-backed viewer remains its serving path.
  */
-export const referencedServingItems = (record: LocalGalleryRecord): LocalGalleryItem[] => {
+const namespaceRoot = (roots: Record<string, string>, namespace: string): string | undefined =>
+  Object.prototype.hasOwnProperty.call(roots, namespace) && typeof roots[namespace] === 'string'
+    ? roots[namespace]
+    : undefined
+
+const referencedItemPath = (record: LocalGalleryRecord, id: string, fallback: string): string => {
+  const roots = record.reference?.roots ?? {}
+  const slash = id.indexOf('/')
+  if (slash > 0) {
+    const namespace = id.slice(0, slash)
+    const root = namespaceRoot(roots, namespace)?.replace(/\/+$/, '')
+    if (root) return `${root}/${id.slice(slash + 1)}`
+  }
   const root = record.rootPath.replace(/\/+$/, '')
-  if (!root) return record.items
-  return record.items.map((item) => ({ ...item, path: `${root}/${item.id}` }))
+  return root ? `${root}/${id}` : fallback
+}
+
+export const referencedServingItems = (record: LocalGalleryRecord): LocalGalleryItem[] =>
+  record.items.map((item) => ({ ...item, path: referencedItemPath(record, item.id, item.path) }))
+
+/**
+ * Re-point a referenced record at where its folders resolve NOW. The roots
+ * a record carries are a snapshot of the scan it was created from; a drive
+ * that remounts elsewhere or a folder the owner moved and re-pinned would
+ * otherwise keep serving from a path that no longer exists. Rows without a
+ * current resolution — the drive is offline — update nothing: the last
+ * known root is exactly as useful as any other guess while nothing can be
+ * read anyway, and wiping it would only lose the hint. Returns null when
+ * nothing moved, so callers can skip the write in the common case.
+ */
+export const refreshedReferencedRecord = (
+  record: LocalGalleryRecord,
+  rows: readonly RawDumpFolderStatus[],
+): LocalGalleryRecord | null => {
+  if (!isReferencedRecord(record)) return null
+  let rootPath = record.rootPath
+  let roots = record.reference?.roots ?? {}
+  let changed = false
+  for (const row of rows) {
+    if (row.namespace === undefined || !row.path) continue
+    if (row.namespace === '') {
+      if (rootPath !== row.path) {
+        rootPath = row.path
+        changed = true
+      }
+    } else if (roots[row.namespace] !== row.path) {
+      roots = { ...roots, [row.namespace]: row.path }
+      changed = true
+    }
+  }
+  if (!changed) return null
+  return { ...record, rootPath, reference: { ...record.reference, kind: EVENT_SCAN_REFERENCE_KIND, roots } }
 }
 
 /** The one-item form of the serving join — card covers, strip frames and
  *  preview slots that hold a single item rather than the list. */
-export const referencedServingPath = (record: LocalGalleryRecord, item: LocalGalleryItem): string => {
-  const root = record.rootPath.replace(/\/+$/, '')
-  return root ? `${root}/${item.id}` : item.path
-}
+export const referencedServingPath = (record: LocalGalleryRecord, item: LocalGalleryItem): string =>
+  referencedItemPath(record, item.id, item.path)
+
+
+export const scanReferenceAvailable = (status: { configured: boolean; isAvailable: boolean; folders?: { isAvailable: boolean }[] } | null): boolean =>
+  status?.folders ? status.folders.some((folder) => folder.isAvailable) : Boolean(status?.configured && status.isAvailable)
 
 export type ReferencedValidation = {
   /** Ids the current scan still knows, in record order. */

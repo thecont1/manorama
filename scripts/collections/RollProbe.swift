@@ -11,15 +11,25 @@ import CryptoKit
     let result = try store.scan(
       root: root, deviceId: "probe", sourceId: "roll", label: "Test", force: true)
     let lab = RollLab()
-    let scope="camera-roll:"+RollVault.identity(root,"probe","roll","probe")
+    let scopeKey = RollVault.identity(root,"probe","roll","probe")
+    let scope="camera-roll:"+scopeKey
     let vaultRoot=Bundle.main.bundleURL.appendingPathComponent("manorama-vault-v1")
     var vault=RollVault(root:vaultRoot,scope:scope,key:SymmetricKey(size:.bits256),room:256*1024*1024)
     var token = ""
     func command(_ action: String, _ args: [String: Any] = [:]) throws -> [String: Any] {
       try lab.perform(
-        args.merging(["action": action, "owner": "probe", "token": token]) { _, b in b },
-        root: root, store: store, device: "probe", id: "roll",vault:&vault)
+        args.merging(["action": action, "owner": "probe", "token": token, "scopeKey": scopeKey]) { _, b in b },
+        resolve: { id in (root: root, relativeID: id) },
+        store: store, device: "probe", id: "roll",vault:&vault)
     }
+    vault.room = 0
+    let cramped = try command("open")
+    token = cramped["token"] as! String
+    for page in 0..<256 {
+      let shard = "prints-" + String(format: "%02x", page)
+      precondition(!FileManager.default.fileExists(atPath: vault.url(shard).path))
+    }
+    vault.room = 256*1024*1024
     let start = try command("open")
     token = start["token"] as! String
     let items = result.report.clusters.flatMap { $0.itemIds }
@@ -113,7 +123,29 @@ import CryptoKit
     precondition(sealed.starts(with:Data("MNV1".utf8)) && sealed.range(of:Data("Test note".utf8))==nil)
     var wrong=RollVault(root:vaultRoot,scope:scope,key:SymmetricKey(size:.bits256),room:0)
     do { _ = try wrong.read("journal",as:RollLab.Journal.self); fatalError("wrong key accepted") } catch {}
+    let stableScopeKey = String(repeating: "a", count: 64)
+    let legacyScopeKey = String(repeating: "b", count: 64)
+    let emptyResolution = try RollScopeStore.resolve(store: store, stableKey: stableScopeKey, legacyKey: legacyScopeKey) { _ in false }
+    precondition(emptyResolution == stableScopeKey)
+    let adoptedResolution = try RollScopeStore.resolve(store: store, stableKey: stableScopeKey, legacyKey: legacyScopeKey) { $0 == legacyScopeKey }
+    precondition(adoptedResolution == legacyScopeKey)
+    let mappedResolution = try RollScopeStore.resolve(store: store, stableKey: stableScopeKey, legacyKey: nil) { _ in false }
+    precondition(mappedResolution == legacyScopeKey)
+    let occupiedScopeKey = String(repeating: "c", count: 64)
+    let otherLegacyScopeKey = String(repeating: "d", count: 64)
+    let occupiedResolution = try RollScopeStore.resolve(store: store, stableKey: occupiedScopeKey, legacyKey: otherLegacyScopeKey) { _ in true }
+    precondition(occupiedResolution == occupiedScopeKey)
+    let invalidScopeKey = String(repeating: "e", count: 64)
+    let scopeDirectory = store.indexURL.deletingLastPathComponent().appendingPathComponent("RollLab/scopes", isDirectory: true)
+    try FileManager.default.createDirectory(at: scopeDirectory, withIntermediateDirectories: true)
+    try "not-a-scope".write(to: scopeDirectory.appendingPathComponent(invalidScopeKey), atomically: true, encoding: .utf8)
+    do {
+      _ = try RollScopeStore.resolve(store: store, stableKey: invalidScopeKey, legacyKey: nil) { _ in false }
+      fatalError("invalid scope mapping accepted")
+    } catch SearchError.invalid {}
+    print("Vault sealing, scope adoption and invalid scope mapping checks passed")
     let reopened = try command("open")
+    token = reopened["token"] as! String
     let journal = reopened["journal"] as! [String: Any]
     let restored = (journal["books"] as! [[String: Any]])[0]
     precondition(
@@ -123,11 +155,42 @@ import CryptoKit
         && restored["previews"] as? [String] == [items[1]]
         && restored["area"] as? String == "near"
         && reopened["ready"] as? Int == ready)
+    // Deletion is strictly by id, end to end: it persists across reopening,
+    // leaves labels and event groups untouched, succeeds when already absent,
+    // and refuses both an invalid id and a combined book edit.
+    let deleteId = book["id"] as! String
+    do {
+      _ = try command("save", ["deleteBook": "not-a-uuid"])
+      fatalError("invalid delete id accepted")
+    } catch SearchError.invalid {}
+    do {
+      _ = try command("save", ["deleteBook": deleteId, "book": book])
+      fatalError("combined book edit and delete accepted")
+    } catch SearchError.invalid {}
+    let other: [String: Any] = [
+      "id": UUID().uuidString, "title": "Test", "ids": [seed], "notes": [:],
+    ]
+    _ = try command("save", ["book": other])
+    _ = try command("save", ["deleteBook": deleteId])
+    let afterDelete = try command("open")
+    token = afterDelete["token"] as! String
+    let remaining = (afterDelete["journal"] as! [String: Any])["books"] as! [[String: Any]]
+    precondition(remaining.count == 1 && remaining[0]["id"] as? String == other["id"] as? String)
+    _ = try command("save", ["deleteBook": deleteId])
+    let reopenedAfterDelete = try command("open")
+    token = reopenedAfterDelete["token"] as! String
+    let persisted = (reopenedAfterDelete["journal"] as! [String: Any])["books"] as! [[String: Any]]
+    precondition(persisted.count == 1 && persisted[0]["id"] as? String == other["id"] as? String)
+    _ = try command("save", ["deleteBook": other["id"] as! String])
+    print("Collection deletion by id, invalid-id refusal and persistence passed")
+    // The first reopen's session is stale by now — two further opens rotated
+    // it — so it is exactly the expired token the staleness check needs.
+    token = reopened["token"] as! String
     do {
       _ = try command("search", ["seeds": [seed]])
       fatalError("stale session accepted")
     } catch SearchError.stale {}
-    token = reopened["token"] as! String
+    token = reopenedAfterDelete["token"] as! String
     let representatives = wall.compactMap { $0.first }.filter { items.prefix(36).contains($0) }
     precondition(representatives.count >= 3)
     let a = representatives[0], b = representatives[1], c = representatives[2]
@@ -160,6 +223,41 @@ import CryptoKit
     precondition(clean["stacks"] as! [[String]] == wall)
     do { _ = try edit("merge",a,["../missing"]); fatalError("unknown source") } catch SearchError.invalid {}
     print("Stack merge, cover, reopen, separation, shadow evaluation and undo passed")
+
+    // A parked anchor keeps its stored event group when an unrelated merge
+    // is saved: the submission only ever names active anchors, so the parked
+    // one survives by riding along with its active siblings. The parking is
+    // index surgery — the row moves out of the active cache — and the index
+    // goes back exactly as it was before the remaining phases run.
+    let indexBackup = try Data(contentsOf: store.indexURL)
+    do {
+      var json = try JSONSerialization.jsonObject(with: indexBackup) as! [String: Any]
+      var cache = json["itemCache"] as! [String: Any]
+      let candidates = items.filter { ![a, b].contains($0) }
+      let p = candidates[0], merged1 = candidates[1], merged2 = candidates[2]
+      var parkedRows = json["parked"] as? [String: Any] ?? [:]
+      parkedRows[p] = cache[p]
+      cache.removeValue(forKey: p)
+      json["itemCache"] = cache
+      json["parked"] = parkedRows
+      try JSONSerialization.data(withJSONObject: json).write(to: store.indexURL)
+      let parkedOpen = try command("open")
+      token = parkedOpen["token"] as! String
+      _ = try command("save", ["eventGroups": [[a, b, p]]])
+      let grouped = try command("open")
+      token = grouped["token"] as! String
+      precondition((grouped["journal"] as! [String: Any])["eventGroups"] as? [[String]] == [[a, b, p]])
+      _ = try command("save", ["eventGroups": [[a, b], [merged1, merged2]]])
+      let afterMerge = try command("open")
+      token = afterMerge["token"] as! String
+      let groups = (afterMerge["journal"] as! [String: Any])["eventGroups"] as? [[String]]
+      precondition(groups?.contains([a, b, p]) == true && groups?.contains([merged1, merged2]) == true,
+                   "parked anchor lost its group: \(String(describing: groups))")
+    }
+    try indexBackup.write(to: store.indexURL)
+    let restoredIndex = try command("open")
+    token = restoredIndex["token"] as! String
+    print("Parked anchor keeps its event group through an unrelated merge")
     do {
       _ = try command("prepare", ["seeds": ["../outside.jpg"]])
       fatalError("invalid id accepted")
@@ -190,6 +288,7 @@ import CryptoKit
     let print1 = Signature(engine: "dino-s14+vision2", revision: "1", preprocessing: "fit512-224", width: 1152)
     try PrintStore(directory: old).save(Checkpoint(source: RollVault.identity(root,"probe","roll","probe"),
       signature: print1, rows: rows), changed: nil)
+    try JSONEncoder().encode(RollLab.Journal()).write(to: old.appendingPathComponent("journal.json"), options: .atomic)
     try fm.removeItem(at: vaultRoot)
     try fm.createDirectory(at: vaultRoot, withIntermediateDirectories: true)
     try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
@@ -201,17 +300,134 @@ import CryptoKit
     vault.room = 256*1024*1024
     let retried = try command("open")
     precondition(retried["ready"] as? Int == ready)
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("visual.sqlite").path))
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("journal.json").path))
     let counted = Dictionary(uniqueKeysWithValues: vault.records.map { (vault.url($0.key).lastPathComponent,$0.value) })
     let present = try files()
     precondition(present == counted)
 
     // An import interrupted before its marker, followed by a Vault clear.
     try fm.removeItem(at: old.appendingPathComponent("vault-imported"))
+    try PrintStore(directory: old).save(Checkpoint(source: RollVault.identity(root,"probe","roll","probe"),
+      signature: print1, rows: rows), changed: nil)
+    try JSONEncoder().encode(RollLab.Journal()).write(to: old.appendingPathComponent("journal.json"), options: .atomic)
     try RollLab.retireImport(store)
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("visual.sqlite").path))
+    precondition(!fm.fileExists(atPath: old.appendingPathComponent("journal.json").path))
     try fm.removeItem(at: vaultRoot)
     vault.records = [:]
     let erased = try command("open")
     precondition(erased["ready"] as? Int == 0)
     print("Import rollback, retry accounting and clear checks passed")
+
+    // Parked rows are Vault data too: switching their folder off must neither
+    // delete their prints nor let an orphan rewrite survive the next open.
+    let parkedFixture = Bundle.main.bundleURL.appendingPathComponent("parked-fixture", isDirectory: true)
+    try fm.createDirectory(at: parkedFixture, withIntermediateDirectories: true)
+    let parkedA = parkedFixture.appendingPathComponent("a", isDirectory: true)
+    let parkedB = parkedFixture.appendingPathComponent("b", isDirectory: true)
+    try fm.createDirectory(at: parkedA, withIntermediateDirectories: true)
+    try fm.createDirectory(at: parkedB, withIntermediateDirectories: true)
+    let parkedNames = ["target.jpg", "active-a.jpg", "active-b.jpg", "parked.jpg"]
+    for (offset, name) in parkedNames.enumerated() {
+      let source = root.url.appendingPathComponent(items[offset])
+      let destination = (offset == 3 ? parkedB : parkedA).appendingPathComponent(name)
+      if !fm.fileExists(atPath: destination.path) { try fm.copyItem(at: source, to: destination) }
+    }
+    let activeRoot = try EventAssetSupport.openRoot(parkedA, expected: nil)
+    let parkedRoot = try EventAssetSupport.openRoot(parkedB, expected: nil)
+    let targetShard = RollVault.shard("target.jpg")
+    var parkedNamespace: String?
+    for _ in 0..<4096 {
+      let candidate = UUID().uuidString.lowercased()
+      if RollVault.shard(candidate + "/parked.jpg") == targetShard {
+        parkedNamespace = candidate
+        break
+      }
+    }
+    guard let parkedNamespace else { fatalError("no test namespace shares the target shard") }
+    let parkedID = parkedNamespace + "/parked.jpg"
+    let parkedConfig = Bundle.main.bundleURL.appendingPathComponent("parked-config", isDirectory: true)
+    let parkedStore = RawDumpEventStore(configDir: parkedConfig)
+    let activeSource = RawDumpScanSource(entryId: UUID(), namespace: "", root: activeRoot, label: "active")
+    let inactiveSource = RawDumpScanSource(entryId: UUID(), namespace: parkedNamespace, root: parkedRoot, label: "parked")
+    _ = try parkedStore.scan(
+      sources: [activeSource, inactiveSource], declaredNamespaces: ["", parkedNamespace],
+      deviceId: "parked-device", sourceId: "parked-source", label: "parked fixture", force: true)
+    let activeOnly = try parkedStore.scan(
+      sources: [activeSource], declaredNamespaces: ["", parkedNamespace],
+      deviceId: "parked-device", sourceId: "parked-source", label: "parked fixture", force: false)
+    precondition(activeOnly.report.metadataReadCount == 0)
+    guard let parkedIndex = parkedStore.readIndex(),
+          parkedIndex.itemCache[ parkedID ] == nil,
+          let parkedMetadata = parkedIndex.parked?[parkedID],
+          parkedIndex.itemCache["target.jpg"] != nil else {
+      fatalError("parked scan fixture did not move rows as expected")
+    }
+    let parkedKey = RollVault.identity(activeRoot,"parked-device","parked-source","probe")
+    let parkedScope = "camera-roll:" + parkedKey
+    let parkedVaultRoot = Bundle.main.bundleURL.appendingPathComponent("parked-vault", isDirectory: true)
+    var parkedVault = RollVault(root: parkedVaultRoot, scope: parkedScope, key: SymmetricKey(size: .bits256), room: 256*1024*1024)
+    func parkedVersion(_ item: MediaMetadataItem) -> String {
+      "\(item.fileModTime ?? -1):\(item.byteSize ?? 0)"
+    }
+    func blankRow(_ version: String = "unused") -> PrintRow {
+      PrintRow(version: version, bytes: Data(repeating: 0, count: 4608))
+    }
+    let parkedSignature = Signature(engine: "dino-s14+vision2", revision: "1", preprocessing: "fit512-224", width: 1152)
+    let seedRow = blankRow(parkedVersion(parkedMetadata))
+    try parkedVault.write(
+      Checkpoint(source: parkedKey, signature: parkedSignature, rows: [parkedID: seedRow]),
+      targetShard)
+    let parkedLab = RollLab()
+    var parkedToken = ""
+    func parkedCommand(_ action: String, _ args: [String: Any] = [:]) throws -> [String: Any] {
+      try parkedLab.perform(
+        args.merging(["action": action, "owner": "probe", "token": parkedToken, "scopeKey": parkedKey]) { _, new in new },
+        resolve: { fullID in fullID.hasPrefix(parkedNamespace + "/") ? nil : (root: activeRoot, relativeID: fullID) },
+        store: parkedStore, device: "parked-device", id: "parked-source", vault: &parkedVault)
+    }
+    let parkedOpen = try parkedCommand("open")
+    parkedToken = parkedOpen["token"] as! String
+    precondition(parkedOpen["ready"] as? Int == 0 && parkedOpen["total"] as? Int == 3)
+    var shardPage = try parkedVault.read(targetShard, as: Checkpoint.self)
+    precondition(shardPage?.rows[parkedID]?.version == parkedVersion(parkedMetadata))
+
+    var orphanedRows = shardPage?.rows ?? [:]
+    let orphanRow = blankRow(parkedVersion(parkedMetadata))
+    orphanedRows["orphan/outside.jpg"] = orphanRow
+    try parkedVault.write(Checkpoint(source: parkedKey, signature: parkedSignature, rows: orphanedRows), targetShard)
+    let orphanReopen = try parkedCommand("open")
+    parkedToken = orphanReopen["token"] as! String
+    shardPage = try parkedVault.read(targetShard, as: Checkpoint.self)
+    precondition(shardPage?.rows["orphan/outside.jpg"] == nil && shardPage?.rows[parkedID] != nil)
+
+    let unknown = parkedNamespace + "/missing.jpg"
+    let parkedBook: [String: Any] = [
+      "id": UUID().uuidString, "title": "Parked", "ids": ["target.jpg", parkedID],
+      "notes": [parkedID: "still here"], "seeds": ["target.jpg", parkedID],
+      "excluded": [unknown], "previews": [unknown], "lens": "Example",
+    ]
+    _ = try parkedCommand("save", ["book": parkedBook])
+    _ = try parkedCommand("save", ["eventGroups": [["active-b.jpg", parkedID]]])
+    _ = try parkedCommand("save", ["eventGroups": [["target.jpg", "active-a.jpg"]]])
+    let reopenedParked = try parkedCommand("open")
+    parkedToken = reopenedParked["token"] as! String
+    let parkedJournal = reopenedParked["journal"] as! [String: Any]
+    let parkedBooks = parkedJournal["books"] as! [[String: Any]]
+    precondition(parkedBooks[0]["ids"] as? [String] == ["target.jpg", parkedID]
+      && parkedBooks[0]["seeds"] as? [String] == ["target.jpg", parkedID]
+      && (parkedBooks[0]["excluded"] as? [String] ?? []).isEmpty
+      && (parkedBooks[0]["previews"] as? [String] ?? []).isEmpty)
+    let parkedGroups = Set((parkedJournal["eventGroups"] as! [[String]]).map { Set($0) })
+    precondition(parkedGroups.contains(Set(["active-b.jpg", parkedID]))
+      && parkedGroups.contains(Set(["target.jpg", "active-a.jpg"])))
+
+    let prepared = try parkedCommand("prepare", ["seeds": ["target.jpg"]])
+    precondition((prepared["ready"] as? Int ?? 0) >= 1 && prepared["total"] as? Int == 3)
+    shardPage = try parkedVault.read(targetShard, as: Checkpoint.self)
+    precondition(shardPage?.rows[parkedID]?.version == parkedVersion(parkedMetadata)
+      && shardPage?.rows["target.jpg"] != nil)
+    print("Parked print preservation, orphan purge, parked books and event groups passed")
   }
 }

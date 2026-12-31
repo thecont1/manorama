@@ -222,6 +222,44 @@ describe('parseRawDumpStatus', () => {
     const status = parseRawDumpStatus({ configured: true, label: 'Backup\nReboot Me', isAvailable: true })
     expect(status?.label).toBeNull()
   })
+
+  test('macOS folder rows parse when present and older replies still parse without them', () => {
+    const folders = [{
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      label: 'DCIM', location: '/Volumes/One', selected: true,
+      isAvailable: true, needsReselection: false, itemCount: 12,
+    }]
+    const withRows = parseRawDumpStatus({ configured: true, label: '2 folders', isAvailable: true, folders })
+    expect(withRows?.folders).toEqual(folders)
+    expect(parseRawDumpStatus({ configured: true, label: 'Backup', isAvailable: true })?.folders).toBeUndefined()
+    expect(parseRawDumpStatus({ configured: false, folders: [] })?.folders).toEqual([])
+    expect(parseRawDumpStatus({ configured: true, isAvailable: true, folders: [{ id: '' }] })?.folders).toBeUndefined()
+  })
+
+  test('an overlong folder label is truncated, never a reason to blank the list', () => {
+    const row = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      label: 'x'.repeat(400), location: '/Volumes/One', selected: true,
+      isAvailable: true, needsReselection: false, itemCount: 12,
+    }
+    const parsed = parseRawDumpStatus({ configured: true, isAvailable: true, folders: [row] })
+    expect(parsed?.folders?.[0].label).toBe('x'.repeat(120))
+    expect(parsed?.folders).toHaveLength(1)
+  })
+
+  test('folder namespace and current path round-trip when the bridge knows them', () => {
+    const row = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      label: 'DCIM', location: '/Volumes/One', selected: true,
+      isAvailable: true, needsReselection: false, itemCount: 12,
+      namespace: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', path: '/Volumes/One',
+    }
+    const parsed = parseRawDumpStatus({ configured: true, isAvailable: true, folders: [row] })
+    expect(parsed?.folders?.[0].namespace).toBe(row.namespace)
+    expect(parsed?.folders?.[0].path).toBe('/Volumes/One')
+    const offline = { ...row, path: '' }
+    expect(parseRawDumpStatus({ configured: true, isAvailable: true, folders: [offline] })?.folders?.[0].path).toBeUndefined()
+  })
 })
 
 describe('parseRawDumpScanResult and parseRawDumpPick', () => {
@@ -235,6 +273,14 @@ describe('parseRawDumpScanResult and parseRawDumpPick', () => {
     // break every join in the dump, so paths are bounded by the filesystem.
     const deep = `/Users/home/${'x'.repeat(200)}/Google Drive/Backups/Photos`
     expect(parseRawDumpScanResult({ rootPath: deep }).rootPath).toBe(deep)
+  })
+
+  test('scan roots parse by namespace, while corrupt entries and empty maps stay absent', () => {
+    const roots = { '': '/Users/a/One', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb': '/Volumes/Two' }
+    expect(parseRawDumpScanResult({ roots }).roots).toEqual(roots)
+    expect(parseRawDumpScanResult({}).roots).toBeUndefined()
+    expect(parseRawDumpScanResult({ roots: {} }).roots).toBeUndefined()
+    expect(parseRawDumpScanResult({ roots: { good: '/Volumes/Good', bad: 7 } }).roots).toEqual({ good: '/Volumes/Good' })
   })
 
   test('a cancelled pick is a cancel, and an unlabelled answer is too', () => {

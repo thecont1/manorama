@@ -24,11 +24,13 @@ struct ScopedFolder: Identifiable, Hashable {
     /// `stale` comes back true when the folder has moved since the
     /// bookmark was made; the bookmark itself is still usable, and the
     /// caller should re-save the fresh one so the next launch is quiet.
-    static func resolve(_ bookmark: Data) -> (url: URL, stale: Bool)? {
+    static func resolve(_ bookmark: Data, withoutMounting: Bool = false) -> (url: URL, stale: Bool)? {
         var stale = false
+        var options: URL.BookmarkResolutionOptions = [.withSecurityScope]
+        if withoutMounting { options.insert(.withoutMounting) }
         guard let url = try? URL(
             resolvingBookmarkData: bookmark,
-            options: [.withSecurityScope],
+            options: options,
             relativeTo: nil,
             bookmarkDataIsStale: &stale
         ) else { return nil }
