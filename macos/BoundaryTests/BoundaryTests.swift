@@ -1623,7 +1623,7 @@ final class BoundaryTests {
                 ],
                 declaredNamespaces: ["", namespaceB], deviceId: "boundary-device",
                 sourceId: entryA.id.uuidString, label: "unchanged label", force: true)
-            pruneIndexStore.pruneNamespaces([namespaceB], known: [""])
+            try? pruneIndexStore.pruneNamespaces([namespaceB], known: [""])
             let prunedBeforeRescan = pruneIndexStore.readIndex()
             let eventsAfterPrune = prunedBeforeRescan?.events.flatMap(\.itemIds) ?? []
             let regrouped = try? pruneIndexStore.scan(

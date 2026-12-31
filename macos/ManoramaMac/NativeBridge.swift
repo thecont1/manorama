@@ -2169,19 +2169,23 @@ final class NativeBridge {
         guard let entry = folderStore.rawDumpEntries.first(where: { $0.id == id }) else {
             throw BridgeError.badArguments("remove_raw_dump_folder id is not a declared Camera Roll folder")
         }
-        folderStore.clearRawDumpMark(id)
-        bumpRawDumpConfiguration()
-        eventAssetRegistry.revokeSource(id)
-        let remaining = folderStore.rawDumpEntries
+        // Prune before the declaration clears: a write that fails now
+        // throws with the folder still declared, so the removal the owner
+        // saw fail can simply be retried — the ordering is what keeps the
+        // cleanup retryable rather than half-done.
         let namespace = entry.rawDumpNamespace ?? ""
+        let remaining = folderStore.rawDumpEntries.filter { $0.id != entry.id }
         let known = Set(remaining.compactMap(\.rawDumpNamespace))
         try await offMain {
             if remaining.isEmpty {
                 self.rawDumpStore.deleteIndex()
             } else {
-                self.rawDumpStore.pruneNamespaces([namespace], known: known)
+                try self.rawDumpStore.pruneNamespaces([namespace], known: known)
             }
         }
+        folderStore.clearRawDumpMark(id)
+        bumpRawDumpConfiguration()
+        eventAssetRegistry.revokeSource(id)
         syncRawDumpWatch()
     }
 

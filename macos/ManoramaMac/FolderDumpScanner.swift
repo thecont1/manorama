@@ -246,8 +246,11 @@ enum FolderDumpScanner {
                 let values = autoreleasepool { files[start..<end].map(ingest) }
                 lock.lock()
                 chunks[chunk] = values
-                completed += 1
-                let done = min(completed * chunkSize, files.count)
+                // Chunks finish out of order — the two-file tail can beat
+                // the body — so progress counts the files this chunk
+                // carried, not a full chunk per completion.
+                completed += values.count
+                let done = completed
                 if shouldContinue?() == false { stopped = true }
                 onProgress?(done, files.count)
                 lock.unlock()

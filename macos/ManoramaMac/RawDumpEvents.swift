@@ -533,7 +533,7 @@ final class RawDumpEventStore: @unchecked Sendable {
 
     /// Remove one folder's active and parked rows inside the scan lock, so a
     /// walk already in flight cannot finish later and restore them.
-    func pruneNamespaces(_ namespaces: Set<String>, known: Set<String>) {
+    func pruneNamespaces(_ namespaces: Set<String>, known: Set<String>) throws {
         scanLock.lock()
         defer { scanLock.unlock() }
         guard var index = cachedIndex() ?? readIndex() else { return }
@@ -567,7 +567,10 @@ final class RawDumpEventStore: @unchecked Sendable {
             )
         }
         index.groupingVersion = nil
-        try? write(index)
+        // No `try?` — a write that fails leaves the removed namespace on
+        // disk, and a memo stamped anyway would hide that until restart.
+        // The caller learns the failure and the next attempt retries.
+        try write(index)
         remember(index)
     }
 
