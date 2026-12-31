@@ -234,8 +234,9 @@ export type SquareWallLayout = { boxes: WallBox[]; width: number; height: number
  *  instead of narrowing, and rows standing shorter are scaled up together —
  *  never past `maxScale`, so a bitmap is never asked for more than its
  *  honest pixels — spilling past the flanks instead. What crosses the
- *  boundary is presented clipped, and the render layer answers every
- *  crossed edge with the blurred-edge treatment. Small collections keep
+ *  boundary is presented clipped, and the render layer fades a photograph
+ *  out at the edge the boundary actually cuts — the ellipsis answering the
+ *  crop and nothing else. Small collections keep
  *  every photograph; larger ones never drop below three, and the first lead
  *  is never dropped. Layouts whose smallest photograph would stand shorter
  *  than a sixth of the square lose to any layout that keeps every
@@ -357,4 +358,51 @@ export const layoutSquareWall = (
   const down = (side - height) / 2
   if (across || down) for (const box of boxes) { box.x += across; box.y += down }
   return { boxes, width, height, order: best.order }
+}
+
+/** Where a square wall's frame crosses the square's boundary, the
+ *  photograph fades out at the edge it crosses — the image version of the
+ *  ellipsis (owner refinement, 2026-12-31): the dissolve answers the crop
+ *  and nothing else, so an uncropped frame carries no mask at all. The
+ *  transparent point sits exactly at the boundary — not at the frame's own
+ *  edge — so the fade reads as the picture trailing off where it is cut,
+ *  however far it spills past. `fade` is the length of the dissolve in the
+ *  square's own units, so the treatment keeps its weight at any render
+ *  size. Returns the horizontal and vertical mask-image gradients for the
+ *  frame; either is null when that axis is uncropped. A crop under half a
+ *  unit is layout noise and earns no fade. */
+export const squareWallFadeMasks = (
+  box: { x: number; y: number; width: number; height: number },
+  side: number,
+  fade: number,
+): { x: string | null; y: string | null } => {
+  const axis = (start: number, length: number, horizontal: boolean): string | null => {
+    if (!(length > 0)) return null
+    const lo = -start
+    const hi = side - start
+    const cropLo = lo > 0.5
+    const cropHi = hi < length - 0.5
+    if (!cropLo && !cropHi) return null
+    // Opacity keyframes along the frame, sorted into position order: the
+    // near crop falls to transparent at the near boundary, the far crop at
+    // the far one, and the plateau between them is the uncropped heart.
+    // When the fade lengths overlap the plateau narrows but the ordering
+    // still holds, so even a sliver of a frame dissolves gracefully.
+    const keys: [number, number][] = cropLo ? [[lo, 0], [lo + fade, 1]] : [[0, 1]]
+    if (cropHi) keys.push([hi - fade, 1], [hi, 0])
+    else keys.push([length, 1])
+    keys.sort((a, b) => a[0] - b[0])
+    const stops: string[] = []
+    for (const [at, alpha] of keys) {
+      const pct = (at / length) * 100
+      const colour = alpha ? 'black' : 'transparent'
+      const stop = `${colour} ${pct.toFixed(2)}%`
+      if (stops.at(-1) !== stop) stops.push(stop)
+    }
+    return `linear-gradient(${horizontal ? 'to right' : 'to bottom'}, ${stops.join(', ')})`
+  }
+  return {
+    x: axis(box.x, box.width, true),
+    y: axis(box.y, box.height, false),
+  }
 }

@@ -9,7 +9,7 @@ import {
 } from '../../packages/core/event-clustering'
 import type { EventClusteringClient, EventPhoto } from '../lib/event-clustering'
 import { PhotoWall, wallTile } from '../../app/components/ui/PhotoWall'
-import { layoutSquareWall } from '../../packages/core/photo-wall'
+import { layoutSquareWall, squareWallFadeMasks } from '../../packages/core/photo-wall'
 import { GalleryMark } from '../../app/components/events/GalleryMarks'
 
 import { PhotoChoices, useChoiceMenu, type Choices, type Explore } from '../../app/components/events/PhotoChoices'
@@ -251,6 +251,10 @@ function CollectionSquare({
         ? wall.boxes.map((box, index) => {
             const id = ids[wall.order[index] ?? index]!
             const photo = photos[id]
+            // The dissolve answers the crop and nothing else: a frame the
+            // boundary does not cut carries no mask, and one it does fades
+            // out only at the crossed edge — the ellipsis where the cut is.
+            const fade = squareWallFadeMasks(box, side, side * 0.13)
             return (
               <span
                 key={id}
@@ -260,33 +264,29 @@ function CollectionSquare({
                   top: `${(box.y / side) * 100}%`,
                   width: `${(box.width / side) * 100}%`,
                   height: `${(box.height / side) * 100}%`,
+                  ...(fade.x ? { 'mask-image': fade.x, '-webkit-mask-image': fade.x } : {}),
                 }}
               >
-                {photo?.src ? (
-                  <img
-                    draggable={false}
-                    src={photo.src}
-                    alt=""
-                    style={{
-                      maxInlineSize: 'min(100%, ' + photo.width / scale + 'px)',
-                      maxBlockSize: 'min(100%, ' + photo.height / scale + 'px)',
-                    }}
-                  />
-                ) : null}
+                <span
+                  class="roll-squarewall-cover"
+                  style={fade.y ? { 'mask-image': fade.y, '-webkit-mask-image': fade.y } : undefined}
+                >
+                  {photo?.src ? (
+                    <img
+                      draggable={false}
+                      src={photo.src}
+                      alt=""
+                      style={{
+                        maxInlineSize: 'min(100%, ' + photo.width / scale + 'px)',
+                        maxBlockSize: 'min(100%, ' + photo.height / scale + 'px)',
+                      }}
+                    />
+                  ) : null}
+                </span>
               </span>
             )
           })
         : null}
-      {wall ? (
-        // All four edges dissolve whether or not a photograph crosses them:
-        // the square is a window onto a wall that continues in every direction.
-        <>
-          <span class="roll-squarewall-fade roll-squarewall-fade-left" aria-hidden="true" />
-          <span class="roll-squarewall-fade roll-squarewall-fade-right" aria-hidden="true" />
-          <span class="roll-squarewall-fade roll-squarewall-fade-top" aria-hidden="true" />
-          <span class="roll-squarewall-fade roll-squarewall-fade-bottom" aria-hidden="true" />
-        </>
-      ) : null}
       {!ids.length ? <span class="m-note roll-squarewall-absent">Unavailable</span> : null}
     </span>
   )

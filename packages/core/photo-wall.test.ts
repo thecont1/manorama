@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { WALL_MAX_ASPECT, WALL_MIN_ASPECT, layoutSquareWall, layoutWall, layoutWallRows, pickerWallOptions, visibleWallRows, wallAspect, wallOptionsFor, type WallBox } from './photo-wall'
+import { WALL_MAX_ASPECT, WALL_MIN_ASPECT, layoutSquareWall, layoutWall, layoutWallRows, pickerWallOptions, squareWallFadeMasks, visibleWallRows, wallAspect, wallOptionsFor, type WallBox } from './photo-wall'
 
 const hang = (aspects: number[], width: number, pixelRatio = 3) => {
   const options = wallOptionsFor(width, pixelRatio)
@@ -277,5 +277,69 @@ describe('layoutSquareWall', () => {
     expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(1e-9)
     expect(Math.abs(wall.width - 240)).toBeLessThan(1e-6)
     expect(Math.abs(wall.height - 240)).toBeLessThan(1e-6)
+  })
+})
+
+describe('squareWallFadeMasks', () => {
+  const side = 480
+  const fade = side * 0.13
+
+  test('an uncropped frame carries no mask at all', () => {
+    expect(squareWallFadeMasks({ x: 40, y: 30, width: 200, height: 150 }, side, fade)).toEqual({ x: null, y: null })
+  })
+
+  test('a frame crossing the right edge fades out exactly at the boundary', () => {
+    const box = { x: 300, y: 40, width: 300, height: 150 }
+    const masks = squareWallFadeMasks(box, side, fade)
+    expect(masks.y).toBeNull()
+    expect(masks.x).toMatch(/^linear-gradient\(to right, /)
+    // The transparent point sits at the boundary: (side - x) / width of the frame.
+    const cut = ((side - box.x) / box.width) * 100
+    expect(masks.x).toContain(`transparent ${cut.toFixed(2)}%`)
+    // Fully opaque before the fade begins, never stretched past it.
+    expect(masks.x).toContain('black')
+    expect(masks.x!.indexOf('black')).toBeLessThan(masks.x!.indexOf('transparent'))
+  })
+
+  test('a frame crossing the left edge dissolves inward from the boundary', () => {
+    const box = { x: -90, y: 40, width: 300, height: 150 }
+    const masks = squareWallFadeMasks(box, side, fade)
+    expect(masks.y).toBeNull()
+    const cut = (-box.x / box.width) * 100
+    expect(masks.x).toContain(`transparent ${cut.toFixed(2)}%`)
+    expect(masks.x!.indexOf('transparent')).toBeLessThan(masks.x!.indexOf('black'))
+  })
+
+  test('a wide frame crossing both flanks fades at both ends', () => {
+    const masks = squareWallFadeMasks({ x: -60, y: 40, width: 600, height: 150 }, side, fade)
+    expect(masks.x).toMatch(/transparent [\d.]+%.*black [\d.]+%.*black [\d.]+%.*transparent [\d.]+%/)
+  })
+
+  test('a corner frame carries both masks, the vertical one running downward', () => {
+    const masks = squareWallFadeMasks({ x: 300, y: 350, width: 300, height: 300 }, side, fade)
+    expect(masks.x).toContain('to right')
+    expect(masks.y).toContain('to bottom')
+  })
+
+  test('a crop under half a unit is layout noise and earns no fade', () => {
+    expect(squareWallFadeMasks({ x: -0.4, y: 0, width: 300, height: 150 }, side, fade)).toEqual({ x: null, y: null })
+    expect(squareWallFadeMasks({ x: 100, y: 0, width: side - 100 + 0.4, height: 150 }, side, fade).x).toBeNull()
+  })
+
+  test('the fade length is honoured: opacity is full one fade-length inside the boundary', () => {
+    const box = { x: 300, y: 40, width: 300, height: 150 }
+    const masks = squareWallFadeMasks(box, side, fade)
+    const plateau = ((side - box.x - fade) / box.width) * 100
+    expect(masks.x).toContain(`black ${plateau.toFixed(2)}%`)
+  })
+
+  test('gradient stop positions never decrease, even when the fades overlap', () => {
+    // A frame barely wider than the square: the two fade lengths overlap.
+    const box = { x: -30, y: 0, width: side + 60, height: 150 }
+    const masks = squareWallFadeMasks(box, side, fade)
+    const positions = [...masks.x!.matchAll(/([\d.]+)%/g)].map((match) => parseFloat(match[1]!))
+    for (let index = 1; index < positions.length; index += 1) {
+      expect(positions[index]!).toBeGreaterThanOrEqual(positions[index - 1]!)
+    }
   })
 })

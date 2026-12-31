@@ -998,8 +998,13 @@ test.describe('multi-folder Camera Roll review states', () => {
         expect(frame.objectFit).toBe('contain')
         expect(Math.abs(frame.width / frame.height - frame.naturalWidth / frame.naturalHeight)).toBeLessThan(0.02)
       }
-      // Where a wall flows past its square, the blurred edge answers the crop.
-      await expect.poll(() => page.locator('.roll-squarewall-fade').count()).toBeGreaterThan(0)
+      // The ellipsis answers the crop and nothing else: frames the boundary
+      // cuts carry a mask, frames inside it carry none.
+      await expect.poll(() => page.locator('.roll-squarewall-frame').evaluateAll((frames) =>
+        frames.filter((frame) => getComputedStyle(frame).maskImage.includes('linear-gradient')).length)).toBeGreaterThan(0)
+      const masks = await page.locator('.roll-squarewall-frame').evaluateAll((frames) => frames.map((frame) => getComputedStyle(frame).maskImage))
+      expect(masks.some((mask) => mask.includes('linear-gradient'))).toBe(true)
+      expect(masks.some((mask) => mask === 'none')).toBe(true)
       await page.screenshot({ path: shot(theme, 'collections-list'), animations: 'disabled' })
       await page.setViewportSize({ width: 700, height: 900 })
       await expect(page.locator('.roll-squarewall').first()).toBeVisible()

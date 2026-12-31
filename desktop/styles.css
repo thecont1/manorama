@@ -1128,40 +1128,10 @@ body.manorama-desktop .gallery-list .roll-studio > section + section { margin-to
 .roll-squarewall-wall { position: relative; display: block; width: 100%; height: 100%; }
 .roll-squarewall-frame { position: absolute; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; }
 .roll-squarewall-frame img { display: block; width: auto; height: auto; object-fit: contain; }
-/* The blurred edge: the square is a window onto a wall that continues, so
-   every edge dissolves the way an ellipsis dissolves a sentence — sharp
-   inside, then a light haze, then deeper and deeper blur toward the
-   boundary, until the crop line itself can no longer be seen. Three bands
-   of rising radius composite into one progressive falloff, dressed on all
-   four sides alike: a partial treatment reads as a fault with the picture. */
-.roll-squarewall-fade {
-  position: absolute; z-index: 1; pointer-events: none;
-  -webkit-backdrop-filter: blur(26px) saturate(1.1); backdrop-filter: blur(26px) saturate(1.1);
-  mask-image: linear-gradient(var(--dir), black 0%, black 22%, transparent 88%);
-  -webkit-mask-image: linear-gradient(var(--dir), black 0%, black 22%, transparent 88%);
-}
-.roll-squarewall-fade::before, .roll-squarewall-fade::after {
-  content: ""; position: absolute; inset: 0;
-}
-.roll-squarewall-fade::before {
-  -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px);
-  mask-image: linear-gradient(var(--dir), transparent 8%, black 38%, transparent 82%);
-  -webkit-mask-image: linear-gradient(var(--dir), transparent 8%, black 38%, transparent 82%);
-}
-.roll-squarewall-fade::after {
-  -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
-  mask-image: linear-gradient(var(--dir), transparent 48%, black 72%, transparent 100%);
-  -webkit-mask-image: linear-gradient(var(--dir), transparent 48%, black 72%, transparent 100%);
-}
-.roll-squarewall-fade-left, .roll-squarewall-fade-right { top: 0; bottom: 0; width: 56px; }
-.roll-squarewall-fade-top, .roll-squarewall-fade-bottom { left: 0; right: 0; height: 56px; }
-.roll-squarewall-fade-left { --dir: to right; left: 0; }
-.roll-squarewall-fade-right { --dir: to left; right: 0; }
-.roll-squarewall-fade-top { --dir: to bottom; top: 0; }
-.roll-squarewall-fade-bottom { --dir: to top; bottom: 0; }
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .roll-squarewall-fade { background: rgba(0, 0, 0, .28); }
-}
+/* The ellipsis: only a frame the square's boundary cuts carries a mask, and
+   only at the crossed edge — the photograph itself dissolving into the wall,
+   worked inline from the layout geometry, never where nothing is cropped. */
+.roll-squarewall-cover { position: absolute; inset: 0; display: grid; place-items: center; min-width: 0; min-height: 0; }
 .roll-squarewall-absent { position: absolute; inset: 0; display: grid; place-items: center; }
 @media (hover: hover) {
   .roll-squarewall:hover .roll-squarewall-wall { outline: 2px solid rgba(var(--ink), .28); outline-offset: 1px; }
