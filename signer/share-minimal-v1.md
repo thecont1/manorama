@@ -1,0 +1,271 @@
+# share-minimal-v1 — semantic signing contract
+
+Status: draft specification, derived from what the pilot signer
+(`crates/durable`) actually constructs and what the threat model
+(`docs/credentials-w3-threat-model.md`) requires the service to enforce.
+Nothing here is deployed. The framing layer — byte-level envelope
+structure — is already implemented and tested in `signer/contract.ts`;
+this document specifies what the service validates **inside** the frame
+before it signs. Where this document and an implementation disagree, the
+implementation is wrong until the owner amends this document.
+
+The rule that generates all others: **the service rejects anything it
+cannot parse completely.** Tolerance is how confused deputies are born.
+
+## 0. Two layers, one profile — read this first
+
+`share-minimal-v1` is enforced at two different strictness levels, and
+this document is wrong everywhere it conflates them:
+
+- **The signing service is the strictest point.** It signs exactly one
+  shape: what the Manorama helper constructs. Constant titles, exactly
+  the actions the helper emits, schema-1 (61-bit) TrustMark values, the
+  withdrawal commitment always present. Anything else is rejection,
+  because anything else is not a claim this system meant to make.
+- **The registry admits a deliberately broader family** — the same
+  profile interpreted for enrolment of conforming signers generally.
+  That admission logic already exists, implemented and fixtured, in the
+  c2pa-viewer checkout: `api/src/registration.js` (`inspectStore` +
+  `checkProfile` + `admitStore`), with a negative-fixture suite in
+  `fixtures/registry/`. It accepts the closed title vocabulary
+  (`photograph`/`image`/`source` with an image extension), TrustMark
+  schemas 1/2/3 (61/68/75 bits — 40-bit BCH_SUPER refused for collision
+  reasons), 1–16 C2PA-predefined actions, and stores *without* a
+  withdrawal commitment (which are then simply not withdrawable).
+
+The relationship is containment: **everything the service signs must be
+registry-admissible; not everything registry-admissible may be signed.**
+The shared-fixture rule follows: accept fixtures must pass both layers,
+and a reject fixture must state which layer is decisive. Where the two
+layers would answer differently, the fixture is not shared — it belongs
+to one layer's own suite.
+
+The remainder of this document specifies the **service** layer except
+where it explicitly cites the registry. Corrections against the first
+draft of this document, which conflated the layers, are marked
+*(reconciled)*.
+
+## 1. What a signing request is
+
+The Mac's helper builds a C2PA claim for one photograph, pauses before
+the signing step, and hands the service: the exact claim bytes, the
+assertion box bytes, the challenged single-use token answer, and the
+digest of the certificate the client expects. The envelope is MCS1-framed
+(`signer/contract.ts`). The service's job is to decide whether this exact
+claim may bear the Manorama signature — and to reconstruct, never copy,
+the to-be-signed bytes.
+
+## 2. The claim — required shape
+
+The claim CBOR must parse completely as a C2PA claim and satisfy every
+rule below. Any violation is rejection.
+
+| Field | Required value |
+|---|---|
+| `claim_version` | `2` |
+| `claim_generator` / `claim_generator_info` | exactly one entry, name `Manorama`; version present, unconstrained in content (the client pins its own) |
+| `title` | `photograph.jpg` — constant, carries no information, never user-controlled. *(reconciled: the registry admits the closed vocabulary `photograph`/`image`/`source` with an image extension, because free text cannot be told apart from a filename and a filename is personal data; the service pins the one constant the helper emits)* |
+| `format` | `image/jpeg` — the only format this policy signs |
+| `instance_id` | one `xmp:iid:` UUID, freshly generated per signing; the service cannot verify freshness and does not pretend to — uniqueness is the client's custody record's job |
+| No other fields | a claim carrying anything else — vendor extensions, thumbnails, metadata assertions inlined into the claim — is rejected |
+
+Rationale for the austerity: every field the service cannot interpret is
+a field through which a malicious customer smuggles meaning the service
+signs blindly. The claim is a locator binding, not a container format.
+
+## 3. The assertions — exactly four, at most five
+
+`assertionCount` in the envelope is 4 or 5: the four required assertions,
+plus at most one optional parent ingredient assertion. The service
+validates each by label, structure and content.
+
+### 3.1 `c2pa.actions.v2` — required
+
+Service layer: exactly the three actions the helper emits, in any
+order, and nothing else. *(reconciled: the registry admits 1–16
+C2PA-predefined actions — the complete Table 4 vocabulary — requiring
+only that a `c2pa.watermarked.bound` action referencing the soft binding
+is present. The service is stricter because it signs intent, not
+membership.)* The three:
+
+| Action | Parameters |
+|---|---|
+| `c2pa.opened` | `ingredientIds` containing exactly the parent ingredient's instance id — the service checks the id is the one the ingredient assertion declares |
+| `c2pa.transcoded` | no parameters beyond the permitted boilerplate |
+| `c2pa.watermarked.bound` | `relatedAssertions` referencing exactly the soft-binding assertion in this same claim, by `self#jumbf` reference, with the hash the service itself recomputes from the assertion box bytes |
+
+No other action is permitted. In particular nothing claiming capture,
+editing provenance, publication, or any creative work — the watermark is
+a locator for sharing history, and the actions say exactly what happened
+to the bytes: opened, transcoded, watermark bound. Nothing more.
+
+### 3.2 `c2pa.soft-binding` — required
+
+Must parse completely and satisfy:
+
+- `alg` is exactly the watermark algorithm identifier the pilot uses
+  (`com.adobe.trustmark.P` today — pinned, not pattern-matched)
+- the block list contains exactly one block
+- the encoded value is the 61-bit code in the pilot's framing
+  (`1*` prefix + bits). *(reconciled: the registry additionally admits
+  schemas 2 and 3 — 68 and 75 bits — and refuses 40-bit BCH_SUPER
+  because identifiers that short collide by chance at registry scale and
+  a collision is a wrong manifest shown for someone's photograph. The
+  service pins schema 1 because that is what the helper encodes)*
+- **the service does not learn the code as a secret** — it sees the
+  assertion content because the assertion is in the signed manifest,
+  which is public in the sharing copy. What never crosses the boundary
+  is the *preimage binding material* — the withdrawal secret — see 3.4.
+  The code itself is not confidential; its presence in the pixels is the
+  locator, its presence here is the index.
+
+Rejection cases: wrong algorithm, multiple blocks, malformed bit string,
+any additional fields.
+
+### 3.3 The hard binding — required, auto-generated
+
+The C2PA SDK emits the hard binding (exclusion-based hash over the JPEG)
+itself. The service therefore does not validate its content directly —
+it validates that the claim's referenced hard-binding assertion is the
+one the reconstruction step produces (§5), which is a stronger check:
+the service never sees a client-influenced hard binding at all.
+
+### 3.4 `im.creds.withdrawal` — required at the service, optional at the registry
+
+*(reconciled: the registry admits stores without this assertion — they
+are simply never withdrawable through the API. The service requires it
+on every signature, because Manorama's product promise is that every
+signed copy is withdrawable by its maker. This is why the MCS1 envelope
+admits assertion counts of 4 or 5 — hard binding, actions, soft binding
+and withdrawal, plus the optional ingredient — while registry-admissible
+stores can carry as few as 3.)*
+
+Must parse completely and satisfy:
+
+- `alg` is `sha256`
+- `hash` is exactly 32 bytes (64 hex characters in the JSON encoding)
+- nothing else
+
+The hash is the withdrawal commitment: a digest of the secret that later
+proves withdrawal authority. The service sees only the commitment —
+never the preimage. This is the property that makes withdrawal secrets
+safe even under full service compromise, and the service validates shape
+only because content validation is impossible by construction. Anything
+beyond `alg` and `hash` — a URL, a hint, a nonce field — is rejection.
+
+### 3.5 The parent ingredient — optional, at most one
+
+If present: exactly one ingredient assertion, `relationship` exactly
+`parentOf`, `format` `image/jpeg`, `instance_id` matching the id the
+opened action references, `title` exactly `source.jpg` at the service
+layer — constant, for the same reason the claim title is constant.
+*(reconciled: the registry admits the neutral vocabulary here too, and
+refuses ingredients carrying validation data, manifests or thumbnails —
+the `neg-ingredient-manifest` and `neg-ingredient-title` fixtures)* **The ingredient carries no validation
+data, no active manifest reference, no thumbnail** — it is the unsigned
+witness that a source photograph existed, not a provenance chain. A
+signed parent is out of policy entirely: share-minimal does not import
+or vouch for upstream provenance (see the plan's treatment of
+already-signed inputs — refused before this point is ever reached).
+
+## 4. What the service recomputes
+
+Nothing the client supplies is trusted where the service can compute the
+answer itself:
+
+1. **Every salted assertion reference.** The actions assertion's
+   reference to the soft binding carries a hash; the service recomputes
+   the hash over the actual soft-binding box bytes and compares. A
+   mismatch — including a placeholder digest that would pass a shallow
+   signature check — is rejection.
+2. **The claim's assertion references.** The claim indexes its
+   assertions by hashed reference; the service recomputes each over the
+   supplied boxes. The boxes are the ones that will be embedded, so the
+   reconstruction is exact.
+3. **The COSE signing input.** The service rebuilds the to-be-signed
+   structure from the pinned certificate chain, the approved claim, and
+   the sigTst layout — the client's envelope is a carrier for
+   ingredients, never a source of signing bytes.
+
+## 5. Reconstruction, then signature, then timestamp
+
+In order, each step gated on the last:
+
+1. Validate framing (implemented).
+2. Validate the claim (§2) and assertions (§3) — full parse, nothing
+   unknown tolerated.
+3. Recompute and cross-check every reference (§4).
+4. Check the certificate digest against the pinned enrolment (rotation
+   overlaps may admit two; never more, never expired ones — lifetimes
+   are the runbook's data).
+5. Check session, installation key answer, challenge consumption — the
+   authentication layer, specified separately.
+6. Reconstruct the exact COSE signing input.
+7. Sign with the key service. Convert DER to fixed-length r‖s — short
+   and high-bit integer cases are fixture-covered before integration.
+8. Timestamp the signature. **Failure here fails the whole request** —
+   the photograph is not ready to publish; there is no unsigned-timestamp
+   fallback, because the timestamp is what lets the evidence survive
+   certificate expiry.
+9. Return signature and timestamp. Log request id, policy version,
+   outcome, duration — never codes, claims, assertion contents or tokens.
+
+## 6. Rejection fixtures — the accept/reject contract's spine
+
+The registry layer's suite **already exists** in the c2pa-viewer
+checkout (`fixtures/registry/`, generated by
+`scripts/make-registry-fixtures.mjs`, exercised by the contract tests).
+Its coverage, mapped to this contract:
+
+| Registry fixture | Contract rule |
+|---|---|
+| `neg-creative-work` | no creative-work assertions — provenance inflation |
+| `neg-custom-assertion` | no assertions outside the admit list |
+| `neg-ingredient-manifest` | ingredient carries no validation data / manifest |
+| `neg-ingredient-title` | ingredient title from the neutral vocabulary only |
+| `neg-metadata` | no metadata assertions |
+| `neg-no-bound-action` | the bound-watermark action is required |
+| `neg-region-scope` | whole-image soft binding only (scope must be empty) |
+| `neg-tampered` | full parse notices mutation |
+| `neg-thumbnail` | no thumbnails under any label |
+| `neg-title` | claim title from the neutral vocabulary only |
+| `neg-unknown-signer` | enrolled signing certificates only |
+| `neg-unlisted-alg` | soft-binding algorithm must be listed TrustMark |
+| `neg-withdrawal-shape` | withdrawal commitment exact shape |
+| `neg-wrong-bit-count` | bit count must match the declared schema |
+| `neg-bch-super` | 40-bit BCH_SUPER refused for collision risk |
+
+Service-layer rejection is a strict superset. The additional fixtures
+the service needs — none of which the registry can test, because they
+live on the signing side of the boundary:
+
+| # | Mutation | Must reject because |
+|---|---|---|
+| S1 | valid registry-admissible claim, but title `image.jpeg` instead of `photograph.jpg` | service pins constants, not the vocabulary |
+| S2 | valid claim with schema-2 (68-bit) soft binding | service pins schema 1 — what the helper encodes |
+| S3 | valid claim missing the withdrawal assertion | service requires it on every signature |
+| S4 | valid claim with a fourth action (any C2PA-defined) | service signs exactly the helper's three |
+| S5 | correct shape, certificate digest not in the current enrolment set | §5.4 |
+| S6 | replayed challenge | threat model T1.1 |
+| S7 | DER conversion: short r, high-bit s, both | conversion correctness — covered in `signer/der.test.ts` against real P-256 cryptography |
+| S8 | timestamp authority unavailable | fail closed — no output at all |
+| S9 | claim valid in every way but 1 byte over the payload cap | framing layer, covered in `signer/contract.test.ts` |
+
+Shared accept fixtures — real helper output, registry-admissible and
+service-signable — must give the same answer in both layers. A divergent
+answer is a release-blocking defect by the execution plan's own gate.
+Generation of the shared accept fixtures waits on the helper's
+pause-and-hand-off integration step (execution plan W3 step 2): the MCS1
+envelope is defined, but nothing yet emits it, and a fixture built by
+hand-assembling bytes would test the fixture author, not the contract.
+
+## 7. Explicit non-goals
+
+- The service does not inspect pixels, JPEG structure or metadata. It
+  cannot know what the claim is *about* beyond what the claim says —
+  and the claim says almost nothing, deliberately.
+- No provenance import. Signed parents, validation statuses, upstream
+  chains: out of policy.
+- No freshness promises beyond the challenge window. The watermark's
+  durability is the product's evidence layer; the signing service is a
+  narrow gate in front of a key.
