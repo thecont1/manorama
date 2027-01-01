@@ -61,3 +61,6 @@ done
 # cannot contaminate the kernel-reported peak RSS.
 printf '\n== macOS event index 50,000-item performance ==\n'
 "$SCRATCH/BoundaryTests" --event-index-performance-50k
+
+printf '\n== credential lifecycle ==\n'
+bash "$ROOT/scripts/test-credential-lifecycle.sh"
