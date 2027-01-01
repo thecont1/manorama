@@ -9,7 +9,20 @@ archive="${CARGO_HOME:-$HOME/.cargo}/registry/cache/index.crates.io-1949cf8c6b5b
 mkdir -p target
 if [[ ! -f "$archive" ]]; then
   archive=target/c2pa-0.92.2.crate
-  [[ -f "$archive" ]] || curl -fsSL https://static.crates.io/crates/c2pa/c2pa-0.92.2.crate -o "$archive"
+  if [[ ! -f "$archive" ]]; then
+    # Download to a temporary file and verify before anything moves into
+    # place — a partial or substituted archive must never sit at the cache
+    # path, where a later run would mistake it for the real one.
+    tmp=$(mktemp target/c2pa-0.92.2.XXXXXXXX)
+    if curl -fsSL https://static.crates.io/crates/c2pa/c2pa-0.92.2.crate -o "$tmp" \
+      && echo "$hash  $tmp" | shasum -a 256 -c - >/dev/null; then
+      mv "$tmp" "$archive"
+    else
+      rm -f "$tmp"
+      echo "c2pa archive download or checksum verification failed" >&2
+      exit 1
+    fi
+  fi
 fi
 echo "$hash  $archive" | shasum -a 256 -c -
 stamp=$(shasum -a 256 binding.patch | cut -d' ' -f1)

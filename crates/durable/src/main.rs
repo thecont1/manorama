@@ -148,13 +148,19 @@ fn inspect(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
     let mut rgb = false;
     let mut profile = None;
     while bytes.get(pos) == Some(&255) {
-        let code = *bytes.get(pos + 1).ok_or("unreadable")?;
+        // Any number of 0xFF fill bytes may precede the real marker code;
+        // the length field belongs to the marker, not the padding.
+        let mut marker = pos + 1;
+        while bytes.get(marker) == Some(&255) {
+            marker += 1;
+        }
+        let code = *bytes.get(marker).ok_or("unreadable")?;
         if code == 218 || code == 217 {
             break;
         }
-        let len = bytes.get(pos + 2..pos + 4).ok_or("unreadable")?;
-        let end = pos + 2 + u16::from_be_bytes([len[0], len[1]]) as usize;
-        let seg = bytes.get(pos + 4..end).ok_or("unreadable")?;
+        let len = bytes.get(marker + 1..marker + 3).ok_or("unreadable")?;
+        let end = marker + 1 + u16::from_be_bytes([len[0], len[1]]) as usize;
+        let seg = bytes.get(marker + 3..end).ok_or("unreadable")?;
         if matches!(code, 192 | 194) {
             rgb = seg.first() == Some(&8) && seg.get(5) == Some(&3)
         }
@@ -495,5 +501,325 @@ mod tests {
     fn structured_location_checks_do_not_expose_coordinates() {
         assert!(has_gps(&json!({"claims":[{"exif:GPSLongitude":1}]})));
         assert!(!has_gps(&json!({"title":"GPSLongitude"})));
+    }
+
+    #[test]
+    fn marker_fill_bytes_are_skipped_before_the_segment_length() {
+        // JPEG permits any number of 0xFF fill bytes between the prefix and
+        // the marker code. A padded file must inspect exactly like the same
+        // file unpadded — the length field belongs to the marker.
+        let plain = fixture();
+        let mut padded = plain.clone();
+        // The first marker after SOI begins at byte 2 (0xFF). Insert three
+        // fill bytes after it, before the real marker code.
+        padded.splice(3..3, [255, 255, 255]);
+        let before = check(&plain).unwrap();
+        let after = check(&padded).unwrap();
+        assert_eq!(before["eligible"], after["eligible"]);
+        assert_eq!(before["width"], after["width"]);
+        assert_eq!(before["complete"], after["complete"]);
+    }
+
+    // ---- Hand-off interception probes -------------------------------------
+    // The pause-and-hand-off design (docs/credentials-handoff-design.md)
+    // rests on source-level readings of c2pa-rs. These tests prove them
+    // empirically so the design never rests on reading alone.
+    //
+    // The key and certificate below are PROBE-ONLY throwaway material for a
+    // nonexistent host, generated 1 January 2027 and never used anywhere
+    // else. c2pa-rs itself ships equivalent test keys; nothing here is a
+    // secret in any meaningful sense.
+    const PROBE_KEY: &str = concat!(
+        "-----BEGIN EC PRIVATE KEY-----\n",
+        "MHcCAQEEIGI1QFua72afUxII7JmjxprtuZnomg1OHKR7bdkBJNwqoAoGCCqGSM49\n",
+        "AwEHoUQDQgAEKo72iF2N8cbMcZOxUXHyThsDWKb8t/imFZvaSpVlsNdzCSlMrrt5\n",
+        "MjYS1vt/4tdbu2Hn1w7UyVYkLUaNtrFXUA==\n",
+        "-----END EC PRIVATE KEY-----\n",
+    );
+    const PROBE_CERT: &str = concat!(
+        "-----BEGIN CERTIFICATE-----\n",
+        "MIIBujCCAWCgAwIBAgIUD3zeuxstwY0xKxzI8wvNhgoRfWkwCgYIKoZIzj0EAwIw\n",
+        "IzEhMB8GA1UEAwwYaGFuZG9mZi1wcm9iZS1jYS5pbnZhbGlkMB4XDTI3MDEwMTA4\n",
+        "MzkxMVoXDTM2MTIyOTA4MzkxMVowIDEeMBwGA1UEAwwVaGFuZG9mZi1wcm9iZS5p\n",
+        "bnZhbGlkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKo72iF2N8cbMcZOxUXHy\n",
+        "ThsDWKb8t/imFZvaSpVlsNdzCSlMrrt5MjYS1vt/4tdbu2Hn1w7UyVYkLUaNtrFX\n",
+        "UKN1MHMwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYI\n",
+        "KwYBBQUHAwQwHQYDVR0OBBYEFMVZ4fzPjyQhTqLKadEjUIeEI1AVMB8GA1UdIwQY\n",
+        "MBaAFKSVLP3Kvto9caNfUs3Gi+kiWXgdMAoGCCqGSM49BAMCA0gAMEUCIHOhOv7j\n",
+        "bjUCLgit154gO8O7ZhP9lT/UmzmiXCYpsTvkAiEAnKcezDg8vnG2aqCH4Ym26OH2\n",
+        "rvG+RraZNeGtAuPpyUQ=\n",
+        "-----END CERTIFICATE-----\n",
+        "-----BEGIN CERTIFICATE-----\n",
+        "MIIBijCCATCgAwIBAgIUKd71vx9sSWvHTyi8WpOr6m51RKAwCgYIKoZIzj0EAwIw\n",
+        "IzEhMB8GA1UEAwwYaGFuZG9mZi1wcm9iZS1jYS5pbnZhbGlkMB4XDTI3MDEwMTA4\n",
+        "Mzg0NFoXDTM2MTIyOTA4Mzg0NFowIzEhMB8GA1UEAwwYaGFuZG9mZi1wcm9iZS1j\n",
+        "YS5pbnZhbGlkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgMZAfHPkVYnpNkF1\n",
+        "ReUo3X5xosa7o8YSzn/habOIoRg4n0Ixm6s9t3mQ+sMaRLGjZs1a08mdJFW3GapE\n",
+        "nePLCaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0O\n",
+        "BBYEFKSVLP3Kvto9caNfUs3Gi+kiWXgdMAoGCCqGSM49BAMCA0gAMEUCIFfopvaL\n",
+        "RdydpKI55kz/j5V4Cl8hVlViQgEbUB6PLG3pAiEA6uoueT/GaqXR4rHR9vht+OOq\n",
+        "oinFZvjwbVw8dAjoqTg=\n",
+        "-----END CERTIFICATE-----\n",
+    );
+
+    /// Minimal definite-length CBOR cursor — just enough for Sig_structure.
+    struct Cbor<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+    impl<'a> Cbor<'a> {
+        fn head(&mut self) -> Option<(u8, usize)> {
+            let first = *self.bytes.get(self.pos)?;
+            self.pos += 1;
+            let major = first >> 5;
+            let info = first & 31;
+            let len = match info {
+                n @ 0..=23 => n as usize,
+                24 => {
+                    let v = *self.bytes.get(self.pos)? as usize;
+                    self.pos += 1;
+                    v
+                }
+                25 => {
+                    let v = u16::from_be_bytes([*self.bytes.get(self.pos)?, *self.bytes.get(self.pos + 1)?]) as usize;
+                    self.pos += 2;
+                    v
+                }
+                26 => {
+                    let v = u32::from_be_bytes([
+                        *self.bytes.get(self.pos)?,
+                        *self.bytes.get(self.pos + 1)?,
+                        *self.bytes.get(self.pos + 2)?,
+                        *self.bytes.get(self.pos + 3)?,
+                    ]) as usize;
+                    self.pos += 4;
+                    v
+                }
+                _ => return None,
+            };
+            Some((major, len))
+        }
+        fn text(&mut self) -> Option<&'a str> {
+            let (major, len) = self.head()?;
+            if major != 3 {
+                return None;
+            }
+            let s = std::str::from_utf8(self.bytes.get(self.pos..self.pos + len)?).ok()?;
+            self.pos += len;
+            Some(s)
+        }
+        fn bytes(&mut self) -> Option<&'a [u8]> {
+            let (major, len) = self.head()?;
+            if major != 2 {
+                return None;
+            }
+            let b = self.bytes.get(self.pos..self.pos + len)?;
+            self.pos += len;
+            Some(b)
+        }
+        /// Skip one whole value of any definite-length shape.
+        fn skip(&mut self) -> Option<()> {
+            let (major, len) = self.head()?;
+            match major {
+                0 | 1 => Some(()),
+                2 | 3 => {
+                    self.pos = self.pos.checked_add(len)?;
+                    if self.pos <= self.bytes.len() { Some(()) } else { None }
+                }
+                4 => {
+                    for _ in 0..len {
+                        self.skip()?;
+                    }
+                    Some(())
+                }
+                5 => {
+                    for _ in 0..len * 2 {
+                        self.skip()?;
+                    }
+                    Some(())
+                }
+                6 => self.skip(),
+                7 => Some(()),
+                _ => None,
+            }
+        }
+    }
+
+    /// Encode a fixed-width P1363 ECDSA signature as DER — producing locally
+    /// the shape a managed-key service response arrives in.
+    fn p1363_to_der(sig: &[u8]) -> Vec<u8> {
+        fn integer(x: &[u8]) -> Vec<u8> {
+            let mut x = x;
+            while x.len() > 1 && x[0] == 0 {
+                x = &x[1..];
+            }
+            let pad = x[0] & 0x80 != 0;
+            let len = x.len() + usize::from(pad);
+            let mut out = vec![2, len as u8];
+            if pad {
+                out.push(0);
+            }
+            out.extend_from_slice(x);
+            out
+        }
+        let half = sig.len() / 2;
+        let r = integer(&sig[..half]);
+        let s = integer(&sig[half..]);
+        let mut out = vec![0x30, (r.len() + s.len()) as u8];
+        out.extend_from_slice(&r);
+        out.extend_from_slice(&s);
+        out
+    }
+
+    /// A signer that delegates cryptography to a real ES256 signer but
+    /// intercepts the exact bytes-to-be-signed, records them, and asserts
+    /// the cryptographic output is genuinely DER — the shape a managed-key
+    /// service response arrives in.
+    struct ProbeSigner {
+        inner: c2pa::BoxedSigner,
+        seen: std::sync::Mutex<Option<Vec<u8>>>,
+        der: std::sync::Mutex<Option<Vec<u8>>>,
+    }
+    impl ProbeSigner {
+        fn new() -> Self {
+            let inner = c2pa::create_signer::from_keys(
+                PROBE_CERT.as_bytes(),
+                PROBE_KEY.as_bytes(),
+                c2pa::SigningAlg::Es256,
+                None,
+            )
+            .expect("probe signer constructs");
+            ProbeSigner {
+                inner,
+                seen: std::sync::Mutex::new(None),
+                der: std::sync::Mutex::new(None),
+            }
+        }
+    }
+    impl c2pa::Signer for ProbeSigner {
+        fn sign(&self, data: &[u8]) -> c2pa::Result<Vec<u8>> {
+            *self.seen.lock().unwrap() = Some(data.to_vec());
+            let sig = self.inner.sign(data)?;
+            assert_eq!(sig.len(), 64, "the local signer emits fixed-width P1363");
+            let der = p1363_to_der(&sig);
+            *self.der.lock().unwrap() = Some(der.clone());
+            Ok(der)
+        }
+        fn alg(&self) -> c2pa::SigningAlg {
+            self.inner.alg()
+        }
+        fn certs(&self) -> c2pa::Result<Vec<Vec<u8>>> {
+            self.inner.certs()
+        }
+        fn reserve_size(&self) -> usize {
+            self.inner.reserve_size()
+        }
+    }
+
+    fn probe_sign() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let probe = ProbeSigner::new();
+        // We need access to the probe after sign() consumes the borrow — so
+        // sign through a reference and copy the witnesses afterwards.
+        let (signed, store) = {
+            let p = &probe;
+            sign(&fixture(), &"1".repeat(61), &digest(b"test"), p).unwrap()
+        };
+        let tbs = probe.seen.lock().unwrap().clone().expect("callback fired");
+        let der = probe.der.lock().unwrap().clone().expect("signature seen");
+        (signed, store, tbs, der)
+    }
+
+    #[test]
+    fn handoff_callback_receives_sig_structure_carrying_the_claim() {
+        let (signed, store, tbs, _der) = probe_sign();
+
+        // 1. The intercepted bytes parse as a COSE Sig_structure:
+        //    array(4) — "Signature1", protected, external_aad, payload.
+        let mut cbor = Cbor { bytes: &tbs, pos: 0 };
+        let (major, len) = cbor.head().expect("array head");
+        assert_eq!((major, len), (4, 4), "Sig_structure is a 4-array");
+        assert_eq!(cbor.text(), Some("Signature1"));
+        let protected = cbor.bytes().expect("protected header bytes");
+        assert!(!protected.is_empty());
+        let aad = cbor.bytes().expect("external aad bytes");
+        assert!(aad.is_empty(), "c2pa uses empty external aad");
+        let payload = cbor.bytes().expect("payload bytes");
+        assert_eq!(cbor.pos, tbs.len(), "no trailing bytes after the structure");
+
+        // 2. The payload is the claim in raw form, carrying the keys the
+        //    extraction proof established.
+        assert!(payload.len() > 100, "a claim is a substantial structure");
+        for key in ["dc:title", "instanceID", "alg", "signature", "claim_generator_info"] {
+            assert!(
+                payload.windows(key.len()).any(|w| w == key.as_bytes()),
+                "claim payload carries {key}"
+            );
+        }
+
+        // 3. The exact payload bytes are embedded verbatim in the final
+        //    store — validation input and signed output are one build.
+        assert!(
+            store.windows(payload.len()).any(|w| w == payload),
+            "the claim inside tbs is byte-identical to the embedded claim"
+        );
+
+        // 4. The output validates end to end.
+        let report = check(&signed).unwrap();
+        assert_eq!(report["status"], "unlisted");
+        assert_eq!(
+            store,
+            c2pa::jumbf_io::load_jumbf_from_memory(MIME, &signed).unwrap()
+        );
+    }
+
+    #[test]
+    fn handoff_der_signatures_are_converted_to_p1363_in_the_embedded_store() {
+        let (_signed, store, _tbs, der) = probe_sign();
+
+        // 1. What the signer produced is genuinely DER: an ASN.1 SEQUENCE of
+        //    two integers, 68-72 bytes for P-256 — the KMS response shape.
+        assert_eq!(der[0], 0x30, "DER signatures open with a SEQUENCE tag");
+        assert!(
+            (68..=72).contains(&der.len()),
+            "P-256 DER signatures span 68-72 bytes, got {}",
+            der.len()
+        );
+
+        // 2. Parse the c2pa.signature box's COSE_Sign1 properly and read the
+        //    embedded signature length directly: fixed-width P1363 is
+        //    exactly 64 bytes for P-256. The box sits inside the manifest
+        //    superbox as a cbor box following the c2pa.signature label.
+        let label_pos = store
+            .windows(14)
+            .position(|w| w == b"c2pa.signature")
+            .expect("signature box present");
+        let after_label = &store[label_pos..];
+        let cbor_type = after_label
+            .windows(4)
+            .position(|w| w == b"cbor")
+            .expect("cbor box follows the signature label");
+        // Box header is length(4) + type(4); content follows the type field.
+        let content_start = label_pos + cbor_type + 4;
+        let mut cose = Cbor {
+            bytes: &store[content_start..],
+            pos: 0,
+        };
+        // Optional COSE_Sign1 tag (major 6), then array(4).
+        let (mut major, mut len) = cose.head().expect("cose head");
+        if major == 6 {
+            let head = cose.head().expect("array after tag");
+            major = head.0;
+            len = head.1;
+        }
+        assert_eq!((major, len), (4, 4), "Cose_Sign1 is a 4-array");
+        cose.skip().expect("protected header skipped"); // protected bstr
+        cose.skip().expect("unprotected header skipped"); // unprotected map
+        cose.skip().expect("detached payload skipped"); // payload (nil)
+        let signature = cose.bytes().expect("signature byte string");
+        assert_eq!(
+            signature.len(),
+            64,
+            "the embedded signature is fixed-width P1363, not DER (which would span 68-72)"
+        );
     }
 }

@@ -8,9 +8,9 @@
 // with byte strings as Uint8Array — never interpreted, never lossy.
 //
 // Deliberate limits: no tags (they are flagged so the caller can reject
-// them), no shared references, no half-precision float decoding beyond
-// bit fidelity. C2PA claims and assertions use a small, well-formed subset;
-// anything outside it is exactly what the validator exists to refuse.
+// them), no shared references. C2PA claims and assertions use a small,
+// well-formed subset; anything outside it is exactly what the validator
+// exists to refuse.
 
 export type CborValue =
   | number
@@ -35,23 +35,35 @@ export function decodeCbor(input: Uint8Array): CborValue {
   const view = new DataView(input.buffer, input.byteOffset, input.byteLength)
   let items = 0
 
+  // Shortest-form only. This is a stricter contract than CBOR
+  // well-formedness, deliberately: multiple parsers handle these bytes
+  // (the SDK, this validator, the verification engine), and non-canonical
+  // widths are the classic parser-differential surface. The helper's own
+  // output is shortest-form, so nothing the service should sign is refused.
   const readLength = (offset: number, info: number): { length: number; next: number } => {
     if (info < 24) return { length: info, next: offset }
     if (info === 24) {
       if (offset + 1 > input.length) invalid('truncated uint8 length')
-      return { length: input[offset], next: offset + 1 }
+      const value = input[offset]
+      if (value < 24) invalid('non-canonical width: uint8 for a value below 24')
+      return { length: value, next: offset + 1 }
     }
     if (info === 25) {
       if (offset + 2 > input.length) invalid('truncated uint16 length')
-      return { length: view.getUint16(offset), next: offset + 2 }
+      const value = view.getUint16(offset)
+      if (value < 0x100) invalid('non-canonical width: uint16 for a value below 256')
+      return { length: value, next: offset + 2 }
     }
     if (info === 26) {
       if (offset + 4 > input.length) invalid('truncated uint32 length')
-      return { length: view.getUint32(offset), next: offset + 4 }
+      const value = view.getUint32(offset)
+      if (value < 0x10000) invalid('non-canonical width: uint32 for a value below 65536')
+      return { length: value, next: offset + 4 }
     }
     if (info === 27) {
       if (offset + 8 > input.length) invalid('truncated uint64 length')
       const big = view.getBigUint64(offset)
+      if (big < 0x100000000n) invalid('non-canonical width: uint64 for a value below 2^32')
       if (big > BigInt(Number.MAX_SAFE_INTEGER)) invalid('length beyond safe integer')
       return { length: Number(big), next: offset + 8 }
     }
@@ -107,7 +119,7 @@ export function decodeCbor(input: Uint8Array): CborValue {
         if (next + length > input.length) invalid('truncated string content')
         const slice = input.slice(next, next + length)
         if (major === 2) return { value: slice, next: next + length }
-        return { value: new TextDecoder('utf-8', { fatal: true }).decode(slice), next: next + length }
+        return { value: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(slice), next: next + length }
       }
       case 4: {
         const out: CborValue[] = []
@@ -131,7 +143,9 @@ export function decodeCbor(input: Uint8Array): CborValue {
         return { value: out, next: cursor }
       }
       case 5: {
-        const out: { [key: string]: CborValue } = {}
+        // No inherited prototype: __proto__ must be storable as an own key
+        // so the duplicate-key check and Object.keys validation can see it.
+        const out: { [key: string]: CborValue } = Object.create(null)
         const fill = (count: number, cursor: number): number => {
           for (let i = 0; i < count; i += 1) {
             const key = read(cursor, depth + 1)
@@ -168,8 +182,24 @@ export function decodeCbor(input: Uint8Array): CborValue {
         if (info === 22) return { value: null, next: body }
         if (info === 23) return { value: undefined, next: body }
         if (info === 25) {
+          // Decoded to its numeric value — never exposed as the raw 16-bit
+          // payload, which would read as an ordinary integer and re-encode
+          // as one. Integer-valued floats are still outside the mutation
+          // subset; cbor-encode.ts says so where it refuses them.
           if (body + 2 > input.length) invalid('truncated half float')
-          return { value: view.getUint16(body), next: body + 2 } // bit-faithful, undecoded
+          const bits = view.getUint16(body)
+          const sign = bits & 0x8000 ? -1 : 1
+          const exponent = (bits >> 10) & 0x1f
+          const fraction = bits & 0x3ff
+          const value =
+            exponent === 0
+              ? sign * fraction * 2 ** -24
+              : exponent === 31
+                ? fraction === 0
+                  ? sign * Infinity
+                  : NaN
+                : sign * (1 + fraction / 1024) * 2 ** (exponent - 15)
+          return { value, next: body + 2 }
         }
         if (info === 26) {
           if (body + 4 > input.length) invalid('truncated float')

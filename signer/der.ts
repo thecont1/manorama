@@ -41,10 +41,15 @@ export function derToFixed(der: Uint8Array, width = 32): Uint8Array {
     let bytes = der.slice(start, end)
     // Minimal encoding is mandatory: a leading zero is legal only when the
     // next byte's high bit is set, and never more than one.
+    let signProtected = false
     if (bytes[0] === 0x00) {
       if (bytes.length === 1 || (bytes[1] & 0x80) === 0) invalid()
       bytes = bytes.slice(1)
+      signProtected = true
     }
+    // Without the sign-protection byte, a leading high bit means the DER
+    // integer is negative — and ECDSA scalars never are.
+    if (!signProtected && (bytes[0] & 0x80) !== 0) invalid()
     // An integer wider than the curve width — after the legal sign pad is
     // stripped — is not a P-256 scalar.
     if (bytes.length > width) invalid()

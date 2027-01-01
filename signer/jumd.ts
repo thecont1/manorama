@@ -8,6 +8,10 @@ import { content } from './jumbf'
 
 export type Description = {
   type: string
+  // The complete 16-byte content-type UUID — the first four bytes are the
+  // ASCII kind, but the remaining twelve are part of the type identity and
+  // callers validating a specific kind must compare all sixteen.
+  uuid: Uint8Array
   label: string | null
   id: number | null
   hasSignature: boolean
@@ -22,6 +26,7 @@ export function parseDescription(store: Uint8Array, box: Box): Description {
   if (box.type !== 'jumd') invalid(`box is ${box.type}, not jumd`)
   const bytes = content(store, box)
   if (bytes.length < 17) invalid('shorter than type uuid + toggles')
+  const uuid = bytes.slice(0, 16)
   const type = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])
   const toggles = bytes[16]
   let offset = 17
@@ -57,7 +62,10 @@ export function parseDescription(store: Uint8Array, box: Box): Description {
     if (offset >= bytes.length) invalid('private toggle set with no bytes')
     privateBox = {
       type: 'private',
-      start: offset,
+      // Store-absolute, like every Box the walker returns: bytes is the
+      // description content slice, so the box's own origin must be added
+      // back for content() in jumbf.ts to slice correctly.
+      start: box.start + box.headerLength + offset,
       length: bytes.length - offset,
       headerLength: 0,
       children: [],
@@ -66,5 +74,5 @@ export function parseDescription(store: Uint8Array, box: Box): Description {
   }
 
   if (offset !== bytes.length) invalid(`${bytes.length - offset} unconsumed bytes`)
-  return { type, label, id, hasSignature, privateBox }
+  return { type, uuid, label, id, hasSignature, privateBox }
 }

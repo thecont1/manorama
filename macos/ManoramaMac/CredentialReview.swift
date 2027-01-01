@@ -62,10 +62,11 @@ enum CredentialEngine {
     }
 
     static func run<T: Decodable>(_ command: String, _ data: Data, as: T.Type,
-                                  bundle: Bundle = .main) throws -> T {
+                                  bundle: Bundle = .main) async throws -> T {
         guard let executable = bundle.url(forAuxiliaryExecutable: "manorama-credentials"),
               let models = bundle.resourceURL?.appendingPathComponent("CredentialModels")
         else { throw CredentialProblem.unavailable }
+        try Task.checkCancellation()
         let task = Process(), input = Pipe(), output = Pipe()
         task.executableURL = executable
         task.arguments = [command, models.path]
@@ -79,28 +80,36 @@ enum CredentialEngine {
             try? output.fileHandleForReading.close()
             if task.isRunning { task.terminate() }
         }
-        try input.fileHandleForWriting.write(contentsOf: data)
-        try input.fileHandleForWriting.close()
-        let bytes = try output.fileHandleForReading.readToEnd() ?? Data()
-        task.waitUntilExit()
-        guard task.terminationStatus == 0 else { throw CredentialProblem.failed }
-        if let error = try? JSONDecoder().decode([String:String].self, from: bytes)["error"] {
-            throw CredentialProblem(rawValue: error) ?? .failed
+        // Cancellation is cooperative, but a blocked pipe read cannot check a
+        // flag — so the handler terminates the helper, which ends the pipes
+        // and unwinds the wait below. The helper never outlives the caller.
+        return try await withTaskCancellationHandler {
+            try input.fileHandleForWriting.write(contentsOf: data)
+            try input.fileHandleForWriting.close()
+            let bytes = try output.fileHandleForReading.readToEnd() ?? Data()
+            task.waitUntilExit()
+            try Task.checkCancellation()
+            guard task.terminationStatus == 0 else { throw CredentialProblem.failed }
+            if let error = try? JSONDecoder().decode([String:String].self, from: bytes)["error"] {
+                throw CredentialProblem(rawValue: error) ?? .failed
+            }
+            return try JSONDecoder().decode(T.self, from: bytes)
+        } onCancel: {
+            if task.isRunning { task.terminate() }
         }
-        return try JSONDecoder().decode(T.self, from: bytes)
     }
 
     struct Preview: Decodable { let jpeg: Data; let recovered: Bool }
 
-    static func inspect(_ url: URL) throws -> (PhotoCheck, Data) {
+    static func inspect(_ url: URL) async throws -> (PhotoCheck, Data) {
         let source = try data(url)
-        return (try run("check", source, as: PhotoCheck.self), Data(SHA256.hash(data: source)))
+        return (try await run("check", source, as: PhotoCheck.self), Data(SHA256.hash(data: source)))
     }
 
-    static func compare(_ url: URL, digest: Data) throws -> (Data, Preview) {
+    static func compare(_ url: URL, digest: Data) async throws -> (Data, Preview) {
         let source = try data(url)
         guard Data(SHA256.hash(data: source)) == digest else { throw CredentialProblem.changed }
-        let copy = try run("trial", source, as: Preview.self)
+        let copy = try await run("trial", source, as: Preview.self)
         return (source, copy)
     }
 }
@@ -159,6 +168,8 @@ private struct CredentialReview: View {
     @State private var recovered = false
     @State private var lookupMessage: String?
     @State private var lookup: Task<Void,Never>?
+    @State private var inspection: Task<Void,Never>?
+    @State private var preparation: Task<Void,Never>?
     @Environment(\.displayScale) private var scale
 
     private var count: Int { checks.count + issues.count }
@@ -269,22 +280,34 @@ private struct CredentialReview: View {
                 Spacer()
                 Button(count < urls.count || preparing || lookup != nil ? "Stop" : "Done") {
                     lookup?.cancel()
+                    inspection?.cancel()
+                    preparation?.cancel()
                     close()
                 }.keyboardShortcut(.cancelAction)
             }
         }.padding(20).frame(minWidth: 540, minHeight: 380)
-        .task {
-            for (i,url) in urls.enumerated() {
-                if Task.isCancelled { return }
-                do {
-                    let (check,digest) = try await Task.detached(priority: .userInitiated) {
-                        try CredentialEngine.inspect(url)
-                    }.value
+        .onAppear {
+            guard inspection == nil else { return }
+            inspection = Task {
+                defer { inspection = nil }
+                for (i,url) in urls.enumerated() {
                     if Task.isCancelled { return }
-                    checks[i] = check
-                    digests[i] = digest
-                } catch { issues[i] = ((error as? CredentialProblem) ?? .failed).explanation }
+                    do {
+                        let (check,digest) = try await CredentialEngine.inspect(url)
+                        if Task.isCancelled { return }  // discard results arriving after cancellation
+                        checks[i] = check
+                        digests[i] = digest
+                    } catch {
+                        if Task.isCancelled { return }
+                        issues[i] = ((error as? CredentialProblem) ?? .failed).explanation
+                    }
+                }
             }
+        }
+        .onDisappear {
+            lookup?.cancel()
+            inspection?.cancel()
+            preparation?.cancel()
         }
     }
     @ViewBuilder private var comparisonView: some View {
@@ -314,22 +337,24 @@ private struct CredentialReview: View {
         }
     }
     private func prepare() {
-        guard !preparing, let digest = digests[selected], checks[selected]?.eligible == true else { return }
+        guard preparation == nil, let digest = digests[selected], checks[selected]?.eligible == true else { return }
         let url = urls[selected]
         preparing = true
         previewError = nil
-        Task {
-            defer { preparing = false }
+        preparation = Task {
+            defer { preparing = false; preparation = nil }
             do {
-                let pair = try await Task.detached(priority: .userInitiated) {
-                    try CredentialEngine.compare(url, digest: digest)
-                }.value
+                let pair = try await CredentialEngine.compare(url, digest: digest)
+                if Task.isCancelled { return }  // discard results arriving after cancellation
                 guard let a = NSImage(data: pair.0), let b = NSImage(data: pair.1.jpeg) else { throw CredentialProblem.failed }
                 recovered = pair.1.recovered
                 copyVisible = true
                 fullSize = false
                 comparison = (a,b)
-            } catch { previewError = ((error as? CredentialProblem) ?? .failed).explanation }
+            } catch {
+                if Task.isCancelled { return }  // cancellation is not an error to show
+                previewError = ((error as? CredentialProblem) ?? .failed).explanation
+            }
         }
     }
 }

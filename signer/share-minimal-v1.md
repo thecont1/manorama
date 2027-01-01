@@ -97,11 +97,18 @@ Rationale for the austerity: every field the service cannot interpret is
 a field through which a malicious customer smuggles meaning the service
 signs blindly. The claim is a locator binding, not a container format.
 
-## 3. The assertions — exactly four, at most five
+## 3. The assertions — exactly five
 
-`assertionCount` in the envelope is 4 or 5: the four required assertions,
-plus at most one optional parent ingredient assertion. The service
-validates each by label, structure and content.
+`assertionCount` in the envelope is 4 or 5 at the framing layer, but the
+service signs exactly five assertions — hard binding, actions, soft
+binding, withdrawal and the parent ingredient — because the helper emits
+exactly five on every sharing copy. The count-4 framing exists so that a
+missing-assertion input reaches semantic validation and earns its named
+rejection, rather than dying unnamed at the frame boundary. The ingredient
+is not optional: an opened action must reference a parent, and the parent
+is always present in anything the helper produces. The service validates
+each assertion by label, structure and content — exactly those five labels,
+never an unknown sixth riding in place of a required one.
 
 ### 3.1 `c2pa.actions.v2` — required
 
@@ -114,7 +121,7 @@ membership.)* The three:
 
 | Action | Parameters |
 |---|---|
-| `c2pa.opened` | `ingredientIds` containing exactly the parent ingredient's instance id — the service checks the id is the one the ingredient assertion declares |
+| `c2pa.opened` | `parameters.ingredients` — exactly one hashed reference `{url, hash}` (nothing else on the reference object) to `self#jumbf=c2pa.assertions/c2pa.ingredient.v3`; the hash must recompute over the ingredient assertion's exact bytes. This is the raw form: the builder definition writes `ingredientIds`, and the SDK converts it to hashed references at freeze time (§3.5) |
 | `c2pa.transcoded` | no parameters beyond the permitted boilerplate |
 | `c2pa.watermarked.bound` | `relatedAssertions` referencing exactly the soft-binding assertion in this same claim, by `self#jumbf` reference, with the hash the service itself recomputes from the assertion box bytes |
 
@@ -146,13 +153,20 @@ Must parse completely and satisfy:
 Rejection cases: wrong algorithm, multiple blocks, malformed bit string,
 any additional fields.
 
-### 3.3 The hard binding — required, auto-generated
+### 3.3 The hard binding — required, auto-generated, honestly limited
 
 The C2PA SDK emits the hard binding (exclusion-based hash over the JPEG)
-itself. The service therefore does not validate its content directly —
-it validates that the claim's referenced hard-binding assertion is the
-one the reconstruction step produces (§5), which is a stronger check:
-the service never sees a client-influenced hard binding at all.
+itself. The service validates the supplied assertion's structure and
+cross-checks the claim's reference against its exact bytes — but it
+**cannot verify that the digest describes the photograph**, because the
+photograph never crosses the boundary. A client-influenced hard binding
+is therefore not excluded by validation: what is excluded is a hard
+binding that does not match its claim reference or violates the pinned
+shape. The digest's correspondence to the asset is enforced where the
+asset exists — in the helper, which verifies the final signed JPEG after
+assembly — not at the service. This limit is deliberate, not an oversight:
+it is the price of the service never seeing the photograph, and the
+threat model prices it in.
 
 ### 3.4 `im.creds.withdrawal` — required at the service, optional at the registry
 
@@ -167,7 +181,10 @@ stores can carry as few as 3.)*
 Must parse completely and satisfy:
 
 - `alg` is `sha256`
-- `hash` is exactly 32 bytes (64 hex characters in the JSON encoding)
+- `hash` is exactly 64 lowercase hexadecimal characters, encoded as a CBOR
+  text string — this is the required representation on the wire, not a
+  JSON-only encoding detail. (The helper writes the commitment as hex text;
+  the validator pins that form because constant shape is the contract.)
 - nothing else
 
 The hash is the withdrawal commitment: a digest of the secret that later
@@ -177,9 +194,9 @@ safe even under full service compromise, and the service validates shape
 only because content validation is impossible by construction. Anything
 beyond `alg` and `hash` — a URL, a hint, a nonce field — is rejection.
 
-### 3.5 The parent ingredient — optional, at most one
+### 3.5 The parent ingredient — required, exactly one
 
-If present: exactly one ingredient assertion with exactly four keys —
+Exactly one ingredient assertion with exactly four keys —
 `relationship` exactly `parentOf`, `dc:format` exactly `image/jpeg`,
 `dc:title` exactly `source.jpg` at the service layer (constant, for the
 same reason the claim title is constant), `instanceID` a valid xmp:iid

@@ -195,9 +195,16 @@ architectural separation plus the registry's own admission controls —
 owned by the registry workstream, tracked as a dependency, not assumed.
 
 **T4.2 Signer–registry semantic drift.**
-The same accept/reject fixtures run against both. Divergent answers are a
-release-blocking defect by definition — this is in the acceptance gate,
-not the aspirations.
+The shared accept/reject fixtures run against both, and for those fixtures
+identical verdicts are required — divergence is a release-blocking defect
+by definition. The service-only rejection cases S1–S4 are the deliberate
+exception: the registry *admits* registry-valid vocabulary titles,
+schema-2 bindings, withdrawal-free stores and broader action sets by
+design, so those fixtures carry separate expected verdicts per layer —
+service rejects, registry may admit — and the gate checks each layer
+against its own contract. Containment, not identity, is the relationship;
+the gate exists to catch drift inside the shared core, not to erase the
+deliberate strictness gap.
 
 ### Cross-cutting
 
