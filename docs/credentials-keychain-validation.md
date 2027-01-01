@@ -1,6 +1,6 @@
 # Credential keychain: real-Keychain validation evidence
 
-1 January 2026, `feat/credentials-w2` worktree. The custody key design in
+1 January 2027, `feat/credentials-w2` worktree. The custody key design in
 `macos/ManoramaMac/CredentialCustody.swift` was exercised against the real
 macOS Keychain — not the injected in-memory fakes the automated lane uses —
 in a progression of signing contexts. Two implementation defects were found
