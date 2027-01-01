@@ -25,9 +25,17 @@ export function encodeCbor(value: CborValue): Uint8Array {
   const out: number[] = []
   const write = (v: CborValue): void => {
     if (typeof v === 'number') {
-      if (!Number.isInteger(v)) invalid('non-integer numbers are outside the fixture subset')
-      if (v >= 0) out.push(...head(0, v))
-      else out.push(...head(1, -1 - v))
+      if (Number.isInteger(v)) {
+        if (v >= 0) out.push(...head(0, v))
+        else out.push(...head(1, -1 - v))
+        return
+      }
+      // Non-integers — fractional values, NaN, infinities — are float64.
+      // The validator must reject them in integer positions, and a fixture
+      // that cannot carry them cannot prove the rejection.
+      const buf = new ArrayBuffer(8)
+      new DataView(buf).setFloat64(0, v)
+      out.push(0xfb, ...new Uint8Array(buf))
       return
     }
     if (typeof v === 'string') {

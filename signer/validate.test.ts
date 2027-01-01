@@ -312,6 +312,60 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
     expect(result.violations.some((v) => v.includes('instanceID'))).toBe(true)
   })
 
+  test('exclusion ranges that overlap or regress are rejected', async () => {
+    const { claim, assertions } = await mutateAssertion('c2pa.hash.data', (decoded) => {
+      decoded.exclusions = [
+        { start: 20, length: 100 },
+        { start: 50, length: 100 },
+      ]
+    })
+    const env = envelopeFrom(assertions, claim)
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations).toContain('hash.data.exclusions: ranges must not overlap or regress')
+  })
+
+  test('adjacent exclusion ranges are allowed', async () => {
+    const { claim, assertions } = await mutateAssertion('c2pa.hash.data', (decoded) => {
+      decoded.exclusions = [
+        { start: 20, length: 100 },
+        { start: 120, length: 100 },
+      ]
+    })
+    const env = envelopeFrom(assertions, claim)
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.violations).not.toContain('hash.data.exclusions: ranges must not overlap or regress')
+  })
+
+  test('fractional, NaN and infinite exclusion bounds are rejected', async () => {
+    for (const bad of [1.5, NaN, Infinity]) {
+      const { claim, assertions } = await mutateAssertion('c2pa.hash.data', (decoded) => {
+        decoded.exclusions = [{ start: bad, length: 100 }]
+      })
+      const env = envelopeFrom(assertions, claim)
+      const reparsed = parseSigningEnvelope(env)
+      const result = await validateParts(reparsed.claim, reparsed.assertions)
+      expect(result.ok).toBe(false)
+      expect(result.violations).toContain('hash.data.exclusions: malformed entry')
+    }
+  })
+
+  test('a nonzero pad byte, a map pad and a text pad are all rejected', async () => {
+    const pads: unknown[] = [new Uint8Array([0, 0, 1]), { not: 'bytes' }, 'text']
+    for (const pad of pads) {
+      const { claim, assertions } = await mutateAssertion('c2pa.hash.data', (decoded) => {
+        decoded.pad = pad
+      })
+      const env = envelopeFrom(assertions, claim)
+      const reparsed = parseSigningEnvelope(env)
+      const result = await validateParts(reparsed.claim, reparsed.assertions)
+      expect(result.ok).toBe(false)
+      expect(result.violations).toContain('hash.data.pad: must be zero bytes')
+    }
+  })
+
   test('framing layer: a sixth assertion never reaches semantics', () => {
     const dup = parsed.assertions[0]
     expect(() =>

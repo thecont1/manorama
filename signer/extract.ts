@@ -41,7 +41,11 @@ function jumdLabel(store: Uint8Array, box: Box): string {
   let end = 17
   while (end < c.length && c[end] !== 0) end += 1
   if (end >= c.length) invalid('unterminated label')
-  return new TextDecoder().decode(c.slice(17, end))
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(c.slice(17, end))
+  } catch {
+    invalid('label is not valid UTF-8')
+  }
 }
 
 function boxContent(store: Uint8Array, box: Box): Uint8Array {

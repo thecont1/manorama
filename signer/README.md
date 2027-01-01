@@ -2,8 +2,10 @@
 
 MCS1 selects share-minimal-v1. In order: magic (4 bytes), single-use challenge
 (32), SHA-256 of the selected leaf DER (32), assertion count (1), then claim
-and 4 or 5 complete assertion boxes. Each payload has a two-byte big-endian
-length; combined payload <=4096 bytes. The service signs exactly five
+and 4 or 5 assertion payloads. Each assertion payload is the assertion's jumb
+box contents excluding the outer box header — the jumd description box first,
+then the cbor box — which is the shape parseAssertionPayload consumes. Each
+payload has a two-byte big-endian length; combined payload <=4096 bytes. The service signs exactly five
 assertions — hard binding, actions, soft binding, withdrawal and the
 unsigned parent ingredient — because the helper emits exactly five. The
 count-4 framing exists so a missing-assertion input reaches semantic

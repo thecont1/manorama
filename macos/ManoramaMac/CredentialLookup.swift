@@ -97,6 +97,12 @@ enum CredentialLookup {
         var message = withUnsafeBytes(of: &length) { Data($0) }
         message.append(store)
         message.append(bytes)
+        // The photo keeps its full 128 MB allowance and the manifest its own
+        // 256 KB — they are capped separately, at the file read and at the
+        // fetch, never as a combined tax on either. The helper's stdin budget
+        // is exactly these bounds plus the header; this guard is the invariant
+        // written down, not a limit that can fire.
+        guard message.count <= 128 * 1024 * 1024 + 256 * 1024 + 4 else { throw CredentialProblem.large }
         let evidence = try await CredentialEngine.run("resolve", message, as: Evidence.self)
         return evidence.message
     }

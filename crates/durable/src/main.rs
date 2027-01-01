@@ -19,6 +19,11 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, &'static str>;
 const MIME: &str = "image/jpeg";
 const LIMIT: u64 = 128 * 1024 * 1024;
+// A resolve request is a 4-byte length header, the manifest store — bounded
+// at 256 KiB by the fetcher — and then the photo, which may itself fill the
+// photo limit. The stdin budget makes room for both; every other command
+// carries photo bytes alone and keeps the plain limit.
+const STORE_ALLOWANCE: u64 = 4 + 256 * 1024;
 fn digest(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
 }
@@ -185,6 +190,17 @@ fn inspect(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
             rgb = seg.first() == Some(&8) && seg.get(5) == Some(&3)
         }
         gps |= contains(seg, b"GPSLatitude") || contains(seg, b"GPSLongitude");
+        // Every EXIF segment before SOS carries weight: the container reader
+        // answers for the first only, and a GPS-free first segment must not
+        // launder a GPS-bearing second into invisibility. An unreadable one
+        // means the answer is not reliably known — the file is incomplete,
+        // never silently clean.
+        if code == 225 && seg.starts_with(b"Exif\0\0") {
+            match exif::Reader::new().read_raw(seg[6..].to_vec()) {
+                Ok(ex) => gps |= ex.fields().any(|f| f.tag.context() == exif::Context::Gps),
+                Err(_) => complete = false,
+            }
+        }
         // FlashPix extension bytes are not an ICC profile or a second picture.
         if code == 226 && seg != b"FPXR\0\0\0\0" {
             match seg.strip_prefix(b"ICC_PROFILE\0\x01\x01") {
@@ -415,10 +431,14 @@ fn resolve(bytes: &[u8], store: &[u8], model: &Trustmark) -> Result<Value> {
 fn run() -> Result<Value> {
     let mut data = Vec::new();
     io::stdin()
-        .take(LIMIT + 1)
+        .take(LIMIT + STORE_ALLOWANCE + 1)
         .read_to_end(&mut data)
         .map_err(|_| "input")?;
-    if data.len() as u64 > LIMIT {
+    let cap = match std::env::args().nth(1).as_deref() {
+        Some("resolve") => LIMIT + STORE_ALLOWANCE,
+        _ => LIMIT,
+    };
+    if data.len() as u64 > cap {
         return Err("large");
     }
     match std::env::args().nth(1).as_deref() {
@@ -520,6 +540,53 @@ mod tests {
     fn structured_location_checks_do_not_expose_coordinates() {
         assert!(has_gps(&json!({"claims":[{"exif:GPSLongitude":1}]})));
         assert!(!has_gps(&json!({"title":"GPSLongitude"})));
+    }
+
+    // Minimal TIFF bytes. Empty: header + zero-entry IFD0. GPS-bearing:
+    // IFD0 with a GPSInfo pointer to a GPS IFD holding a latitude reference.
+    fn empty_exif() -> Vec<u8> {
+        let mut tiff = vec![0x49, 0x49, 0x2a, 0, 8, 0, 0, 0];
+        tiff.extend([0, 0]); // zero entries
+        tiff.extend([0, 0, 0, 0]); // no next IFD
+        tiff
+    }
+    fn gps_exif() -> Vec<u8> {
+        let mut tiff = vec![0x49, 0x49, 0x2a, 0, 8, 0, 0, 0];
+        tiff.extend([1, 0]); // one IFD0 entry
+        tiff.extend([0x25, 0x88, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0]); // GPSInfo -> offset 26
+        tiff.extend([0, 0, 0, 0]); // no next IFD
+        tiff.extend([1, 0]); // one GPS IFD entry
+        tiff.extend([1, 0, 2, 0, 2, 0, 0, 0, 0x4e, 0, 0, 0]); // GPSLatitudeRef ASCII "N\0"
+        tiff.extend([0, 0, 0, 0]);
+        tiff
+    }
+    fn app1_exif(tiff: Vec<u8>) -> Vec<u8> {
+        let mut seg = b"Exif\0\0".to_vec();
+        seg.extend(&tiff);
+        let len = (seg.len() + 2) as u16;
+        let mut out = vec![0xff, 0xe1];
+        out.extend(len.to_be_bytes());
+        out.extend(seg);
+        out
+    }
+
+    #[test]
+    fn a_gps_free_exif_segment_cannot_hide_a_gps_bearing_one() {
+        // Two EXIF APP1s: the first carries no GPS, the second does. The
+        // container reader answers for the first and stops — the sweep over
+        // every pre-SOS EXIF segment is what keeps the answer honest.
+        let jpeg = fixture();
+        let mut adversarial = jpeg[..2].to_vec();
+        adversarial.extend(app1_exif(empty_exif()));
+        adversarial.extend(app1_exif(gps_exif()));
+        adversarial.extend(&jpeg[2..]);
+        let report = check(&adversarial).unwrap();
+        assert_eq!(report["location"], true);
+        // Control: the GPS-free segment alone reports no location.
+        let mut control = jpeg[..2].to_vec();
+        control.extend(app1_exif(empty_exif()));
+        control.extend(&jpeg[2..]);
+        assert_eq!(check(&control).unwrap()["location"], false);
     }
 
     #[test]

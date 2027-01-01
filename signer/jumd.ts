@@ -36,7 +36,11 @@ export function parseDescription(store: Uint8Array, box: Box): Description {
     let end = offset
     while (end < bytes.length && bytes[end] !== 0) end += 1
     if (end >= bytes.length) invalid('unterminated label')
-    label = new TextDecoder('utf-8').decode(bytes.slice(offset, end))
+    try {
+      label = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.slice(offset, end))
+    } catch {
+      invalid('label is not valid UTF-8')
+    }
     offset = end + 1
   }
 

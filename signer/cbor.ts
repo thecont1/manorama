@@ -159,10 +159,14 @@ export function decodeCbor(input: Uint8Array): CborValue {
         const fill = (count: number, cursor: number): number => {
           for (let i = 0; i < count; i += 1) {
             const key = read(cursor, depth + 1)
-            if (typeof key.value !== 'string' && typeof key.value !== 'number') {
-              invalid('map key is not a string or integer')
+            // Text keys only. An integer key and the text of its digits are
+            // distinct CBOR keys that one JS object cannot hold apart — the
+            // collision would be a silent merge or a false duplicate, and
+            // nothing in the signed subset is integer-keyed.
+            if (typeof key.value !== 'string') {
+              invalid('map key is not a text string')
             }
-            const name = String(key.value)
+            const name = key.value
             if (Object.prototype.hasOwnProperty.call(out, name)) invalid(`duplicate map key ${name}`)
             const val = read(key.next, depth + 1)
             out[name] = val.value
