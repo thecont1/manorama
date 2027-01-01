@@ -110,7 +110,15 @@ withdraw it, including after a crash.
    edition with atomic replacement, outside synced and watched folders and excluded
    from backup. Bind account, edition and format version as authenticated data.
 2. Keep a random 256-bit key in the data-protection keychain under a new service name,
-   readable only while unlocked and only on this device. Do not reuse the library key.
+   bound to this device and as tightly access-bound as the platform's keychain permits:
+   readable only while unlocked where the platform supports that class (iOS), and under
+   the strongest device-only unlocked-access class the platform accepts elsewhere
+   (owner amendment, 2027-01-01 — macOS refuses the entire WhenUnlocked family:
+   every insert fails errSecInteractionNotAllowed even in a fully entitled, profiled
+   build, while AfterFirstUnlock classes succeed in the same process. The strongest
+   class macOS accepts is therefore AfterFirstUnlockThisDeviceOnly, consistent with
+   the vault's existing custody of the same class of secret. Evidence:
+   docs/credentials-keychain-validation.md). Do not reuse the library key.
 3. Store per photograph: code, withdrawal secret, commitment, store and its identifier,
    receipt, final digest, order and state. Keep source paths only while preparing.
 4. Persist this sequence:
