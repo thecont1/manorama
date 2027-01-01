@@ -8,11 +8,11 @@ struct ShellChecks {
     static func main() async throws {
         let fixtures = URL(fileURLWithPath: CommandLine.arguments[1])
         let gps = fixtures.appendingPathComponent("signed-gps.jpg")
-        let (info,_) = try CredentialEngine.inspect(gps)
+        let (info,_) = try await CredentialEngine.inspect(gps)
         precondition(info.location && !info.eligible && info.status == "unlisted")
         let forwarded = fixtures.appendingPathComponent("registry/share-copy-recompressed.jpg")
         let signed = fixtures.appendingPathComponent("registry/share-copy.jpg")
-        let (report, digest) = try CredentialEngine.inspect(forwarded)
+        let (report, digest) = try await CredentialEngine.inspect(forwarded)
         precondition(report.status == "none")
         let message = try await CredentialLookup.recover(forwarded, expected: digest, reference: signed)
         precondition(message.contains("file is different"))

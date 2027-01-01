@@ -304,7 +304,7 @@ export async function validateAssertions(payloads: Uint8Array[]): Promise<Valida
   } else {
     const ap = exactKeys(actions, ['actions'])
     if (ap) violations.push(`actions: ${ap}`)
-    const names = actions.actions.map((a) => (isMap(a) ? a.action : '(malformed)'))
+    const names = actions.actions.map((a) => (isMap(a) && typeof a.action === 'string' ? a.action : '(malformed)'))
     const wantNames = ['c2pa.opened', 'c2pa.transcoded', 'c2pa.watermarked.bound'].sort()
     if (JSON.stringify([...names].sort()) !== JSON.stringify(wantNames)) {
       violations.push(`actions: must be exactly [${wantNames.join(', ')}], found [${names.join(', ')}]`)
