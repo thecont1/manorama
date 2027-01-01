@@ -1,0 +1,70 @@
+// jumd description box parsing — the label layer of a JUMBF store.
+// Exact-parse only: any toggle combination or trailing byte the parser
+// does not consume completely is rejection, matching the posture of the
+// walker beneath it.
+
+import type { Box } from './jumbf'
+import { content } from './jumbf'
+
+export type Description = {
+  type: string
+  label: string | null
+  id: number | null
+  hasSignature: boolean
+  privateBox: Box | null
+}
+
+function invalid(message: string): never {
+  throw new Error(`Invalid jumd: ${message}`)
+}
+
+export function parseDescription(store: Uint8Array, box: Box): Description {
+  if (box.type !== 'jumd') invalid(`box is ${box.type}, not jumd`)
+  const bytes = content(store, box)
+  if (bytes.length < 17) invalid('shorter than type uuid + toggles')
+  const type = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])
+  const toggles = bytes[16]
+  let offset = 17
+
+  let label: string | null = null
+  if (toggles & 0x02) {
+    let end = offset
+    while (end < bytes.length && bytes[end] !== 0) end += 1
+    if (end >= bytes.length) invalid('unterminated label')
+    label = new TextDecoder('utf-8').decode(bytes.slice(offset, end))
+    offset = end + 1
+  }
+
+  let id: number | null = null
+  if (toggles & 0x04) {
+    if (offset + 4 > bytes.length) invalid('truncated id')
+    id = ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0
+    offset += 4
+  }
+
+  const hasSignature = (toggles & 0x08) !== 0
+  if (hasSignature) {
+    if (offset + 32 > bytes.length) invalid('truncated signature')
+    offset += 32
+  }
+
+  // A private box, when present, is raw bytes to the end of the jumd — it
+  // is not itself length-prefixed inside the description. The caller only
+  // needs to know it exists and how long it is; the salt use is the only
+  // admitted one, and it is validated by size at a higher layer.
+  let privateBox: Box | null = null
+  if (toggles & 0x10) {
+    if (offset >= bytes.length) invalid('private toggle set with no bytes')
+    privateBox = {
+      type: 'private',
+      start: offset,
+      length: bytes.length - offset,
+      headerLength: 0,
+      children: [],
+    }
+    offset = bytes.length
+  }
+
+  if (offset !== bytes.length) invalid(`${bytes.length - offset} unconsumed bytes`)
+  return { type, label, id, hasSignature, privateBox }
+}
