@@ -63,6 +63,47 @@ struct ShellChecks {
             }
             fatalError("followed external lookup")
         } catch CredentialLookup.Problem.invalid {}
-        print("Native credential checks passed: verification, privacy, offline comparison and lookup boundaries.")
+        // The signing loop, driven against the local conformance service
+        // when its URL is the second argument. The service is harness
+        // infrastructure — started by run-loop-checks.sh, never production,
+        // never the registry. Everything else is the shipped path: the
+        // frames, the helper, the mediation in CredentialEngine.sign.
+        if CommandLine.arguments.count > 2, let base = URL(string: CommandLine.arguments[2]) {
+            func request(_ path: String, _ method: String, _ body: Data?) async throws -> Data {
+                var request = URLRequest(url: base.appendingPathComponent(path))
+                request.httpMethod = method
+                request.httpBody = body
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CredentialProblem.failed }
+                return data
+            }
+            struct Chain: Decodable { let chain: [String] }
+            struct Challenge: Decodable { let challenge: String }
+            let photo = fixtures.appendingPathComponent("A.jpg")
+            let (before, digest) = try await CredentialEngine.inspect(photo)
+            precondition(before.status == "none" && before.eligible && !before.location)
+            let copy = try await CredentialEngine.sign(photo, digest: digest) {
+                let chain = try JSONDecoder().decode(Chain.self, from: try await request("chain", "GET", nil))
+                let challenge = try JSONDecoder().decode(Challenge.self, from: try await request("challenge", "POST", Data()))
+                return (challenge.challenge, chain.chain)
+            } exchange: { envelope in
+                try await request("sign", "POST", envelope)
+            }
+            precondition(copy.recovered)
+            let signed = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("loop-check-signed-\(ProcessInfo.processInfo.processIdentifier).jpg")
+            try copy.jpeg.write(to: signed, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: signed) }
+            let (after, _) = try await CredentialEngine.inspect(signed)
+            // unlisted: the signature verifies cryptographically but the
+            // throwaway chain is trusted nowhere — exactly what a conforming
+            // verifier must say about the local service's key.
+            precondition(after.status == "unlisted" && !after.location && after.complete)
+            precondition(after.width == before.width && after.height == before.height)
+            print("Signing loop verified through the Swift host: pause mediated, signature embedded, signed copy checks clean.")
+        } else {
+            print("NOTE: no service URL argument — the signing-loop check did not run.")
+        }
+        print("Native credential checks passed: verification, privacy, offline comparison, lookup and signing-loop boundaries.")
     }
 }

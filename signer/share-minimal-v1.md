@@ -304,10 +304,13 @@ The shared accept fixtures exist: signer/generate-fixture.ts extracts them
 from real helper output — the bytes the helper actually embeds, lifted rather
 than hand-assembled — and docs/credentials-fixture-evidence.md documents the
 extraction proof and expected verdicts. The helper's pause-and-hand-off
-integration step (execution plan W3 step 2) remains a separate deferred gate:
-it validates the live hand-off path itself. The fixtures no longer wait on
-it, and a fixture built by hand-assembling bytes would still test the fixture
-author, not the contract.
+integration step (execution plan W3 step 2) is closed in its local
+conformance form: docs/credentials-loop-evidence.md documents the loop
+running end to end — real helper, real validator, oracle-proven
+reconstruction, real Swift host mediation — with only the service key and
+session layer local by design. The production gate that remains is the
+service layer itself: enrolment, the key service, sessions, rate limits
+and the timestamp relay.
 
 ## 7. Explicit non-goals
 

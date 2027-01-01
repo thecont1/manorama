@@ -34,6 +34,18 @@ xcrun swiftc -DCREDENTIAL_PILOT -target arm64-apple-macosx15.0 \
 "$D/MacOS/Checks" "$VIEWER/fixtures"
 ```
 
+The signing-loop integration proof builds the same harness, stands up the
+local conformance service, and drives CredentialEngine.sign end to end —
+pause, envelope, validation, signature, embedding, independent
+verification — in one command:
+
+```sh
+VIEWER=/path/to/c2pa-viewer bash scripts/credentials/run-loop-checks.sh
+```
+
+It needs the release helper built and bun on PATH. The evidence and what
+is local-versus-production are in docs/credentials-loop-evidence.md.
+
 ## Earlier screening harness
 
 This measures a candidate for [plan 001](../../docs/001-apply-invisible-watermarks.md).
