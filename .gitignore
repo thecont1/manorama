@@ -108,3 +108,6 @@ native/CollectionSearch/.swiftpm/
 # Local working copy of the procedural-illustrator sampling engine — scratch;
 # its provenance ships as the tool-source zip under outputs/procedural-illustrator.
 /tools/
+
+# Credential fixture generation scratch (regenerable via signer/generate-fixture.ts)
+.work/fixtures/

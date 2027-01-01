@@ -58,16 +58,40 @@ the to-be-signed bytes.
 ## 2. The claim — required shape
 
 The claim CBOR must parse completely as a C2PA claim and satisfy every
-rule below. Any violation is rejection.
+rule below. Any violation is rejection. *(ground-truth reconciled against
+real helper output, 1 January 2027 — the first draft of this section was
+written against the engine's decoded view, which normalises names; the
+raw claim is what is signed and what the service validates.)*
 
-| Field | Required value |
+The claim carries exactly seven keys — no more, no fewer:
+
+| Key | Required value |
 |---|---|
-| `claim_version` | `2` |
-| `claim_generator` / `claim_generator_info` | exactly one entry, name `Manorama`; version present, unconstrained in content (the client pins its own) |
-| `title` | `photograph.jpg` — constant, carries no information, never user-controlled. *(reconciled: the registry admits the closed vocabulary `photograph`/`image`/`source` with an image extension, because free text cannot be told apart from a filename and a filename is personal data; the service pins the one constant the helper emits)* |
-| `format` | `image/jpeg` — the only format this policy signs |
-| `instance_id` | one `xmp:iid:` UUID, freshly generated per signing; the service cannot verify freshness and does not pretend to — uniqueness is the client's custody record's job |
-| No other fields | a claim carrying anything else — vendor extensions, thumbnails, metadata assertions inlined into the claim — is rejected |
+| `dc:title` | exactly `photograph.jpg` — constant, carries no information, never user-controlled. *(the registry admits the closed vocabulary `photograph`/`image`/`source` with an image extension, because free text cannot be told apart from a filename and a filename is personal data; the service pins the one constant the helper emits)* |
+| `instanceID` | one `xmp:iid:` UUID, freshly generated per signing; the service cannot verify freshness and does not pretend to — uniqueness is the client's custody record's job |
+| `alg` | exactly `sha256` |
+| `signature` | an absolute self-reference: `self#jumbf=/c2pa/urn:c2pa:<uuid>/c2pa.signature`. Validated for form, not identity — the manifest UUID is generated inside the helper's build and the service cannot know it a priori |
+| `claim_generator_info` | a single map with exactly `name` (exactly `Manorama`), `version` (short string), `org.contentauth.c2pa_rs` (the SDK version, short string) |
+| `created_assertions` | references to exactly the ingredient, actions and hard-binding assertions |
+| `gathered_assertions` | references to exactly the soft-binding and withdrawal assertions |
+
+Ground-truth notes a reader needs:
+
+- Real v2 claims **split the assertion references** into created and
+  gathered exactly as above — this is what the SDK emits, and the split
+  is pinned because it is part of the construction shape.
+- The claim carries **no `dc:format`** — the SDK drops it in v2 output
+  even though the builder definition includes it. The format constraint
+  is enforced on the ingredient instead.
+- References use the **relative** url form
+  (`self#jumbf=c2pa.assertions/<label>`); the signature field alone uses
+  the absolute form. Both shapes appear in one claim.
+- Every reference is exactly `{url, hash}` with a 32-byte hash.
+- There is no literal `claim_version` key in the raw CBOR; the v2
+  structure is evident from the keys themselves. The engine synthesises
+  `claim_version: 2` in its decoded view, which is what the registry
+  validates against — another reason the service validates raw structure
+  rather than the engine's interpretation.
 
 Rationale for the austerity: every field the service cannot interpret is
 a field through which a malicious customer smuggles meaning the service
@@ -155,13 +179,18 @@ beyond `alg` and `hash` — a URL, a hint, a nonce field — is rejection.
 
 ### 3.5 The parent ingredient — optional, at most one
 
-If present: exactly one ingredient assertion, `relationship` exactly
-`parentOf`, `format` `image/jpeg`, `instance_id` matching the id the
-opened action references, `title` exactly `source.jpg` at the service
-layer — constant, for the same reason the claim title is constant.
-*(reconciled: the registry admits the neutral vocabulary here too, and
-refuses ingredients carrying validation data, manifests or thumbnails —
-the `neg-ingredient-manifest` and `neg-ingredient-title` fixtures)* **The ingredient carries no validation
+If present: exactly one ingredient assertion with exactly four keys —
+`relationship` exactly `parentOf`, `dc:format` exactly `image/jpeg`,
+`dc:title` exactly `source.jpg` at the service layer (constant, for the
+same reason the claim title is constant), `instanceID` a valid xmp:iid
+UUID. *(ground-truth reconciled: raw keys are `dc:title`/`dc:format`/
+`instanceID`; the engine normalises them in its decoded view. The opened
+action references the ingredient through a one-entry `ingredients` list
+of hashed references — not `ingredientIds` as the builder definition
+writes it; the SDK converts. The registry admits the neutral vocabulary
+here too, and refuses ingredients carrying validation data, manifests or
+thumbnails — the `neg-ingredient-manifest` and `neg-ingredient-title`
+fixtures.)* **The ingredient carries no validation
 data, no active manifest reference, no thumbnail** — it is the unsigned
 witness that a source photograph existed, not a provenance chain. A
 signed parent is out of policy entirely: share-minimal does not import

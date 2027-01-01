@@ -1,0 +1,49 @@
+{
+  "fixture": "accept-mcs1",
+  "generated": "2027-01-01T07:55:37.841Z",
+  "provenance": {
+    "input": "/Users/home/DEV/tools/c2pa-viewer/fixtures/A.jpg",
+    "inputSha256": "f999fd78bfe8a83c96e468a078830ba94485bc1bc6fd086fb94a43bd29dd0f23",
+    "helperVersion": "0.1.0",
+    "trialStoreId": "eec68bc781fd39b5904d346f1d76d39d711af25db4cd2ab467a32d02ff8301de",
+    "trialSignedDigest": "f7dae74b78fe6756be39f221be31382b78421781b431eb50f7e1def71fa3f0f3",
+    "extractionProof": "5 assertion references recomputed exactly"
+  },
+  "transportFields": {
+    "challenge": "synthetic — ASCII pattern, not an authentication value",
+    "certificateSha256": "synthetic — ASCII pattern, not a real enrolment digest"
+  },
+  "payloads": {
+    "claimBytes": 752,
+    "assertions": [
+      {
+        "label": "c2pa.ingredient.v3",
+        "bytes": 197
+      },
+      {
+        "label": "c2pa.soft-binding",
+        "bytes": 189
+      },
+      {
+        "label": "im.creds.withdrawal",
+        "bytes": 160
+      },
+      {
+        "label": "c2pa.actions.v2",
+        "bytes": 395
+      },
+      {
+        "label": "c2pa.hash.data",
+        "bytes": 187
+      }
+    ],
+    "totalPayloadBytes": 1880
+  },
+  "envelopeSha256": "b3825dcffd7169a5a18e7f8af6261ec8b3fa268f84c99282b334f907bfae9269",
+  "envelopeBytes": 1961,
+  "expectedVerdicts": {
+    "framing": "accept — parses and round-trips byte-identically",
+    "serviceSemantic": "accept — exact helper construction",
+    "registryAdmission": "accept — within the broader registry family"
+  }
+}
