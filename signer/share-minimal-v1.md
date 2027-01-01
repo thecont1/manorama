@@ -300,10 +300,14 @@ live on the signing side of the boundary:
 Shared accept fixtures — real helper output, registry-admissible and
 service-signable — must give the same answer in both layers. A divergent
 answer is a release-blocking defect by the execution plan's own gate.
-Generation of the shared accept fixtures waits on the helper's
-pause-and-hand-off integration step (execution plan W3 step 2): the MCS1
-envelope is defined, but nothing yet emits it, and a fixture built by
-hand-assembling bytes would test the fixture author, not the contract.
+The shared accept fixtures exist: signer/generate-fixture.ts extracts them
+from real helper output — the bytes the helper actually embeds, lifted rather
+than hand-assembled — and docs/credentials-fixture-evidence.md documents the
+extraction proof and expected verdicts. The helper's pause-and-hand-off
+integration step (execution plan W3 step 2) remains a separate deferred gate:
+it validates the live hand-off path itself. The fixtures no longer wait on
+it, and a fixture built by hand-assembling bytes would still test the fixture
+author, not the contract.
 
 ## 7. Explicit non-goals
 

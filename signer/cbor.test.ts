@@ -77,5 +77,10 @@ describe('strict CBOR decoding', () => {
     // and the encoder refuses the marker rather than silently re-typing it
     expect(() => encodeCbor(tagged as never)).toThrow('tags are outside the fixture subset')
   })
+  test('an integer-keyed map is rejected, not collided with its digit text', () => {
+    // a1 01 02 — map(1) of int key 1 -> 2. Integer keys and the text of
+    // their digits are distinct CBOR keys no JS object can hold apart.
+    expect(() => decodeCbor(Uint8Array.from([0xa1, 0x01, 0x02]))).toThrow('map key is not a text string')
+  })
 })
 

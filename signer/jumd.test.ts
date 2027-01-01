@@ -48,6 +48,18 @@ describe('parseDescription', () => {
     expect(desc.privateBox?.length).toBe(5)
   })
 
+  test('rejects a label that is not valid UTF-8', () => {
+    // 0xff 0xfe is not decodable UTF-8 — lenient decoding would silently
+    // produce replacement characters and a label that never was.
+    const base = [
+      0x63, 0x32, 0x70, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0x02,
+      0xff, 0xfe, 0,
+    ]
+    const { store, box } = jumdBox(base)
+    expect(() => parseDescription(store, box)).toThrow('Invalid jumd')
+  })
+
   test('rejects trailing bytes and truncated forms', () => {
     const good = simple()
     const grown = new Uint8Array(good.store.length + 1)

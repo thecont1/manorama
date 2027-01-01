@@ -384,14 +384,29 @@ export async function validateAssertions(payloads: Uint8Array[]): Promise<Valida
     if (!(hard.hash instanceof Uint8Array) || hard.hash.length !== 32) {
       violations.push('hash.data.hash: must be 32 bytes')
     }
+    if (!(hard.pad instanceof Uint8Array) || hard.pad.some((b) => b !== 0)) {
+      violations.push('hash.data.pad: must be zero bytes')
+    }
     if (!Array.isArray(hard.exclusions) || hard.exclusions.length < 1 || hard.exclusions.length > 4) {
       violations.push('hash.data.exclusions: a short list is required')
     } else {
+      // Ranges must march forward: overlapping or regressing exclusions are
+      // how a byte region gets hashed twice or skipped silently. Adjacent is
+      // fine — the end of one may be the start of the next. Malformed entries
+      // never move the frontier, or one bad apple would launder the rest.
+      let frontier = 0
       for (const ex of hard.exclusions) {
         if (!isMap(ex) || exactKeys(ex, ['start', 'length'])
           || typeof ex.start !== 'number' || typeof ex.length !== 'number'
+          || !Number.isSafeInteger(ex.start) || !Number.isSafeInteger(ex.length)
           || ex.start < 0 || ex.length < 1) {
           violations.push('hash.data.exclusions: malformed entry')
+          continue
+        }
+        if (ex.start < frontier) {
+          violations.push('hash.data.exclusions: ranges must not overlap or regress')
+        } else {
+          frontier = ex.start + ex.length
         }
       }
     }
