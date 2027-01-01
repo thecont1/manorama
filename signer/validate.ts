@@ -13,7 +13,7 @@
 // is what the envelope carries, what the hashes cover, and what the
 // service can validate completely without ever seeing the photograph.
 
-import { decodeCbor, type CborValue } from './cbor'
+import { CborTag, decodeCbor, type CborValue } from './cbor'
 
 export type ValidationResult = {
   ok: boolean
@@ -26,11 +26,14 @@ type AssertionPayload = {
   bytes: Uint8Array
 }
 
-const INSTANCE_ID = /^xmp[:.]iid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+// The colon form only: that is what the SDK writes (verified against the
+// accept fixture) and what the spec pins. Tolerance here would be a second
+// spelling of the same value — exactly what a pinning validator exists to refuse.
+const INSTANCE_ID = /^xmp:iid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
 
 function isMap(v: CborValue): v is { [key: string]: CborValue } {
-  return !!v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array) && !('tag' in (v as object))
+  return !!v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array) && !(v instanceof CborTag)
 }
 
 function keysOf(v: CborValue): string[] {

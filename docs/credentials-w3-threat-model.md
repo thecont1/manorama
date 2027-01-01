@@ -111,9 +111,11 @@ statement it stands behind. Mitigations, all required together: strict
 framing (implemented in `signer/contract.ts` — magic, exact field widths,
 4,096-byte combined payload cap, zero trailing bytes); full parse of the
 claim CBOR and every assertion box with rejection of anything not
-completely understood; the share-minimal-v1 allowlist of exactly four
-required assertions (hard binding, actions, soft binding, withdrawal) plus
-at most one optional unsigned parent ingredient; recomputation of every
+completely understood; the share-minimal-v1 allowlist of exactly five
+required assertions (hard binding, actions, soft binding, withdrawal and
+the unsigned parent ingredient — the helper emits all five on every
+sharing copy, and the count-4 framing exists only so a missing-assertion
+input earns its named semantic rejection); recomputation of every
 salted reference rather than trusting client-presented digests;
 reconstruction of the COSE signing input from the pinned certificate and
 the approved claim — the client never supplies the to-be-signed bytes

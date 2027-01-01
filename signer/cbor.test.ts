@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { decodeCbor } from './cbor'
+import { CborTag, decodeCbor } from './cbor'
 import { encodeCbor } from './cbor-encode'
 
 describe('strict CBOR decoding', () => {
@@ -57,4 +57,25 @@ describe('strict CBOR decoding', () => {
     expect(decoded.d).toBe(-1000)
     expect((decoded.c as Uint8Array)[1]).toBe(255)
   })
+  test('a map with an own key spelled "tag" is a map, not a tag', () => {
+    // Duck-typing on the tag key misclassified this: the key is ordinary
+    // string data and the value must round-trip as the map it is.
+    const value = { tag: 1, other: 'x' }
+    const decoded = decodeCbor(encodeCbor(value)) as Record<string, unknown>
+    expect(decoded.tag).toBe(1)
+    expect(decoded.other).toBe('x')
+    expect(decoded instanceof CborTag).toBe(false)
+  })
+
+  test('a genuine CBOR tag decodes as a marker that is not a map', () => {
+    // Tag 55799 (self-described CBOR) wrapping integer 1: c6 99 d9 d9f7 01...
+    // hand-encode: major type 6 small value — tag 1 (epoch date) over int 0.
+    const tagged = decodeCbor(Uint8Array.from([0xc1, 0x00]))
+    expect(tagged instanceof CborTag).toBe(true)
+    expect((tagged as CborTag).tag).toBe(1)
+    expect((tagged as CborTag).value).toBe(0)
+    // and the encoder refuses the marker rather than silently re-typing it
+    expect(() => encodeCbor(tagged as never)).toThrow('tags are outside the fixture subset')
+  })
 })
+
