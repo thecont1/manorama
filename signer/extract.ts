@@ -125,7 +125,9 @@ function labelFromUrl(url: string, activeManifest: string): string | null {
 }
 
 // The extraction proof. Every assertion reference in the claim must recompute
-// exactly over the extracted bytes; anything less is not a fixture.
+// exactly over the extracted bytes — and so must the binding inside the
+// actions assertion, which references the soft binding the same way the
+// claim does. Anything less is not a fixture.
 export async function proveExtraction(extracted: ExtractedStore): Promise<{
   checked: number
   labels: string[]
@@ -134,17 +136,43 @@ export async function proveExtraction(extracted: ExtractedStore): Promise<{
   if (refs.length === 0) invalid('claim references no assertions')
   const labels: string[] = []
   let checked = 0
-  for (const ref of refs) {
+  const recompute = async (ref: { url: string; hash: Uint8Array }, what: string) => {
     const label = labelFromUrl(ref.url, extracted.activeManifest)
     if (!label) invalid(`reference url does not name an assertion here: ${ref.url}`)
     const assertion = extracted.assertions.find((a) => a.label === label)
-    if (!assertion) invalid(`claim references assertion ${label} that is not in the store`)
+    if (!assertion) invalid(`${what} references assertion ${label} that is not in the store`)
     const recomputed = await sha256(assertion.bytes)
     if (recomputed.length !== ref.hash.length || !recomputed.every((b, i) => b === ref.hash[i])) {
-      invalid(`hash mismatch on ${label}: extraction does not reproduce the claim's reference`)
+      invalid(`hash mismatch on ${label}: extraction does not reproduce the ${what}'s reference`)
     }
-    labels.push(label)
+    return label
+  }
+  for (const ref of refs) {
+    labels.push(await recompute(ref, 'claim'))
     checked += 1
   }
+
+  // The watermarked.bound action's soft-binding reference is part of the
+  // extraction form too: it must recompute over the extracted soft-binding
+  // bytes, or the fixture's binding does not describe the extracted parts.
+  const actionsAssertion = extracted.assertions.find((a) => a.label === 'c2pa.actions.v2')
+  if (!actionsAssertion) invalid('store carries no actions assertion')
+  const actionsDecoded = actionsAssertion.decoded as Record<string, CborValue>
+  const actions = actionsDecoded?.actions
+  if (!Array.isArray(actions)) invalid('actions assertion is unreadable')
+  const bound = actions.find(
+    (a) => typeof a === 'object' && a !== null && !Array.isArray(a) && (a as Record<string, CborValue>).action === 'c2pa.watermarked.bound',
+  ) as Record<string, CborValue> | undefined
+  if (!bound) invalid('actions assertion carries no watermarked.bound action')
+  const params = bound.parameters as Record<string, CborValue> | undefined
+  const related = params?.relatedAssertions
+  if (!Array.isArray(related) || related.length !== 1) invalid('watermarked.bound does not reference exactly one assertion')
+  const rel = related[0] as Record<string, CborValue>
+  const relUrl = rel.url
+  const relHash = asBytes(rel.hash)
+  if (typeof relUrl !== 'string' || !relHash) invalid('watermarked.bound reference lacks url or hash')
+  labels.push(await recompute({ url: relUrl, hash: relHash }, 'watermarked.bound action'))
+  checked += 1
+
   return { checked, labels }
 }

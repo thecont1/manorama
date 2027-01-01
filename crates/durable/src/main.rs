@@ -148,13 +148,19 @@ fn inspect(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
     let mut rgb = false;
     let mut profile = None;
     while bytes.get(pos) == Some(&255) {
-        let code = *bytes.get(pos + 1).ok_or("unreadable")?;
+        // Any number of 0xFF fill bytes may precede the real marker code;
+        // the length field belongs to the marker, not the padding.
+        let mut marker = pos + 1;
+        while bytes.get(marker) == Some(&255) {
+            marker += 1;
+        }
+        let code = *bytes.get(marker).ok_or("unreadable")?;
         if code == 218 || code == 217 {
             break;
         }
-        let len = bytes.get(pos + 2..pos + 4).ok_or("unreadable")?;
-        let end = pos + 2 + u16::from_be_bytes([len[0], len[1]]) as usize;
-        let seg = bytes.get(pos + 4..end).ok_or("unreadable")?;
+        let len = bytes.get(marker + 1..marker + 3).ok_or("unreadable")?;
+        let end = marker + 1 + u16::from_be_bytes([len[0], len[1]]) as usize;
+        let seg = bytes.get(marker + 3..end).ok_or("unreadable")?;
         if matches!(code, 192 | 194) {
             rgb = seg.first() == Some(&8) && seg.get(5) == Some(&3)
         }
@@ -495,6 +501,23 @@ mod tests {
     fn structured_location_checks_do_not_expose_coordinates() {
         assert!(has_gps(&json!({"claims":[{"exif:GPSLongitude":1}]})));
         assert!(!has_gps(&json!({"title":"GPSLongitude"})));
+    }
+
+    #[test]
+    fn marker_fill_bytes_are_skipped_before_the_segment_length() {
+        // JPEG permits any number of 0xFF fill bytes between the prefix and
+        // the marker code. A padded file must inspect exactly like the same
+        // file unpadded — the length field belongs to the marker.
+        let plain = fixture();
+        let mut padded = plain.clone();
+        // The first marker after SOI begins at byte 2 (0xFF). Insert three
+        // fill bytes after it, before the real marker code.
+        padded.splice(3..3, [255, 255, 255]);
+        let before = check(&plain).unwrap();
+        let after = check(&padded).unwrap();
+        assert_eq!(before["eligible"], after["eligible"]);
+        assert_eq!(before["width"], after["width"]);
+        assert_eq!(before["complete"], after["complete"]);
     }
 
     // ---- Hand-off interception probes -------------------------------------

@@ -1,19 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 import { buildSigningEnvelope } from './envelope'
 import { parseSigningEnvelope } from './contract'
-import { validateClaim, validateAssertions } from './validate'
+import { validateServiceInput, parseAssertionPayload } from './validate'
 import { dissect, rebuildAssertion, repairReferences, decodeCbor, encodeCbor } from './mutate'
 
 const envelopeBytes = new Uint8Array(await Bun.file(`${import.meta.dir}/fixtures/accept-mcs1.bin`).arrayBuffer())
 const parsed = parseSigningEnvelope(envelopeBytes)
 
 async function validateParts(claim: Uint8Array, assertions: Uint8Array[]) {
-  const claimResult = validateClaim(claim)
-  const assertionsResult = await validateAssertions(assertions)
-  return {
-    ok: claimResult.ok && assertionsResult.ok,
-    violations: [...claimResult.violations, ...assertionsResult.violations],
-  }
+  return validateServiceInput(claim, assertions)
 }
 
 // Rebuild an envelope after mutations. Assertions arrive in envelope order;
@@ -105,7 +100,12 @@ describe('service-only rejections — the S battery', () => {
     const reparsed = parseSigningEnvelope(env)
     const result = await validateParts(reparsed.claim, reparsed.assertions)
     expect(result.ok).toBe(false)
-    expect(result.violations.some((v) => v.includes('im.creds.withdrawal'))).toBe(true)
+    // The complete list, nothing more: the claim no longer references the
+    // withdrawal, and no withdrawal is in the envelope.
+    expect([...result.violations].sort()).toEqual([
+      'claim.gathered_assertions: must reference exactly [c2pa.soft-binding, im.creds.withdrawal]',
+      'missing required assertion im.creds.withdrawal',
+    ])
   })
 
   test('S4: a fourth valid C2PA action is refused — the service signs exactly three', async () => {
@@ -116,7 +116,9 @@ describe('service-only rejections — the S battery', () => {
     const reparsed = parseSigningEnvelope(env)
     const result = await validateParts(reparsed.claim, reparsed.assertions)
     expect(result.ok).toBe(false)
-    expect(result.violations.some((v) => v.includes('must be exactly'))).toBe(true)
+    expect(result.violations).toEqual([
+      'actions: must be exactly [c2pa.opened, c2pa.transcoded, c2pa.watermarked.bound], found [c2pa.opened, c2pa.transcoded, c2pa.watermarked.bound, c2pa.resized]',
+    ])
   })
 })
 
@@ -182,10 +184,8 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
     // Relabel withdrawal as a vendor extension — the label set must notice.
     const target = byLabel.get('im.creds.withdrawal')!
     const bytes = new Uint8Array(target.bytes)
-    // 'im.creds.withdrawal' -> 'im.creds.withdrawaX' same length, still a
-    // valid label shape — the label-set check must be what fires.
-    const idx = bytes.indexOf(0x6c) // fragile — better: rebuild via jumd? use surgical byte edit on the last char
-    // Find 'withdrawal' text and change the final 'l' to 'x' wait — length changes meaning. Instead flip label chars in place:
+    // Flip the final character of the label inside the assertion's own
+    // description box: 'withdrawal' becomes 'withdrawax' — present, but unknown.
     const text = new TextEncoder().encode('withdrawal')
     let pos = -1
     for (let i = 0; i + text.length <= bytes.length; i += 1) {
@@ -201,10 +201,88 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
     claim.gathered_assertions = claim.gathered_assertions.filter(
       (ref: any) => !ref.url.includes('withdrawal'),
     )
-    const env = envelopeFrom(assertions, encodeCbor(claim), 'im.creds.withdrawal')
+    // No skip: the relabelled assertion travels in the envelope, so the
+    // validator meets the stranger itself rather than its absence.
+    const env = envelopeFrom(assertions, encodeCbor(claim))
     const reparsed = parseSigningEnvelope(env)
     const result = await validateParts(reparsed.claim, reparsed.assertions)
     expect(result.ok).toBe(false)
+    expect(result.violations).toContain('unexpected assertion im.creds.withdrawax — the service signs exactly the required five')
+    expect(result.violations).toContain('missing required assertion im.creds.withdrawal')
+  })
+
+  test('cross-check: a mismatched claim reference hash is rejected', async () => {
+    // Zero the withdrawal hash inside the claim alone — assertion bytes are
+    // untouched, so only the cross-check can catch it.
+    const claim = structuredClone(claimDecoded) as any
+    for (const ref of claim.gathered_assertions) {
+      if (ref.url === 'self#jumbf=c2pa.assertions/im.creds.withdrawal') ref.hash = new Uint8Array(32)
+    }
+    const env = envelopeFrom(new Map(parts.map((p) => [p.label, p.bytes])), encodeCbor(claim))
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations).toEqual([
+      'claim.gathered_assertions: reference hash for im.creds.withdrawal does not recompute over the supplied assertion',
+    ])
+  })
+
+  test('cross-check: a claim reference to an assertion absent from the envelope is rejected', async () => {
+    // Drop the withdrawal payload but keep the claim reference — the
+    // structural reference set is intact, so only the cross-check notices
+    // the dangling reference. (The missing-assertion rule fires too.)
+    const env = envelopeFrom(new Map(parts.map((p) => [p.label, p.bytes])), encodeCbor(claimDecoded), 'im.creds.withdrawal')
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations).toContain('claim.gathered_assertions: references im.creds.withdrawal but no such assertion is in the envelope')
+  })
+
+  test('reference objects inside actions carry exactly url and hash', async () => {
+    const { claim, assertions } = await mutateAssertion('c2pa.actions.v2', (decoded) => {
+      const opened = decoded.actions.find((a: any) => a.action === 'c2pa.opened')
+      opened.parameters.ingredients[0].hint = 'an extra key'
+    })
+    const env = envelopeFrom(assertions, claim)
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations.some((v) => v.startsWith('actions.opened reference: keys are'))).toBe(true)
+  })
+
+  test('the bound soft-binding reference carries exactly url and hash', async () => {
+    const { claim, assertions } = await mutateAssertion('c2pa.actions.v2', (decoded) => {
+      const bound = decoded.actions.find((a: any) => a.action === 'c2pa.watermarked.bound')
+      bound.parameters.relatedAssertions[0].note = 1
+    })
+    const env = envelopeFrom(assertions, claim)
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations.some((v) => v.startsWith('actions.bound reference: keys are'))).toBe(true)
+  })
+
+  test('a cbor content-type UUID altered only in bytes 4-15 is rejected', () => {
+    const target = byLabel.get('im.creds.withdrawal')!
+    const bytes = new Uint8Array(target.bytes)
+    // The UUID begins at byte 8 of the jumd content (length+type header),
+    // i.e. 8 bytes into the payload: alter only suffix bytes.
+    const jumdContent = 8
+    const original = bytes[jumdContent + 10]
+    bytes[jumdContent + 10] = original ^ 1
+    const result = parseAssertionPayload(bytes)
+    expect(typeof result).toBe('string')
+    expect(result as string).toContain('UUID')
+  })
+
+  test('a non-string c2pa_rs version field is rejected', async () => {
+    const claim = structuredClone(claimDecoded) as any
+    claim.claim_generator_info['org.contentauth.c2pa_rs'] = 92
+    const env = envelopeFrom(new Map(parts.map((p) => [p.label, p.bytes])), encodeCbor(claim))
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations).toContain('claim.claim_generator_info.org.contentauth.c2pa_rs: must be a short string')
   })
 
   test('framing layer: a sixth assertion never reaches semantics', () => {

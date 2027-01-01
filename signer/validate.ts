@@ -65,8 +65,16 @@ export function parseAssertionPayload(bytes: Uint8Array): AssertionPayload | str
   // then optional id/signature skips, then optional private box.
   let off = jumd.bodyStart
   if (off + 17 > jumd.end) return 'truncated description box'
+  // The content-type UUID is sixteen bytes, all sixteen of them part of
+  // the type identity: 'cbor' followed by the fixed C2PA suffix. Checking
+  // only the ASCII prefix would accept boxes whose remaining bytes are
+  // wrong — a parser-differential surface against every other reader.
+  const CBOR_UUID = [0x63, 0x62, 0x6f, 0x72, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]
   const kind = String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3])
   if (kind !== 'cbor') return `assertion description kind is ${kind}, not cbor`
+  for (let i = 0; i < 16; i += 1) {
+    if (bytes[off + i] !== CBOR_UUID[i]) return 'assertion description UUID suffix does not match the cbor content type'
+  }
   const toggles = bytes[off + 16]
   off += 17
   let label: string | null = null
@@ -154,8 +162,10 @@ export function validateClaim(claimBytes: Uint8Array): ValidationResult & {
     const genProblem = exactKeys(generator, ['name', 'version', 'org.contentauth.c2pa_rs'])
     if (genProblem) violations.push(`claim.claim_generator_info: ${genProblem}`)
     if (generator.name !== 'Manorama') violations.push('claim.claim_generator_info.name: must be Manorama')
-    if (typeof generator.version !== 'string' || generator.version.length > 32) {
-      violations.push('claim.claim_generator_info.version: must be a short string')
+    for (const field of ['version', 'org.contentauth.c2pa_rs']) {
+      if (typeof generator[field] !== 'string' || (generator[field] as string).length > 32) {
+        violations.push(`claim.claim_generator_info.${field}: must be a short string`)
+      }
     }
   }
 
@@ -210,6 +220,12 @@ export async function validateAssertions(payloads: Uint8Array[]): Promise<Valida
   const required = ['c2pa.ingredient.v3', 'c2pa.soft-binding', 'im.creds.withdrawal', 'c2pa.actions.v2', 'c2pa.hash.data']
   for (const label of required) {
     if (!seen.has(label)) violations.push(`missing required assertion ${label}`)
+  }
+  // Nothing else may be present. The pigeonhole argument (exactly five
+  // payloads, five required labels) already excludes strangers, but a
+  // validation boundary states its rules — it does not rely on arithmetic.
+  for (const label of seen) {
+    if (!required.includes(label)) violations.push(`unexpected assertion ${label} — the service signs exactly the required five`)
   }
   if (violations.length) return { ok: false, violations }
 
@@ -308,7 +324,11 @@ export async function validateAssertions(payloads: Uint8Array[]): Promise<Valida
           violations.push('actions.opened.ingredients: exactly one reference required')
         } else {
           const ref = params.ingredients[0]
-          if (!isMap(ref) || ref.url !== 'self#jumbf=c2pa.assertions/c2pa.ingredient.v3') {
+          if (!isMap(ref)) {
+            violations.push('actions.opened: malformed ingredient reference')
+          } else if (exactKeys(ref, ['url', 'hash'])) {
+            violations.push(`actions.opened reference: ${exactKeys(ref, ['url', 'hash'])}`)
+          } else if (ref.url !== 'self#jumbf=c2pa.assertions/c2pa.ingredient.v3') {
             violations.push('actions.opened: must reference the ingredient assertion')
           } else {
             const recomputed = await hashOf('c2pa.ingredient.v3')
@@ -332,7 +352,11 @@ export async function validateAssertions(payloads: Uint8Array[]): Promise<Valida
           violations.push('actions.bound.relatedAssertions: exactly one reference required')
         } else {
           const ref = params.relatedAssertions[0]
-          if (!isMap(ref) || ref.url !== 'self#jumbf=c2pa.assertions/c2pa.soft-binding') {
+          if (!isMap(ref)) {
+            violations.push('actions.bound: malformed soft-binding reference')
+          } else if (exactKeys(ref, ['url', 'hash'])) {
+            violations.push(`actions.bound reference: ${exactKeys(ref, ['url', 'hash'])}`)
+          } else if (ref.url !== 'self#jumbf=c2pa.assertions/c2pa.soft-binding') {
             violations.push('actions.bound: must reference the soft-binding assertion')
           } else {
             const recomputed = await hashOf('c2pa.soft-binding')
@@ -365,6 +389,49 @@ export async function validateAssertions(payloads: Uint8Array[]): Promise<Valida
           || typeof ex.start !== 'number' || typeof ex.length !== 'number'
           || ex.start < 0 || ex.length < 1) {
           violations.push('hash.data.exclusions: malformed entry')
+        }
+      }
+    }
+  }
+
+  return { ok: violations.length === 0, violations }
+}
+
+// validateServiceInput — the service's entry point. Beyond validating the
+// claim and the assertions on their own terms, it cross-checks every
+// reference the claim makes: each must name a supplied assertion, and its
+// hash must equal SHA-256 over that assertion's exact bytes. A claim whose
+// references do not recompute over the envelope it arrived in is not
+// signed, however well-formed each piece looks alone.
+export async function validateServiceInput(
+  claimBytes: Uint8Array,
+  payloads: Uint8Array[],
+): Promise<ValidationResult> {
+  const claimResult = validateClaim(claimBytes)
+  const assertionsResult = await validateAssertions(payloads)
+  const violations = [...claimResult.violations, ...assertionsResult.violations]
+
+  if (claimResult.claim && isMap(claimResult.claim)) {
+    const byLabel = new Map<string, Uint8Array>()
+    for (const payload of payloads) {
+      const parsed = parseAssertionPayload(payload)
+      if (typeof parsed !== 'string') byLabel.set(parsed.label, payload)
+    }
+    for (const listName of ['created_assertions', 'gathered_assertions']) {
+      const list = claimResult.claim[listName]
+      if (!Array.isArray(list)) continue
+      for (const ref of list) {
+        if (!isMap(ref) || typeof ref.url !== 'string' || !(ref.hash instanceof Uint8Array)) continue
+        const label = ref.url.replace(/^self#jumbf=c2pa\.assertions\//, '')
+        if (label === ref.url) continue // not an assertion reference form — structural rules report it
+        const bytes = byLabel.get(label)
+        if (!bytes) {
+          violations.push(`claim.${listName}: references ${label} but no such assertion is in the envelope`)
+          continue
+        }
+        const recomputed = await sha256(bytes)
+        if (!bytesEqual(recomputed, ref.hash)) {
+          violations.push(`claim.${listName}: reference hash for ${label} does not recompute over the supplied assertion`)
         }
       }
     }

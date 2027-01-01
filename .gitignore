@@ -111,3 +111,4 @@ native/CollectionSearch/.swiftpm/
 
 # Credential fixture generation scratch (regenerable via signer/generate-fixture.ts)
 .work/fixtures/
+__pycache__/

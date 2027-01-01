@@ -3,8 +3,11 @@
 MCS1 selects share-minimal-v1. In order: magic (4 bytes), single-use challenge
 (32), SHA-256 of the selected leaf DER (32), assertion count (1), then claim
 and 4 or 5 complete assertion boxes. Each payload has a two-byte big-endian
-length; combined payload <=4096 bytes. Four required assertions: hard binding,
-actions, soft binding and withdrawal. Optional unsigned parent ingredient.
+length; combined payload <=4096 bytes. The service signs exactly five
+assertions — hard binding, actions, soft binding, withdrawal and the
+unsigned parent ingredient — because the helper emits exactly five. The
+count-4 framing exists so a missing-assertion input reaches semantic
+validation for its named rejection rather than dying at the frame boundary.
 The client sends no photograph, path, withdrawal secret or private metadata.
 Session authentication and installation proof are outside this body. The proof
 must bind the complete envelope to the session, installation and policy.

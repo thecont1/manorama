@@ -13,6 +13,15 @@ def read(path, count):
     return rows
 
 
+def metric(row, key, index):
+    value = row[key][index]
+    # PSNR is infinite for an exact comparison and serialised as null;
+    # the row still belongs in the statistics, at infinite quality.
+    if index == 0 and value is None:
+        return float("inf")
+    return value
+
+
 def summarize(rows):
     routes = {}
     for key in sorted({key for row in rows for key in row["routes"]}):
@@ -20,7 +29,7 @@ def summarize(rows):
         routes[key] = f"{scores['exact']}/{sum(scores.values())}"
         if scores["wrong_record"]:
             raise ValueError(f"wrong local record on {key}")
-    stats = {k: [round(median(row[k][j] for row in rows), 6) for j in (0, 1)]
+    stats = {k: [round(median(metric(row, k, j) for row in rows), 6) for j in (0, 1)]
              for k in ("total", "incremental", "codec", "lossless")}
     stats.update({k+"_bytes": median(row[k] for row in rows) for k in ("jpeg", "baseline", "png")})
     stats["ms"] = median(row["ms"] for row in rows)
@@ -42,7 +51,7 @@ def main(folder):
                 print(label, summarize(group))
         print("ranges", min(max(r["size"]) for r in rows), max(max(r["size"]) for r in rows),
               "p95 ms", sorted(r["ms"] for r in rows)[189],
-              "lowest total PSNR", min(r["total"][0] for r in rows),
+              "lowest total PSNR", min(metric(r, "total", 0) for r in rows),
               "lowest total SSIM", min(r["total"][1] for r in rows))
     controls = Counter(row["result"] for row in read(folder / "controls.jsonl", 10000))
     print("controls", controls)

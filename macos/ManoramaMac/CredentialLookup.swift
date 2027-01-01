@@ -85,9 +85,9 @@ enum CredentialLookup {
             var message = withUnsafeBytes(of: &length) { Data($0) }
             message.append(original)
             message.append(bytes)
-            return try CredentialEngine.run("compare", message, as: Evidence.self).message
+            return try await CredentialEngine.run("compare", message, as: Evidence.self).message
         }
-        let candidate = try CredentialEngine.run("candidate", bytes, as: Candidate.self)
+        let candidate = try await CredentialEngine.run("candidate", bytes, as: Candidate.self)
         guard let bits = candidate.bits else { return "No readable code found. Nothing was sent." }
         try Task.checkCancellation()
         guard let store = try await store(for: bits) else {
@@ -97,7 +97,7 @@ enum CredentialLookup {
         var message = withUnsafeBytes(of: &length) { Data($0) }
         message.append(store)
         message.append(bytes)
-        let evidence = try CredentialEngine.run("resolve", message, as: Evidence.self)
+        let evidence = try await CredentialEngine.run("resolve", message, as: Evidence.self)
         return evidence.message
     }
 }
