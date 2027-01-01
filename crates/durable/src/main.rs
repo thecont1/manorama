@@ -10,7 +10,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Write},
     path::Path,
 };
 use trustmark::{Trustmark, Variant, Version};
@@ -251,6 +251,143 @@ fn load(dir: &Path) -> Result<Trustmark> {
 fn iid() -> String {
     format!("xmp:iid:{}", Uuid::new_v4())
 }
+// --- The framed protocol of the signing command -------------------------
+// Single-shot commands are write-close-read; signing cannot be, because the
+// pause happens mid-command. Every message in either direction is one frame:
+// a big-endian u32 length covering a one-byte type and the payload. The frame
+// format is transport-agnostic — pipes on desktop, FFI buffers wherever the
+// crate links as a library. Types are ASCII for readability in a hex dump.
+const FRAME_PARAMS: u8 = b'P'; // host -> helper: JSON {challenge, chain}
+const FRAME_PHOTO: u8 = b'D'; // host -> helper: the source JPEG
+const FRAME_ENVELOPE: u8 = b'E'; // helper -> host: the MCS1 pause envelope
+const FRAME_SIGNATURE: u8 = b'S'; // host -> helper: the service's signature
+const FRAME_OUTPUT: u8 = b'O'; // helper -> host: the final JSON result
+const FRAME_LIMIT: u64 = LIMIT + STORE_ALLOWANCE;
+
+fn write_frame(mut w: impl Write, type_: u8, payload: &[u8]) -> Result<()> {
+    let len = (payload.len() + 1) as u32;
+    w.write_all(&len.to_be_bytes()).map_err(|_| "output")?;
+    w.write_all(&[type_]).map_err(|_| "output")?;
+    w.write_all(payload).map_err(|_| "output")?;
+    w.flush().map_err(|_| "output")
+}
+
+// Reading is exact-length and strict: a frame over the cap or a truncated
+// one is protocol failure, never a partial read.
+fn read_frame(mut r: impl Read, expect: u8) -> Result<Vec<u8>> {
+    let mut head = [0; 4];
+    r.read_exact(&mut head).map_err(|_| "input")?;
+    let len = u32::from_be_bytes(head) as u64;
+    if len < 1 || len > FRAME_LIMIT + 1 {
+        return Err("input");
+    }
+    let mut body = vec![0; len as usize];
+    r.read_exact(&mut body).map_err(|_| "input")?;
+    if body[0] != expect {
+        return Err("input");
+    }
+    Ok(body.split_off(1))
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok())
+        .collect()
+}
+
+// The pause speaks frames through a channel: stdin/stdout pipes in the
+// shipped process, memory in tests. The trait is the seam that lets the
+// exchange be proven without models, photographs or subprocesses.
+trait PauseChannel {
+    fn send(&self, type_: u8, payload: &[u8]) -> Result<()>;
+    fn receive(&self, expect: u8) -> Result<Vec<u8>>;
+}
+
+struct StdioChannel;
+impl PauseChannel for StdioChannel {
+    fn send(&self, type_: u8, payload: &[u8]) -> Result<()> {
+        write_frame(io::stdout().lock(), type_, payload)
+    }
+    fn receive(&self, expect: u8) -> Result<Vec<u8>> {
+        read_frame(io::stdin().lock(), expect)
+    }
+}
+
+// The pause itself. c2pa-rs calls sign() once, mid-build, with the exact
+// Sig_structure bytes; the frozen claim and assertions are already in the
+// capture (proven by the handoff probes). What leaves the process is the
+// MCS1 envelope — claim and assertions, never the photograph — and what
+// comes back is the service's signature. Networking belongs to the host;
+// this struct knows frames, nothing else.
+struct PausingSigner<'a> {
+    chain: Vec<Vec<u8>>,
+    challenge: Vec<u8>,
+    channel: &'a dyn PauseChannel,
+}
+
+impl PausingSigner<'_> {
+    fn envelope(&self, claim: &[u8], assertions: &[Vec<u8>]) -> Result<Vec<u8>> {
+        if assertions.len() != 5 || self.challenge.len() != 32 {
+            return Err("capture");
+        }
+        let leaf = self.chain.first().ok_or("certificate")?;
+        let total: usize = 69 + assertions.iter().map(|a| a.len() + 2).sum::<usize>() + claim.len() + 2;
+        if total - 69 > 4096 {
+            return Err("capture");
+        }
+        let mut out = Vec::with_capacity(total);
+        out.extend(b"MCS1");
+        out.extend(&self.challenge);
+        out.extend(Sha256::digest(leaf));
+        out.push(5u8);
+        for payload in std::iter::once(claim).chain(assertions.iter().map(Vec::as_slice)) {
+            if payload.is_empty() || payload.len() > 0xffff {
+                return Err("capture");
+            }
+            out.extend((payload.len() as u16).to_be_bytes());
+            out.extend(payload);
+        }
+        Ok(out)
+    }
+}
+
+impl Signer for PausingSigner<'_> {
+    fn sign(&self, _tbs: &[u8]) -> c2pa::Result<Vec<u8>> {
+        let capture = c2pa::signing_capture()
+            .ok_or_else(|| c2pa::Error::BadParam("no freeze-point capture".to_owned()))?;
+        let envelope = self
+            .envelope(&capture.claim, &capture.assertions)
+            .map_err(|e| c2pa::Error::BadParam(format!("envelope: {e}")))?;
+        self.channel
+            .send(FRAME_ENVELOPE, &envelope)
+            .map_err(|e| c2pa::Error::BadParam(format!("output: {e}")))?;
+        let signature = self
+            .channel
+            .receive(FRAME_SIGNATURE)
+            .map_err(|e| c2pa::Error::BadParam(format!("signature: {e}")))?;
+        if signature.is_empty() {
+            return Err(c2pa::Error::BadParam("empty signature".to_owned()));
+        }
+        Ok(signature)
+    }
+    fn alg(&self) -> c2pa::SigningAlg {
+        c2pa::SigningAlg::Es256
+    }
+    fn certs(&self) -> c2pa::Result<Vec<Vec<u8>>> {
+        Ok(self.chain.clone())
+    }
+    fn reserve_size(&self) -> usize {
+        // Mirror of the crate's cose_reserve_size for this exact posture:
+        // DER can reach 72 bytes before conversion, the chain is measured,
+        // 1024 framing overhead, 10000 held for the timestamp the production
+        // path requires. Padding beyond the real size is zero-filled.
+        72 + self.chain.iter().map(Vec::len).sum::<usize>() + 1024 + 10000
+    }
+}
+
 fn sign(
     jpeg: &[u8],
     bits: &str,
@@ -428,6 +565,50 @@ fn resolve(bytes: &[u8], store: &[u8], model: &Trustmark) -> Result<Value> {
     }
     Ok(json!({"fileMatches":!mismatch,"trusted":current_list()&&ok("signingCredential.trusted")}))
 }
+// The signing command's own IO path. Everything is framed, errors included:
+// the host reads exactly one output frame whatever happens, and nothing else
+// may write to stdout while the exchange is in progress.
+fn sign_framed() {
+    let result = sign_inner().unwrap_or_else(|code| json!({"error": code}));
+    let stdout = io::stdout();
+    let _ = write_frame(stdout.lock(), FRAME_OUTPUT, result.to_string().as_bytes());
+}
+
+fn sign_inner() -> Result<Value> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let params = read_frame(&mut input, FRAME_PARAMS)?;
+    let params: Value = serde_json::from_slice(&params).map_err(|_| "input")?;
+    let challenge = hex_decode(params["challenge"].as_str().ok_or("input")?).ok_or("input")?;
+    let chain: Result<Vec<Vec<u8>>> = params["chain"]
+        .as_array()
+        .ok_or("input")?
+        .iter()
+        .map(|c| {
+            STANDARD
+                .decode(c.as_str().ok_or("input")?)
+                .map_err(|_| "input")
+        })
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|e| e);
+    let chain = chain?;
+    if chain.is_empty() || challenge.len() != 32 {
+        return Err("input");
+    }
+    let jpeg = read_frame(&mut input, FRAME_PHOTO)?;
+    if jpeg.len() as u64 > LIMIT {
+        return Err("large");
+    }
+    drop(input);
+    let signer = PausingSigner {
+        chain,
+        challenge,
+        channel: &StdioChannel,
+    };
+    let dir = std::env::args_os().nth(2).ok_or("models")?;
+    preview(&jpeg, &load(Path::new(&dir))?, &signer)
+}
+
 fn run() -> Result<Value> {
     let mut data = Vec::new();
     io::stdin()
@@ -485,6 +666,10 @@ fn run() -> Result<Value> {
     }
 }
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("sign") {
+        sign_framed();
+        return;
+    }
     let value = run().unwrap_or_else(|code| json!({"error":code}));
     println!("{value}");
 }
@@ -790,6 +975,7 @@ mod tests {
         inner: c2pa::BoxedSigner,
         seen: std::sync::Mutex<Option<Vec<u8>>>,
         der: std::sync::Mutex<Option<Vec<u8>>>,
+        capture: std::sync::Mutex<Option<c2pa::SigningCapture>>,
     }
     impl ProbeSigner {
         fn new() -> Self {
@@ -804,12 +990,16 @@ mod tests {
                 inner,
                 seen: std::sync::Mutex::new(None),
                 der: std::sync::Mutex::new(None),
+                capture: std::sync::Mutex::new(None),
             }
         }
     }
     impl c2pa::Signer for ProbeSigner {
         fn sign(&self, data: &[u8]) -> c2pa::Result<Vec<u8>> {
             *self.seen.lock().unwrap() = Some(data.to_vec());
+            // The pause reads the freeze-point capture here — inside the
+            // callback, exactly where a real hand-off would need it.
+            *self.capture.lock().unwrap() = c2pa::signing_capture();
             let sig = self.inner.sign(data)?;
             assert_eq!(sig.len(), 64, "the local signer emits fixed-width P1363");
             let der = p1363_to_der(&sig);
@@ -828,6 +1018,11 @@ mod tests {
     }
 
     fn probe_sign() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let (signed, store, tbs, der, _capture) = probe_sign_full();
+        (signed, store, tbs, der)
+    }
+
+    fn probe_sign_full() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Option<c2pa::SigningCapture>) {
         let probe = ProbeSigner::new();
         // We need access to the probe after sign() consumes the borrow — so
         // sign through a reference and copy the witnesses afterwards.
@@ -837,7 +1032,8 @@ mod tests {
         };
         let tbs = probe.seen.lock().unwrap().clone().expect("callback fired");
         let der = probe.der.lock().unwrap().clone().expect("signature seen");
-        (signed, store, tbs, der)
+        let capture = probe.capture.lock().unwrap().clone();
+        (signed, store, tbs, der, capture)
     }
 
     #[test]
@@ -881,6 +1077,322 @@ mod tests {
             store,
             c2pa::jumbf_io::load_jumbf_from_memory(MIME, &signed).unwrap()
         );
+    }
+
+    #[test]
+    fn handoff_capture_carries_the_frozen_bytes_at_callback_time() {
+        let (_signed, store, tbs, _der, capture) = probe_sign_full();
+        // 1. Ordering: the capture is already present inside the callback —
+        //    the freeze point is upstream of the signing call, not after it.
+        let capture = capture.expect("capture present at callback time");
+
+        // 2. The captured claim is byte-identical to the payload inside the
+        //    Sig_structure the callback was handed — one freeze, one build.
+        let mut cbor = Cbor { bytes: &tbs, pos: 0 };
+        cbor.head().expect("array head");
+        cbor.text();
+        cbor.bytes();
+        cbor.bytes();
+        let payload = cbor.bytes().expect("payload");
+        assert_eq!(capture.claim, payload, "captured claim is the signed claim");
+
+        // 3. Exactly the five assertions the spec pins, each carrying its
+        //    label in the description box.
+        assert_eq!(capture.assertions.len(), 5, "exactly five assertions");
+        let labels = [
+            "c2pa.hash.data",
+            "c2pa.actions",
+            "c2pa.soft-binding",
+            "im.creds.withdrawal",
+            "c2pa.ingredient",
+        ];
+        for label in labels {
+            assert!(
+                capture
+                    .assertions
+                    .iter()
+                    .any(|a| a.windows(label.len()).any(|w| w == label.as_bytes())),
+                "an assertion carries the label {label}"
+            );
+        }
+
+        // 4. The extraction-proof property at capture time: every payload's
+        //    sha256 digest appears verbatim in the claim — the salted
+        //    references recompute over the captured bytes.
+        for (i, payload) in capture.assertions.iter().enumerate() {
+            use sha2::Digest as _;
+            let raw = sha2::Sha256::digest(payload);
+            assert!(
+                capture.claim.windows(raw.len()).any(|w| w == raw.as_slice()),
+                "assertion {i}'s digest is declared in the claim"
+            );
+        }
+
+        // 5. And the same payloads are embedded in the final store — capture,
+        //    validation input and signed output are one set of bytes.
+        for (i, payload) in capture.assertions.iter().enumerate() {
+            assert!(
+                store.windows(payload.len()).any(|w| w == payload.as_slice()),
+                "assertion {i}'s payload is embedded verbatim in the store"
+            );
+        }
+    }
+
+    // --- The sign command, end to end through real frames ----------------
+    // The subprocess IS the helper; the test plays the host. Reconstruction
+    // ground truth comes from a probe signing in this process: same probe
+    // chain, so the protected-header bytes witnessed there are the bytes a
+    // correct reconstruction must reproduce here.
+
+    fn cbor_bstr(out: &mut Vec<u8>, bytes: &[u8]) {
+        let len = bytes.len();
+        if len < 24 {
+            out.push(0x40 | len as u8);
+        } else if len < 0x100 {
+            out.extend([0x58, len as u8]);
+        } else if len < 0x10000 {
+            out.extend([0x59, (len >> 8) as u8, len as u8]);
+        } else {
+            out.extend([0x5a, (len >> 24) as u8, (len >> 16) as u8, (len >> 8) as u8, len as u8]);
+        }
+        out.extend(bytes);
+    }
+
+    fn sig_structure(protected: &[u8], payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x84, 0x6a];
+        out.extend(b"Signature1");
+        cbor_bstr(&mut out, protected);
+        cbor_bstr(&mut out, b"");
+        cbor_bstr(&mut out, payload);
+        out
+    }
+
+    // Parse an MCS1 envelope into (challenge, cert digest, count, payloads).
+    fn parse_envelope(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
+        assert_eq!(&bytes[..4], b"MCS1", "envelope magic");
+        let count = bytes[68] as usize;
+        let mut payloads = Vec::new();
+        let mut pos = 69;
+        for _ in 0..=count {
+            let len = ((bytes[pos] as usize) << 8) | bytes[pos + 1] as usize;
+            payloads.push(bytes[pos + 2..pos + 2 + len].to_vec());
+            pos += 2 + len;
+        }
+        assert_eq!(pos, bytes.len(), "no trailing bytes");
+        (bytes[4..36].to_vec(), payloads)
+    }
+
+    // A scripted in-process service: the channel answers the pause the way
+    // share-minimal-v1 says the service must — reconstruct the signing input
+    // from the pinned protected bytes and the envelope's claim, never from
+    // client-supplied signing bytes. No models, no photographs, no
+    // subprocess: the pause exchange itself, provable in CI.
+    struct ScriptChannel {
+        service: ProbeSigner,
+        protected: Vec<u8>,
+        envelope: std::sync::Mutex<Option<Vec<u8>>>,
+        response: std::sync::Mutex<Option<Vec<u8>>>,
+        challenge: Vec<u8>,
+    }
+    impl PauseChannel for ScriptChannel {
+        fn send(&self, type_: u8, payload: &[u8]) -> Result<()> {
+            assert_eq!(type_, FRAME_ENVELOPE, "the pause sends exactly the envelope");
+            let (_ch, payloads) = parse_envelope(payload);
+            let reconstructed = sig_structure(&self.protected, &payloads[0]);
+            let signature = self
+                .service
+                .inner
+                .sign(&reconstructed)
+                .expect("service signs");
+            *self.envelope.lock().unwrap() = Some(payload.to_vec());
+            *self.response.lock().unwrap() = Some(signature);
+            Ok(())
+        }
+        fn receive(&self, expect: u8) -> Result<Vec<u8>> {
+            assert_eq!(expect, FRAME_SIGNATURE);
+            self.response.lock().unwrap().take().ok_or("no response scripted")
+        }
+    }
+
+    #[test]
+    fn memory_channel_pause_signs_a_verifying_photo() {
+        // The script channel borrows inside memory_pause's scope; restructure:
+        // run the whole flow in one scope here instead.
+        let (_s, _store, tbs, _der, _cap) = probe_sign_full();
+        let mut cbor = Cbor { bytes: &tbs, pos: 0 };
+        cbor.head().expect("array");
+        cbor.text();
+        let protected = cbor.bytes().expect("protected");
+        let challenge = vec![0x11; 32];
+        let channel = ScriptChannel {
+            service: ProbeSigner::new(),
+            protected: protected.to_vec(),
+            envelope: std::sync::Mutex::new(None),
+            response: std::sync::Mutex::new(None),
+            challenge: challenge.clone(),
+        };
+        let signer = PausingSigner {
+            chain: ProbeSigner::new().certs().unwrap(),
+            challenge: challenge.clone(),
+            channel: &channel,
+        };
+        let (signed, _store) = sign(&fixture(), &"1".repeat(61), &digest(b"test"), &signer).unwrap();
+
+        // 1. The signature verifies end to end — reconstruction, signing and
+        //    embedding agree cryptographically.
+        assert_eq!(check(&signed).unwrap()["status"], "unlisted");
+
+        // 2. The envelope the pause emitted is well-formed MCS1: magic, the
+        //    exact challenge passed in, sha256 of the leaf cert, count 5,
+        //    claim plus five payloads, nothing trailing.
+        let envelope = channel.envelope.lock().unwrap().clone().expect("pause fired");
+        assert_eq!(&envelope[..4], b"MCS1");
+        assert_eq!(&envelope[4..36], challenge.as_slice());
+        let leaf = &ProbeSigner::new().certs().unwrap()[0];
+        assert_eq!(&envelope[36..68], Sha256::digest(leaf).as_slice());
+        assert_eq!(envelope[68], 5);
+        let (_ch, payloads) = parse_envelope(&envelope);
+        assert_eq!(payloads.len(), 6);
+
+        // 3. The pause never leaks what it must not: the photograph's bytes
+        //    are nowhere in the envelope.
+        let photo = fixture();
+        assert!(
+            !envelope.windows(photo.len()).any(|w| w == photo.as_slice()),
+            "the envelope carries no photograph bytes"
+        );
+    }
+
+    #[test]
+    fn memory_channel_pause_rejects_a_wrongly_typed_answer() {
+        struct WrongType;
+        impl PauseChannel for WrongType {
+            fn send(&self, _t: u8, _p: &[u8]) -> Result<()> {
+                Ok(())
+            }
+            fn receive(&self, _e: u8) -> Result<Vec<u8>> {
+                Err("input")
+            }
+        }
+        let signer = PausingSigner {
+            chain: ProbeSigner::new().certs().unwrap(),
+            challenge: vec![0x11; 32],
+            channel: &WrongType,
+        };
+        assert!(sign(&fixture(), &"1".repeat(61), &digest(b"test"), &signer).is_err());
+    }
+
+    #[test]
+    fn sign_command_error_paths_are_framed() {
+        // No models, no photo needed: malformed input must come back as one
+        // output frame carrying the error — never a bare exit, never stdout
+        // noise that would corrupt the frame stream.
+        let exe = std::env::var("CARGO_TARGET_DIR")
+            .map(|d| format!("{d}/release/manorama-credentials"))
+            .unwrap_or_else(|_| {
+                concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/manorama-credentials").to_owned()
+            });
+        if !Path::new(&exe).exists() {
+            eprintln!("helper binary unavailable — skipping");
+            return;
+        }
+        let mut child = std::process::Command::new(exe)
+            .args(["sign", "/nonexistent-models"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("helper spawns");
+        let mut cin = child.stdin.take().unwrap();
+        let mut cout = child.stdout.take().unwrap();
+        let params = json!({"challenge": "11".repeat(32), "chain": ["anVuaw=="]});
+        write_frame(&mut cin, FRAME_PARAMS, params.to_string().as_bytes()).unwrap();
+        write_frame(&mut cin, FRAME_PHOTO, b"not a jpeg").unwrap();
+        let output = read_frame(&mut cout, FRAME_OUTPUT).expect("output frame arrives");
+        let report: Value = serde_json::from_slice(&output).unwrap();
+        // Models load before the photo is inspected — resource ordering,
+        // honestly pinned: the point here is the framing, not which error.
+        assert_eq!(report["error"], "models");
+        // The frame stream ends there: no trailing bytes corrupting the protocol.
+        let mut rest = Vec::new();
+        cout.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "nothing follows the output frame");
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn sign_command_completes_the_pause_loop_with_a_real_signature() {
+        // Ground truth: probe-sign in process, parse the witnessed tbs for
+        // its protected header bytes. Same chain throughout.
+        let (_s, _store, tbs, _der, _cap) = probe_sign_full();
+        let mut cbor = Cbor { bytes: &tbs, pos: 0 };
+        cbor.head().expect("array");
+        cbor.text();
+        let protected = cbor.bytes().expect("protected");
+
+        // Spawn the real helper binary at the sign command.
+        // Unit tests inside a binary get no CARGO_BIN_EXE; resolve the
+        // release binary built alongside, honouring a custom target dir —
+        // the CI lane sets CARGO_TARGET_DIR and the path must follow it.
+        let exe = std::env::var("CARGO_TARGET_DIR")
+            .map(|d| format!("{d}/release/manorama-credentials"))
+            .unwrap_or_else(|_| {
+                concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/manorama-credentials").to_owned()
+            });
+        let models = std::env::var("MANORAMA_TEST_MODELS")
+            .unwrap_or_else(|_| "/Users/home/DEV/tools/c2pa-viewer/spikes/trustmark/models".into());
+        let photo_path = std::env::var("MANORAMA_TEST_PHOTO")
+            .unwrap_or_else(|_| "/Users/home/DEV/tools/c2pa-viewer/fixtures/A.jpg".into());
+        if !Path::new(&models).exists() || !Path::new(&photo_path).exists() {
+            eprintln!("models or photo unavailable — skipping end-to-end");
+            return;
+        }
+        let photo = std::fs::read(&photo_path).unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args(["sign", &models])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("helper spawns");
+        let mut cin = child.stdin.take().unwrap();
+        let mut cout = child.stdout.take().unwrap();
+
+        // Host writes: params frame (probe chain, fixed test challenge),
+        // then the photo frame.
+        let challenge = "11".repeat(32);
+        let chain: Vec<String> = ProbeSigner::new()
+            .certs()
+            .unwrap()
+            .iter()
+            .map(|c| STANDARD.encode(c))
+            .collect();
+        let params = json!({"challenge": challenge, "chain": chain});
+        write_frame(&mut cin, FRAME_PARAMS, params.to_string().as_bytes()).unwrap();
+        write_frame(&mut cin, FRAME_PHOTO, &photo).unwrap();
+
+        // The pause: read the envelope frame.
+        let envelope = read_frame(&mut cout, FRAME_ENVELOPE).expect("envelope frame");
+        let (_ch, payloads) = parse_envelope(&envelope);
+        assert_eq!(payloads.len(), 6, "claim plus five assertions");
+
+        // The service side, in miniature: reconstruct the signing input from
+        // the pinned protected bytes and the envelope's claim — never from
+        // client-supplied signing bytes — and sign it.
+        let claim = &payloads[0];
+        let reconstructed = sig_structure(&protected, claim);
+        let service = ProbeSigner::new();
+        let signature = service.inner.sign(&reconstructed).expect("service signs");
+        write_frame(&mut cin, FRAME_SIGNATURE, &signature).unwrap();
+
+        // The loop completes: exactly one output frame, no error, and the
+        // signed jpeg verifies — the cryptographic proof that reconstruction,
+        // signature and embedding agree.
+        let output = read_frame(&mut cout, FRAME_OUTPUT).expect("output frame");
+        let report: Value = serde_json::from_slice(&output).expect("output json");
+        assert!(report.get("error").is_none(), "no error in output: {report}");
+        let signed = STANDARD.decode(report["jpeg"].as_str().unwrap()).unwrap();
+        let verdict = check(&signed).unwrap();
+        assert_eq!(verdict["status"], "unlisted", "signature valid, signer unlisted");
+        child.wait().unwrap();
     }
 
     #[test]
