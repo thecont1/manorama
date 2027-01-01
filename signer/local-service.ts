@@ -1,0 +1,106 @@
+// The local conformance service — the pause's other half, runnable on any
+// machine with bun. This is not a mock of the signing service: the
+// validation path is the exact signer/ library the production contract
+// pins, and the reconstruction is the oracle-proven one. What is local is
+// everything the production execution plan specifies separately: no
+// session, no installation proof, no key service — a throwaway key on disk
+// signs, and the rate limits are absent. The semantic loop — envelope in,
+// full validation, reconstruction, signature out — is the real one.
+
+import { parseSigningEnvelope } from './contract'
+import { validateServiceInput } from './validate'
+import { buildProtectedHeader, buildSigStructure } from './reconstruct'
+
+const b64 = (s: string) => new Uint8Array(Buffer.from(s, 'base64'))
+
+export type ServiceKey = {
+  chain: Uint8Array[]
+  leafSha256: Uint8Array
+  protectedHeader: Uint8Array
+  key: CryptoKey
+}
+
+export async function loadServiceKey(dir: string): Promise<ServiceKey> {
+  const leafDer = new Uint8Array(await Bun.file(`${dir}/leaf.der`).arrayBuffer())
+  const caDer = new Uint8Array(await Bun.file(`${dir}/ca.der`).arrayBuffer())
+  const pem = await Bun.file(`${dir}/key-pkcs8.pem`).text()
+  const der = b64(pem.replace(/-----[^-]+-----/g, '').replace(/\s/g, ''))
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    der,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  )
+  const chain = [leafDer, caDer]
+  return {
+    chain,
+    leafSha256: new Uint8Array(await crypto.subtle.digest('SHA-256', leafDer)),
+    protectedHeader: buildProtectedHeader(chain),
+    key,
+  }
+}
+
+// Challenges are single-use even here: the envelope carries one, and the
+// replay path is part of what the loop demonstrates. Session binding is
+// the production layer's concern, documented as absent.
+export function createService(material: ServiceKey) {
+  const pending = new Set<string>()
+  const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
+
+  async function sign(request: Request): Promise<Response> {
+    const body = new Uint8Array(await request.arrayBuffer())
+    let envelope
+    try {
+      envelope = parseSigningEnvelope(body)
+    } catch {
+      return Response.json({ error: 'framing' }, { status: 422 })
+    }
+    const challengeHex = hex(envelope.challenge)
+    if (!pending.delete(challengeHex)) {
+      return Response.json({ error: 'challenge' }, { status: 422 })
+    }
+    if (hex(envelope.certificateSha256) !== hex(material.leafSha256)) {
+      return Response.json({ error: 'enrolment' }, { status: 422 })
+    }
+    const result = await validateServiceInput(envelope.claim, envelope.assertions)
+    if (!result.ok) {
+      return Response.json({ error: 'validation', violations: result.violations }, { status: 422 })
+    }
+    const tbs = buildSigStructure(material.protectedHeader, envelope.claim)
+    const signature = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      material.key,
+      tbs,
+    )
+    return new Response(signature, { headers: { 'content-type': 'application/octet-stream' } })
+  }
+
+  return {
+    async fetch(request: Request): Promise<Response> {
+      const url = new URL(request.url)
+      if (url.pathname === '/chain' && request.method === 'GET') {
+        return Response.json({ chain: material.chain.map((c) => Buffer.from(c).toString('base64')) })
+      }
+      if (url.pathname === '/challenge' && request.method === 'POST') {
+        const challenge = crypto.getRandomValues(new Uint8Array(32))
+        pending.add(hex(challenge))
+        return Response.json({ challenge: hex(challenge) })
+      }
+      if (url.pathname === '/sign' && request.method === 'POST') return sign(request)
+      return new Response('not found', { status: 404 })
+    },
+  }
+}
+
+// Standing the server up is the driver's business; the module stays
+// importable for tests. `bun signer/local-service.ts <port>` is the
+// direct form.
+if (import.meta.main) {
+  const port = Number(process.argv[2] ?? 8790)
+  const dir = decodeURIComponent(new URL('./fixtures/local-service', import.meta.url).pathname)
+  const material = await loadServiceKey(dir)
+  const service = createService(material)
+  Bun.serve({ port, fetch: service.fetch })
+  console.log(`local conformance service on :${port}`)
+}

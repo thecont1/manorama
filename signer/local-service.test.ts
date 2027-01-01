@@ -1,0 +1,96 @@
+import { describe, expect, test } from 'bun:test'
+import { createService, loadServiceKey } from './local-service'
+import { buildProtectedHeader, buildSigStructure } from './reconstruct'
+
+// The service answers the accept fixture end to end: a real envelope,
+// validated by the real validator, signed over the oracle-proven
+// reconstruction. Transport fields in the fixture are synthetic by design —
+// the test rewrites them with the service's own challenge and enrolment
+// digest, which is exactly what a real client does.
+const dir = decodeURIComponent(new URL('./fixtures/local-service', import.meta.url).pathname)
+const material = await loadServiceKey(dir)
+const service = createService(material)
+
+const acceptBytes = new Uint8Array(
+  await Bun.file(new URL('./fixtures/accept-mcs1.bin', import.meta.url)).arrayBuffer(),
+)
+
+async function challengeHex(): Promise<string> {
+  const res = await service.fetch(new Request('http://local/challenge', { method: 'POST' }))
+  expect(res.status).toBe(200)
+  return (await res.json()).challenge
+}
+
+function preparedEnvelope(challenge: string): Uint8Array {
+  const wire = new Uint8Array(acceptBytes)
+  wire.set(Buffer.from(challenge, 'hex'), 4)
+  wire.set(material.leafSha256, 36)
+  return wire
+}
+
+async function postSign(body: Uint8Array): Promise<Response> {
+  return service.fetch(new Request('http://local/sign', { method: 'POST', body }))
+}
+
+describe('local conformance service', () => {
+  test('serves its chain', async () => {
+    const res = await service.fetch(new Request('http://local/chain'))
+    const body = await res.json()
+    expect(body.chain.length).toBe(2)
+    expect(Buffer.from(body.chain[0], 'base64').equals(Buffer.from(material.chain[0]))).toBe(true)
+  })
+
+  test('signs the accept fixture — and the signature verifies', async () => {
+    const challenge = await challengeHex()
+    const res = await postSign(preparedEnvelope(challenge))
+    expect(res.status).toBe(200)
+    const signature = new Uint8Array(await res.arrayBuffer())
+    expect(signature.length).toBe(64) // P1363 r‖s
+
+    // Cryptographic proof: the signature verifies over the reconstruction
+    // of the fixture's claim, under the service's own leaf key.
+    const oracle = JSON.parse(await Bun.file(new URL('./fixtures/cose-oracle.json', import.meta.url)).text())
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(Buffer.from(oracle.leafPublicKeyP256, 'base64')),
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    )
+    // the fixture envelope's claim payload: first u16 length at offset 69
+    const wire = preparedEnvelope(await challengeHex())
+    const claimLen = (wire[69] << 8) | wire[70]
+    const claim = wire.slice(71, 71 + claimLen)
+    const tbs = buildSigStructure(buildProtectedHeader(material.chain), claim)
+    const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signature, tbs)
+    expect(ok).toBe(true)
+  })
+
+  test('a replayed challenge is rejected', async () => {
+    const challenge = await challengeHex()
+    const first = await postSign(preparedEnvelope(challenge))
+    expect(first.status).toBe(200)
+    const replay = await postSign(preparedEnvelope(challenge))
+    expect(replay.status).toBe(422)
+    expect((await replay.json()).error).toBe('challenge')
+  })
+
+  test('a foreign certificate digest is rejected', async () => {
+    const challenge = await challengeHex()
+    const wire = new Uint8Array(acceptBytes)
+    wire.set(Buffer.from(challenge, 'hex'), 4)
+    wire.set(new Uint8Array(32), 36) // zero digest — nothing enrolled
+    const res = await postSign(wire)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('enrolment')
+  })
+
+  test('a corrupted claim is rejected at validation, never signed', async () => {
+    const challenge = await challengeHex()
+    const wire = preparedEnvelope(challenge)
+    wire[100] ^= 0xff // inside the claim payload
+    const res = await postSign(wire)
+    expect(res.status).toBe(422)
+    expect(['validation', 'framing']).toContain((await res.json()).error)
+  })
+})
