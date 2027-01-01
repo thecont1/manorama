@@ -790,6 +790,7 @@ mod tests {
         inner: c2pa::BoxedSigner,
         seen: std::sync::Mutex<Option<Vec<u8>>>,
         der: std::sync::Mutex<Option<Vec<u8>>>,
+        capture: std::sync::Mutex<Option<c2pa::SigningCapture>>,
     }
     impl ProbeSigner {
         fn new() -> Self {
@@ -804,12 +805,16 @@ mod tests {
                 inner,
                 seen: std::sync::Mutex::new(None),
                 der: std::sync::Mutex::new(None),
+                capture: std::sync::Mutex::new(None),
             }
         }
     }
     impl c2pa::Signer for ProbeSigner {
         fn sign(&self, data: &[u8]) -> c2pa::Result<Vec<u8>> {
             *self.seen.lock().unwrap() = Some(data.to_vec());
+            // The pause reads the freeze-point capture here — inside the
+            // callback, exactly where a real hand-off would need it.
+            *self.capture.lock().unwrap() = c2pa::signing_capture();
             let sig = self.inner.sign(data)?;
             assert_eq!(sig.len(), 64, "the local signer emits fixed-width P1363");
             let der = p1363_to_der(&sig);
@@ -828,6 +833,11 @@ mod tests {
     }
 
     fn probe_sign() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let (signed, store, tbs, der, _capture) = probe_sign_full();
+        (signed, store, tbs, der)
+    }
+
+    fn probe_sign_full() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Option<c2pa::SigningCapture>) {
         let probe = ProbeSigner::new();
         // We need access to the probe after sign() consumes the borrow — so
         // sign through a reference and copy the witnesses afterwards.
@@ -837,7 +847,8 @@ mod tests {
         };
         let tbs = probe.seen.lock().unwrap().clone().expect("callback fired");
         let der = probe.der.lock().unwrap().clone().expect("signature seen");
-        (signed, store, tbs, der)
+        let capture = probe.capture.lock().unwrap().clone();
+        (signed, store, tbs, der, capture)
     }
 
     #[test]
@@ -881,6 +892,65 @@ mod tests {
             store,
             c2pa::jumbf_io::load_jumbf_from_memory(MIME, &signed).unwrap()
         );
+    }
+
+    #[test]
+    fn handoff_capture_carries_the_frozen_bytes_at_callback_time() {
+        let (_signed, store, tbs, _der, capture) = probe_sign_full();
+        // 1. Ordering: the capture is already present inside the callback —
+        //    the freeze point is upstream of the signing call, not after it.
+        let capture = capture.expect("capture present at callback time");
+
+        // 2. The captured claim is byte-identical to the payload inside the
+        //    Sig_structure the callback was handed — one freeze, one build.
+        let mut cbor = Cbor { bytes: &tbs, pos: 0 };
+        cbor.head().expect("array head");
+        cbor.text();
+        cbor.bytes();
+        cbor.bytes();
+        let payload = cbor.bytes().expect("payload");
+        assert_eq!(capture.claim, payload, "captured claim is the signed claim");
+
+        // 3. Exactly the five assertions the spec pins, each carrying its
+        //    label in the description box.
+        assert_eq!(capture.assertions.len(), 5, "exactly five assertions");
+        let labels = [
+            "c2pa.hash.data",
+            "c2pa.actions",
+            "c2pa.soft-binding",
+            "im.creds.withdrawal",
+            "c2pa.ingredient",
+        ];
+        for label in labels {
+            assert!(
+                capture
+                    .assertions
+                    .iter()
+                    .any(|a| a.windows(label.len()).any(|w| w == label.as_bytes())),
+                "an assertion carries the label {label}"
+            );
+        }
+
+        // 4. The extraction-proof property at capture time: every payload's
+        //    sha256 digest appears verbatim in the claim — the salted
+        //    references recompute over the captured bytes.
+        for (i, payload) in capture.assertions.iter().enumerate() {
+            use sha2::Digest as _;
+            let raw = sha2::Sha256::digest(payload);
+            assert!(
+                capture.claim.windows(raw.len()).any(|w| w == raw.as_slice()),
+                "assertion {i}'s digest is declared in the claim"
+            );
+        }
+
+        // 5. And the same payloads are embedded in the final store — capture,
+        //    validation input and signed output are one set of bytes.
+        for (i, payload) in capture.assertions.iter().enumerate() {
+            assert!(
+                store.windows(payload.len()).any(|w| w == payload.as_slice()),
+                "assertion {i}'s payload is embedded verbatim in the store"
+            );
+        }
     }
 
     #[test]

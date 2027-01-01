@@ -25,7 +25,7 @@ if [[ ! -f "$archive" ]]; then
   fi
 fi
 echo "$hash  $archive" | shasum -a 256 -c -
-stamp=$(shasum -a 256 binding.patch | cut -d' ' -f1)
+stamp=$(cat binding.patch capture.patch | shasum -a 256 | cut -d' ' -f1)
 if [[ -e sdk ]]; then
   [[ -f sdk/.pilot && "$(cat sdk/.pilot)" == "$stamp" ]] || {
     echo "Unexpected SDK tree. Move crates/durable/sdk aside and retry." >&2
@@ -36,5 +36,8 @@ fi
 work=$(mktemp -d target/sdk.XXXXXXXX)
 tar -xzf "$archive" --strip-components 1 -C "$work"
 patch -s -d "$work" -p1 < binding.patch
+# capture.patch exposes the freeze-point bytes a pausing signer hands over —
+# same narrow posture as binding.patch, proven by the handoff_* crate tests.
+patch -s -d "$work" -p1 < capture.patch
 printf '%s\n' "$stamp" > "$work/.pilot"
 mv "$work" sdk
