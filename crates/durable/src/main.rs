@@ -68,6 +68,39 @@ fn has_gps(v: &Value) -> bool {
 fn check(bytes: &[u8]) -> Result<Value> {
     inspect(bytes).map(|(report, _)| report)
 }
+// The pre-SOS segment scan, separated so the privacy gate's parser is
+// testable without the image pipeline: upstream decoders mishandle
+// standalone markers in their own ways, and a scan that can only be
+// exercised end-to-end is a scan whose regressions cannot be pinned.
+// Returns (marker code, content start, content end) per length-bearing
+// segment; standalone markers (TEM, RSTn, SOI) carry no length and are
+// skipped over exactly, fill bytes before any marker code included.
+fn scan_segments(bytes: &[u8]) -> Result<Vec<(u8, usize, usize)>> {
+    let mut out = Vec::new();
+    let mut pos = 2;
+    while bytes.get(pos) == Some(&255) {
+        let mut marker = pos + 1;
+        while bytes.get(marker) == Some(&255) {
+            marker += 1;
+        }
+        let code = *bytes.get(marker).ok_or("unreadable")?;
+        if code == 218 || code == 217 {
+            break;
+        }
+        if code == 1 || (0xd0..=0xd8).contains(&code) {
+            pos = marker + 1;
+            continue;
+        }
+        let len = bytes.get(marker + 1..marker + 3).ok_or("unreadable")?;
+        let end = marker + 1 + u16::from_be_bytes([len[0], len[1]]) as usize;
+        if bytes.get(marker + 3..end).is_none() {
+            return Err("unreadable");
+        }
+        out.push((code, marker + 3, end));
+        pos = end;
+    }
+    Ok(out)
+}
 fn inspect(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
     if !bytes.starts_with(&[255, 216, 255]) {
         return Err("format");
@@ -144,23 +177,10 @@ fn inspect(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
         };
     }
     // The first pilot accepts only explicit sRGB with no custom ICC or alternate renditions.
-    let mut pos = 2;
     let mut rgb = false;
     let mut profile = None;
-    while bytes.get(pos) == Some(&255) {
-        // Any number of 0xFF fill bytes may precede the real marker code;
-        // the length field belongs to the marker, not the padding.
-        let mut marker = pos + 1;
-        while bytes.get(marker) == Some(&255) {
-            marker += 1;
-        }
-        let code = *bytes.get(marker).ok_or("unreadable")?;
-        if code == 218 || code == 217 {
-            break;
-        }
-        let len = bytes.get(marker + 1..marker + 3).ok_or("unreadable")?;
-        let end = marker + 1 + u16::from_be_bytes([len[0], len[1]]) as usize;
-        let seg = bytes.get(marker + 3..end).ok_or("unreadable")?;
+    for (code, start, end) in scan_segments(bytes)? {
+        let seg = &bytes[start..end];
         if matches!(code, 192 | 194) {
             rgb = seg.first() == Some(&8) && seg.get(5) == Some(&3)
         }
@@ -188,7 +208,6 @@ fn inspect(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
         {
             eligible = false
         }
-        pos = end;
     }
     Ok((
         json!({"status":status,"location":gps,"complete":complete,"eligible":eligible&&rgb&&store.is_none(),
@@ -501,6 +520,31 @@ mod tests {
     fn structured_location_checks_do_not_expose_coordinates() {
         assert!(has_gps(&json!({"claims":[{"exif:GPSLongitude":1}]})));
         assert!(!has_gps(&json!({"title":"GPSLongitude"})));
+    }
+
+    #[test]
+    fn standalone_markers_carry_no_length_in_the_segment_scan() {
+        // FF 01 is TEM — a standalone marker. A scan that reads a length
+        // after it takes the next segment's marker bytes (FF E2) as a
+        // length of 65506 and jumps past everything the privacy gate
+        // exists to inspect: the measured custom-ICC bypass. The scan must
+        // consume exactly the TEM and deliver the segments that follow.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0x01];
+        let text = b"xxGPSLatitudeyy";
+        let len = (text.len() + 2) as u16;
+        jpeg.extend([0xff, 0xe2]);
+        jpeg.extend(len.to_be_bytes());
+        jpeg.extend(text.iter().copied());
+        jpeg.extend([0xff, 0xd9]);
+        let segments = scan_segments(&jpeg).unwrap();
+        assert_eq!(segments.len(), 1);
+        let (code, start, end) = segments[0];
+        assert_eq!(code, 0xe2);
+        assert_eq!(&jpeg[start..end], text);
+        // RSTn and the TEM fill-byte form scan the same way.
+        let mut padded = vec![0xff, 0xd8, 0xff, 0xff, 0xd5, 0xff, 0x01];
+        padded.extend(&jpeg[4..]);
+        assert_eq!(scan_segments(&padded).unwrap().len(), 1);
     }
 
     #[test]

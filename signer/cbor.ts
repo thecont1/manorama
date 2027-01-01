@@ -19,7 +19,7 @@ export type CborValue =
   | Uint8Array
   | CborValue[]
   | { [key: string]: CborValue }
-  | { tag: number; value: CborValue }
+  | CborTag
   | boolean
   | null
   | undefined
@@ -30,6 +30,16 @@ function invalid(message: string): never {
 
 const MAX_DEPTH = 32
 const MAX_ITEMS = 4096
+
+// Tags decode into a dedicated class, never a plain object: a CBOR map may
+// legitimately carry an own key spelled "tag", and duck-typing on that key
+// misclassifies the map. instanceof cannot be impersonated by decoded data.
+export class CborTag {
+  constructor(
+    readonly tag: number,
+    readonly value: CborValue,
+  ) {}
+}
 
 export function decodeCbor(input: Uint8Array): CborValue {
   const view = new DataView(input.buffer, input.byteOffset, input.byteLength)
@@ -174,7 +184,7 @@ export function decodeCbor(input: Uint8Array): CborValue {
       case 6: {
         const { length: tag, next } = readLength(body, info)
         const inner = read(next, depth + 1)
-        return { value: { tag, value: inner.value }, next: inner.next }
+        return { value: new CborTag(tag, inner.value), next: inner.next }
       }
       case 7: {
         if (info === 20) return { value: false, next: body }

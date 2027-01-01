@@ -85,6 +85,26 @@ jobs:
         if: steps.event-sources.outputs.present == 'true'
         run: cargo test --locked -p event-clustering --features '${{ matrix.features }}'
 
+  # The credential helper parses untrusted JPEGs and manifests. CI must
+  # build and test it — a regression here is invisible to every other lane.
+  credentials-durable:
+    name: Credential helper (crates/durable)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare the patched c2pa SDK
+        run: scripts/credentials/prepare-sdk.sh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/manorama-credentials-target
+      - name: Test the helper
+        run: cargo test --locked --release --manifest-path crates/durable/Cargo.toml
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/manorama-credentials-target
+
   # Host build only: the shipped macOS shell is Swift, not Tauri.
   macos-rust-check:
     runs-on: macos-latest

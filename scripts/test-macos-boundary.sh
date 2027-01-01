@@ -64,3 +64,19 @@ printf '\n== macOS event index 50,000-item performance ==\n'
 
 printf '\n== credential lifecycle ==\n'
 bash "$ROOT/scripts/test-credential-lifecycle.sh"
+
+# The credential pilot parses untrusted bytes; it must never merge broken.
+# Compile-only: running the harness needs the helper binary and the ONNX
+# models, neither of which exists in CI. This is the exact compile unit the
+# harness documentation specifies — pilot flag included, because code that
+# does not compile behind its flag is code that does not exist.
+printf '\n== credential pilot compile check ==\n'
+"$SWIFTC" -O \
+  -DCREDENTIAL_PILOT \
+  -sdk "$SDK_PATH" \
+  -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+  "$APP"/Credential*.swift \
+  "$ROOT"/scripts/credentials/ShellChecks.swift \
+  -framework AppKit \
+  -framework SwiftUI \
+  -o "$SCRATCH/CredentialShellChecks"

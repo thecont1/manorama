@@ -4,7 +4,7 @@
 // structures and re-encoded as well-formed CBOR: byte-splicing CBOR
 // produces corruption, not mutations, and corruption proves nothing.
 
-import type { CborValue } from './cbor'
+import { CborTag, type CborValue } from './cbor'
 
 function invalid(message: string): never {
   throw new Error(`Cannot encode CBOR: ${message}`)
@@ -57,7 +57,7 @@ export function encodeCbor(value: CborValue): Uint8Array {
       return
     }
     if (typeof v === 'object') {
-      if ('tag' in v) invalid('tags are outside the fixture subset')
+      if (v instanceof CborTag) invalid('tags are outside the fixture subset')
       const entries = Object.entries(v)
       out.push(...head(5, entries.length))
       for (const [key, val] of entries) {

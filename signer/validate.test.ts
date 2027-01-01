@@ -299,6 +299,19 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
     expect(result.violations.some((v) => v.includes('malformed'))).toBe(true)
   })
 
+  test('the dotted xmp.iid form of an instance id is rejected', async () => {
+    // The helper writes the colon form; the spec pins the colon form. A
+    // validator that tolerates a second spelling is not pinning anything.
+    const { claim, assertions } = await mutateAssertion('c2pa.ingredient.v3', (decoded) => {
+      decoded.instanceID = (decoded.instanceID as string).replace('xmp:iid:', 'xmp.iid:')
+    })
+    const env = envelopeFrom(assertions, claim)
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations.some((v) => v.includes('instanceID'))).toBe(true)
+  })
+
   test('framing layer: a sixth assertion never reaches semantics', () => {
     const dup = parsed.assertions[0]
     expect(() =>
