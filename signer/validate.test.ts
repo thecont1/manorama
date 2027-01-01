@@ -285,6 +285,20 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
     expect(result.violations).toContain('claim.claim_generator_info.org.contentauth.c2pa_rs: must be a short string')
   })
 
+  test('an action whose action field is itself a map violates rather than crashing validation', async () => {
+    // CBOR-decoded nested maps are null-prototype objects: stringifying one
+    // throws. Before the guard, sorting the action names crashed the whole
+    // validation instead of producing a named rejection.
+    const { claim, assertions } = await mutateAssertion('c2pa.actions.v2', (decoded) => {
+      decoded.actions.push({ action: { nested: true } })
+    })
+    const env = envelopeFrom(assertions, claim)
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations.some((v) => v.includes('malformed'))).toBe(true)
+  })
+
   test('framing layer: a sixth assertion never reaches semantics', () => {
     const dup = parsed.assertions[0]
     expect(() =>
