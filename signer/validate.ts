@@ -53,8 +53,9 @@ function exactKeys(v: CborValue, expected: string[]): string | null {
 }
 
 // Parse one assertion payload: jumd box, then exactly one cbor box.
-// A salt may ride inside the jumd as its private box — c2sh, at most
-// 40 bytes total, matching the registry's structural rule.
+// A salt may ride inside the jumd as its private box — c2sh, exactly 24
+// or 40 bytes total (a 16- or 32-byte salt plus the box header), matching
+// the registry's structural rule.
 export function parseAssertionPayload(bytes: Uint8Array): AssertionPayload | string {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const boxAt = (off: number, limit: number) => {
@@ -82,6 +83,11 @@ export function parseAssertionPayload(bytes: Uint8Array): AssertionPayload | str
     if (bytes[off + i] !== CBOR_UUID[i]) return 'assertion description UUID suffix does not match the cbor content type'
   }
   const toggles = bytes[off + 16]
+  // Label present and requestable are both required, not merely the label
+  // bit — a label the verifier may not request is not the assertion's
+  // identity in any sense the claim references can rely on, and every real
+  // assertion carries both (the oracle's toggles are uniformly 0x13).
+  if ((toggles & 0x03) !== 0x03) return 'assertion description must present its label and mark it requestable'
   off += 17
   let label: string | null = null
   if (toggles & 0x02) {
@@ -106,7 +112,11 @@ export function parseAssertionPayload(bytes: Uint8Array): AssertionPayload | str
   if (toggles & 0x10) {
     const priv = boxAt(off, jumd.end)
     if (!priv) return 'malformed private box in description'
-    if (priv.type !== 'c2sh' || priv.end - priv.start > 40) {
+    const privLen = priv.end - priv.start
+    // Exactly a salt: the box total is the header plus 16 or 32 bytes —
+    // nothing in between, nothing beyond, no other type. A length merely
+    // bounded above would admit any smaller shape a encoder never emits.
+    if (priv.type !== 'c2sh' || (privLen !== 24 && privLen !== 40)) {
       return 'assertion carries a private box other than a salt'
     }
     off = priv.end

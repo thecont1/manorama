@@ -395,6 +395,58 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
     }
   })
 
+  test('a description without the requestable bit is refused — references repaired, so only the bit explains it', async () => {
+    // Toggles live at byte 24 of the assertion payload: box header (8) plus
+    // the sixteen UUID bytes. The oracle's assertions all carry 0x13 —
+    // private box, label present, requestable. Clearing bit 0x01 leaves
+    // everything else byte-identical, and the reference repair means the
+    // hash chain cannot mask what the check is for.
+    const target = byLabel.get('im.creds.withdrawal')!
+    const mutated = new Uint8Array(target.bytes)
+    mutated[24] = 0x12
+    const repair = await repairReferences(claimDecoded, byLabel.get('c2pa.actions.v2')!, 'im.creds.withdrawal', mutated)
+    const assertions = new Map<string, Uint8Array>()
+    for (const p of parts) {
+      if (p.label === 'im.creds.withdrawal') assertions.set(p.label, mutated)
+      else if (p.label === 'c2pa.actions.v2') assertions.set(p.label, repair.actionsBytes)
+      else assertions.set(p.label, p.bytes)
+    }
+    const env = envelopeFrom(assertions, encodeCbor(repair.claim))
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    // The structural refusal leads; the cascade behind it is honest too —
+    // an assertion that cannot be parsed is missing as far as the semantic
+    // rules can tell, and the claim's reference to it dangles.
+    expect(result.violations[0]).toBe('assertion description must present its label and mark it requestable')
+    expect(result.violations).toContain('missing required assertion im.creds.withdrawal')
+  })
+
+  test('a salt of neither 16 nor 32 bytes is refused — references repaired', async () => {
+    // The withdrawal's salt box declares total length 24 at byte 45 of the
+    // payload (jumd header 8, UUID 16, toggles 1, label 19 + NUL). Declaring
+    // 23 instead leaves a box that parses — the length check itself must be
+    // what refuses it, ahead of any boundary complaint.
+    const target = byLabel.get('im.creds.withdrawal')!
+    const saltBoxAt = 8 + 16 + 1 + 20
+    expect(target.bytes[saltBoxAt + 4]).toBe(99) // 'c' of c2sh — the offset is load-bearing
+    const mutated = new Uint8Array(target.bytes)
+    mutated[saltBoxAt + 3] = 23
+    const repair = await repairReferences(claimDecoded, byLabel.get('c2pa.actions.v2')!, 'im.creds.withdrawal', mutated)
+    const assertions = new Map<string, Uint8Array>()
+    for (const p of parts) {
+      if (p.label === 'im.creds.withdrawal') assertions.set(p.label, mutated)
+      else if (p.label === 'c2pa.actions.v2') assertions.set(p.label, repair.actionsBytes)
+      else assertions.set(p.label, p.bytes)
+    }
+    const env = envelopeFrom(assertions, encodeCbor(repair.claim))
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations[0]).toBe('assertion carries a private box other than a salt')
+    expect(result.violations).toContain('missing required assertion im.creds.withdrawal')
+  })
+
   test('framing layer: a sixth assertion never reaches semantics', () => {
     const dup = parsed.assertions[0]
     expect(() =>

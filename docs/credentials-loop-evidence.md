@@ -43,7 +43,10 @@ One wrong byte anywhere in the rebuild and the oracle cannot pass.
 
 - **Helper, in-crate**: memory-channel pause tests run in CI without
   models; the subprocess end-to-end test completes the loop with a real
-  signature locally. `cargo test --locked --release
+  signature, locally and in the durable lane. Required mode means missing
+  models fail rather than skip:
+  `MANORAMA_TEST_MODELS="$VIEWER/spikes/trustmark/models"
+  MANORAMA_E2E_REQUIRED=1 cargo test --locked --release
   --manifest-path crates/durable/Cargo.toml` — 16/16.
 - **Service**: the accept fixture signs, the signature verifies over the
   reconstruction, replayed challenges and foreign certificate digests and

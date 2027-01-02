@@ -53,11 +53,15 @@ enum CredentialEngine {
     // write(2) to a pipe whose reader has closed raises SIGPIPE, and the
     // default action terminates the process — a helper that exits early
     // (invalid input, a missing model file) would take the app with it in
-    // the middle of an ordinary write. macOS pipes carry no per-descriptor
-    // suppression, so the signal is ignored process-wide; writes then fail
-    // with EPIPE, which FileHandle surfaces as a thrown error the existing
-    // handling already maps. Idempotent, and standard practice for any
-    // process that writes to pipes or sockets it does not control.
+    // the middle of an ordinary write. The signing exchange suppresses the
+    // signal on its own descriptor (F_SETNOSIGPIPE — contrary to what this
+    // comment once claimed, macOS pipes do carry it, and the loop checks
+    // prove it by survival); this trial path's writes predate that
+    // mechanism and are not scoped to one descriptor, so here the signal is
+    // ignored process-wide. Writes then fail with EPIPE, which FileHandle
+    // surfaces as a thrown error the existing handling already maps.
+    // Idempotent, and standard practice for any process that writes to
+    // pipes or sockets it does not control.
     static func ignoreSigpipe() {
         signal(SIGPIPE, SIG_IGN)
     }

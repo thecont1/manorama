@@ -7,6 +7,7 @@
 // signs, and the rate limits are absent. The semantic loop — envelope in,
 // full validation, reconstruction, signature out — is the real one.
 
+import { fileURLToPath } from 'node:url'
 import { parseSigningEnvelope } from './contract'
 import { validateServiceInput } from './validate'
 import { buildProtectedHeader, buildSigStructure } from './reconstruct'
@@ -57,12 +58,44 @@ export function createService(material: ServiceKey) {
   const pending = new Map<string, number>()
   const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
 
+  // The read itself is bounded: the moment the bytes cross the cap the
+  // stream is cancelled and the rest of the body is never pulled. The
+  // content-length gate above is only the cheap first refusal — a chunked
+  // body need not declare anything, so the read is the real boundary.
+  async function boundedBody(request: Request): Promise<Uint8Array | null> {
+    if (!request.body) return new Uint8Array(0)
+    const reader = request.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.length
+      if (total > BODY_CAP) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+    const out = new Uint8Array(total)
+    let at = 0
+    for (const chunk of chunks) {
+      out.set(chunk, at)
+      at += chunk.length
+    }
+    return out
+  }
+
   async function sign(request: Request): Promise<Response> {
     const length = Number(request.headers.get('content-length') ?? 0)
     if (length > BODY_CAP) {
       return Response.json({ error: 'framing' }, { status: 422 })
     }
-    const body = new Uint8Array(await request.arrayBuffer())
+    const bounded = await boundedBody(request)
+    if (bounded === null) {
+      return Response.json({ error: 'framing' }, { status: 422 })
+    }
+    const body = bounded
     let envelope
     try {
       envelope = parseSigningEnvelope(body)
@@ -121,7 +154,7 @@ export function createService(material: ServiceKey) {
 // direct form.
 if (import.meta.main) {
   const port = Number(process.argv[2] ?? 8790)
-  const dir = decodeURIComponent(new URL('./fixtures/local-service', import.meta.url).pathname)
+  const dir = fileURLToPath(new URL('./fixtures/local-service', import.meta.url))
   const material = await loadServiceKey(dir)
   const service = createService(material)
   // Loopback, explicitly: this service holds a signing key and issues

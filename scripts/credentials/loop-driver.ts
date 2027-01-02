@@ -30,22 +30,30 @@ function frame(type: number, payload: Uint8Array): Uint8Array {
 }
 
 // A frame reader over a stream. Stream chunks do not respect frame
-// boundaries — a read may deliver a partial frame or several at once —
-// so bytes buffer across reads and frames are assembled from the buffer.
+// boundaries — a read may deliver a partial frame or several at once.
+// Each frame buffer is allocated once and filled by offset; bytes past a
+// frame's end carry over to the next frame rather than dragging the whole
+// accumulation through a copy per chunk.
 function frameReader(stream: ReadableStream<Uint8Array>) {
   const reader = stream.getReader()
-  let buffer = new Uint8Array(0)
+  let excess = new Uint8Array(0)
   const exact = async (n: number): Promise<Uint8Array> => {
-    while (buffer.length < n) {
+    const out = new Uint8Array(n)
+    let filled = 0
+    if (excess.length > 0) {
+      const take = Math.min(n, excess.length)
+      out.set(excess.subarray(0, take), 0)
+      filled = take
+      excess = excess.slice(take)
+    }
+    while (filled < n) {
       const { done, value } = await reader.read()
       if (done) throw new Error('stream ended mid-frame')
-      const merged = new Uint8Array(buffer.length + value.length)
-      merged.set(buffer)
-      merged.set(value, buffer.length)
-      buffer = merged
+      const take = Math.min(n - filled, value.length)
+      out.set(value.subarray(0, take), filled)
+      filled += take
+      if (take < value.length) excess = value.slice(take)
     }
-    const out = buffer.slice(0, n)
-    buffer = buffer.slice(n)
     return out
   }
   return async function readFrame(expect: number): Promise<Uint8Array> {
