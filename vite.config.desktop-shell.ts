@@ -62,6 +62,7 @@ export default defineConfig({
   envDir: '..',
   envPrefix: ['VITE_', 'MANORAMA_DESKTOP_'],
   define: {
+    __CREDENTIAL_PILOT__: JSON.stringify(process.env.CREDENTIAL_PILOT === '1'),
     __MANORAMA_COMMIT__: JSON.stringify(buildCommit),
     __MANORAMA_APP_VERSION__: JSON.stringify(appVersion),
   },

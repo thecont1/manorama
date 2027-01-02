@@ -1,0 +1,137 @@
+--- /dev/null
++++ b/src/store/capture.rs
+@@ -0,0 +1,43 @@
++// Manorama pause-and-hand-off: freeze-point capture.
++//
++// When a signing reaches `sign_claim`, the claim and its assertions are
++// frozen — nothing in them can change afterwards, because the signature
++// commits to exactly these bytes. The pause-and-hand-off needs those bytes
++// inside the signer's callback, and the crate's public API exposes neither.
++// This module is the side channel: `sign_claim` records, the pausing signer
++// reads. The slot is thread-local because the synchronous signing path's
++// callback fires on the very thread that recorded — concurrent signings in
++// one process can never read each other's frozen bytes.
++
++use std::cell::RefCell;
++
++/// The frozen bytes a pause needs: the claim exactly as it will be signed,
++/// and every assertion box payload in claim box order. Each payload is the
++/// assertion's jumb contents excluding the outer box header — the shape the
++/// claim's salted references hash over.
++#[derive(Clone, Debug)]
++pub struct SigningCapture {
++    pub claim: Vec<u8>,
++    pub assertions: Vec<Vec<u8>>,
++}
++
++// Thread-local, not global: concurrent signings in one process must never
++// read each other's frozen bytes, and in the synchronous signing path the
++// signer's callback fires on the very thread that recorded the capture.
++// The async signing path may resume on a different thread after an await —
++// a capture missed that way fails loudly (the hand-off finds nothing), never
++// silently signs the wrong bytes. The helper signs synchronously.
++thread_local! {
++    static CAPTURE: RefCell<Option<SigningCapture>> = const { RefCell::new(None) };
++}
++
++pub(crate) fn record(claim: Vec<u8>, assertions: Vec<Vec<u8>>) {
++    CAPTURE.with(|c| *c.borrow_mut() = Some(SigningCapture { claim, assertions }));
++}
++
++/// The capture for the signing in progress on this thread, if it has reached
++/// its freeze point. Reads are non-destructive: the callback and its caller
++/// may both need the bytes.
++pub fn signing_capture() -> Option<SigningCapture> {
++    CAPTURE.with(|c| c.borrow().clone())
++}
+--- a/src/store/mod.rs
++++ b/src/store/mod.rs
+@@ -11,6 +11,7 @@
+ // specific language governing permissions and limitations under
+ // each license.
+ 
++mod capture;
+ mod invalid_claim;
+ mod store_core;
+ mod store_io;
+@@ -18,7 +19,11 @@
+ mod store_verify;
+ 
+ pub(crate) use self::store_verify::StoreValidationInfo;
+-pub use self::{invalid_claim::InvalidClaimError, store_core::Store};
++pub use self::{
++    capture::{signing_capture, SigningCapture},
++    invalid_claim::InvalidClaimError,
++    store_core::Store,
++};
+ 
+ #[cfg(test)]
+ pub mod store_test;
+--- a/src/store/store_signature.rs
++++ b/src/store/store_signature.rs
+@@ -17,6 +17,7 @@
+ use crate::{
+     claim::Claim,
+     context::Context,
++    jumbf::c2pa_encoding::assertion_payload_bytes,
+     cose_sign::{cose_sign, cose_sign_async},
+     cose_validator::{check_ocsp_status, check_ocsp_status_async, verify_cose, verify_cose_async},
+     crypto::cose::{
+@@ -104,6 +105,22 @@
+         let settings = context.settings();
+         let claim_bytes = claim.data()?;
+ 
++        // Manorama pause-and-hand-off: the freeze point. The claim bytes
++        // above are exactly what the signature will commit to, and the
++        // assertions can no longer change — record both for a pausing
++        // signer. Each assertion payload is its jumb contents excluding the
++        // outer box header, the shape the claim's salted references hash
++        // over, serialized by the same builder the embedding uses.
++        let mut captured_assertions = Vec::new();
++        for ca in claim.claim_assertion_store() {
++            captured_assertions.push(assertion_payload_bytes(
++                &ca.label(),
++                ca.assertion(),
++                ca.salt().clone(),
++            )?);
++        }
++        crate::store::capture::record(claim_bytes.clone(), captured_assertions);
++
+         // no verification of timestamp trust while signing
+         let mut adjusted_settings = settings.clone();
+         adjusted_settings.verify.verify_timestamp_trust = false;
+--- a/src/jumbf/c2pa_encoding.rs
++++ b/src/jumbf/c2pa_encoding.rs
+@@ -95,6 +95,22 @@
+     signature_box
+ }
+ 
++// Manorama pause-and-hand-off: the exact payload bytes of one assertion
++// box — jumb contents, no outer header — serialized by the same builder the
++// embedding uses. The capture in sign_claim is built from these, so what a
++// pausing signer hands over is byte-identical to what calc_assertion_box_hash
++// hashes for the claim's salted references.
++pub(crate) fn assertion_payload_bytes(
++    label: &str,
++    assertion: &Assertion,
++    salt: Option<Vec<u8>>,
++) -> Result<Vec<u8>> {
++    let assertion_box = build_assertion_box(label, assertion, salt)?;
++    let mut payload = Vec::new();
++    assertion_box.super_box().write_box_payload(&mut payload)?;
++    Ok(payload)
++}
++
+ pub(crate) fn calc_assertion_box_hash(
+     label: &str,
+     assertion: &Assertion,
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -266,6 +266,7 @@
+     Ed25519,
+ }
+ pub use error::{Error, Result};
++pub use store::{signing_capture, SigningCapture};
+ #[doc(hidden)]
+ pub use external_manifest::ManifestPatchCallback;
+ pub use hash_utils::{hash_stream_by_alg, HashRange};

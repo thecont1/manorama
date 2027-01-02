@@ -1,0 +1,20 @@
+--- a/src/builder.rs
++++ b/src/builder.rs
+@@ -2190,5 +2190,17 @@
+         self.merge_actions_settings(&mut designated)?;
+         self.insert_auto_inception_action(&mut designated, ingredient_map)?;
+         self.insert_auto_placed_actions(&mut designated, ingredient_map)?;
++        // Manorama issues one whole-image binding. Reference the exact salted
++        // assertion already committed by this builder, not the input JSON.
++        for action in designated.actions_mut() {
++            if action.action() == "c2pa.watermarked.bound" && action.related_assertions().is_none() {
++                let (uri, _) = claim
++                    .assertion_hashed_uri_from_label("c2pa.soft-binding")
++                    .ok_or_else(|| Error::BadParam("missing watermark binding".to_owned()))?;
++                action.parameters.get_or_insert_default().related_assertions =
++                    Some(vec![uri.clone()]);
++            }
++        }
++
+         // Settings-supplied templates and actions carry resource-reference icons.
+         self.resolve_action_icons(&mut designated, claim)?;

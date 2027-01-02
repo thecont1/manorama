@@ -1133,6 +1133,13 @@ final class NativeBridge {
             return try await readDir(args)
         case "plugin:fs|read_file":
             return try await readFile(args)
+        #if CREDENTIAL_PILOT
+        case "review_credentials":
+            guard let paths = args["paths"] as? [String], !paths.isEmpty,
+                  let parent = webView?.window else { return false }
+            let urls = try paths.map { try grantedPath(["path": $0]) }
+            return await CredentialSheet.present(urls, in: parent, sharing: true)
+        #endif
         case "read_file_range":
             return try await readFileRange(args)
 

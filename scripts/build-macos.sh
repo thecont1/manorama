@@ -16,9 +16,22 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG="${1:-debug}"
+export CREDENTIAL_PILOT=0
+if [[ "$CONFIG" == debug && "${MANORAMA_CREDENTIAL_PILOT:-0}" == 1 ]]; then
+  export CREDENTIAL_PILOT=1
+  MODELS="${MANORAMA_CREDENTIAL_MODELS:?Set the local P model directory}"
+  (cd "$MODELS" && shasum -a 256 -c <<'SUMS'
+be6d7c33f8a7b376f179e75f3f7c58ff816a9ac7bb6d37fd0a729a635f624c35  decoder_P.onnx
+053441c9c9f05fc158ccba71c610d9d58fcd2c82d1912bf0ffcee988cf2f74c8  encoder_P.onnx
+SUMS
+  )
+  bash scripts/credentials/prepare-sdk.sh
+  cargo build --release --locked --manifest-path crates/durable/Cargo.toml --target-dir crates/durable/target
+fi
 # The Camera Roll studio is part of the shell, not an experiment: its
 # sources compile unconditionally and its assets are required below.
 COLLECTION_SEARCH=(native/CollectionSearch/Sources/CollectionSearch/*.swift)
+DEFINES=()
 case "$CONFIG" in
   # debug compiles without optimisation — the shell is thin enough that the
   # faster build is the better iteration loop; release stays -O for the
@@ -27,6 +40,7 @@ case "$CONFIG" in
   release) OPTIMISATION=-O ;;
   *) echo "usage: scripts/build-macos.sh [debug|release]" >&2; exit 2 ;;
 esac
+if [[ "$CREDENTIAL_PILOT" == 1 ]]; then DEFINES+=(-DCREDENTIAL_PILOT); fi
 APP="macos/ManoramaMac"
 # The shared event-clustering core, compiled straight into this binary.
 # It is a SwiftPM package for the iOS app and for the core's own tests, but
@@ -128,7 +142,7 @@ fi
   -I "macos/Billing/.build/release" \
   -o "$BUILD_DIR/manorama" \
   "macos/Billing/.build/release/RevenueCat.o" \
-  "$APP"/*.swift "$CORE"/*.swift "${COLLECTION_SEARCH[@]}"
+  "$APP"/*.swift "$CORE"/*.swift "${COLLECTION_SEARCH[@]}" ${DEFINES[@]+"${DEFINES[@]}"}
 
 # The Mach-O headers are the truth about what the compiler emitted: the
 # build fails if the minimum-OS version or the SDK it linked against does
@@ -274,6 +288,14 @@ echo "==> signing the app bundle"
 # signature keeps its own identity across rebuilds, so items it owns stay
 # silent; the bridge migrates foreign-signature items on first touch.
 IDENTITY="${MACOS_SIGN_IDENTITY:-Developer ID Application: Mahesh Shantaram (373K7W3LKU)}"
+if [[ "$CREDENTIAL_PILOT" == 1 ]]; then
+  HELPER="$APP_BUNDLE/Contents/MacOS/manorama-credentials"
+  cp crates/durable/target/release/manorama-credentials "$HELPER"
+  mkdir -p "$APP_BUNDLE/Contents/Resources/CredentialModels"
+  cp "$MODELS"/{decoder,encoder}_P.onnx "$APP_BUNDLE/Contents/Resources/CredentialModels/"
+  codesign --force --sign "$IDENTITY" --options runtime --timestamp \
+    --entitlements "$APP/CredentialHelper.entitlements" "$HELPER"
+fi
 # App Store builds sign with ManoramaMac-AppStore.entitlements, which adds the
 # application/team identifiers the distribution signature requires. Direct
 # (Developer ID) builds given a profile sign with the set it authorises; a

@@ -59,6 +59,12 @@ exactly as before.
    on pixels floats smaller and centred at its honest size. ICC profiles and C2PA manifests
    pass through as part of the image bytes. This is the reason the project exists; treat it
    as load-bearing.
+   **Sharing-copy exception (owner amendment, 2026-12-28).** Only when the owner
+   explicitly requests durable Content Credentials at sharing time may Manorama
+   re-encode a separate, full-resolution copy locally to embed a watermark and
+   sign the result. Preserve orientation and colour. Never modify or replace
+   the source, re-encode already signed photographs, or silently substitute an
+   original for a requested copy. Ordinary sharing remains byte-for-byte.
 3. **No advertising anywhere (owner amendment, 2026-12-25, 0.8.0).**
    Free and Visionary, owner and visitor, signed in or out: every Library,
    welcome screen and gallery is ad-free on web, desktop and mobile.
