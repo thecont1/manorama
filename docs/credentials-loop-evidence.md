@@ -44,11 +44,11 @@ One wrong byte anywhere in the rebuild and the oracle cannot pass.
 - **Helper, in-crate**: memory-channel pause tests run in CI without
   models; the subprocess end-to-end test completes the loop with a real
   signature locally. `cargo test --locked --release
-  --manifest-path crates/durable/Cargo.toml` — 15/15.
+  --manifest-path crates/durable/Cargo.toml` — 16/16.
 - **Service**: the accept fixture signs, the signature verifies over the
   reconstruction, replayed challenges and foreign certificate digests and
   corrupted claims all reject. `bun test signer/local-service.test.ts` —
-  5/5. Whole suite: `bun test signer/` — 80/80.
+  5/5. Whole suite: `bun test signer/` — 85/85.
 - **Scripted host driver**: `bun scripts/credentials/loop-driver.ts
   <helper> <models> <photo> <outdir>` — pause observed mid-command
   (1,961-byte envelope, challenge matched), independent `check` of the

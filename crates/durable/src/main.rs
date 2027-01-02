@@ -749,6 +749,51 @@ mod tests {
         tiff.extend([0, 0, 0, 0]);
         tiff
     }
+    // A photograph the test suite owns outright: deterministic
+    // photograph-like content the watermark measurably survives in, plus
+    // the one EXIF fact eligibility requires — ColorSpace sRGB, in the
+    // EXIF sub-IFD where the tag's context makes it readable. Synthesizing
+    // it here means the end-to-end test never depends on a file outside
+    // the repository, which is what makes the pause loop runnable in CI
+    // at all.
+    fn synthesized_photo() -> Vec<u8> {
+        let (w, h) = (768u32, 512u32);
+        let mut img = image::RgbImage::new(w, h);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            // Smooth large-scale structure with texture — the watermark is
+            // designed for photograph-like content, and harsh per-pixel
+            // noise loses it to JPEG quantization (measured: noise loses
+            // the roundtrip, structured content keeps it, solid included).
+            let cx = (x as i32 - 384) as f32 / 200.0;
+            let cy = (y as i32 - 256) as f32 / 200.0;
+            let d = (cx * cx + cy * cy).sqrt();
+            let b = ((d.sin() * 0.5 + 0.5) * 200.0) as u8;
+            *px = image::Rgb([b, 255 - b, (x % 128) as u8]);
+        }
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 98)
+            .encode_image(&DynamicImage::ImageRgb8(img))
+            .unwrap();
+        // ColorSpace is an EXIF-context tag: it only reads as sRGB from the
+        // EXIF sub-IFD, never from IFD0, where the same number is a
+        // different tag entirely. Orientation absent means upright by the
+        // helper's own rule. Layout: IFD0 one entry (ExifIFDPointer,
+        // offset 26), then the sub-IFD with ColorSpace SHORT 1.
+        let mut tiff = vec![0x49, 0x49, 0x2a, 0, 8, 0, 0, 0];
+        tiff.extend([1, 0]); // one IFD0 entry
+        tiff.extend([0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0]); // ExifIFDPointer -> 26
+        tiff.extend([0, 0, 0, 0]); // no next IFD
+        tiff.extend([1, 0]); // one EXIF sub-IFD entry
+        tiff.extend([0x01, 0xa0, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0]); // ColorSpace = sRGB
+        tiff.extend([0, 0, 0, 0]);
+        let app1 = app1_exif(tiff);
+        // splice the EXIF segment in right after the SOI marker
+        let mut out = jpeg[..2].to_vec();
+        out.extend(&app1);
+        out.extend(&jpeg[2..]);
+        out
+    }
+
     fn app1_exif(tiff: Vec<u8>) -> Vec<u8> {
         let mut seg = b"Exif\0\0".to_vec();
         seg.extend(&tiff);
@@ -1376,13 +1421,19 @@ mod tests {
         let exe = helper_exe();
         let models = std::env::var("MANORAMA_TEST_MODELS")
             .unwrap_or_else(|_| "/Users/home/DEV/tools/c2pa-viewer/spikes/trustmark/models".into());
-        let photo_path = std::env::var("MANORAMA_TEST_PHOTO")
-            .unwrap_or_else(|_| "/Users/home/DEV/tools/c2pa-viewer/fixtures/A.jpg".into());
-        if !Path::new(&models).exists() || !Path::new(&photo_path).exists() {
-            eprintln!("models or photo unavailable — skipping end-to-end");
+        if !Path::new(&models).exists() {
+            // Skipping is a convenience for checkouts without the models.
+            // CI downloads them and sets MANORAMA_E2E_REQUIRED precisely so
+            // that a silent skip there is a failure instead — an untested
+            // pause loop must never look green.
+            assert!(
+                std::env::var("MANORAMA_E2E_REQUIRED").is_err(),
+                "models unavailable but the end-to-end pause test is required"
+            );
+            eprintln!("models unavailable — skipping end-to-end");
             return;
         }
-        let photo = std::fs::read(&photo_path).unwrap();
+        let photo = synthesized_photo();
         let mut child = std::process::Command::new(exe)
             .args(["sign", &models])
             .stdin(std::process::Stdio::piped())

@@ -94,3 +94,62 @@ describe('local conformance service', () => {
     expect(['validation', 'framing']).toContain((await res.json()).error)
   })
 })
+
+describe('local service hardening', () => {
+  // Isolated instances: the cap and expiry probes fill and age the pending
+  // set, and the shared service above must stay pristine.
+  test('an oversized body is refused as framing, not buffered into validation', async () => {
+    const fresh = createService(material)
+    const res = await fresh.fetch(new Request('http://local/sign', {
+      method: 'POST',
+      body: new Uint8Array(5000),
+    }))
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('framing')
+  })
+
+  test('an expired challenge is rejected', async () => {
+    const fresh = createService(material)
+    const res = await fresh.fetch(new Request('http://local/challenge', { method: 'POST' }))
+    const { challenge } = await res.json()
+    const realNow = Date.now
+    Date.now = () => realNow() + 120_000
+    try {
+      const out = await fresh.fetch(new Request('http://local/sign', {
+        method: 'POST',
+        body: preparedEnvelope(challenge),
+      }))
+      expect(out.status).toBe(422)
+      expect((await out.json()).error).toBe('challenge')
+    } finally {
+      Date.now = realNow
+    }
+  })
+
+  test('the pending set is capped — the cap-plus-one issue is refused', async () => {
+    const fresh = createService(material)
+    for (let i = 0; i < 1024; i++) {
+      const res = await fresh.fetch(new Request('http://local/challenge', { method: 'POST' }))
+      expect(res.status).toBe(200)
+    }
+    const over = await fresh.fetch(new Request('http://local/challenge', { method: 'POST' }))
+    expect(over.status).toBe(429)
+  })
+
+  test('expired entries yield capacity again', async () => {
+    const fresh = createService(material)
+    const realNow = Date.now
+    Date.now = () => realNow() - 120_000 // issued in the past, already stale
+    try {
+      for (let i = 0; i < 1024; i++) {
+        const res = await fresh.fetch(new Request('http://local/challenge', { method: 'POST' }))
+        expect(res.status).toBe(200)
+      }
+    } finally {
+      Date.now = realNow
+    }
+    // the sweep on the next issue reclaims every stale entry — no 429
+    const res = await fresh.fetch(new Request('http://local/challenge', { method: 'POST' }))
+    expect(res.status).toBe(200)
+  })
+})

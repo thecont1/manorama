@@ -93,6 +93,20 @@ Ground-truth notes a reader needs:
   validates against — another reason the service validates raw structure
   rather than the engine's interpretation.
 
+Type-level strictness applies across the whole envelope, claim and
+assertions alike — these are parse-time rejections, not field rules:
+
+- CBOR **map keys are text strings only**. A numeric key is never coerced
+  or compared by spelling; the map is malformed.
+- **Floats are not integers.** CBOR major type 7 decodes in its own type
+  and can never satisfy an integer-typed field, even when integral-valued
+  (float64 `1.0` is not the integer `1` — the distinction is a type pin,
+  not a value pin).
+- **Assertion labels are fatal-decoded UTF-8 with the BOM preserved.** A
+  malformed sequence is rejection, never a replacement character; a
+  leading U+FEFF stays part of the label, because the label is the exact
+  identity claim references are matched against.
+
 Rationale for the austerity: every field the service cannot interpret is
 a field through which a malicious customer smuggles meaning the service
 signs blindly. The claim is a locator binding, not a container format.
@@ -168,14 +182,30 @@ assembly — not at the service. This limit is deliberate, not an oversight:
 it is the price of the service never seeing the photograph, and the
 threat model prices it in.
 
+The pinned shape the service does enforce, exactly:
+
+- exactly five keys — `exclusions`, `name`, `alg`, `hash`, `pad`
+- `name` exactly `jumbf manifest`; `alg` exactly `sha256`
+- `hash` a 32-byte byte string
+- `pad` a byte string of zero bytes only — the pad is reserved length,
+  not a channel; any nonzero byte is rejection, as is a non-bytes value
+- `exclusions` a list of one to four entries, each exactly `{start,
+  length}` with both values non-negative safe integers and `length` at
+  least 1. Ranges must march forward without overlapping or regressing —
+  adjacent is fine, the end of one may be the start of the next. A
+  malformed entry is rejection in its own right and never advances the
+  frontier, or one bad entry would launder the rest.
+
 ### 3.4 `im.creds.withdrawal` — required at the service, optional at the registry
 
 *(reconciled: the registry admits stores without this assertion — they
 are simply never withdrawable through the API. The service requires it
 on every signature, because Manorama's product promise is that every
-signed copy is withdrawable by its maker. This is why the MCS1 envelope
-admits assertion counts of 4 or 5 — hard binding, actions, soft binding
-and withdrawal, plus the optional ingredient — while registry-admissible
+signed copy is withdrawable by its maker. The MCS1 envelope's assertion
+counts of 4 or 5 are framing tolerance, not optionality — the service
+signs exactly five assertions (§3), the ingredient among them, and the
+count-4 admission exists so a missing-assertion input reaches semantic
+validation and earns its named rejection — while registry-admissible
 stores can carry as few as 3.)*
 
 Must parse completely and satisfy:

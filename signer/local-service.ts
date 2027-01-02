@@ -42,13 +42,26 @@ export async function loadServiceKey(dir: string): Promise<ServiceKey> {
 }
 
 // Challenges are single-use even here: the envelope carries one, and the
-// replay path is part of what the loop demonstrates. Session binding is
-// the production layer's concern, documented as absent.
+// replay path is part of what the loop demonstrates. They are also
+// bounded and expiring — an unauthenticated endpoint that accretes state
+// forever is a memory leak even on loopback, and modelling the production
+// posture honestly costs little. Session binding remains the production
+// layer's concern, documented as absent.
+const CHALLENGE_TTL_MS = 60_000
+const CHALLENGE_CAP = 1024
+// The framing layer caps an envelope at 4,177 bytes; nothing larger is
+// ever a signing request, so it is refused before its bytes are read.
+const BODY_CAP = 4177
+
 export function createService(material: ServiceKey) {
-  const pending = new Set<string>()
+  const pending = new Map<string, number>()
   const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
 
   async function sign(request: Request): Promise<Response> {
+    const length = Number(request.headers.get('content-length') ?? 0)
+    if (length > BODY_CAP) {
+      return Response.json({ error: 'framing' }, { status: 422 })
+    }
     const body = new Uint8Array(await request.arrayBuffer())
     let envelope
     try {
@@ -57,7 +70,9 @@ export function createService(material: ServiceKey) {
       return Response.json({ error: 'framing' }, { status: 422 })
     }
     const challengeHex = hex(envelope.challenge)
-    if (!pending.delete(challengeHex)) {
+    const issued = pending.get(challengeHex)
+    pending.delete(challengeHex)
+    if (issued === undefined || Date.now() - issued > CHALLENGE_TTL_MS) {
       return Response.json({ error: 'challenge' }, { status: 422 })
     }
     if (hex(envelope.certificateSha256) !== hex(material.leafSha256)) {
@@ -83,8 +98,16 @@ export function createService(material: ServiceKey) {
         return Response.json({ chain: material.chain.map((c) => Buffer.from(c).toString('base64')) })
       }
       if (url.pathname === '/challenge' && request.method === 'POST') {
+        // Sweep before issuing: expiry is what makes the cap honest.
+        const now = Date.now()
+        for (const [key, at] of pending) {
+          if (now - at > CHALLENGE_TTL_MS) pending.delete(key)
+        }
+        if (pending.size >= CHALLENGE_CAP) {
+          return Response.json({ error: 'busy' }, { status: 429 })
+        }
         const challenge = crypto.getRandomValues(new Uint8Array(32))
-        pending.add(hex(challenge))
+        pending.set(hex(challenge), now)
         return Response.json({ challenge: hex(challenge) })
       }
       if (url.pathname === '/sign' && request.method === 'POST') return sign(request)
