@@ -13,7 +13,7 @@
 // is what the envelope carries, what the hashes cover, and what the
 // service can validate completely without ever seeing the photograph.
 
-import { CborTag, decodeCbor, type CborValue } from './cbor'
+import { CborFloat, CborTag, decodeCbor, type CborValue } from './cbor'
 
 export type ValidationResult = {
   ok: boolean
@@ -33,7 +33,10 @@ const INSTANCE_ID = /^xmp:iid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 const SHA256_HEX = /^[0-9a-f]{64}$/
 
 function isMap(v: CborValue): v is { [key: string]: CborValue } {
-  return !!v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array) && !(v instanceof CborTag)
+  // CborFloat is excluded for the same reason as CborTag: both are objects
+  // carrying a single value field, and a float must not impersonate a map
+  // spelled {"value": ...} any more than a tag may.
+  return !!v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array) && !(v instanceof CborTag) && !(v instanceof CborFloat)
 }
 
 function keysOf(v: CborValue): string[] {
@@ -85,7 +88,16 @@ export function parseAssertionPayload(bytes: Uint8Array): AssertionPayload | str
     let end = off
     while (end < jumd.end && bytes[end] !== 0) end += 1
     if (end >= jumd.end) return 'unterminated assertion label'
-    label = new TextDecoder().decode(bytes.slice(off, end))
+    // Fatal, BOM-preserving — the same decoding the jumd reader applies.
+    // Lenient decoding turns malformed bytes into replacement characters,
+    // and stripping a leading BOM renames the label: either way two
+    // distinct byte spellings collapse into one identity, and the label is
+    // exactly what claim references are matched against.
+    try {
+      label = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.slice(off, end))
+    } catch {
+      return 'assertion label is not valid UTF-8'
+    }
     off = end + 1
   }
   if (!label) return 'assertion carries no label'

@@ -63,6 +63,56 @@ struct ShellChecks {
             }
             fatalError("followed external lookup")
         } catch CredentialLookup.Problem.invalid {}
+        // Error paths of the framed exchange — no service needed, because
+        // a helper that fails before the pause never emits an envelope.
+        // The one output frame must arrive with its error intact, and the
+        // writes of a host whose helper has already exited must throw
+        // rather than kill the process with SIGPIPE.
+        do {
+            let notJpeg = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("loop-check-not-jpeg-\(ProcessInfo.processInfo.processIdentifier)")
+            try Data(repeating: 0, count: 4096).write(to: notJpeg)
+            defer { try? FileManager.default.removeItem(at: notJpeg) }
+            let digest = Data(SHA256.hash(data: Data(repeating: 0, count: 4096)))
+            do {
+                _ = try await CredentialEngine.sign(notJpeg, digest: digest) {
+                    (String(repeating: "00", count: 32), ["anVuaw=="])
+                } exchange: { _ in
+                    fatalError("a failed helper never emits an envelope")
+                }
+                fatalError("a non-JPEG was signed")
+            } catch CredentialProblem.format {}
+            // anything else — including the protocol-failure fallback the
+            // pre-fix code produced — is not the truthful error
+        }
+        do {
+            // The helper rejects the unhexable challenge after reading the
+            // parameters frame and exits without touching the photo frame.
+            // Four megabytes of photo cannot fit the pipe buffer, so the
+            // write is still in progress when the reader disappears — the
+            // exact SIGPIPE shape. Survival is the assertion: without the
+            // suppression this process never reaches the catch.
+            let large = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("loop-check-large-\(ProcessInfo.processInfo.processIdentifier)")
+            let zeros = Data(repeating: 0, count: 4 * 1024 * 1024)
+            try zeros.write(to: large)
+            defer { try? FileManager.default.removeItem(at: large) }
+            let digest = Data(SHA256.hash(data: zeros))
+            do {
+                _ = try await CredentialEngine.sign(large, digest: digest) {
+                    ("zz", ["anVuaw=="])
+                } exchange: { _ in
+                    fatalError("a failed helper never emits an envelope")
+                }
+                fatalError("an unreadable parameter set was signed")
+            } catch is CredentialProblem {
+                // the helper's framed input error, or a failed write —
+                // both are honest; a crash is neither
+            } catch {
+                // the EPIPE write failure surfaces as a Foundation error
+            }
+        }
+
         // The signing loop, driven against the local conformance service
         // when its URL is the second argument. The service is harness
         // infrastructure — started by run-loop-checks.sh, never production,

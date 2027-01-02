@@ -290,7 +290,11 @@ fn read_frame(mut r: impl Read, expect: u8) -> Result<Vec<u8>> {
 }
 
 fn hex_decode(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    // Byte indexing below is only sound on ASCII: a multi-byte character
+    // makes len() even while its bytes straddle the slice boundaries, and
+    // str indexing panics on a non-boundary cut. Untrusted input, so the
+    // check comes first.
+    if !text.is_ascii() || text.len() % 2 != 0 {
         return None;
     }
     (0..text.len() / 2)
@@ -1282,16 +1286,23 @@ mod tests {
         assert!(sign(&fixture(), &"1".repeat(61), &digest(b"test"), &signer).is_err());
     }
 
+    // Unit tests inside a binary get no CARGO_BIN_EXE; resolve the release
+    // binary built alongside, honouring a custom target dir — the CI lane
+    // sets CARGO_TARGET_DIR and the path must follow it.
+    fn helper_exe() -> String {
+        std::env::var("CARGO_TARGET_DIR")
+            .map(|d| format!("{d}/release/manorama-credentials"))
+            .unwrap_or_else(|_| {
+                concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/manorama-credentials").to_owned()
+            })
+    }
+
     #[test]
     fn sign_command_error_paths_are_framed() {
         // No models, no photo needed: malformed input must come back as one
         // output frame carrying the error — never a bare exit, never stdout
         // noise that would corrupt the frame stream.
-        let exe = std::env::var("CARGO_TARGET_DIR")
-            .map(|d| format!("{d}/release/manorama-credentials"))
-            .unwrap_or_else(|_| {
-                concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/manorama-credentials").to_owned()
-            });
+        let exe = helper_exe();
         if !Path::new(&exe).exists() {
             eprintln!("helper binary unavailable — skipping");
             return;
@@ -1320,6 +1331,35 @@ mod tests {
     }
 
     #[test]
+    fn sign_command_non_ascii_challenge_errors_without_panicking() {
+        // "€a" is four bytes in UTF-8 — even length, so it passes the
+        // odd-length check, and byte slicing into it straddles the
+        // character boundary: the regression this pins is a panic in
+        // hex_decode, not a bad-encoding rejection.
+        let exe = helper_exe();
+        if !Path::new(&exe).exists() {
+            eprintln!("helper binary unavailable — skipping");
+            return;
+        }
+        let mut child = std::process::Command::new(exe)
+            .args(["sign", "/nonexistent-models"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("helper spawns");
+        let mut cin = child.stdin.take().unwrap();
+        let mut cout = child.stdout.take().unwrap();
+        let params = json!({"challenge": "€a", "chain": ["anVuaw=="]});
+        write_frame(&mut cin, FRAME_PARAMS, params.to_string().as_bytes()).unwrap();
+        write_frame(&mut cin, FRAME_PHOTO, b"not a jpeg").unwrap();
+        let output = read_frame(&mut cout, FRAME_OUTPUT).expect("output frame arrives");
+        let report: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["error"], "input", "framed rejection, never a panic");
+        let status = child.wait().unwrap();
+        assert!(status.success(), "the helper exits cleanly after the framed error");
+    }
+
+    #[test]
     fn sign_command_completes_the_pause_loop_with_a_real_signature() {
         // Ground truth: probe-sign in process, parse the witnessed tbs for
         // its protected header bytes. Same chain throughout.
@@ -1333,11 +1373,7 @@ mod tests {
         // Unit tests inside a binary get no CARGO_BIN_EXE; resolve the
         // release binary built alongside, honouring a custom target dir —
         // the CI lane sets CARGO_TARGET_DIR and the path must follow it.
-        let exe = std::env::var("CARGO_TARGET_DIR")
-            .map(|d| format!("{d}/release/manorama-credentials"))
-            .unwrap_or_else(|_| {
-                concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/manorama-credentials").to_owned()
-            });
+        let exe = helper_exe();
         let models = std::env::var("MANORAMA_TEST_MODELS")
             .unwrap_or_else(|_| "/Users/home/DEV/tools/c2pa-viewer/spikes/trustmark/models".into());
         let photo_path = std::env::var("MANORAMA_TEST_PHOTO")

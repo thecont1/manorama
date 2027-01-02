@@ -15,7 +15,15 @@ ROOT="$PWD"
 : "${VIEWER:?set VIEWER to the c2pa-viewer checkout}"
 PORT=8794
 
-SCRATCH="$(mktemp -d)/Checks.app/Contents"
+SCRATCH_ROOT="$(mktemp -d)"
+SCRATCH="$SCRATCH_ROOT/Checks.app/Contents"
+# The scratch root holds a compiled binary and copies of the models — it
+# must not survive the run, whatever happens after this point.
+cleanup() {
+  rm -rf "$SCRATCH_ROOT"
+  [ -n "${SERVICE:-}" ] && kill "$SERVICE" 2>/dev/null || true
+}
+trap cleanup EXIT
 mkdir -p "$SCRATCH/MacOS" "$SCRATCH/Resources/CredentialModels"
 cp crates/durable/target/release/manorama-credentials "$SCRATCH/MacOS/"
 cp "$VIEWER"/spikes/trustmark/models/*_P.onnx "$SCRATCH/Resources/CredentialModels/"
@@ -30,13 +38,32 @@ xcrun swiftc -O -DCREDENTIAL_PILOT -target arm64-apple-macosx15.0 \
 # binary is inside the .app layout, so Bundle.main behaves exactly as in
 # the shipped shell.
 
+# Refuse to test against an orphan: if the port already answers, the
+# harness would exercise a leftover service, not the child started here.
+if curl -sf -o /dev/null --max-time 1 "http://127.0.0.1:$PORT/chain"; then
+  echo "port $PORT already serves /chain — a service is already running; refusing to test against it" >&2
+  exit 1
+fi
+
 bun signer/local-service.ts "$PORT" &
 SERVICE=$!
-trap 'kill $SERVICE 2>/dev/null || true' EXIT
+ready=""
 for i in $(seq 1 50); do
-  curl -sf -o /dev/null "http://127.0.0.1:$PORT/chain" && break
+  # A dead child is a failed startup, not a reason to keep waiting.
+  if ! kill -0 "$SERVICE" 2>/dev/null; then
+    echo "service exited during startup" >&2
+    exit 1
+  fi
+  if curl -sf -o /dev/null "http://127.0.0.1:$PORT/chain"; then
+    ready=1
+    break
+  fi
   sleep 0.1
 done
+if [ -z "$ready" ]; then
+  echo "service did not come up" >&2
+  exit 1
+fi
 
 # Bundle discovery needs the binary to sit in a .app — invoke it there.
 # The first argument is the fixtures directory; the second turns on the
