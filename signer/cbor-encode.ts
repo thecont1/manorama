@@ -4,7 +4,7 @@
 // structures and re-encoded as well-formed CBOR: byte-splicing CBOR
 // produces corruption, not mutations, and corruption proves nothing.
 
-import { CborTag, type CborValue } from './cbor'
+import { CborFloat, CborTag, type CborValue } from './cbor'
 
 function invalid(message: string): never {
   throw new Error(`Cannot encode CBOR: ${message}`)
@@ -35,6 +35,15 @@ export function encodeCbor(value: CborValue): Uint8Array {
       // that cannot carry them cannot prove the rejection.
       const buf = new ArrayBuffer(8)
       new DataView(buf).setFloat64(0, v)
+      out.push(0xfb, ...new Uint8Array(buf))
+      return
+    }
+    // The decoder's float wrapper round-trips as float64: the distinction
+    // between float and integer is exactly what the wrapper exists to
+    // preserve through a decode/mutate/re-encode chain.
+    if (v instanceof CborFloat) {
+      const buf = new ArrayBuffer(8)
+      new DataView(buf).setFloat64(0, v.value)
       out.push(0xfb, ...new Uint8Array(buf))
       return
     }

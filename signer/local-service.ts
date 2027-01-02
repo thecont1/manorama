@@ -101,6 +101,10 @@ if (import.meta.main) {
   const dir = decodeURIComponent(new URL('./fixtures/local-service', import.meta.url).pathname)
   const material = await loadServiceKey(dir)
   const service = createService(material)
-  Bun.serve({ port, fetch: service.fetch })
-  console.log(`local conformance service on :${port}`)
+  // Loopback, explicitly: this service holds a signing key and issues
+  // single-use challenges, and Bun.serve otherwise binds every interface.
+  // Nothing remote may ever reach it — a client on another machine is a
+  // misuse, not a supported shape.
+  Bun.serve({ port, hostname: '127.0.0.1', fetch: service.fetch })
+  console.log(`local conformance service on 127.0.0.1:${port}`)
 }

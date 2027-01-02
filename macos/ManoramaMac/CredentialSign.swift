@@ -33,8 +33,11 @@ extension CredentialEngine {
 
     // Exact-length reads, strict type check — the mirror of the helper's
     // own read_frame. A truncated stream or a mistyped frame is protocol
-    // failure, never a partial result.
-    private static func readFrame(_ handle: FileHandle, _ expect: UInt8) throws -> Data {
+    // failure, never a partial result. The type-discriminating read exists
+    // because the exchange has two lawful openings: the pause envelope, or
+    // the one output frame of a helper that failed before reaching the
+    // pause.
+    private static func readAnyFrame(_ handle: FileHandle) throws -> (type: UInt8, payload: Data) {
         func exact(_ count: Int) throws -> Data {
             var data = Data()
             while data.count < count {
@@ -49,8 +52,14 @@ extension CredentialEngine {
         let length = head.reduce(0) { ($0 << 8) | Int($1) }
         guard length >= 1, length <= frameOutputCap else { throw CredentialProblem.failed }
         let body = try exact(length)
-        guard body.first == expect else { throw CredentialProblem.failed }
-        return body.dropFirst()
+        guard let type = body.first else { throw CredentialProblem.failed }
+        return (type, body.dropFirst())
+    }
+
+    private static func readFrame(_ handle: FileHandle, _ expect: UInt8) throws -> Data {
+        let frame = try readAnyFrame(handle)
+        guard frame.type == expect else { throw CredentialProblem.failed }
+        return frame.payload
     }
 
     // Sign a sharing copy through the pause. `session` supplies the
@@ -91,18 +100,32 @@ extension CredentialEngine {
         // flag — so the handler terminates the helper, which ends the pipes
         // and unwinds the wait below. The helper never outlives the caller.
         return try await withTaskCancellationHandler {
+            ignoreSigpipe()
             let writing = input.fileHandleForWriting
             let reading = output.fileHandleForReading
             try writeFrame(writing, frameParams, params)
             try writeFrame(writing, framePhoto, source)
-            // The pause: the helper freezes the claim, frames the envelope
-            // and waits. The exchange closure is the only network in the
-            // building, and it never sees the photograph.
-            let envelope = try readFrame(reading, frameEnvelope)
-            let signature = try await exchange(envelope)
-            try writeFrame(writing, frameSignature, signature)
-            try writing.close()
-            let bytes = try readFrame(reading, frameOutput)
+            // The first frame answers one of two questions. Ordinarily it
+            // is the pause: the helper freezes the claim, frames the
+            // envelope and waits. But a helper that fails before the pause
+            // — unreadable parameters, unloadable models — never emits an
+            // envelope at all: its one output frame arrives directly, and
+            // the error inside it is the truthful answer, not a protocol
+            // failure. Success still requires the envelope first; only the
+            // error path short-circuits.
+            let first = try readAnyFrame(reading)
+            var bytes: Data
+            if first.type == frameOutput {
+                bytes = first.payload
+            } else {
+                guard first.type == frameEnvelope else { throw CredentialProblem.failed }
+                // The exchange closure is the only network in the building,
+                // and it never sees the photograph.
+                let signature = try await exchange(first.payload)
+                try writeFrame(writing, frameSignature, signature)
+                try writing.close()
+                bytes = try readFrame(reading, frameOutput)
+            }
             task.waitUntilExit()
             try Task.checkCancellation()
             guard task.terminationStatus == 0 else { throw CredentialProblem.failed }

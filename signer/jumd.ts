@@ -57,21 +57,29 @@ export function parseDescription(store: Uint8Array, box: Box): Description {
     offset += 32
   }
 
-  // A private box, when present, is raw bytes to the end of the jumd — it
-  // is not itself length-prefixed inside the description. The caller only
-  // needs to know it exists and how long it is; the salt use is the only
-  // admitted one, and it is validated by size at a higher layer.
+  // A private box, when present, is a genuine box: four-byte LBox,
+  // four-byte TBox, payload — the salt boxes in a real store are framed
+  // exactly so (verified against helper output: length 24, type c2sh,
+  // sixteen salt bytes). It is the description's last field, so it must end
+  // exactly at the description boundary: anything else is a truncated or
+  // overlong framing, never a box to read leniently.
   let privateBox: Box | null = null
   if (toggles & 0x10) {
-    if (offset >= bytes.length) invalid('private toggle set with no bytes')
+    if (offset + 8 > bytes.length) invalid('truncated private box header')
+    const length =
+      ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0
+    if (length < 8) invalid('private box length under the header size')
+    if (offset + length !== bytes.length) {
+      invalid('private box does not end at the description boundary')
+    }
     privateBox = {
-      type: 'private',
+      type: String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]),
       // Store-absolute, like every Box the walker returns: bytes is the
       // description content slice, so the box's own origin must be added
       // back for content() in jumbf.ts to slice correctly.
       start: box.start + box.headerLength + offset,
-      length: bytes.length - offset,
-      headerLength: 0,
+      length,
+      headerLength: 8,
       children: [],
     }
     offset = bytes.length

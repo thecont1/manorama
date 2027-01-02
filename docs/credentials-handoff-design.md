@@ -17,10 +17,15 @@ Every claim below is grounded in the vendored source at `crates/durable/sdk`.
 
 1. `to_claim()` assembles the claim from the definition (private method).
 2. `to_store_with_claim(claim)` assembles the store — assertions are salted,
-   hashed references computed. **This is the freeze point**: after it,
-   neither claim nor assertion bytes ever change.
+   hashed references computed.
 3. `store.save_to_stream(...)` writes the output and, inside it,
    `Store::sign_manifest` (a *public* method) performs the signature.
+
+**The freeze point is `sign_claim`.** Claim and assertion bytes are final
+when it is entered — the signature it produces commits to exactly those
+bytes, and nothing in them can change afterwards. It is also the single
+funnel every signing path passes through, which is why `capture.patch`
+records there: frozen and observable in one place.
 
 `store/store_core.rs` `sign_manifest()`:
 
@@ -77,13 +82,14 @@ timestamping, as the plan requires.
 
 The service must validate the assertion boxes *before* signing — that is the
 entire posture of share-minimal-v1 — but the callback sees only `tbs`, which
-contains the claim, not the assertions. The assertions freeze inside
-`to_store_with_claim` and are invisible outside the crate: `to_store`,
+contains the claim, not the assertions. The assertions freeze by the time
+`sign_claim` runs and are invisible outside the crate: `to_store`,
 `to_claim` and `to_store_with_claim` are private, and the helper never
 receives the `Store`.
 
-The proportionate fix: a second small patch next to `binding.patch` that, in
-`sign_manifest` (or at the freeze point), writes the frozen assertion boxes
+The proportionate fix — implemented as `capture.patch` beside
+`binding.patch`: at `sign_claim`, the freeze point itself, write the frozen
+claim and assertion boxes
 to a side channel the callback reads when it fires. ~20 lines, no control-flow
 change, same posture as the existing patch. Alternatives were considered and
 rejected honestly:

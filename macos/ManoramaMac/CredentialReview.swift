@@ -50,6 +50,18 @@ enum CredentialProblem: String, Error {
 }
 
 enum CredentialEngine {
+    // write(2) to a pipe whose reader has closed raises SIGPIPE, and the
+    // default action terminates the process — a helper that exits early
+    // (invalid input, a missing model file) would take the app with it in
+    // the middle of an ordinary write. macOS pipes carry no per-descriptor
+    // suppression, so the signal is ignored process-wide; writes then fail
+    // with EPIPE, which FileHandle surfaces as a thrown error the existing
+    // handling already maps. Idempotent, and standard practice for any
+    // process that writes to pipes or sockets it does not control.
+    static func ignoreSigpipe() {
+        signal(SIGPIPE, SIG_IGN)
+    }
+
     static func data(_ url: URL) throws -> Data {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CredentialProblem.format }
@@ -84,6 +96,7 @@ enum CredentialEngine {
         // flag — so the handler terminates the helper, which ends the pipes
         // and unwinds the wait below. The helper never outlives the caller.
         return try await withTaskCancellationHandler {
+            ignoreSigpipe()
             try input.fileHandleForWriting.write(contentsOf: data)
             try input.fileHandleForWriting.close()
             let bytes = try output.fileHandleForReading.readToEnd() ?? Data()

@@ -20,6 +20,7 @@ export type CborValue =
   | CborValue[]
   | { [key: string]: CborValue }
   | CborTag
+  | CborFloat
   | boolean
   | null
   | undefined
@@ -39,6 +40,17 @@ export class CborTag {
     readonly tag: number,
     readonly value: CborValue,
   ) {}
+}
+
+// Floats decode into a dedicated class for the same reason tags do: CBOR
+// major type 7 floats are a distinct type from integers on the wire, and a
+// plain JavaScript number cannot carry that distinction — float64 1.0 and
+// integer 1 are the same number. A validator pinning integer-typed fields
+// must refuse the float spelling, and the refusal is structural here:
+// instanceof cannot be impersonated by decoded data, and the wrapper is
+// not a number, so Number.isSafeInteger already fails on it.
+export class CborFloat {
+  constructor(readonly value: number) {}
 }
 
 export function decodeCbor(input: Uint8Array): CborValue {
@@ -213,15 +225,15 @@ export function decodeCbor(input: Uint8Array): CborValue {
                   ? sign * Infinity
                   : NaN
                 : sign * (1 + fraction / 1024) * 2 ** (exponent - 15)
-          return { value, next: body + 2 }
+          return { value: new CborFloat(value), next: body + 2 }
         }
         if (info === 26) {
           if (body + 4 > input.length) invalid('truncated float')
-          return { value: view.getFloat32(body), next: body + 4 }
+          return { value: new CborFloat(view.getFloat32(body)), next: body + 4 }
         }
         if (info === 27) {
           if (body + 8 > input.length) invalid('truncated double')
-          return { value: view.getFloat64(body), next: body + 8 }
+          return { value: new CborFloat(view.getFloat64(body)), next: body + 8 }
         }
         invalid(`simple or float additional information ${info}`)
       }

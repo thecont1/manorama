@@ -3,6 +3,7 @@ import { buildSigningEnvelope } from './envelope'
 import { parseSigningEnvelope } from './contract'
 import { validateServiceInput, parseAssertionPayload } from './validate'
 import { dissect, rebuildAssertion, repairReferences, decodeCbor, encodeCbor } from './mutate'
+import { CborFloat } from './cbor'
 
 const envelopeBytes = new Uint8Array(await Bun.file(`${import.meta.dir}/fixtures/accept-mcs1.bin`).arrayBuffer())
 const parsed = parseSigningEnvelope(envelopeBytes)
@@ -275,6 +276,19 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
     expect(result as string).toContain('UUID')
   })
 
+  test('an assertion label that is not valid UTF-8 is rejected, not repaired', () => {
+    const target = byLabel.get('im.creds.withdrawal')!
+    const bytes = new Uint8Array(target.bytes)
+    // jumd content begins after the 8-byte box header; the label starts
+    // after kind(4) + uuid-remainder(12) + toggles(1). 0xff is never valid
+    // UTF-8 — lenient decoding would silently rewrite it to U+FFFD and the
+    // label would be one no signer ever wrote.
+    bytes[8 + 17] = 0xff
+    const result = parseAssertionPayload(bytes)
+    expect(typeof result).toBe('string')
+    expect(result as string).toContain('UTF-8')
+  })
+
   test('a non-string c2pa_rs version field is rejected', async () => {
     const claim = structuredClone(claimDecoded) as any
     claim.claim_generator_info['org.contentauth.c2pa_rs'] = 92
@@ -350,6 +364,21 @@ describe('shared-layer rejections — proof the full-parse machinery fires', () 
       expect(result.ok).toBe(false)
       expect(result.violations).toContain('hash.data.exclusions: malformed entry')
     }
+  })
+
+  test('an integer-valued float exclusion bound is rejected as the wrong type', async () => {
+    // 1.0 is safe-integer-valued but float-typed on the wire — the pin is
+    // on the integer type, not the numeric value. The CborFloat wrapper is
+    // what keeps the distinction through decoding; this test fails end to
+    // end if floats ever decode to plain numbers again.
+    const { claim, assertions } = await mutateAssertion('c2pa.hash.data', (decoded) => {
+      decoded.exclusions = [{ start: new CborFloat(1), length: 100 }]
+    })
+    const env = envelopeFrom(assertions, claim)
+    const reparsed = parseSigningEnvelope(env)
+    const result = await validateParts(reparsed.claim, reparsed.assertions)
+    expect(result.ok).toBe(false)
+    expect(result.violations).toContain('hash.data.exclusions: malformed entry')
   })
 
   test('a nonzero pad byte, a map pad and a text pad are all rejected', async () => {
