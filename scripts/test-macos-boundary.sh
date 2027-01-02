@@ -77,3 +77,27 @@ printf '\n== credential pilot compile check ==\n'
   -framework AppKit \
   -framework SwiftUI \
   -o "$SCRATCH/CredentialShellChecks"
+
+# The harness check compiles the credential files in isolation — but the
+# pilot flag also gates the bridge dispatch in NativeBridge and the menu
+# command in ManoramaMacApp, and code behind a flag nobody compiles is
+# code that does not exist. Typecheck the whole app — every file in
+# ManoramaMac plus its package sources — with the flag on: pilot-gated
+# call sites and their targets typecheck together, or not at all.
+# (Typecheck, not a link — the app entry and the harness entry cannot
+# share a binary, and the suites above already prove the unflagged link.)
+printf '\n== credential pilot app-source typecheck ==\n'
+"$SWIFTC" -typecheck -O \
+  -DCREDENTIAL_PILOT \
+  -sdk "$SDK_PATH" \
+  -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+  -I "$BILLING_OUT" \
+  "$APP"/*.swift \
+  "$CORE"/*.swift \
+  "$ROOT"/native/CollectionSearch/Sources/CollectionSearch/*.swift \
+  -framework AppKit \
+  -framework WebKit \
+  -framework Security \
+  -framework Vision \
+  -framework CoreServices \
+  -framework StoreKit

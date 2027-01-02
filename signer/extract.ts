@@ -12,6 +12,7 @@
 
 import { decodeCbor, type CborValue } from './cbor'
 import { content, parseStore, type Box } from './jumbf'
+import { parseAssertionPayload } from './validate'
 
 function invalid(message: string): never {
   throw new Error(`Invalid extraction: ${message}`)
@@ -81,13 +82,18 @@ export function extractStore(storeBytes: Uint8Array): ExtractedStore {
   const assertions: ExtractedAssertion[] = []
   for (const assertionBox of assertionsPart.children.slice(1)) {
     if (assertionBox.type !== 'jumb') invalid('assertion is not a superbox')
-    const label = jumdLabel(storeBytes, assertionBox.children[0])
-    const cborBoxes = assertionBox.children.slice(1).filter((b) => b.type === 'cbor')
-    if (cborBoxes.length !== 1) invalid(`assertion ${label} must hold exactly one CBOR payload`)
+    // The superbox content is exactly the shape the service parses — one
+    // description box, one CBOR box, nothing else — so extraction validates
+    // with the service's own parser rather than a lenient sketch of it.
+    // Anything extra or unsupported fails loudly here, before bytes that
+    // would not validate can harden into a fixture.
+    const payload = boxContent(storeBytes, assertionBox)
+    const parsedAssertion = parseAssertionPayload(payload)
+    if (typeof parsedAssertion === 'string') invalid(`assertion ${jumdLabel(storeBytes, assertionBox.children[0])}: ${parsedAssertion}`)
     assertions.push({
-      label,
-      bytes: boxContent(storeBytes, assertionBox),
-      decoded: decodeCbor(boxContent(storeBytes, cborBoxes[0])),
+      label: parsedAssertion.label,
+      bytes: payload,
+      decoded: parsedAssertion.decoded,
     })
   }
 

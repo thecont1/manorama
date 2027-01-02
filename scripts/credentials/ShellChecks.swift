@@ -98,6 +98,10 @@ struct ShellChecks {
             try zeros.write(to: large)
             defer { try? FileManager.default.removeItem(at: large) }
             let digest = Data(SHA256.hash(data: zeros))
+            // The process-wide disposition is restored to default first:
+            // survival now cannot be inherited from app startup, so the
+            // check fails the moment signing-side suppression is removed.
+            signal(SIGPIPE, SIG_DFL)
             do {
                 _ = try await CredentialEngine.sign(large, digest: digest) {
                     ("zz", ["anVuaw=="])

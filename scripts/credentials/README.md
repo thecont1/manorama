@@ -8,8 +8,11 @@ colour space 1. The integration test uses in-memory test credentials only.
 
 ```sh
 bash scripts/credentials/prepare-sdk.sh
-cargo test --release --locked --manifest-path crates/durable/Cargo.toml
+# Build before testing: cargo test does not build the plain executable the
+# subprocess tests spawn, and REQUIRED turns the end-to-end skip into a
+# failure — a pause loop that never ran must never look green.
 cargo build --release --locked --manifest-path crates/durable/Cargo.toml
+MANORAMA_TEST_MODELS="$VIEWER/spikes/trustmark/models" MANORAMA_E2E_REQUIRED=1 cargo test --release --locked --manifest-path crates/durable/Cargo.toml
 bun scripts/credentials/registry.mjs "$VIEWER" "$PHOTO"
 MANORAMA_CREDENTIAL_PILOT=1 \
 MANORAMA_CREDENTIAL_MODELS="$VIEWER/spikes/trustmark/models" \

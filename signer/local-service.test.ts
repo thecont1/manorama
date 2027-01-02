@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { fileURLToPath } from 'node:url'
 import { createService, loadServiceKey } from './local-service'
 import { buildProtectedHeader, buildSigStructure } from './reconstruct'
 
@@ -7,7 +8,7 @@ import { buildProtectedHeader, buildSigStructure } from './reconstruct'
 // reconstruction. Transport fields in the fixture are synthetic by design —
 // the test rewrites them with the service's own challenge and enrolment
 // digest, which is exactly what a real client does.
-const dir = decodeURIComponent(new URL('./fixtures/local-service', import.meta.url).pathname)
+const dir = fileURLToPath(new URL('./fixtures/local-service', import.meta.url))
 const material = await loadServiceKey(dir)
 const service = createService(material)
 
@@ -98,14 +99,37 @@ describe('local conformance service', () => {
 describe('local service hardening', () => {
   // Isolated instances: the cap and expiry probes fill and age the pending
   // set, and the shared service above must stay pristine.
-  test('an oversized body is refused as framing, not buffered into validation', async () => {
+  test('an oversized body is refused as framing, and the read stops at the cap', async () => {
     const fresh = createService(material)
+    // The one-shot body proves the refusal; the streamed body proves the
+    // boundary: its chunks materialize only when pulled, so bytes produced
+    // measure bytes consumed.
     const res = await fresh.fetch(new Request('http://local/sign', {
       method: 'POST',
       body: new Uint8Array(5000),
     }))
     expect(res.status).toBe(422)
     expect((await res.json()).error).toBe('framing')
+
+    let produced = 0
+    const chunks = 8
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (produced >= chunks * 1024) { controller.close(); return }
+        produced += 1024
+        controller.enqueue(new Uint8Array(1024))
+      },
+    })
+    const out = await fresh.fetch(new Request('http://local/sign', {
+      method: 'POST',
+      body: stream,
+      // undici's contract for streaming bodies; bun honours the same shape.
+      ...({ duplex: 'half' } as object),
+    }))
+    expect(out.status).toBe(422)
+    // 8,192 bytes were on offer; the cap trips inside the fifth kilobyte
+    // chunk at the latest, and nothing beyond it may be pulled.
+    expect(produced).toBeLessThan(chunks * 1024)
   })
 
   test('an expired challenge is rejected', async () => {

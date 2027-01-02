@@ -84,6 +84,12 @@ extension CredentialEngine {
         else { throw CredentialProblem.unavailable }
         try Task.checkCancellation()
         let task = Process(), input = Pipe(), output = Pipe()
+        // SIGPIPE is suppressed on the descriptor itself, not borrowed from
+        // ambient process state: the write end of the helper's stdin cannot
+        // raise it no matter what the hosting process has done or will do —
+        // an app-wide ignore at startup is somebody else's ordering problem,
+        // and the exchange must survive regardless.
+        fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         task.executableURL = executable
         task.arguments = ["sign", models.path]
         task.standardInput = input
@@ -100,7 +106,6 @@ extension CredentialEngine {
         // flag — so the handler terminates the helper, which ends the pipes
         // and unwinds the wait below. The helper never outlives the caller.
         return try await withTaskCancellationHandler {
-            ignoreSigpipe()
             let writing = input.fileHandleForWriting
             let reading = output.fileHandleForReading
             try writeFrame(writing, frameParams, params)
